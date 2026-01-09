@@ -302,7 +302,7 @@ protected:
 
     void private_copy_metadata(int dest_frame_id, GenericBuffer* src, int src_frame_id);
 
-private:
+protected:
     static std::atomic<bool>& access_stall_flag() {
         static std::atomic<bool> stall(false); // for debugging, stop all processing
         return stall;
