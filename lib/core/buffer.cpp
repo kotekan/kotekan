@@ -333,6 +333,7 @@ bool Buffer::is_frame_empty(const int ID) {
 }
 
 uint8_t* Buffer::wait_for_full_frame(const std::string& consumer_name, const int ID) {
+    wait_while_stalled();
     std::unique_lock<std::recursive_mutex> lock(mutex);
     auto& con = consumers.at(consumer_name);
     DEBUG2("wait_for_full_frame({:s}[{:d}]): waiting...", consumer_name, ID);
@@ -355,6 +356,7 @@ uint8_t* Buffer::wait_for_full_frame(const std::string& consumer_name, const int
 
 int Buffer::wait_for_full_frame_timeout(const std::string& name, const int ID,
                                         const struct timespec timeout_time) {
+    wait_while_stalled();
     std::chrono::duration dur =
         std::chrono::seconds{timeout_time.tv_sec} + std::chrono::nanoseconds{timeout_time.tv_nsec};
     std::chrono::time_point<std::chrono::system_clock, decltype(dur)> deadline(dur);
@@ -602,6 +604,7 @@ uint8_t* Buffer::wait_for_empty_frame(const std::string& producer_name, const in
 
     StageInfo* pro;
 
+    wait_while_stalled();
     std::unique_lock<std::recursive_mutex> lock(mutex);
 
     if (!producers.count(producer_name)) {
