@@ -706,6 +706,17 @@ write_failed_vis:
     file_length: 256
     in_buf: failed_vis_buffer
 
+buffer_send:
+  server_ip: 10.5.60.1
+  reconnect_time: 20
+  log_level: warn
+  n2:
+    kotekan_stage: bufferSend
+    buf: vis_buffer
+    use_config_tracker: false
+    server_port: 11024
+
+
 # Information for input reordering, packed as
 #   (adc_id, chan_id, correlator_input)
 # The first is for the reordering, the last two are for making the index map
