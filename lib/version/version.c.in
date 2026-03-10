@@ -44,7 +44,7 @@ char* get_git_branch() {
 }
 
 char* get_git_commit_hash() {
-    return __git_commit_hash;
+    return "f97998b79bb057668de62ced820273c3f5a5fd27"; //__git_commit_hash;
 }
 
 char* get_cmake_build_options() {

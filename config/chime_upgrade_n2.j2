@@ -70,7 +70,8 @@ earth_rotation_data:
     - {time_inst_ns: 0, delta_UT1_inst: 0.0, x_pm: 0.0, y_pm: 0.0}
 
 dataset_manager:
-  use_dataset_broker: False
+  use_dataset_broker: true
+  ds_broker_host: 10.13.60.1
 
 main_pool:
   kotekan_metadata_pool: chordMetadata
@@ -696,18 +697,18 @@ write_vis:
     kotekan_stage: VisWriter
     root_path: vis_data
     file_type: raw
-    file_length: 256
+    file_length: 8
     in_buf: vis_buffer
 
 write_failed_vis:
     kotekan_stage: VisWriter
     root_path: failed_eig
     file_type: raw
-    file_length: 256
+    file_length: 8
     in_buf: failed_vis_buffer
 
 buffer_send:
-  server_ip: 10.5.60.1
+  server_ip: 10.13.60.1
   reconnect_time: 20
   log_level: warn
   n2:
