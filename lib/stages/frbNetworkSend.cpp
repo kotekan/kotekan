@@ -251,7 +251,7 @@ void frbNetworkSend::main_thread() {
     const uint64_t initial_fpga_count = metadata->get_fpga_seq_num();
     if (initial_fpga_count % (samples_per_packet * packets_per_stream * time_downsampling_fpga)
         != 0) {
-        FATAL_ERROR(
+        /*FATAL_*/ERROR(
             "initial fpga couunt {} is not aligned with a 2018 CHIME frame size ({}). This will "
             "break the L1 receiver code",
             initial_fpga_count, samples_per_packet * packets_per_stream * time_downsampling_fpga);
