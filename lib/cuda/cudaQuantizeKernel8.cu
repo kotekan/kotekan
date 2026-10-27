@@ -329,44 +329,24 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
         if (chunk == thread)
             outf = __halves2half2(offseth, scaleh);
 
-        const __half2 minh = __half2half2(__int2half_rn(outi_min));
-        const __half2 maxh = __half2half2(__int2half_rn(outi_max));
-        const __half2 inv_offseth2 = __half2half2(inv_offseth);
-        const __half2 inv_scaleh2 = __half2half2(inv_scaleh);
-
-        // Note:
-        //     __half2int_rn(+/-0) returns 0.
-        //     __half2int_rn(+Inf) returns INT_MAX = 0x7FFFFFFF.
-        //     __half2int_rn(-Inf) returns INT_MIN = 0x80000000.
-        //     __half2int_rn(NaN)  returns 0.
-        // This is consistent with what we need. There is also no performance penalty.
-
-        const auto half2int = [](const __half x) {
-            // This special case is not necessary since __half2int_rn maps nan to 0 anyway
-            // if (__hisnan(x))
-            //     return 0;
-            return __half2int_rn(x);
+        // Quantize in float32 with the stored offset and scale, as the CPU version does. In
+        // float16 the spacing of y would be 1/8 of a code above 128.
+        const float offsetf = __half2float(offseth);
+        const float scalef = __half2float(scaleh);
+        const auto quantize = [&](const float x, const bool valid) {
+            if (!valid || isnan(x))
+                return 0;
+            const float y = scalef == 0 ? 0.0f : (x - offsetf) / scalef;
+            return __float2int_rn(fminf(fmaxf(y, float(outi_min)), float(outi_max)));
         };
-
-        const __half2 y01 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x01, inv_scaleh2, inv_offseth2)));
-        const int i0 = valid[0] ? half2int(__low2half(y01)) : 0;
-        const int i1 = valid[1] ? half2int(__high2half(y01)) : 0;
-
-        const __half2 y23 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x23, inv_scaleh2, inv_offseth2)));
-        const int i2 = valid[2] ? half2int(__low2half(y23)) : 0;
-        const int i3 = valid[3] ? half2int(__high2half(y23)) : 0;
-
-        const __half2 y45 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x45, inv_scaleh2, inv_offseth2)));
-        const int i4 = valid[4] ? half2int(__low2half(y45)) : 0;
-        const int i5 = valid[5] ? half2int(__high2half(y45)) : 0;
-
-        const __half2 y67 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x67, inv_scaleh2, inv_offseth2)));
-        const int i6 = valid[6] ? half2int(__low2half(y67)) : 0;
-        const int i7 = valid[7] ? half2int(__high2half(y67)) : 0;
+        const int i0 = quantize(x0, valid[0]);
+        const int i1 = quantize(x1, valid[1]);
+        const int i2 = quantize(x2, valid[2]);
+        const int i3 = quantize(x3, valid[3]);
+        const int i4 = quantize(x4, valid[4]);
+        const int i5 = quantize(x5, valid[5]);
+        const int i6 = quantize(x6, valid[6]);
+        const int i7 = quantize(x7, valid[7]);
 
         const std::uint64_t outi = (std::uint64_t(i0) << 0x00) | (std::uint64_t(i1) << 0x08)
                                    | (std::uint64_t(i2) << 0x10) | (std::uint64_t(i3) << 0x18)
