@@ -1176,7 +1176,8 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
      *
      * CHORD, obs -- dphi/dt = + 2 * pi * w_e * u * cos(delta)
      *
-     * to first order in time.
+     * to first order in time. The fringe-stopping phase of an element at u cancels this:
+     * applied as V_ij exp(i(phi_i - phi_j)), phi = - 2 * pi * w_e * u * cos(delta) * t.
      */
     double freq_MHz = 1.0;
 
@@ -1220,7 +1221,7 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
 
     std::vector<std::complex<float>> tel_phases(8, 0);
 
-    float test_phase_val = 2 * M_PI * w_e * t * cos(dec);
+    float test_phase_val = -2 * M_PI * w_e * t * cos(dec);
 
     std::vector<float> test_phases(
         {0.0, test_phase_val, 0.0, test_phase_val, 0.0, test_phase_val, 0.0, test_phase_val});
@@ -1244,7 +1245,7 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
     json_config["telescope"]["origin_itrs_lat_deg"] = tel_lat_deg;
     json_config["telescope"]["dish_coelev_deg"] = target_dec_deg - tel_lat_deg;
 
-    test_phase_val = 2 * M_PI * w_e * t * cos(target_dec_deg * M_PI / 180);
+    test_phase_val = -2 * M_PI * w_e * t * cos(target_dec_deg * M_PI / 180);
     std::vector<double> test_phases2(
         {0.0, test_phase_val, 0.0, test_phase_val, 0.0, test_phase_val, 0.0, test_phase_val});
 
@@ -1265,7 +1266,7 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
     json_config["telescope"]["dish_vert_axis"] = {0.0, sin(deflection), cos(deflection)};
     json_config["telescope"]["dish_coelev_deg"] = target_dec_deg - tel_lat_deg - deflection_deg;
 
-    test_phase_val = 2 * M_PI * w_e * t * cos(target_dec_deg * M_PI / 180);
+    test_phase_val = -2 * M_PI * w_e * t * cos(target_dec_deg * M_PI / 180);
     std::vector<double> test_phases3(
         {0.0, test_phase_val, 0.0, test_phase_val, 0.0, test_phase_val, 0.0, test_phase_val});
 
@@ -1287,7 +1288,7 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
     json_config["telescope"]["grid_x_axis"] = {0.0, 1.0, 0.0};
     json_config["telescope"]["grid_y_axis"] = {-1.0, 0.0, 0.0};
 
-    test_phase_val = 2 * M_PI * w_e * t * cos(target_dec_deg * M_PI / 180);
+    test_phase_val = -2 * M_PI * w_e * t * cos(target_dec_deg * M_PI / 180);
     std::vector<double> test_phases4(
         {0.0, 0.0, -test_phase_val, -test_phase_val, 0.0, 0.0, -test_phase_val, -test_phase_val});
 

@@ -542,8 +542,10 @@ void Telescope::fill_fringestop_phases_1d(double freq_MHz, const EOP& eop, const
     // wavenumber for this frequency
     double k = 2 * M_PI * 1e6 * freq_MHz / C;
 
+    // A source at n has the visibility phase -k (r_i - r_j)·n in V_ij = E_i conj(E_j).
+    // Applied as V_ij exp(i(phase_i - phase_j)), these phases move n_grid back to n_grid0.
     for (uint64_t i = 0; i < feed_positions_m.size(); i++) {
-        double phase = -k
+        double phase = k
                        * (feed_positions_m[i][0] * (n_grid[0] - n_grid0[0])
                           + feed_positions_m[i][1] * (n_grid[1] - n_grid0[1])
                           + feed_positions_m[i][2] * (n_grid[2] - n_grid0[2]));
