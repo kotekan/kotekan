@@ -14,6 +14,8 @@ what each Claude session is doing next) lives in the sessions' memory, not here.
   the numbered issues, open and closed.
 - [../CHORD_LIVE_PRN_RECONFIG.md](../CHORD_LIVE_PRN_RECONFIG.md): the broker's PRN map
   (admit/evict, boresight ranking, cold acquisition).
+- [OPERATIONS_RULES.md](OPERATIONS_RULES.md): the operating rules, each with the incident that
+  set it (restarts and ordering, nodes, the VM, builds and deploys, data and files, judging health).
 - [../CHORD_GPU_BUDGET.md](../CHORD_GPU_BUDGET.md): what a GPU instance can carry.
 - [../CHORD_UPSTREAM_PR_PLAN.md](../CHORD_UPSTREAM_PR_PLAN.md): how the CHORD branch feeds kotekan develop.
 
@@ -23,6 +25,8 @@ what each Claude session is doing next) lives in the sessions' memory, not here.
   GPS), code phase as a unit, signs and geometry, record and cube rules.
 - [ANALYSIS_NOTES.md](ANALYSIS_NOTES.md): C/N0 as a significance, correlation and loop health,
   GPU cost model, BRDC supply.
+- [INSTRUMENT.md](INSTRUMENT.md): measured properties of the instrument and the F-engine (band
+  edges, aliased copies, beam width, packet loss, gains).
 - [../CHORD_ARRAY_EPOCHS.md](../CHORD_ARRAY_EPOCHS.md): element-to-feed mapping is time-varying.
 - [../CHORD_MULTIBAND.md](../CHORD_MULTIBAND.md), [../CHORD_JOINT_TRACKING.md](../CHORD_JOINT_TRACKING.md),
   [../CHORD_GNSS_SHARED_DLL.md](../CHORD_GNSS_SHARED_DLL.md), [../CHORD_FAST_TRIM.md](../CHORD_FAST_TRIM.md):
@@ -38,7 +42,9 @@ what each Claude session is doing next) lives in the sessions' memory, not here.
 
 ## Projection and subtraction
 
-- [../CHORD_FLEET_LANES.md](../CHORD_FLEET_LANES.md): tracking lanes, the N2 projection.
+- [PROJECTION.md](PROJECTION.md): the N2 projection as run, the mean-projector record, the lane
+  dump, how suppression is measured, results and limits.
+- [../CHORD_FLEET_LANES.md](../CHORD_FLEET_LANES.md): the lane contract, lanes shared across nodes.
 - [../CHORD_DTV_SUBTRACTION_20261102.md](../CHORD_DTV_SUBTRACTION_20261102.md): ATSC subtraction.
 - [../CHORD_PEER_COMPARISON_PURGE.md](../CHORD_PEER_COMPARISON_PURGE.md).
 
