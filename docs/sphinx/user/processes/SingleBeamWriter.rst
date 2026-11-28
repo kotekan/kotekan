@@ -1,0 +1,5 @@
+****************
+SingleBeamWriter
+****************
+
+.. doxygenclass:: SingleBeamWriter
