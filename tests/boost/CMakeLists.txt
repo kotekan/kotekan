@@ -22,6 +22,10 @@ target_link_libraries(test_pfb_prototype PRIVATE kotekan_libs kotekan_utils)
 add_executable(test_synchronized_queue test_synchronized_queue.cpp)
 target_link_libraries(test_synchronized_queue PRIVATE pthread kotekan_libs kotekan_utils)
 
+# DM and width search of the realtime single beam
+add_executable(test_singleBeamSearch test_singleBeamSearch.cpp)
+target_link_libraries(test_singleBeamSearch PRIVATE libexternal kotekan_libs kotekan_utils)
+
 # frameID / modulo<int>: reduce-on-write, the 2^32 wrap that skips buffer slots
 add_executable(test_modulo test_modulo.cpp)
 target_link_libraries(test_modulo PRIVATE libexternal kotekan_libs kotekan_utils kotekan_core)
