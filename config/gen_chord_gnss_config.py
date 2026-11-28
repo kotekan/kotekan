@@ -1219,32 +1219,46 @@ def lane_transfer_keys(cfg, node, gpu, chain, freq_ids, args):
     chains = {broker_chain_name(cfg["signals"]["primary"])} | {
         broker_chain_name(e.partition(":")[0]) for e in args.extra_signal or []
     }
-    for spec in args.lane_transfer or []:
+    prn_specs = args.lane_transfer_prns or []
+    for spec in (args.lane_transfer or []) + prn_specs:
         if spec.partition(":")[0].strip() not in chains:
             raise SystemExit(
                 f"--lane-transfer {spec}: '{spec.partition(':')[0]}' is not a chain of this "
                 f"config; name one by its broker key: {', '.join(sorted(chains))}"
             )
-    if not args.lane_transfer or args.elem_dir_publish != "all":
+    if not (args.lane_transfer or prn_specs) or args.elem_dir_publish != "all":
         return {}
     live = n2_project_live_ids(args)
     off = cfg["nodes"][node]["gpu_offsets_mod16"][gpu]
     own = set(freq_ids)
-    out = set()
-    for spec in args.lane_transfer:
-        t, _, band = spec.partition(":")
+
+    def fids_in(band):
         lo, _, hi = band.partition("-")
-        if t.strip() != chain:
-            continue
-        for fid, centre_hz, _width in node_channels(cfg, node):
-            if (
-                float(lo) <= centre_hz / 1e6 <= float(hi)
-                and fid % 16 == off
-                and fid in live
-                and fid not in own
-            ):
-                out.add(fid)
-    return {"lane_transfer_freq_ids": sorted(out)} if out else {}
+        return {
+            fid
+            for fid, centre_hz, _width in node_channels(cfg, node)
+            if float(lo) <= centre_hz / 1e6 <= float(hi)
+            and fid % 16 == off
+            and fid in live
+            and fid not in own
+        }
+
+    out = set()
+    for spec in args.lane_transfer or []:
+        t, _, band = spec.partition(":")
+        if t.strip() == chain:
+            out |= fids_in(band)
+    keys = {"lane_transfer_freq_ids": sorted(out)} if out else {}
+    prn_out, prns = set(), set()
+    for spec in prn_specs:
+        t, band, plist = spec.split(":")
+        if t.strip() == chain:
+            prn_out |= fids_in(band)
+            prns |= {int(p) for p in plist.split("+")}
+    if prn_out - out:
+        keys["lane_transfer_prns"] = sorted(prns)
+        keys["lane_transfer_prn_freq_ids"] = sorted(prn_out - out)
+    return keys
 
 
 def elem_proj_keys(args):
@@ -2111,6 +2125,8 @@ RECORD_ROW_KEYS = (
     "gnss_row",
     "in_buf",
     "lane_transfer_freq_ids",
+    "lane_transfer_prn_freq_ids",
+    "lane_transfer_prns",
     "rec_row",
     "record_cp_mod_chips",
     "tiles_buf",
@@ -4315,6 +4331,14 @@ def main():
         "that GnssN2Project writes, turned through each satellite's geometric delay (#190 tier "
         "1.5: the same satellites' other signals, e.g. gal_e6:1263.4-1273.6 for the Galileo E6 "
         "PRS lobe). A CHAIN the config does not build is refused",
+    )
+    ap.add_argument(
+        "--lane-transfer-prns",
+        action="append",
+        default=[],
+        help="CHAIN:LO-HI:PRN+PRN..., repeatable: as --lane-transfer, for those PRNs' lanes only "
+        "(a satellite's signal there that no chain tracks: gal_e5b:1248.3-1304.9:14+18 for "
+        "Galileo E14 and E18, which send no E6-C)",
     )
     ap.add_argument(
         "--lane-serve",

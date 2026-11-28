@@ -446,7 +446,11 @@ private:
     // holds (gnss::InstCarryBoard) and marked carried, or, while it holds none, published geometric
     // only for the stage to carry. A transfer records its source channel (fid_src).
     std::vector<int> _lane_xfer_fids;
-    std::vector<char> _lane_ok; ///< [n_chan] published this round: 1 live, 2 held
+    // lane_transfer_prns, lane_transfer_prn_freq_ids: more channels for these PRNs' lanes only,
+    // where they carry a signal no chain tracks (Galileo E14 and E18 send no E6-C).
+    std::vector<int> _lane_xfer_prns;
+    std::vector<int> _lane_xfer_prn_fids; ///< _lane_xfer_fids and lane_transfer_prn_freq_ids
+    std::vector<char> _lane_ok;           ///< [n_chan] published this round: 1 live, 2 held
     std::vector<std::complex<double>> _lane_pubdir; ///< [n_chan][n_elem]
     std::vector<gnss::ElemSteer::cf> _lane_shift;   ///< [n_elem]
     bool _inst_on = false;

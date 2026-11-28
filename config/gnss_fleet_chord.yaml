@@ -373,6 +373,10 @@ common:
     # main lobes (BOC(10,5): 1227.6 +-10.23 +-5.115 MHz). G13's upper M-code lobe at 1237.8 MHz
     # stayed 31-32 dB over quiet in the projected channels against 34 in control on 11-05..07,
     # and its lower lobe's outer half was left to other chains' lanes (#229 at 1212-1215 MHz).
+    # 2026-11-28: Galileo E14 and E18 (GSAT0202/0201) send no E6-C pilot, so gal_e6 never holds
+    # them, but E14 still radiates in E6 (1.5-3.6e-2 per input unprojected at 1280.9 MHz, 11-28):
+    # their E5b lanes over all of E6. IGS DRAO and WILL log no E6 for either (11-27).
+    lane-transfer-prns: [gal_e5b:1248.3-1304.9:14+18]
 
     # Ship the N^2 products as a stock node does: the buffer_send_n2_* legs (full n2_buffer and
     # the eigen subset, both GPUs) and the bad-feed mask legs, to the standard receiver recv1

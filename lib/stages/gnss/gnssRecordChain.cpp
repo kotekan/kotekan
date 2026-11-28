@@ -243,7 +243,17 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         _lane_owner.assign((size_t)np, std::string());
         _lane_xfer_fids =
             config.get_default<std::vector<int>>(cfg_path, "lane_transfer_freq_ids", {});
-        for (const int fid : _lane_xfer_fids)
+        _lane_xfer_prns = config.get_default<std::vector<int>>(cfg_path, "lane_transfer_prns", {});
+        const std::vector<int> prn_fids =
+            config.get_default<std::vector<int>>(cfg_path, "lane_transfer_prn_freq_ids", {});
+        if (_lane_xfer_prns.empty() != prn_fids.empty())
+            FATAL_ERROR("lane_transfer_prns and lane_transfer_prn_freq_ids go together");
+        _lane_xfer_prn_fids = _lane_xfer_fids;
+        for (const int fid : prn_fids)
+            if (std::find(_lane_xfer_fids.begin(), _lane_xfer_fids.end(), fid)
+                == _lane_xfer_fids.end())
+                _lane_xfer_prn_fids.push_back(fid);
+        for (const int fid : _lane_xfer_prn_fids)
             if (std::find(_lane_fids.begin(), _lane_fids.end(), fid) != _lane_fids.end())
                 FATAL_ERROR("lane_transfer_freq_ids: {:d} is one of channel_ids", fid);
         _lane_ok.assign(_lane_fids.size(), 0);
@@ -256,7 +266,7 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
             _lane_on = false;
         }
         _inst_df_fid = _lane_fids.size() >= 2 ? _lane_fids[1] - _lane_fids[0] : 0;
-        _inst_on = _lane_on && !_lane_xfer_fids.empty() && _inst_df_fid != 0
+        _inst_on = _lane_on && !_lane_xfer_prn_fids.empty() && _inst_df_fid != 0
                    && config.get_default<bool>(cfg_path, "lane_transfer_inst_slope", true);
         _inst_apply = config.get_default<bool>(cfg_path, "lane_transfer_inst_apply", true);
         if (_inst_on) {
@@ -1093,16 +1103,21 @@ int64_t RecordChain::assemble_record(int r, float* out) {
                     _m_inst_warm->set(_inst.warm() ? 1.0 : 0.0);
                 }
             }
+            const std::vector<int>& xfer_fids =
+                std::find(_lane_xfer_prns.begin(), _lane_xfer_prns.end(), lane_prn)
+                        != _lane_xfer_prns.end()
+                    ? _lane_xfer_prn_fids
+                    : _lane_xfer_fids;
             double los[3];
             bool have_los = false;
-            if (!_lane_xfer_fids.empty()) {
+            if (!xfer_fids.empty()) {
                 std::lock_guard<std::mutex> lk(_steer_mtx);
                 have_los = _steer.direction((int)p, utc, los);
             }
             if (have_los) {
                 if (!_inst_apply)
                     _inst_carry.refresh();
-                for (const int fid : _lane_xfer_fids) {
+                for (const int fid : xfer_fids) {
                     int src = -1;
                     for (int ch = 0; ch < n_chan; ++ch)
                         if (_lane_ok[(size_t)ch]

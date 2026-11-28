@@ -27,6 +27,8 @@ const std::vector<std::string> GnssGpuRecordAssemble::ROW_ONLY_KEYS = {"beam_cub
                                                                        "gnss_row",
                                                                        "in_buf",
                                                                        "lane_transfer_freq_ids",
+                                                                       "lane_transfer_prn_freq_ids",
+                                                                       "lane_transfer_prns",
                                                                        "rec_row",
                                                                        "record_cp_mod_chips",
                                                                        "tiles_buf"};

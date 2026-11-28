@@ -186,7 +186,10 @@ def _inst_on(scope):
         return False
     df = fids[1] - fids[0] if len(fids) >= 2 else 0
     return bool(
-        _get(scope, "lane_transfer_freq_ids", [])
+        (
+            _get(scope, "lane_transfer_freq_ids", [])
+            or _get(scope, "lane_transfer_prn_freq_ids", [])
+        )
         and df != 0
         and _get(scope, "lane_transfer_inst_slope", True)
     )
