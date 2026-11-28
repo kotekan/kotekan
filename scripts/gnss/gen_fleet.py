@@ -261,6 +261,10 @@ MIRRORS = {"BDS_B3I_NH": "BDS_B2A_P_CS", "BDS_B1I_NH": "BDS_B2A_P_CS"}
 # The registry models no QZSS block. IS-QZSS-PNT-006 Table 3.2.1-1 gives the rule by PRN: the
 # Block III satellites, QZS-5/6/7 on 197, 200 and 201, send no L2 signal.
 QZSS_NO_L2C = {197, 200, 201}
+# GLONASS slots that broadcast navigation (so count as active) but no L2OF carrier: R26 and R27,
+# searched at their k by the fleet and by gx10 through passes on 2026-11-28 (both flag
+# themselves unhealthy). Re-check when either changes health.
+GLO_NO_L2OF = {26, 27}
 # Degrees: only a satellite whose peak elevation here exceeds this counts as excluded; one that
 # merely grazes the horizon has no claim on a boot slot. The manifest's BeiDou lists are cut at
 # the same threshold.
@@ -338,6 +342,8 @@ def check_prns(man, rise_deg=RISE_DEG, hours=24.0, step_min=10.0):
         incap = signal_incapable_prns(MIRRORS.get(name, name))
         if name.startswith("QZSS_L2C"):
             incap = incap | QZSS_NO_L2C
+        if name.startswith("GLO_L2OF"):
+            incap = incap | GLO_NO_L2OF
         active = {p for (s, p) in peak if s == sysid and p not in incap}
         rises = {p for p in active if peak[(sysid, p)] > rise_deg}
         # A slot for an active satellite that cannot broadcast the signal: signal-free at any
