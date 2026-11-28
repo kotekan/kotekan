@@ -234,6 +234,11 @@ _FROZEN = dict(
     # slewing: the seed is still re-anchored with fresh Doppler and rate, but its phase stays where
     # the loop put it.
     dr_slew_cap=0.05,
+    # A locked seed whose model is further than this (us of code) is re-born on the model instead of
+    # slewed: no lock sits that far from a right model (healthy slews stay under 3 us), and at
+    # dr_slew_cap the slew would take hours to close it (R19 on 11-28: 3.9 ms, 56 min of slewing
+    # until a re-birth). 0 disables.
+    dr_slew_max_us=100.0,
     # Minimum seconds between /get_elements polls per chain (--element-poll; 0 = every cycle). The
     # gain table feeds only the display and the beam archive (itself throttled to
     # element_archive_every_s), and the beam traces move on the transit timescale, so polling every

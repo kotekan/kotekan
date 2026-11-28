@@ -563,6 +563,55 @@ def test_trk_slew_bound_falls_back():
     )
 
 
+def _rerun(ctx):
+    """dr_seed again on run_dr_seed's ctx: returns (log lines, {prn: seed phase})."""
+    lines = []
+    saved = deadreckon._log, deadreckon._log_rl, deadreckon.seed_phase_at_ref
+    deadreckon._log = lines.append
+    deadreckon._log_rl = lambda key, msg, every_s=10.0: lines.append(msg)
+    deadreckon.seed_phase_at_ref = lambda ph, *a: ph
+    try:
+        deadreckon.dr_seed(ctx)
+    finally:
+        deadreckon._log, deadreckon._log_rl, deadreckon.seed_phase_at_ref = saved
+    return lines, {p: s["code_phase_at_ref_chips"] for p, s in ctx.seeds.items()}
+
+
+def test_far_slew_is_reborn():
+    """A locked, model-owned seed is slewed toward its model at slew_cap per pass, unless the
+    model is more than dr_slew_max_us away: then it is re-born on the model (R19 on 11-28 sat
+    3.9 ms off and slewed for 56 min)."""
+    for shift, far in (
+        (0.3, False),
+        (3000.0, True),
+    ):  # chips; 100 us is 1023 chips here
+        _o, _c, _l, ctx = run_dr_seed(
+            make_rx("fed"), None, {}, argkw={"dr_slew_max_us": 100.0}
+        )
+        held = ctx.seeds[3]["code_phase_at_ref_chips"]
+        # Where the slew measures from: the tracker's propagation of the seed to the pass's hop.
+        # run_dr_seed ships phases unconverted, so this reads a birth one hop (52.4 chips) from
+        # its model; both shifts stay on their side of the 1023-chip bound.
+        h1 = int(round(ctx.drp.t_fc_abs * HPS))
+        held_h1 = deadreckon.held_phase(ctx.seeds[3], h1, HPS, REF, CARR, 1.0, MOD)
+        ctx.sig_of = lambda st: 10.0  # locked
+        ctx.cp_predicted = lambda v, t: MODEL + shift
+        lines, ph = _rerun(ctx)
+        reborn = [m for m in lines if m.startswith("dead-reckon SLEW->BIRTH PRN 3")]
+        if far:
+            check(
+                reborn and abs(ph[3] - (held + shift)) < 1e-6,
+                "%.0f chips off: re-born on the model (%r, %s)"
+                % (shift, ph[3] - held, reborn),
+            )
+        else:
+            check(
+                not reborn and 0.0 < ph[3] - held_h1 <= ctx.drp.slew_cap + 1e-9,
+                "%.1f chips off: slewed at most slew_cap (%r)"
+                % (shift, ph[3] - held_h1),
+            )
+
+
 def test_trk_unfit_falls_back_or_coasts():
     """Right after a restart TRK_STATE is born empty (n 0, sigma 200), or deaf, or absent. With
     the search-fed state fit, the trk chain reads it exactly as a search chain does, its lines
@@ -1011,8 +1060,10 @@ def test_trk_held_feed_falls_back():
         and "trk -> search (stale %.0f s)" % (t_sw - t0) in sw[0][1]
         and sw[1][0] == t_back
         and "search -> trk (fit and fresh for %.0f s; clock step " % ret_s in sw[1][1]
-        and re.search(r"\(clock step [-+]\d+\.\d{3} reference chips\)$", sw[0][1]) is not None
-        and re.search(r"; clock step [-+]\d+\.\d{3} reference chips\)$", sw[1][1]) is not None,
+        and re.search(r"\(clock step [-+]\d+\.\d{3} reference chips\)$", sw[0][1])
+        is not None
+        and re.search(r"; clock step [-+]\d+\.\d{3} reference chips\)$", sw[1][1])
+        is not None,
         "one JOINT-SOURCE line each way, at %.0f s and %.0f s (%s)"
         % (t_sw, t_back, sw),
     )
@@ -1210,7 +1261,8 @@ def test_none_fields_format():
             and len(lines) == 1
             and lines[0].startswith(
                 "JOINT-SOURCE %s: trk -> search (no epoch): the consumers read the search-fed "
-                "joint state until the tracker-fed one has passed for 30 s (clock step " % BAND
+                "joint state until the tracker-fed one has passed for 30 s (clock step "
+                % BAND
             ),
             "no --signal: the switch line names the band (%s)" % lines,
         )

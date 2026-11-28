@@ -2557,6 +2557,20 @@ def dr_seed(ctx):
                 _dcp = (
                     (_model - _held + ctx.drp.mod / 2.0) % ctx.drp.mod
                 ) - ctx.drp.mod / 2.0
+                _far_us = getattr(ctx.args, "dr_slew_max_us", 0.0)
+                if _far_us > 0.0 and abs(_dcp) > _far_us * 1e-6 * ctx.args.chip_rate_hz:
+                    _log(
+                        "dead-reckon SLEW->BIRTH PRN %d: model-held %+.1f chips (%.0f us > "
+                        "%.0f), re-born on the model"
+                        % (
+                            prn,
+                            _dcp,
+                            abs(_dcp) / ctx.args.chip_rate_hz * 1e6,
+                            _far_us,
+                        )
+                    )
+                    _slew = False
+            if _slew:
                 # The cap makes the slew a rate-limited integrator: a seed several chips from its
                 # model closes at slew_cap per pass, and while the step sits on the cap it does not
                 # depend on the target, so moving the target (the joint `slew` consumer) does not
