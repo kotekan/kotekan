@@ -155,7 +155,7 @@ endif()
 if(HDF5_FOUND
    AND HighFive_FOUND
    AND HDF5Plugin_PLUGIN_DIR)
-    target_sources(kotekan_stages PRIVATE applyGains.cpp)
+    target_sources(kotekan_stages PRIVATE applyGains.cpp BasebandBeamformer.cpp)
     target_include_directories(kotekan_stages SYSTEM PRIVATE ${HDF5_INCLUDE_DIRS})
     target_link_libraries(kotekan_stages PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_LIBRARIES}
                                                  HighFive::HighFive)
