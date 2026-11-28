@@ -1126,6 +1126,7 @@ def test_aggregator_feed_ports():
             aggregator_cores="0,1,2,3,4,5",
             search_port_base=11040,
             aggregator_extra_search=None,
+            aggregator_nh_sync=[],
             cuda_acquire=False,
         )
         out, feeds, _ = g.build_aggregator_instance(cfg, ["cx19", "cx27"], args, 12050)
@@ -1159,6 +1160,7 @@ def test_aggregator_spds():
         aggregator_cores="0,1,2,3,4,5",
         search_port_base=11040,
         aggregator_extra_search=None,
+        aggregator_nh_sync=[],
         cuda_acquire=False,
     )
     out, _, _ = g.build_aggregator_instance(cfg, ["cx19"], args, 12050, spds=4096)
