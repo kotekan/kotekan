@@ -26,7 +26,7 @@ import math
 
 import gnss_atmos
 import warnings
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 C_LIGHT = 299792458.0
 GPS_UTC_LEAP = 18.0  # GPST - UTC, s; update at the next leap second
@@ -69,6 +69,10 @@ A_E_PZ90 = 6378136.0
 J2_PZ90 = 1082.62575e-6
 GLONASS_STEP_S = 60.0  # RK4 step; the ICD's recommended maximum
 GLONASS_INTENDED_S = 900.0  # a record is meant for +-15 min about its epoch tb
+# _glonass_gate: consecutive broadcast records up to 2 h apart agree to < 7 m at their midpoint
+# (BKG daily R files and gx10's decodes, 11-27/28), so a record 1 km from both neighbours is bad.
+GLONASS_GATE_M = 1000.0
+GLONASS_GATE_GAP_S = 7200.0
 # The clock-grade window for an R record. The state-vector propagation, judged against the
 # next record (docs/CHORD_MULTIBAND.md section 6), errs 18 m line-of-sight median (0.6 chip at
 # 10.23 Mcps, p90 1.5 chips) at 2 h and 117 m at 4 h, where the Keplerian systems hold for
@@ -168,7 +172,8 @@ def parse_rinex_nav(paths):
     per PRN: the union of every source's records, deduplicated by toe, so a satellite missing
     or stale in one product (a frozen daily, the sparse station-hourly merge) is filled from
     another. A file that fails to parse is skipped. The first path wins a same-toe tie, so
-    pass sources best-first."""
+    pass sources best-first. GLONASS records that contradict their neighbours are dropped
+    (_glonass_gate)."""
     if isinstance(paths, (list, tuple)):
         merged = {}
         for p in paths:
@@ -182,11 +187,62 @@ def parse_rinex_nav(paths):
                     b.setdefault(
                         round(e["toe_gpst"], 3), e
                     )  # first (best) source wins same toe
-        return {
-            k: EphRecords(sorted(v.values(), key=lambda e: e["toe_gpst"]))
+        out = {
+            k: sorted(v.values(), key=lambda e: e["toe_gpst"])
             for k, v in merged.items()
         }
-    return _parse_rinex_nav_file(paths)
+    else:
+        out = _parse_rinex_nav_file(paths)
+    return {
+        k: EphRecords(_glonass_gate(v) if k[0] == "R" else v) for k, v in out.items()
+    }
+
+
+def _glonass_gap_m(a, b):
+    """Two GLONASS records propagated to their midpoint: the distance (m), or None when they
+    are more than GLONASS_GATE_GAP_S apart."""
+    if not 0.0 < abs(b["toe_gpst"] - a["toe_gpst"]) <= GLONASS_GATE_GAP_S:
+        return None
+    m = 0.5 * (a["toe_gpst"] + b["toe_gpst"])
+    pa = _glonass_propagate(a, m)[0]
+    pb = _glonass_propagate(b, m)[0]
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(pa, pb)))
+
+
+def _glonass_gate(recs):
+    """One GLONASS satellite's records (sorted by tb) without the corrupt ones. A record more
+    than GLONASS_GATE_M from each neighbour within GLONASS_GATE_GAP_S (both propagated to their
+    midpoint) is dropped with a warning when the records around it agree with each other; with
+    no third record to arbitrate, both are kept. Records with a clk_sigma_s (TLE pointing,
+    POINTING_MARK) are kilometres off by design: they pass untouched and judge nothing."""
+    other = [e for e in recs if "clk_sigma_s" in e]
+    recs = [e for e in recs if "clk_sigma_s" not in e]
+    adj = [_glonass_gap_m(a, b) for a, b in zip(recs[:-1], recs[1:])]
+    keep = []
+    for i, e in enumerate(recs):
+        nb = [d for d in adj[max(0, i - 1) : i + 1] if d is not None]
+        if not nb or min(nb) <= GLONASS_GATE_M:
+            keep.append(e)
+            continue
+        # The records either side of it, i-2..i+2 without i, judged pairwise in order.
+        rest = recs[max(0, i - 2) : i] + recs[i + 1 : i + 3]
+        agree = [_glonass_gap_m(a, b) for a, b in zip(rest[:-1], rest[1:])]
+        if not any(d is not None and d <= GLONASS_GATE_M for d in agree):
+            keep.append(e)
+            continue
+        tb = datetime(1980, 1, 6, tzinfo=timezone.utc) + timedelta(
+            seconds=e["toe_gpst"]
+        )
+        warnings.warn(
+            "GLONASS R%02d record tb %s dropped: %s m from its neighbours at their midpoints"
+            % (
+                e["prn"],
+                tb.strftime("%Y-%m-%d %H:%M"),
+                "/".join("%.0f" % d for d in nb),
+            ),
+            stacklevel=2,
+        )
+    return sorted(keep + other, key=lambda e: e["toe_gpst"]) if other else keep
 
 
 def glonass_freq_channels(paths=None):
@@ -529,6 +585,12 @@ def glonass_state(e, t_gpst):
         warnings.warn(
             "GLONASS record propagated beyond 15 min of its epoch", stacklevel=2
         )
+    return _glonass_propagate(e, t_gpst)
+
+
+def _glonass_propagate(e, t_gpst):
+    """glonass_state without the range warning."""
+    dt = t_gpst - e["toe_gpst"]
     n = max(1, int(math.ceil(abs(dt) / GLONASS_STEP_S)))
     h = dt / n
     acc = e["acc"]

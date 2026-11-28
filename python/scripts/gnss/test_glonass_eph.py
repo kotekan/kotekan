@@ -139,5 +139,101 @@ class TestSky(unittest.TestCase):
         self.assertGreater(v["el"], 75.0)
 
 
+# R19 on 11-28 from BRDC00WRD_S day 332: three consecutive records, 30 min apart.
+R19_0415 = (
+    "R19 2026 11 28 04 15 00 7.651746273041e-05 1.818989403546e-12 5.328000000000e+05\n"
+    "    -2.544313134766e+04 3.068141937256e-01-1.862645149231e-09 0.000000000000e+00\n"
+    "    -1.472749023438e+02 1.299543380737e-01 1.862645149231e-09 3.000000000000e+00\n"
+    "     2.208515625000e+03 3.537173271179e+00-2.793967723846e-09 0.000000000000e+00\n"
+)
+R19_0445 = (
+    "R19 2026 11 28 04 45 00 7.652118802071e-05 1.818989403546e-12 5.346000000000e+05\n"
+    "    -2.411302978516e+04 1.155259132385e+00-9.313225746155e-10 1.000000000000e+00\n"
+    "    -5.181103515625e+01-6.165695190430e-02 1.862645149231e-09 3.000000000000e+00\n"
+    "     8.408351074219e+03 3.306944847107e+00-2.793967723846e-09 0.000000000000e+00\n"
+)
+R19_0515 = (
+    "R19 2026 11 28 05 15 00 7.652491331100e-05 1.818989403546e-12 5.364000000000e+05\n"
+    "    -2.137259472656e+04 1.857165336609e+00 0.000000000000e+00 0.000000000000e+00\n"
+    "    -4.905781250000e+02-4.542131423950e-01 9.313225746155e-10 3.000000000000e+00\n"
+    "     1.396013134766e+04 2.821732521057e+00-2.793967723846e-09 0.000000000000e+00\n"
+)
+
+
+def _reversed_velocity(rec):
+    """The record with its velocity negated: the Doppler flip a corrupt record gave R19."""
+    lines = rec.splitlines(True)
+    for i in (1, 2, 3):
+        v = lines[i][23:42]
+        lines[i] = (
+            lines[i][:23]
+            + ("-" + v[1:] if v[0] == " " else " " + v[1:])
+            + lines[i][42:]
+        )
+    return "".join(lines)
+
+
+class TestGate(unittest.TestCase):
+    """_glonass_gate drops a record that contradicts both neighbours, or the newest one when
+    its neighbour is confirmed by the record before; it cannot arbitrate between two."""
+
+    def _tbs(self, text):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            eph = _parse(text)
+        hours = [
+            round((e["toe_gpst"] - eph[("R", 19)][0]["toe_gpst"]) / 3600.0, 1)
+            for e in eph[("R", 19)]
+        ]
+        return hours, [str(x.message) for x in w if "dropped" in str(x.message)]
+
+    def test_consistent_records_are_kept(self):
+        hours, dropped = self._tbs(R19_0415 + R19_0445 + R19_0515)
+        self.assertEqual(hours, [0.0, 0.5, 1.0])
+        self.assertEqual(dropped, [])
+
+    def test_bad_middle_record_is_dropped(self):
+        hours, dropped = self._tbs(R19_0415 + _reversed_velocity(R19_0445) + R19_0515)
+        self.assertEqual(hours, [0.0, 1.0])
+        self.assertEqual(len(dropped), 1)
+        self.assertIn("R19 record tb 2026-11-28 04:45 dropped", dropped[0])
+
+    def test_bad_newest_record_is_dropped(self):
+        hours, dropped = self._tbs(R19_0415 + R19_0445 + _reversed_velocity(R19_0515))
+        self.assertEqual(hours, [0.0, 0.5])
+        self.assertEqual(len(dropped), 1)
+
+    def test_two_records_are_not_arbitrated(self):
+        hours, dropped = self._tbs(R19_0415 + _reversed_velocity(R19_0445))
+        self.assertEqual(hours, [0.0, 0.5])
+        self.assertEqual(dropped, [])
+
+    def test_pointing_records_are_not_gated(self):
+        d = tempfile.mkdtemp()
+        try:
+            brdc, point = os.path.join(d, "brdc.rnx"), os.path.join(d, "pointing.rnx")
+            with open(brdc, "w") as f:
+                f.write(HEADER + R19_0415 + R19_0515)
+            with open(point, "w") as f:
+                f.write(
+                    HEADER.replace(
+                        "                                                            END",
+                        "%-60sCOMMENT\n" % ge.POINTING_MARK
+                        + "                                                            END",
+                    )
+                    + _reversed_velocity(R19_0445)
+                )
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                recs = ge.parse_rinex_nav([brdc, point])[("R", 19)]
+        finally:
+            for p in os.listdir(d):
+                os.unlink(os.path.join(d, p))
+            os.rmdir(d)
+        self.assertEqual(len(recs), 3)
+        self.assertEqual(sum("clk_sigma_s" in e for e in recs), 1)
+        self.assertEqual([x for x in w if "dropped" in str(x.message)], [])
+
+
 if __name__ == "__main__":
     unittest.main()
