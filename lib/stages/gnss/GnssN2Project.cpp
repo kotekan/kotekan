@@ -13,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #ifdef WITH_OMP
 #include <omp.h>
 #endif
@@ -24,6 +25,22 @@ using kotekan::prometheus::Metrics;
 using N2::frameID;
 
 REGISTER_KOTEKAN_STAGE(GnssN2Project);
+
+namespace {
+// The satellite of a lane owner "[<node>/]/gnss<g>_<sys>_<signal>_n2assemble/lane/<prn>":
+// "<sys>/<prn>", since the chains of one constellation share PRNs. Any other owner is its own.
+std::string lane_sat(const std::string& owner) {
+    const size_t l = owner.rfind("/lane/");
+    if (l == std::string::npos || l == 0)
+        return owner;
+    const size_t s = owner.rfind('/', l - 1);
+    const size_t a = owner.find('_', s == std::string::npos ? 0 : s);
+    const size_t b = a == std::string::npos ? a : owner.find('_', a + 1);
+    if (b == std::string::npos || b > l)
+        return owner;
+    return owner.substr(a + 1, b - a - 1) + owner.substr(l + 5);
+}
+} // namespace
 
 GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
                              bufferContainer& buffer_container) :
@@ -54,6 +71,7 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     lane_coh_min(config.get_default<double>(unique_name, "lane_coh_min", 0.08)),
     lane_min_new_frac(config.get_default<double>(unique_name, "lane_min_new_frac", 0.1)),
     lane_conj(config.get_default<bool>(unique_name, "lane_conj", true)),
+    lane_probe(config.get_default<bool>(unique_name, "lane_probe", false)),
     lane_dump_period_s(config.get_default<double>(unique_name, "lane_dump_period_s", 2.0)),
     lane_dump_max_cand(config.get_default<int>(unique_name, "lane_dump_max_cand", 96)),
     fleet_lanes(config.get_default<bool>(unique_name, "fleet_lanes", false)),
@@ -144,6 +162,9 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     pr0.assign(num_local_freq, 0.0);
     q_use.assign((size_t)num_local_freq * k_max, -1);
     lane_k.assign(num_local_freq, 0);
+    lane_sats.assign(num_local_freq, -1);
+    lane_demand.assign(num_local_freq, -1);
+    lane_sats_cut.assign(num_local_freq, -1);
     lane_rq_conj_db.assign(num_local_freq, 0.0);
     lane_rq_raw_db.assign(num_local_freq, 0.0);
     auto_raw.assign(num_local_freq, 0.0);
@@ -213,6 +234,8 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     if (lane_inst_phase && !fleet_lanes)
         FATAL_ERROR("GnssN2Project: lane_inst_phase needs fleet_lanes: the table and the delays "
                     "arrive at set_lanes");
+    if (lane_probe && !use_lanes)
+        FATAL_ERROR("GnssN2Project: lane_probe needs source lanes or lanes+residual");
     if (lane_inst_phase)
         INFO("GnssN2Project: transferred lanes are carried by the instrumental phase table, the "
              "pooled delays where it does not hold an element");
@@ -267,9 +290,12 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         basis_slot_bytes = gnss_n2proj::basis_slot_bytes(basis_k, n);
     }
     work.resize((size_t)num_workers);
-    for (Scratch& w : work)
+    for (Scratch& w : work) {
         if (use_lanes)
             w.lanes.init(n, k_lanes_max);
+        if (lane_probe)
+            w.probe.init(n, n);
+    }
     INFO("GnssN2Project {:s}: {:d} live stations of {:d}, k_max {:d}, tau {:.2f} s, trigger "
          "frac0 >= {:.2f}, lambda0 >= {:.1f} x mean auto, spread >= {:.1f} inputs, solve every "
          "{:d} frames, {:d} workers -> {:s}",
@@ -278,7 +304,7 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
 }
 
 int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, double now_s,
-                               double t_utc, bool diag, bool dump) {
+                               double t_utc, bool diag, bool dump, bool probe) {
     const int n = (int)stations.size();
     const double f_hz = freq_id * 195312.5;
     gnss::ProjBasis& lanes = w.lanes;
@@ -305,7 +331,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.xfer = e.xfer;
             c.fid_src = e.fid_src;
             c.carried = e.carried;
-            if (dump)
+            if (dump || probe)
                 c.owner = e.owner;
             c.v.assign((size_t)n, cd(0.0, 0.0));
             for (int el = 0; el < e.n; ++el) {
@@ -387,8 +413,9 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.coh = fleet[l].coh;
             c.v = v;
             c.src = 1;
-            if (dump) {
+            if (dump || probe)
                 c.owner = fleet[l].id;
+            if (dump) {
                 c.t_utc = fleet[l].t_utc;
                 std::copy(fleet[l].los, fleet[l].los + 3, c.los);
                 std::copy(fleet[l].los_rate, fleet[l].los_rate + 3, c.los_rate);
@@ -398,6 +425,8 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
         if (diag)
             lane_rq_conj_db[f] = lane_rq_raw_db[f] = 0.0;
         fleet_k[f] = held_k[f] = 0;
+        if (probe)
+            lane_sats[f] = lane_demand[f] = lane_sats_cut[f] = 0;
         return 0;
     }
     if (diag) {
@@ -430,9 +459,12 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
         }
     }
     int kf = 0, kh = 0;
+    size_t i_cut = cand.size();
     for (size_t i = 0; i < cand.size(); ++i) {
-        if (lanes.k >= k_lanes_max)
+        if (lanes.k >= k_lanes_max) {
+            i_cut = i;
             break;
+        }
         if (lanes.add(cand[i].v.data(), lane_min_new_frac, &cand[i].new_frac)) {
             cand[i].verdict = 1;
             ++w.lane_used;
@@ -447,7 +479,26 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
     }
     fleet_k[f] = kf;
     held_k[f] = kh;
+    if (probe)
+        probe_lanes(w, f, i_cut);
     return lanes.k;
+}
+
+void GnssN2Project::probe_lanes(Scratch& w, int f, size_t i_cut) {
+    const std::vector<LaneCand>& cand = w.cand;
+    std::set<std::string> in, cut;
+    for (size_t i = 0; i < i_cut; ++i)
+        if (cand[i].verdict == 1)
+            in.insert(lane_sat(cand[i].owner));
+    gnss::ProjBasis& p = w.probe;
+    std::copy(w.lanes.q.begin(), w.lanes.q.begin() + (size_t)w.lanes.k * p.n, p.q.begin());
+    p.k = w.lanes.k;
+    for (size_t i = i_cut; i < cand.size(); ++i)
+        if (p.add(cand[i].v.data(), lane_min_new_frac) && !in.count(lane_sat(cand[i].owner)))
+            cut.insert(lane_sat(cand[i].owner));
+    lane_sats[f] = (int)in.size();
+    lane_demand[f] = p.k;
+    lane_sats_cut[f] = (int)cut.size();
 }
 
 void GnssN2Project::dump_channel(uint8_t* slot, const Scratch& w, int f, const cd* V) const {
@@ -821,6 +872,12 @@ void GnssN2Project::main_thread() {
                                                    unique_name, {"freq_id"});
     auto& g_ranked = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_ranked",
                                                    unique_name, {"freq_id"});
+    auto& g_lane_sats =
+        Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_sats", unique_name, {"freq_id"});
+    auto& g_lane_demand = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_demand_k",
+                                                        unique_name, {"freq_id"});
+    auto& g_lane_cut = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_sats_cut",
+                                                     unique_name, {"freq_id"});
     auto& g_fleet_lanes =
         Metrics::instance().add_gauge("kotekan_gnss_n2project_fleet_lanes", unique_name);
     auto& g_fleet_age =
@@ -1029,6 +1086,8 @@ void GnssN2Project::main_thread() {
             std::memcpy(basis + 64, stations.data(), 4 * (size_t)n);
         }
 
+        // lane_probe: one channel per frame, in turn.
+        const int probe_ch = lane_probe ? (int)(frame_count % (uint64_t)num_local_freq) : -1;
         // The channels are independent: the workers take them in turn, each copying its
         // channels of the frame before writing them; the integrations of a channel stay in order.
 #pragma omp parallel for schedule(dynamic) num_threads(num_workers)
@@ -1064,8 +1123,8 @@ void GnssN2Project::main_thread() {
                     const double t_int = t_frame <= 0.0 ? 0.0
                                          : gpu ? t_frame + 1.5 * samples_per_data_set * tick_s
                                                : t_frame + (t + 0.5) * dt_int;
-                    kl =
-                        build_lanes(w, f, freq_ids[f], w.V.data(), now_s, t_int, solve_now, dump_f);
+                    kl = build_lanes(w, f, freq_ids[f], w.V.data(), now_s, t_int, solve_now, dump_f,
+                                     t == 0 && f == probe_ch);
                     // The record's precision, so the record is the basis applied, on either path.
                     gnss_n2proj::round_to_float(w.lanes.q.data(), (size_t)kl * n);
                     if (dump_f)
@@ -1234,6 +1293,11 @@ void GnssN2Project::main_thread() {
                     g_held_k.labels({fid}).set(held_k[f]);
                     if (lane_rank_min_rel > 0.0)
                         g_ranked.labels({fid}).set(lane_ranked[f]);
+                    if (lane_sats[f] >= 0) {
+                        g_lane_sats.labels({fid}).set(lane_sats[f]);
+                        g_lane_demand.labels({fid}).set(lane_demand[f]);
+                        g_lane_cut.labels({fid}).set(lane_sats_cut[f]);
+                    }
                 }
             }
             if (use_lanes) {

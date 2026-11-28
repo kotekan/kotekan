@@ -4343,6 +4343,13 @@ def main():
         "(lane_transfer_inst_apply false). Needs --fleet-lanes",
     )
     ap.add_argument(
+        "--lane-probe",
+        action="store_true",
+        help="GnssN2Project measures what --n2-project-lanes-max cuts: one live channel per "
+        "frame continues the Gram-Schmidt past the cap, for the lane_sats, lane_demand_k and "
+        "lane_sats_cut gauges. Needs --n2-project-source lanes or lanes+residual",
+    )
+    ap.add_argument(
         "--lane-resteer",
         action="store_true",
         help="GnssN2Project turns each fast-moving local lane (a LEO satellite: GuoWang at "
@@ -5256,6 +5263,10 @@ def main():
                     "--lane-rank-min-rel must be >= 0 and needs --n2-project-source lanes "
                     "or lanes+residual"
                 )
+            if args.lane_probe and args.n2_project_source == "eigen":
+                raise SystemExit(
+                    "--lane-probe needs --n2-project-source lanes or lanes+residual"
+                )
             if args.n2_project_source != "eigen":
                 # #190: the chains' directions. The board group is the assemblers' unique_name
                 # up to the first '_' ("/gnss<gpu>"); tracker_stations is the chains' element
@@ -5267,6 +5278,8 @@ def main():
                     int(_t) * 16 + _i for _t in _tiles for _i in range(16)
                 ]
                 _stage["k_lanes_max"] = int(args.n2_project_lanes_max)
+                if args.lane_probe:
+                    _stage["lane_probe"] = True
                 if args.lane_rank_min_rel > 0:
                     _stage["lane_rank_min_rel"] = float(args.lane_rank_min_rel)
                 if args.fleet_lanes:

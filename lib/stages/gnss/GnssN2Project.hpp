@@ -128,6 +128,13 @@
  * @conf lane_min_new_frac Double. Gram-Schmidt: a direction with less than this fraction of
  *                         its energy outside the basis so far is a duplicate (0.1).
  * @conf lane_conj         Bool. Conjugate the row into the N^2 frame (true).
+ * @conf lane_probe        Bool. Measure what k_lanes_max cuts (false): each frame, one live
+ *                         channel in turn continues the Gram-Schmidt past the cap without
+ *                         projecting it. Per freq_id, lane_sats counts the satellites among the
+ *                         lanes projected (the chains of one constellation share PRNs),
+ *                         lane_demand_k the lanes the duplicate test admits with no cap, and
+ *                         lane_sats_cut the satellites with an admitted lane past the cap and
+ *                         none before it.
  *
  * Fleet lanes (docs/CHORD_FLEET_LANES.md). With lanes, GET <unique_name>/get_lanes serves the
  * board's measured lane directions (per owner the channel of best coherence, with the track
@@ -298,8 +305,11 @@ private:
     const double lane_coh_min;
     const double lane_min_new_frac;
     const bool lane_conj;
+    const bool lane_probe;
     std::vector<int> e2a;    ///< tracker element e -> index on the stations axis, -1 if absent
     std::vector<int> lane_k; ///< per channel: lanes projected this frame
+    std::vector<int> lane_sats, lane_demand,
+        lane_sats_cut; ///< lane_probe, per channel: the last probe's counts, -1 before one
     std::vector<double> lane_rq_conj_db,
         lane_rq_raw_db; ///< per channel: top lane's q^H V q / mean auto
     std::vector<double> auto_raw,
@@ -324,6 +334,7 @@ private:
     struct Scratch {
         std::vector<cd> V, W, M, q, X, Y;
         gnss::ProjBasis lanes; ///< the channel's lane basis, rebuilt every frame
+        gnss::ProjBasis probe; ///< lane_probe: the lane basis continued past the cap
         std::vector<LaneCand> cand;
         size_t cand_n_local = 0; ///< build_lanes: the board's candidates (the fleet's follow)
         std::vector<gnss::ElemSteer::cf> lane_sh; ///< lane_resteer scratch [n_elem]
@@ -336,9 +347,13 @@ private:
     /// power order, then the fleet lanes that cover the channel; with @p diag also the two
     /// Rayleigh quotients of the strongest one against the raw block V. With @p dump, keep each
     /// candidate's owner and track for dump_channel. @p t_utc is the integration's data time
-    /// (0 = unknown) for lane_resteer. Returns the basis size.
+    /// (0 = unknown) for lane_resteer. With @p probe, also lane_probe's counts for channel f.
+    /// Returns the basis size.
     int build_lanes(Scratch& w, int f, int freq_id, const cd* V, double now_s, double t_utc,
-                    bool diag, bool dump = false);
+                    bool diag, bool dump = false, bool probe = false);
+    /// lane_probe's counts for channel f from build_lanes' candidates; @p i_cut is the first
+    /// candidate the cap left untested.
+    void probe_lanes(Scratch& w, int f, size_t i_cut);
 
     // Lane dump
     Buffer* dump_buf = nullptr;

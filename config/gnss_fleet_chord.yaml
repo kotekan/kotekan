@@ -114,6 +114,9 @@ common:
     # GuoWang lanes move ~0.3 deg/s: GnssN2Project turns them along their tracks to each
     # integration's time (a lane is used up to 1 s after its geometry's instant).
     lane-resteer: true
+    # How many lanes each channel would take with no cap, and the satellites the cap leaves
+    # without one (lane_demand_k, lane_sats_cut; one channel probed per frame, in turn).
+    lane-probe: true
     # #229: on a channel whose raw block holds a mode of >= 10 mean autos (~10 dB over the
     # floor), the lanes that explain the most of it go first, so a satellite's own lane enters
     # ahead of the lanes its signal leaked into.
