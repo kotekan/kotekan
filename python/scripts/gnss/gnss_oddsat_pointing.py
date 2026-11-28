@@ -18,12 +18,22 @@ gnss_ephemeris.POINTING_MARK, so the records read back with an unknown clock (cl
 broker seeds them from its search, never from the model, and keeps them out of its clock solves.
 These records are pointing only. They are never broadcast data and are not to be served as such.
 
+A GLONASS satellite with decoded records of its own (--history: the RINEX files those are
+written to, as the broker's --extra-nav reads them) instead gets records predicted from its
+newest one, while that is at most PREDICT_MAX_AGE_S old: the state carried by a long-arc model
+(predict_states) and the broadcast clock -tau_n + gamma_n (t - tb). Only the epochs more than
+15 min after that record are written; the decoded records cover the rest. The header names
+each such satellite after gnss_ephemeris.PREDICTED_MARK, so its records read back with
+clk_sigma_s = PREDICTED_CLK_SIGMA_S: within half an L2OF chip, so the broker seeds the
+satellite from the model when it rises, and marked unhealthy, so it enters no clock solve or
+other shared estimate.
+
 A satellite with its own decoded ephemeris (decoded_eph.Reader over --decoded) is left out, so
 the broker falls back to the decoded orbit (it prefers any record in the BRDC store). Once the
 decoded issues age out, the satellite's pointing records come back for its next pass.
 
     gnss_oddsat_pointing.py --out pointing.rnx --sats R25:32275:8,R28:32275:7,C58:40748
-        [--decoded DIR_OR_FILE,...] [--every-s 300] [--once]
+        [--decoded DIR_OR_FILE,...] [--history RINEX_OR_GLOB,...] [--every-s 300] [--once]
 
 --sats: SYS PRN : NORAD catalogue number [: GLONASS frequency channel]. Several PRNs may share
 one satellite (twin slots for an unknown channel, or candidate codes). The TLEs come from
@@ -32,6 +42,7 @@ for TLE_MAX_AGE_S and used from the cache when the network fails.
 """
 
 import argparse
+import glob
 import math
 import os
 import sys
@@ -52,6 +63,19 @@ TLE_MAX_AGE_S = 12 * 3600.0
 J2 = 1.08262668e-3
 RE_M = 6378137.0
 FDMA_SPACING_HZ = 437500.0
+# The long-arc model of predict_states: the ICD's central and J2 terms (PZ-90.11), C22/S22
+# (EGM2008, unnormalized) and the Sun and Moon as point masses. Against gx10's decodes of R25
+# (2026-11-27/28), 6-22 h ahead: 50-330 m in 3D, at most 95 m on the line of sight from CHORD
+# (0.16 L2OF chip), the clock within 55 ns. C22/S22 belong: for GLONASS (17 revolutions in 8
+# sidereal days) they force the orbit at 2 (n - w_E), within 6% of its own rate n, and without
+# them it errs up to 330 m more. The record's constant lunisolar term errs kilometres at 12 h.
+C22, S22 = 1.574601e-6, -0.903869e-6
+GM_SUN, GM_MOON = 1.32712440018e20, 4.9028e12
+AU_M = 1.495978707e11
+W_ERA = 7.2921151467e-5  # the Earth's rotation rate in inertial space
+PREDICT_STEP_S = 30.0  # RK4 step: 4 mm from a 10 s step over 22 h
+# Predict from a decoded record at most this old; past it the satellite gets the TLE's records.
+PREDICT_MAX_AGE_S = 86400.0
 
 
 def parse_sats(spec):
@@ -142,6 +166,162 @@ def ecef_state(sat, t_utc):
     return pos, vel
 
 
+def sun_moon(t_utc):
+    """Earth-fixed positions (m) of the Sun and the Moon at unix time t_utc: Meeus's
+    low-accuracy Sun and Montenbruck & Gill's lunar series, of date, the mean obliquity, rotated
+    by the mean sidereal angle (0.01 and 0.06 deg from astropy's ITRS, ample for the tides)."""
+    T = ((t_utc + 69.184) / 86400.0 - 10957.5) / 36525.0  # TT centuries from J2000
+    rad, sin, cos = math.radians, math.sin, math.cos
+    asec = math.pi / 648000.0
+    m = rad(357.52911 + 35999.05029 * T)
+    c = rad(
+        (1.914602 - 0.004817 * T) * sin(m)
+        + (0.019993 - 0.000101 * T) * sin(2 * m)
+        + 0.000289 * sin(3 * m)
+    )
+    ecc = 0.016708634 - 0.000042037 * T
+    rs = AU_M * 1.000001018 * (1 - ecc * ecc) / (1 + ecc * cos(m + c))
+    lam = rad(280.46646 + 36000.76983 * T) + c
+    sun = (rs * cos(lam), rs * sin(lam), 0.0)
+    L0 = rad(218.31617 + 481267.88088 * T)
+    l = rad(134.96292 + 477198.86753 * T)
+    lp = rad(357.52543 + 35999.04944 * T)
+    F = rad(93.27283 + 483202.01873 * T)
+    D = rad(297.85027 + 445267.11135 * T)
+    lam = L0 + asec * (
+        22640 * sin(l)
+        + 769 * sin(2 * l)
+        - 4586 * sin(l - 2 * D)
+        + 2370 * sin(2 * D)
+        - 668 * sin(lp)
+        - 412 * sin(2 * F)
+        - 212 * sin(2 * l - 2 * D)
+        - 206 * sin(l + lp - 2 * D)
+        + 192 * sin(l + 2 * D)
+        - 165 * sin(lp - 2 * D)
+        + 148 * sin(l - lp)
+        - 125 * sin(D)
+        - 110 * sin(l + lp)
+        - 55 * sin(2 * F - 2 * D)
+    )
+    beta = asec * (
+        18520 * sin(F + lam - L0 + asec * (412 * sin(2 * F) + 541 * sin(lp)))
+        - 526 * sin(F - 2 * D)
+        + 44 * sin(l + F - 2 * D)
+        - 31 * sin(-l + F - 2 * D)
+        - 25 * sin(-2 * l + F)
+        - 23 * sin(lp + F - 2 * D)
+        + 21 * sin(-l + F)
+        + 11 * sin(-lp + F - 2 * D)
+    )
+    rm = 1e3 * (
+        385000.0
+        - 20905 * cos(l)
+        - 3699 * cos(2 * D - l)
+        - 2956 * cos(2 * D)
+        - 570 * cos(2 * l)
+        + 246 * cos(2 * l - 2 * D)
+        - 205 * cos(lp - 2 * D)
+        - 171 * cos(l + 2 * D)
+        - 152 * cos(l + lp - 2 * D)
+    )
+    moon = (rm * cos(lam) * cos(beta), rm * sin(lam) * cos(beta), rm * sin(beta))
+    eps = rad(23.43929111 - 0.0130042 * T)
+    g = _gmst(t_utc)
+    ce, se, cg, sg = cos(eps), sin(eps), cos(g), sin(g)
+    out = []
+    for x, y, z in (sun, moon):
+        y, z = ce * y - se * z, se * y + ce * z  # ecliptic -> equator of date
+        out.append((cg * x + sg * y, -sg * x + cg * y, z))
+    return out[0], out[1]
+
+
+def _icd_gravity(r):
+    """The GLONASS ICD's central and J2 acceleration (m/s^2) at Earth-fixed r."""
+    x, y, z = r
+    r2 = x * x + y * y + z * z
+    rn = math.sqrt(r2)
+    mu, ae = ge.MU["R"], ge.A_E_PZ90
+    g = -mu / (r2 * rn)
+    j = -1.5 * ge.J2_PZ90 * mu * ae * ae / (r2 * r2 * rn)
+    z5 = 5.0 * z * z / r2
+    return (
+        g * x + j * x * (1 - z5),
+        g * y + j * y * (1 - z5),
+        g * z + j * z * (3 - z5),
+    )
+
+
+def _perturbation(r, t_utc):
+    """The acceleration (m/s^2, Earth-fixed axes) beyond _icd_gravity at Earth-fixed r: C22/S22
+    and the Sun's and Moon's tides. As a record's lunisolar term it makes the ICD integrator
+    follow predict_states."""
+    x, y, z = r
+    r2 = x * x + y * y + z * z
+    k = 3.0 * ge.MU["R"] * ge.A_E_PZ90 ** 2 / (r2 * r2 * math.sqrt(r2))
+    q = C22 * (x * x - y * y) + 2.0 * S22 * x * y
+    a = [
+        k * (2.0 * (C22 * x + S22 * y) - 5.0 * q * x / r2),
+        k * (2.0 * (S22 * x - C22 * y) - 5.0 * q * y / r2),
+        k * (-5.0 * q * z / r2),
+    ]
+    for gm, s in zip((GM_SUN, GM_MOON), sun_moon(t_utc)):
+        d = [s[i] - r[i] for i in range(3)]
+        d3 = math.sqrt(sum(v * v for v in d)) ** 3
+        s3 = math.sqrt(sum(v * v for v in s)) ** 3
+        for i in range(3):
+            a[i] += gm * (d[i] / d3 - s[i] / s3)
+    return a
+
+
+def _inertial_deriv(t, s, t0):
+    """d/dt of the inertial state s at GPST t, the frame coinciding with the Earth-fixed one at
+    GPST t0."""
+    c, sn = math.cos(W_ERA * (t - t0)), math.sin(W_ERA * (t - t0))
+    re = (c * s[0] + sn * s[1], -sn * s[0] + c * s[1], s[2])
+    g = _icd_gravity(re)
+    p = _perturbation(re, t - ge.gpst_of_utc(0.0))
+    ax, ay, az = g[0] + p[0], g[1] + p[1], g[2] + p[2]
+    return (s[3], s[4], s[5], c * ax - sn * ay, sn * ax + c * ay, az)
+
+
+def predict_states(rec, times_gpst, step_s=PREDICT_STEP_S):
+    """{t: (pos, vel)}, Earth-fixed (m, m/s), at each GPST t at or after the GLONASS record's
+    epoch: its state integrated by RK4 in the inertial frame that coincides with the Earth-fixed
+    one at the epoch, under _icd_gravity + _perturbation."""
+    t0 = t = rec["toe_gpst"]
+    x, y, z = rec["pos"]
+    vx, vy, vz = rec["vel"]
+    s = (x, y, z, vx - W_ERA * y, vy + W_ERA * x, vz)
+    out = {}
+    for tt in sorted(times_gpst):
+        if tt < t0:
+            raise ValueError("predict_states: %.0f is before the epoch" % tt)
+        while tt - t > 1e-6:
+            h = min(step_s, tt - t)
+            k1 = _inertial_deriv(t, s, t0)
+            k2 = _inertial_deriv(
+                t + h / 2, [s[i] + h / 2 * k1[i] for i in range(6)], t0
+            )
+            k3 = _inertial_deriv(
+                t + h / 2, [s[i] + h / 2 * k2[i] for i in range(6)], t0
+            )
+            k4 = _inertial_deriv(t + h, [s[i] + h * k3[i] for i in range(6)], t0)
+            s = [
+                s[i] + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) for i in range(6)
+            ]
+            t += h
+        c, sn = math.cos(W_ERA * (tt - t0)), math.sin(W_ERA * (tt - t0))
+        pe = (c * s[0] + sn * s[1], -sn * s[0] + c * s[1], s[2])
+        ve = (
+            c * s[3] + sn * s[4] + W_ERA * pe[1],
+            -sn * s[3] + c * s[4] - W_ERA * pe[0],
+            s[5],
+        )
+        out[tt] = (pe, ve)
+    return out
+
+
 def kepler(pos, vel, mu, om_e):
     """Osculating elements of an Earth-fixed state, in the inertial frame aligned with the
     Earth-fixed one at that instant: (a, e, i, node longitude, argument of perigee, mean
@@ -178,9 +358,8 @@ def _orbit_line(vals):
     return "    " + "".join(_num(v) for v in vals) + "\n"
 
 
-def glonass_record(prn, k, sat, tb_utc):
-    """The RINEX R record (4 lines) at tb (UTC, unix seconds)."""
-    pos, vel = ecef_state(sat, tb_utc)
+def _glonass_text(prn, k, tb_utc, pos, vel, acc, af0, af1, health):
+    """The RINEX R record (4 lines) at tb (UTC, unix seconds) of an Earth-fixed state (m)."""
     dt = datetime.fromtimestamp(tb_utc, timezone.utc)
     utc_sow = (dt - ge.GPS_EPOCH).total_seconds() % 604800.0
     head = "R%02d %04d %02d %02d %02d %02d %02d" % (
@@ -192,10 +371,46 @@ def glonass_record(prn, k, sat, tb_utc):
         dt.minute,
         dt.second,
     )
-    lines = [head + _num(0.0) + _num(0.0) + _num(utc_sow) + "\n"]
-    for ax, extra in ((0, 0.0), (1, float(k)), (2, 0.0)):
-        lines.append(_orbit_line([pos[ax] / 1e3, vel[ax] / 1e3, 0.0, extra]))
+    lines = [head + _num(af0) + _num(af1) + _num(utc_sow) + "\n"]
+    for ax, extra in ((0, health), (1, float(k)), (2, 0.0)):
+        lines.append(_orbit_line([pos[ax] / 1e3, vel[ax] / 1e3, acc[ax] / 1e3, extra]))
     return "".join(lines)
+
+
+def glonass_record(prn, k, sat, tb_utc):
+    """The RINEX R record (4 lines) at tb (UTC, unix seconds), from the TLE."""
+    pos, vel = ecef_state(sat, tb_utc)
+    return _glonass_text(prn, k, tb_utc, pos, vel, (0.0, 0.0, 0.0), 0.0, 0.0, 0.0)
+
+
+def predicted_records(prn, k, rec, now, step_s):
+    """The RINEX R records predicted from the decoded record `rec` (gnss_ephemeris dict), at the
+    epochs(now, step_s) more than 15 min and at most PREDICT_MAX_AGE_S after its epoch: the
+    state from predict_states with _perturbation as the lunisolar term, the record's clock
+    carried on and its health."""
+    utc0 = ge.gpst_of_utc(0.0)
+    t0 = rec["toe_gpst"]
+    want = [
+        t + utc0
+        for t in epochs(now, step_s)
+        if ge.GLONASS_INTENDED_S < t + utc0 - t0 <= PREDICT_MAX_AGE_S
+    ]
+    out = []
+    for t, (pos, vel) in sorted(predict_states(rec, want).items()):
+        out.append(
+            _glonass_text(
+                prn,
+                k,
+                t - utc0,
+                pos,
+                vel,
+                _perturbation(pos, t - utc0),
+                rec["af0"] + rec["af1"] * (t - t0),
+                rec["af1"],
+                rec["health"],
+            )
+        )
+    return out
 
 
 def beidou_record(prn, sat, toe_utc):
@@ -237,13 +452,18 @@ def beidou_record(prn, sat, toe_utc):
     return "".join(lines)
 
 
-def header(stamp):
-    """The RINEX header, its comment carrying POINTING_MARK."""
+def header(stamp, predicted=()):
+    """The RINEX header, its comments carrying POINTING_MARK and naming each predicted
+    satellite after PREDICTED_MARK."""
     return (
         "%-60sRINEX VERSION / TYPE\n"
         % "     3.04           N: GNSS NAV DATA    M: MIXED"
         + "%-20s%-20s%-20sPGM / RUN BY / DATE\n" % ("gnss_oddsat_pointing", "", stamp)
         + "%-60sCOMMENT\n" % ("TLE-DERIVED POINTING RECORDS, " + ge.POINTING_MARK)
+        + "".join(
+            "%-60sCOMMENT\n" % ("%s: %s%02d" % (ge.PREDICTED_MARK, s, p))
+            for s, p in predicted
+        )
         + "%-60sEND OF HEADER\n" % ""
     )
 
@@ -270,12 +490,46 @@ def decoded_sats(paths, now):
         return set()
 
 
-def build(sats, now, step_s, skip=()):
-    """The file's text, and the (sys, prn) it holds."""
+def history_sources(patterns, sats, now):
+    """{(sys, prn): its newest decoded record} for the GLONASS satellites of `sats` in the RINEX
+    files the paths or glob patterns name, where that record is at most PREDICT_MAX_AGE_S old.
+    Records read back with a clock sigma (pointing or predicted ones) are not decoded."""
+    files = [f for pat in patterns for f in sorted(glob.glob(pat))]
+    if not files:
+        return {}
+    try:
+        eph = ge.parse_rinex_nav(files)
+    except Exception as e:  # noqa: BLE001 -- a bad file must not stop the pointing
+        print("decoded history unreadable (%s)" % e, flush=True)
+        return {}
+    g = ge.gpst_of_utc(now)
+    out = {}
+    for sysc, prn, _, _ in sats:
+        if sysc != "R":
+            continue
+        recs = [
+            e
+            for e in eph.get((sysc, prn), [])
+            if "clk_sigma_s" not in e and e["toe_gpst"] <= g + ge.GLONASS_INTENDED_S
+        ]
+        if recs and g - recs[-1]["toe_gpst"] <= PREDICT_MAX_AGE_S:
+            out[(sysc, prn)] = recs[-1]
+    return out
+
+
+def build(sats, now, step_s, skip=(), sources=None):
+    """The file's text, and the (sys, prn) it holds. A satellite in `sources`
+    (history_sources) gets the records predicted from its decoded record, the rest the TLE's."""
+    sources = sources or {}
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%d %H%M%S UTC")
-    out, held = [header(stamp)], []
+    out, held, predicted = [], [], []
     for sysc, prn, norad, k in sats:
         if (sysc, prn) in skip:
+            continue
+        held.append((sysc, prn))
+        if (sysc, prn) in sources:
+            out += predicted_records(prn, k, sources[(sysc, prn)], now, step_s)
+            predicted.append((sysc, prn))
             continue
         l1, l2 = tle(norad, now)
         sat = Satrec.twoline2rv(l1, l2)
@@ -285,8 +539,7 @@ def build(sats, now, step_s, skip=()):
                 if sysc == "R"
                 else beidou_record(prn, sat, t)
             )
-        held.append((sysc, prn))
-    return "".join(out), held
+    return header(stamp, predicted) + "".join(out), held
 
 
 def write(path, text):
@@ -307,20 +560,32 @@ def main(argv=None):
         default="",
         help="decoded-ephemeris files or cache directories, comma-separated",
     )
+    ap.add_argument(
+        "--history",
+        default="",
+        help="RINEX nav files or glob patterns, comma-separated, holding decoded GLONASS "
+        "records to predict from (history_sources)",
+    )
     ap.add_argument("--step-s", type=float, default=600.0)
     ap.add_argument("--every-s", type=float, default=300.0)
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args(argv)
     sats = parse_sats(a.sats)
     decoded = [p for p in a.decoded.split(",") if p]
+    history = [p for p in a.history.split(",") if p]
     last = None
     while True:
         now = time.time()
         skip = decoded_sats(decoded, now) & {(s, p) for s, p, _, _ in sats}
-        key = (math.floor(now / 3600.0), tuple(sorted(skip)))
+        sources = history_sources(history, sats, now)
+        key = (
+            math.floor(now / 3600.0),
+            tuple(sorted(skip)),
+            tuple(sorted((k, e["toe_gpst"]) for k, e in sources.items())),
+        )
         if key != last:
             try:
-                text, held = build(sats, now, a.step_s, skip)
+                text, held = build(sats, now, a.step_s, skip, sources)
                 write(a.out, text)
                 last = key
                 print(
@@ -337,6 +602,14 @@ def main(argv=None):
                     ),
                     flush=True,
                 )
+                for (sysc, prn), e in sorted(sources.items()):
+                    tb = datetime.fromtimestamp(
+                        e["toe_gpst"] - ge.gpst_of_utc(0.0), timezone.utc
+                    )
+                    print(
+                        "%s%02d predicted from its decoded record of tb %s"
+                        % (sysc, prn, tb.strftime("%Y-%m-%d %H:%M"))
+                    )
             except Exception as e:  # noqa: BLE001 -- keep the last file and retry
                 print("pointing not written: %s" % e, flush=True)
         if a.once:

@@ -90,7 +90,9 @@ common:
   # whose records carry health 1: tracked and projected, kept out of the shared estimates.
   # Then CHORD's own pointing records (gnss_oddsat_pointing.py, TLE orbits with an unknown clock)
   # for BeiDou-3S M2-S (C58), whose broadcast D1 is unusable: seeded by the search (bds_b2a) and
-  # from bds_b2a's track (bds_b2b, bds_b3i), never from the model.
+  # from bds_b2a's track (bds_b2b, bds_b3i), never from the model. The same file carries slot
+  # 25 predicted from its newest decode (--history): seeded from the model at rise, before gx10
+  # decodes the pass.
     extra-nav: /home/gnss_tunnel/oddsats/gx10_nav/gx10_decoded_*.rnx,/home/kvand/gnss/fixtures/obs/oddsat_pointing/chord_pointing.rnx
   # One publisher serves every chain (broker_multi.py takes the first publish-port); select a
   # chain with /<chain>/get_status or ?chain=<id>.

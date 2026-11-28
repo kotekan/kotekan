@@ -35,6 +35,13 @@ BDT_GPST = -14.0  # BDT = GPST - 14 s
 # and the clock sigma its records carry: unknown, so far more than any code period.
 POINTING_MARK = "NOT BROADCAST DATA"
 POINTING_CLK_SIGMA_S = 1e-3
+# A header comment naming a satellite whose records in that file are predicted from its own
+# decoded records ("<mark>: R25", gnss_oddsat_pointing.py), and their clock sigma: the worst of
+# the validation, 95 m of line of sight and 55 ns of clock 6-22 h ahead, is 0.37 us. Within half
+# a chip at 0.511 Mcps (L2OF), so the model seeds the satellite; past half a chip at 5.11 Mcps
+# and above. A predicted row is marked unhealthy (predict_all): it enters no shared estimate.
+PREDICTED_MARK = "ORBIT AND CLOCK PREDICTED FROM DECODED RECORDS"
+PREDICTED_CLK_SIGMA_S = 0.5e-6
 GPS_EPOCH = datetime(1980, 1, 6, tzinfo=timezone.utc)
 
 # Gravitational parameter / earth rotation per constellation ICD (S: WGS84, the MT9 frame;
@@ -300,14 +307,23 @@ def _parse_rinex_nav_file(path):
 
     A file whose header comments carry POINTING_MARK (gnss_oddsat_pointing.py's TLE-derived
     records) gives each record clk_sigma_s = POINTING_CLK_SIGMA_S: its clock is unknown, so
-    the broker seeds it from the search and keeps it out of its clock solves."""
+    the broker seeds it from the search and keeps it out of its clock solves. A satellite a
+    header comment names after PREDICTED_MARK gets clk_sigma_s = PREDICTED_CLK_SIGMA_S and
+    `predicted` instead."""
     op = gzip.open if path.endswith(".gz") else open
     with op(path, "rt", errors="replace") as f:
         lines = f.readlines()
     i = 0
     pointing = False
+    predicted = set()
     while i < len(lines) and "END OF HEADER" not in lines[i]:
         pointing |= POINTING_MARK in lines[i]
+        if lines[i].startswith(PREDICTED_MARK + ":"):
+            tag = lines[i][len(PREDICTED_MARK) + 1 : 60].strip()
+            try:
+                predicted.add((tag[0], int(tag[1:])))
+            except (IndexError, ValueError):
+                pass
         i += 1
     i += 1
     out = {}
@@ -356,7 +372,10 @@ def _parse_rinex_nav_file(path):
         if sysc == "R":
             e = _glonass_record(prn, af, orb, toc_gpst + GPS_UTC_LEAP)
             if e is not None:
-                if pointing:
+                if (sysc, prn) in predicted:
+                    e["clk_sigma_s"] = PREDICTED_CLK_SIGMA_S
+                    e["predicted"] = True
+                elif pointing:
                     e["clk_sigma_s"] = POINTING_CLK_SIGMA_S
                 out.setdefault((sysc, prn), []).append(e)
             continue
@@ -1076,7 +1095,8 @@ def predict_all(
     marks their rows `unhealthy`: an unhealthy satellite still transmits and still captures the
     array, so the chains' skies set it to track and lane the satellite, and keep a marked row
     out of every shared estimate. The key is absent on a healthy row. Science callers keep the
-    gate. The HEALTH_GATE_EXEMPT satellites count as healthy.
+    gate. The HEALTH_GATE_EXEMPT satellites count as healthy. A predicted record
+    (PREDICTED_MARK) counts as unhealthy whatever its health: its clock is a prediction.
 
     `sysc` predicts one constellation only, for a caller that reads no other: the rows are
     those of the full call. `memo` is a dict the caller owns and passes to several calls of one
@@ -1122,7 +1142,7 @@ def predict_all(
             health not in (0, 0.0)
             and key[0] not in "CS"
             and key not in HEALTH_GATE_EXEMPT
-        )
+        ) or bool(e.get("predicted"))
         if unhealthy and health_gate:
             continue
         if memo is None:
@@ -1160,8 +1180,9 @@ def predict_all(
         if e["sys"] == "W":
             out[key]["range_acc_mps2"] = range_acc
         # How well the record knows the clock: a GuoWang TLE record's library theta to
-        # microseconds, the sender's own broadcast bias to tens of nanoseconds, a pointing
-        # record (POINTING_MARK) not at all.
+        # microseconds, the sender's own broadcast bias to tens of nanoseconds, a predicted
+        # record (PREDICTED_MARK) to half a microsecond, a pointing record (POINTING_MARK) not
+        # at all.
         if e["sys"] == "W" or "clk_sigma_s" in e:
             out[key]["clk_sigma_s"] = float(e.get("clk_sigma_s", 0.0))
         if unhealthy:
