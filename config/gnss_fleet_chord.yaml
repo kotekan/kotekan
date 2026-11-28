@@ -213,12 +213,12 @@ common:
     n2-project-eigen-channels: "5971-6076,6102-6338,6361-6401,6442-6573"
     # #190 on every projecting node (canary cx51 10-20..10-24): the tracked satellites' lane
     # directions. On 10-24 the eigen path alone removed <= 0.6 dB in the lobes while the lanes
-    # removed ~80-87 % of the satellite power over the continuum (cx51). Up to 40 lanes per
+    # removed ~80-87 % of the satellite power over the continuum (cx51). Up to 64 lanes per
     # channel; the assemblers spread over five slots (the lane EMA tipped the shared slot at 96
     # elements). Lanes only since 2026-11-05 (KV): the eigen path on the residual covered for
     # what the lanes miss and cannot be reconstructed offline. lanes+residual restores it.
     n2-project-source: lanes
-    n2-project-lanes-max: 40
+    n2-project-lanes-max: 64
     elem-dir-publish: all
     # A bright pass takes the other satellites' tracker lock, so their lanes stopped: in the
     # 10-30/31 recv1 files the exactly-nulled directions fell from ~20 to 2-3 at G13 (0.03 deg)
