@@ -14,6 +14,7 @@ add_library(
     visBuffer.cpp
     visUtil.cpp
     apparentPosition.cpp
+    singleBeamSearch.cpp
     visFile.cpp
     visFileRaw.cpp
     hfbFileRaw.cpp
