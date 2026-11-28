@@ -95,7 +95,8 @@ using kotekan::prometheus::Metrics;
  * With waterfall_buf, every search pass also writes an image for a live display: the samples
  * as the search saw them (IncoherentSearch::waterfall), added up in bins of waterfall_time_bin
  * samples by waterfall_freq_bin channels, one row per time bin over the last seconds, the newest
- * last. A value is in units of 1/16 sigma of its bin and -128 marks a bin with nothing in use.
+ * last. An entry is twice the bin's value in units of 1/8 sigma, plus 1 when the bin is masked:
+ * its value is then that of the samples before the masks. -128 marks a bin without a value.
  * The newest row ends one pass before the newest sample: a channel's mask also takes the samples
  * shortly before it, so the last pass can still change. The frame's fpga_seq_num is its first
  * row, so a reader that asks more often than the image is long can put the frames together
@@ -127,7 +128,7 @@ using kotekan::prometheus::Metrics;
  * @buffer waterfall_buf  Optional. The samples of the last seconds, binned for a display.
  *     @buffer_format   NDArray int8 [Trfi, F]: any number of passes, 256 / waterfall_time_bin
  *                      rows each, by the channels searched over waterfall_freq_bin, rounded up;
- *                      -128 where there is no value.
+ *                      2 * value + masked, -128 where there is no value.
  *     @buffer_metadata chordMetadata
  *
  * @conf freq_id_base     Int. FPGA frequency id of the lowest channel searched.
@@ -293,6 +294,8 @@ public:
                             "waterfall_freq_bin must be at least 1",
                             IncoherentSearch::chunk);
             // The frame holds as many passes as it has room for.
+            params.waterfall_time_bin = waterfall_time_bin;
+            params.waterfall_freq_bin = waterfall_freq_bin;
             waterfall_columns = (params.num_freq + waterfall_freq_bin - 1) / waterfall_freq_bin;
             const size_t pass_bytes =
                 (size_t)(IncoherentSearch::chunk / waterfall_time_bin) * waterfall_columns;
@@ -554,8 +557,7 @@ private:
         const size_t pass_bytes = (size_t)rows * waterfall_columns;
         std::copy(waterfall_image.begin() + pass_bytes, waterfall_image.end(),
                   waterfall_image.begin());
-        search->waterfall(end - IncoherentSearch::chunk, rows, waterfall_time_bin,
-                          waterfall_freq_bin,
+        search->waterfall(end - IncoherentSearch::chunk, rows,
                           &waterfall_image[waterfall_image.size() - pass_bytes]);
 
         uint8_t* const frame = waterfall_buf->wait_for_empty_frame(unique_name, waterfall_id);

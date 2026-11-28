@@ -80,7 +80,9 @@ IncoherentSearch::IncoherentSearch(const IncoherentSearchParams& params) :
     p(params), F(params.num_freq), D((int)params.dms.size()), W((int)widths.size()),
     a(params.sample_s / params.tau_s) {
     if (F <= 0 || D == 0 || p.sample_s <= 0 || p.tau_s <= 0 || p.thermal <= 0 || p.dfreq_mhz <= 0
-        || p.freq0_mhz <= 0 || p.mask_margin_s < 0)
+        || p.freq0_mhz <= 0 || p.mask_margin_s < 0 || p.waterfall_time_bin < 0
+        || p.waterfall_freq_bin < 0 || (p.waterfall_time_bin > 0) != (p.waterfall_freq_bin > 0)
+        || (int64_t)p.waterfall_time_bin * p.waterfall_freq_bin > UINT16_MAX)
         throw std::invalid_argument("IncoherentSearch: invalid parameters");
 
     holdoff = std::llround(p.holdoff_s / p.sample_s);
@@ -144,6 +146,12 @@ IncoherentSearch::IncoherentSearch(const IncoherentSearchParams& params) :
     keep = max_delay_all + lookahead + wmax + 4 * chunk + close_after + cutout_samples / 2;
     buffer_len = keep + std::max<int64_t>(4096, keep / 4);
     w.assign((size_t)F * buffer_len, 0);
+    if (p.waterfall_time_bin > 0) {
+        waterfall_columns = (F + p.waterfall_freq_bin - 1) / p.waterfall_freq_bin;
+        waterfall_ring = buffer_len / p.waterfall_time_bin + 2;
+        bin_sum.assign((size_t)waterfall_ring * waterfall_columns, 0.0f);
+        bin_count.assign((size_t)waterfall_ring * waterfall_columns, 0);
+    }
 }
 
 void IncoherentSearch::update_reference() {
@@ -286,6 +294,18 @@ bool IncoherentSearch::add_sample(const float* power) {
         w[(size_t)c * buffer_len + col] = (int8_t)std::lround(std::clamp(v, -127.0, 127.0));
         if (state[c] != ChannelState::missing)
             block_sum[c] += scratch[c] - zero_dm;
+    }
+    if (waterfall_ring > 0) {
+        const size_t bin = (size_t)(ns / p.waterfall_time_bin % waterfall_ring) * waterfall_columns;
+        if (ns % p.waterfall_time_bin == 0) {
+            std::fill_n(&bin_sum[bin], waterfall_columns, 0.0f);
+            std::fill_n(&bin_count[bin], waterfall_columns, 0);
+        }
+        for (int c = 0; c < F; ++c)
+            if (state[c] != ChannelState::missing) {
+                bin_sum[bin + c / p.waterfall_freq_bin] += scratch[c] - (float)zero_dm;
+                ++bin_count[bin + c / p.waterfall_freq_bin];
+            }
     }
     ++ns;
 
@@ -660,15 +680,18 @@ void IncoherentSearch::cutout(const IncoherentCandidate& cand, int8_t* out) cons
     }
 }
 
-void IncoherentSearch::waterfall(int64_t first, int rows, int time_bin, int freq_bin,
-                                 int8_t* out) const {
-    const int columns = (F + freq_bin - 1) / freq_bin;
+void IncoherentSearch::waterfall(int64_t first, int rows, int8_t* out) const {
+    if (waterfall_ring == 0)
+        throw std::logic_error("IncoherentSearch::waterfall: no waterfall bins in the parameters");
+    const int time_bin = p.waterfall_time_bin, freq_bin = p.waterfall_freq_bin;
+    const int columns = waterfall_columns;
     std::vector<int32_t> sum(columns), used(columns);
     for (int r = 0; r < rows; ++r) {
         const int64_t s = first + (int64_t)r * time_bin;
+        const bool held = s >= base && s + time_bin <= ns && s % time_bin == 0;
         std::fill(sum.begin(), sum.end(), 0);
         std::fill(used.begin(), used.end(), 0);
-        if (s >= base && s + time_bin <= ns)
+        if (held)
             for (int c = 0; c < F; ++c) {
                 const int8_t* const v = row(c, s);
                 for (int k = 0; k < time_bin; ++k) {
@@ -676,12 +699,21 @@ void IncoherentSearch::waterfall(int64_t first, int rows, int time_bin, int freq
                     used[c / freq_bin] += v[k] != 0;
                 }
             }
+        const size_t bin = held ? (size_t)(s / time_bin % waterfall_ring) * columns : 0;
         for (int b = 0; b < columns; ++b) {
-            const double value =
-                used[b] ? waterfall_scale * sum[b] / (sample_scale * std::sqrt((double)used[b]))
-                        : 0.0;
-            out[(size_t)r * columns + b] =
-                used[b] ? (int8_t)std::lround(std::clamp(value, -127.0, 127.0)) : waterfall_no_data;
+            int8_t& entry = out[(size_t)r * columns + b];
+            const int masked = used[b] == 0;
+            double value;
+            if (used[b])
+                value = sum[b] / (sample_scale * std::sqrt((double)used[b]));
+            else if (held && bin_count[bin + b])
+                value = bin_sum[bin + b] / std::sqrt((double)bin_count[bin + b]);
+            else {
+                entry = waterfall_no_data;
+                continue;
+            }
+            entry = (int8_t)(2 * std::lround(std::clamp(waterfall_scale * value, -63.0, 63.0))
+                             + masked);
         }
     }
 }

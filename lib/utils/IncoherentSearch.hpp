@@ -38,6 +38,9 @@ struct IncoherentSearchParams {
     int num_threads = 4;
     /// Keep each pass's dedispersed sums for IncoherentSearch::last_sums()
     bool keep_sums = false;
+    /// Time samples and channels per bin of IncoherentSearch::waterfall(); 0 when it is not used
+    int waterfall_time_bin = 0;
+    int waterfall_freq_bin = 0;
 };
 
 /// One pulse candidate.
@@ -120,9 +123,10 @@ public:
     static constexpr int cutout_samples = 256;
     /// A stored sample is in units of 1 / sample_scale sigma of its channel: int8 reaches 4 sigma
     static constexpr double sample_scale = 32.0;
-    /// A waterfall value is in units of 1 / waterfall_scale sigma of its bin: up to 7.9 sigma
-    static constexpr double waterfall_scale = 16.0;
-    /// The waterfall value of a bin without a sample in use
+    /// A waterfall value is twice its bin's value in units of 1 / waterfall_scale sigma (up to
+    /// 7.9 sigma), plus 1 when the bin is masked.
+    static constexpr double waterfall_scale = 8.0;
+    /// A waterfall bin without a value
     static constexpr int8_t waterfall_no_data = -128;
 
     explicit IncoherentSearch(const IncoherentSearchParams& params);
@@ -152,20 +156,23 @@ public:
     void cutout(const IncoherentCandidate& cand, int8_t* out) const;
 
     /**
-     * @brief Bins the stored samples in time and frequency, for a display.
+     * @brief Bins the samples in time and frequency, for a display.
      *
-     * A value is the sum of the bin's samples (see cutout()) over the square root of the number
-     * that are not 0, in units of 1 / waterfall_scale sigma: thermal noise gives about 1 sigma
-     * in every bin, whatever part of it is masked. waterfall_no_data where every sample of the
-     * bin is 0 (masked or missing) or the bin is not held.
+     * The bins are params.waterfall_time_bin samples by params.waterfall_freq_bin channels; the
+     * last column takes the channels that are left. A bin's value is the sum of its stored
+     * samples (see cutout()) over the square root of the number that are not 0, in sigma:
+     * thermal noise gives about 1 sigma in every bin, whatever part of it is masked. A bin with
+     * no such sample is masked: its value is the same sum over every sample that was normalized,
+     * as it was before the masks, less the average of the used channels. An entry of out is
+     * 2 * the value in units of 1 / waterfall_scale sigma, plus 1 when the bin is masked;
+     * waterfall_no_data where no sample of the bin was normalized or the bin is not held.
      *
-     * @param first     First sample of the first row.
-     * @param rows      Number of rows.
-     * @param time_bin  Samples per row.
-     * @param freq_bin  Channels per column; the last column takes what is left.
-     * @param out       [rows][columns], with (channels + freq_bin - 1) / freq_bin columns.
+     * @param first  First sample of the first row, a multiple of params.waterfall_time_bin.
+     * @param rows   Number of rows.
+     * @param out    [rows][columns], with (channels + waterfall_freq_bin - 1) /
+     *               waterfall_freq_bin columns.
      */
-    void waterfall(int64_t first, int rows, int time_bin, int freq_bin, int8_t* out) const;
+    void waterfall(int64_t first, int rows, int8_t* out) const;
 
     /// Highest S/N of any DM and width since the last call, after the hold-off.
     double take_max_snr();
@@ -277,6 +284,13 @@ private:
     int64_t base = 0;       // sample index of column 0
     int64_t ns = 0;         // samples added
     int num_used = 0;
+
+    // For waterfall(): per time bin and column, the sum and the number of the normalized
+    // samples before the masks. A ring of the time bins that w can hold.
+    int waterfall_columns = 0;
+    int64_t waterfall_ring = 0; // time bins held
+    std::vector<float> bin_sum;
+    std::vector<uint16_t> bin_count;
 
     // Per DM
     std::vector<int32_t> delay;     // [D][F], in samples, relative to the top channel
