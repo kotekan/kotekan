@@ -769,6 +769,13 @@ chains:
         # bds_b2a and bds_b2b seed C58 from this chain's lock.
         detectors: http://localhost:12050/bds_b3i_search
         detectors-prns: "58"
+        # While that search has no detection (it is one dish, and C58 can pass far from boresight),
+        # C58 is seeded from bds_b2a's track as before: B3I 0.13 chip behind B2a, the NH20 segment
+        # from the model's relayed clock. Search seeds keep precedence, and a locked search-owned
+        # seed is left to the DLL, so the two chains seeding each other never chase a lock.
+        seed-from-chain: bds_b2a
+        seed-from-prns: "58"
+        seed-from-offset-chips: -0.13
         narrow-search: true
         freq-bias-adopt: true
         no-timebase-vote: true
