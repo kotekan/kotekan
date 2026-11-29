@@ -612,6 +612,38 @@ def test_far_slew_is_reborn():
             )
 
 
+def test_far_slew_skips_cross_chain_seeds():
+    """A seed from another chain's track (--seed-from-chain) is known only modulo this chain's
+    code period, so a model whole periods away is the same lock: slewed, never re-born (C58 on
+    bds_b3i, 11-29: 70 re-births at whole milliseconds)."""
+    _o, _c, _l, ctx = run_dr_seed(
+        make_rx("fed"), None, {}, argkw={"dr_slew_max_us": 100.0}
+    )
+    h1 = int(round(ctx.drp.t_fc_abs * HPS))
+    held_h1 = deadreckon.held_phase(ctx.seeds[3], h1, HPS, REF, CARR, 1.0, MOD)
+    ctx.args.seed_from_prns = {3}
+    ctx.sig_of = lambda st: 10.0  # locked
+    src = types.SimpleNamespace(carrier_hz=CARR)
+    saved = deadreckon.xband_source, deadreckon.xband_phys
+    deadreckon.xband_source = lambda c, prn: {
+        "src": src,
+        "dop": 0.0,
+        "t": c.drp.t_fc_abs,
+        "phys": 0.0,
+    }
+    deadreckon.xband_phys = lambda c, xs, t, drate: (held_h1 + 3 * L) % MOD
+    try:
+        lines, ph = _rerun(ctx)
+    finally:
+        deadreckon.xband_source, deadreckon.xband_phys = saved
+    reborn = [m for m in lines if m.startswith("dead-reckon SLEW->BIRTH PRN 3")]
+    check(
+        not reborn and 0.0 < ph[3] - held_h1 <= ctx.drp.slew_cap + 1e-9,
+        "3 code periods off a cross-chain model: slewed, not re-born (%r, %s)"
+        % (ph[3] - held_h1, reborn),
+    )
+
+
 def test_trk_unfit_falls_back_or_coasts():
     """Right after a restart TRK_STATE is born empty (n 0, sigma 200), or deaf, or absent. With
     the search-fed state fit, the trk chain reads it exactly as a search chain does, its lines

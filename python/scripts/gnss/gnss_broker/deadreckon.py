@@ -2557,8 +2557,14 @@ def dr_seed(ctx):
                 _dcp = (
                     (_model - _held + ctx.drp.mod / 2.0) % ctx.drp.mod
                 ) - ctx.drp.mod / 2.0
+                # Not for a seed from another chain's track (--seed-from-chain): its phase is known
+                # only modulo this chain's code period, so whole periods away is the same lock.
                 _far_us = getattr(ctx.args, "dr_slew_max_us", 0.0)
-                if _far_us > 0.0 and abs(_dcp) > _far_us * 1e-6 * ctx.args.chip_rate_hz:
+                if (
+                    _far_us > 0.0
+                    and _xs is None
+                    and abs(_dcp) > _far_us * 1e-6 * ctx.args.chip_rate_hz
+                ):
                     _log(
                         "dead-reckon SLEW->BIRTH PRN %d: model-held %+.1f chips (%.0f us > "
                         "%.0f), re-born on the model"
