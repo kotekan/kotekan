@@ -28,12 +28,21 @@ clk_sigma_s = PREDICTED_CLK_SIGMA_S: within half an L2OF chip, so the broker see
 satellite from the model when it rises, and marked unhealthy, so it enters no clock solve or
 other shared estimate.
 
+A BeiDou satellite the clock relay names (--clock: gx10_clock.json, written by the gx10 from the
+satellite's own D1 time against its GPST and the TLE range) gets that clock in its records, while
+the relay vouches for it (valid_until_bdt), and a header comment after
+gnss_ephemeris.RELAYED_CLOCK_MARK gives the records the relay's sigma (tens of microseconds). That
+places the satellite's whole code period (the millisecond of SV time that picks a B3I NH20 or B2a
+pilot-secondary segment), never a chip: the broker still seeds the phase within the period from
+another chain's track.
+
 A satellite with its own decoded ephemeris (decoded_eph.Reader over --decoded) is left out, so
 the broker falls back to the decoded orbit (it prefers any record in the BRDC store). Once the
 decoded issues age out, the satellite's pointing records come back for its next pass.
 
     gnss_oddsat_pointing.py --out pointing.rnx --sats R25:32275:8,R28:32275:7,C58:40748
-        [--decoded DIR_OR_FILE,...] [--history RINEX_OR_GLOB,...] [--every-s 300] [--once]
+        [--decoded DIR_OR_FILE,...] [--history RINEX_OR_GLOB,...] [--clock JSON]
+        [--every-s 300] [--once]
 
 --sats: SYS PRN : NORAD catalogue number [: GLONASS frequency channel]. Several PRNs may share
 one satellite (twin slots for an unknown channel, or candidate codes). The TLEs come from
@@ -43,6 +52,7 @@ for TLE_MAX_AGE_S and used from the cache when the network fails.
 
 import argparse
 import glob
+import json
 import math
 import os
 import sys
@@ -413,9 +423,10 @@ def predicted_records(prn, k, rec, now, step_s):
     return out
 
 
-def beidou_record(prn, sat, toe_utc):
+def beidou_record(prn, sat, toe_utc, clock=None):
     """The RINEX C record (8 lines) with its toe at toe_utc (unix seconds; BDT = UTC + leap -
-    14 s, so the toe sits on BDT's own second count)."""
+    14 s, so the toe sits on BDT's own second count). `clock` (relayed_clocks) gives its clock
+    polynomial, carried to the toe; without it the clock is zero."""
     t_gpst = ge.gpst_of_utc(toe_utc)
     pos, vel = ecef_state(sat, toe_utc)
     mu, om_e = ge.MU["C"], ge.OMEGA_E["C"]
@@ -423,7 +434,7 @@ def beidou_record(prn, sat, toe_utc):
     bdt = t_gpst + ge.BDT_GPST  # BDT as seconds since the GPS epoch
     week = int(bdt // 604800.0) - 1356
     sow = bdt - (week + 1356) * 604800.0
-    n0 = math.sqrt(mu / a**3)
+    n0 = math.sqrt(mu / a ** 3)
     omegadot = -1.5 * n0 * J2 * (RE_M / a) ** 2 * math.cos(inc) / (1 - ecc * ecc) ** 2
     omega0 = (
         raan + om_e * sow
@@ -439,7 +450,11 @@ def beidou_record(prn, sat, toe_utc):
         epoch.minute,
         epoch.second,
     )
-    lines = [head + _num(0.0) + _num(0.0) + _num(0.0) + "\n"]
+    af0 = af1 = 0.0
+    if clock:
+        af1 = clock["af1"]
+        af0 = clock["af0"] + af1 * (bdt - clock["toc_bdt"])
+    lines = [head + _num(af0) + _num(af1) + _num(0.0) + "\n"]
     lines.append(_orbit_line([0.0, 0.0, 0.0, m0]))  # AODE, Crs, dn, M0
     lines.append(_orbit_line([0.0, ecc, 0.0, math.sqrt(a)]))  # Cuc, e, Cus, sqrtA
     lines.append(_orbit_line([sow, 0.0, omega0, 0.0]))  # toe, Cic, OMEGA0, Cis
@@ -452,9 +467,10 @@ def beidou_record(prn, sat, toe_utc):
     return "".join(lines)
 
 
-def header(stamp, predicted=()):
-    """The RINEX header, its comments carrying POINTING_MARK and naming each predicted
-    satellite after PREDICTED_MARK."""
+def header(stamp, predicted=(), clocks=None):
+    """The RINEX header, its comments carrying POINTING_MARK, naming each predicted satellite
+    after PREDICTED_MARK and each satellite with a relayed clock, with its sigma, after
+    RELAYED_CLOCK_MARK."""
     return (
         "%-60sRINEX VERSION / TYPE\n"
         % "     3.04           N: GNSS NAV DATA    M: MIXED"
@@ -463,6 +479,11 @@ def header(stamp, predicted=()):
         + "".join(
             "%-60sCOMMENT\n" % ("%s: %s%02d" % (ge.PREDICTED_MARK, s, p))
             for s, p in predicted
+        )
+        + "".join(
+            "%-60sCOMMENT\n"
+            % ("%s: %s%02d %.3E" % (ge.RELAYED_CLOCK_MARK, s, p, c["sigma"]))
+            for (s, p), c in sorted((clocks or {}).items())
         )
         + "%-60sEND OF HEADER\n" % ""
     )
@@ -517,12 +538,63 @@ def history_sources(patterns, sats, now):
     return out
 
 
-def build(sats, now, step_s, skip=(), sources=None):
+def _bdt_seconds(iso):
+    """A BDT calendar time ("2026-11-29T07:34:00") as seconds since the GPS epoch on BDT's own
+    count, as beidou_record's."""
+    t = datetime.fromisoformat(iso).replace(tzinfo=timezone.utc)
+    return (t - ge.GPS_EPOCH).total_seconds()
+
+
+def relayed_clocks(path, sats, now):
+    """{(sys, prn): {toc_bdt, af0, af1, sigma}} for the BeiDou satellites of `sats` that the
+    relay file (gx10_clock.json) holds and still vouches for at now: its "sats" object keyed
+    "C58", each with toc_bdt, af0_s (SV time minus BDT at toc, the RINEX sign), af1, sigma_s
+    (1-sigma of af0) and valid_until_bdt (BDT calendar times), and optionally af1_sigma. The
+    sigma returned is the clock's at the file's last epoch: sigma_s and af1_sigma's growth from
+    toc in quadrature."""
+    if not path:
+        return {}
+    try:
+        with open(path) as f:
+            rel = json.load(f)["sats"]
+    except Exception as e:  # noqa: BLE001 -- a bad relay must not stop the pointing
+        print("relayed clocks unreadable (%s)" % e, flush=True)
+        return {}
+    bdt_now = ge.gpst_of_utc(now) + ge.BDT_GPST
+    out = {}
+    for sysc, prn, _, _ in sats:
+        c = rel.get("%s%02d" % (sysc, prn))
+        if sysc != "C" or not c:
+            continue
+        try:
+            ent = dict(
+                toc_bdt=_bdt_seconds(c["toc_bdt"]),
+                af0=float(c["af0_s"]),
+                af1=float(c["af1"]),
+                sigma=float(c["sigma_s"]),
+            )
+            until = _bdt_seconds(c["valid_until_bdt"])
+            af1_sigma = float(c.get("af1_sigma", 0.0))
+        except (KeyError, TypeError, ValueError) as e:
+            print(
+                "relayed clock of %s%02d unreadable (%s)" % (sysc, prn, e), flush=True
+            )
+            continue
+        t_last = math.floor(bdt_now / 3600.0) * 3600.0 + 7 * 3600.0
+        ent["sigma"] = math.hypot(ent["sigma"], af1_sigma * (t_last - ent["toc_bdt"]))
+        if bdt_now <= until and ent["sigma"] > 0.0:
+            out[(sysc, prn)] = ent
+    return out
+
+
+def build(sats, now, step_s, skip=(), sources=None, clocks=None):
     """The file's text, and the (sys, prn) it holds. A satellite in `sources`
-    (history_sources) gets the records predicted from its decoded record, the rest the TLE's."""
+    (history_sources) gets the records predicted from its decoded record, the rest the TLE's,
+    with the relayed clock of `clocks` (relayed_clocks) where it has one."""
     sources = sources or {}
+    clocks = clocks or {}
     stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%d %H%M%S UTC")
-    out, held, predicted = [], [], []
+    out, held, predicted, clocked = [], [], [], {}
     for sysc, prn, norad, k in sats:
         if (sysc, prn) in skip:
             continue
@@ -533,13 +605,16 @@ def build(sats, now, step_s, skip=(), sources=None):
             continue
         l1, l2 = tle(norad, now)
         sat = Satrec.twoline2rv(l1, l2)
+        clock = clocks.get((sysc, prn))
+        if clock:
+            clocked[(sysc, prn)] = clock
         for t in epochs(now, step_s):
             out.append(
                 glonass_record(prn, k, sat, t)
                 if sysc == "R"
-                else beidou_record(prn, sat, t)
+                else beidou_record(prn, sat, t, clock)
             )
-    return header(stamp, predicted) + "".join(out), held
+    return header(stamp, predicted, clocked) + "".join(out), held
 
 
 def write(path, text):
@@ -566,6 +641,12 @@ def main(argv=None):
         help="RINEX nav files or glob patterns, comma-separated, holding decoded GLONASS "
         "records to predict from (history_sources)",
     )
+    ap.add_argument(
+        "--clock",
+        default="",
+        help="the clock relay (gx10_clock.json) whose BeiDou clocks the records carry "
+        "(relayed_clocks)",
+    )
     ap.add_argument("--step-s", type=float, default=600.0)
     ap.add_argument("--every-s", type=float, default=300.0)
     ap.add_argument("--once", action="store_true")
@@ -578,14 +659,16 @@ def main(argv=None):
         now = time.time()
         skip = decoded_sats(decoded, now) & {(s, p) for s, p, _, _ in sats}
         sources = history_sources(history, sats, now)
+        clocks = relayed_clocks(a.clock, sats, now)
         key = (
             math.floor(now / 3600.0),
             tuple(sorted(skip)),
             tuple(sorted((k, e["toe_gpst"]) for k, e in sources.items())),
+            tuple(sorted((k, c["toc_bdt"], c["af0"]) for k, c in clocks.items())),
         )
         if key != last:
             try:
-                text, held = build(sats, now, a.step_s, skip, sources)
+                text, held = build(sats, now, a.step_s, skip, sources, clocks)
                 write(a.out, text)
                 last = key
                 print(
@@ -609,6 +692,11 @@ def main(argv=None):
                     print(
                         "%s%02d predicted from its decoded record of tb %s"
                         % (sysc, prn, tb.strftime("%Y-%m-%d %H:%M"))
+                    )
+                for (sysc, prn), c in sorted(clocks.items()):
+                    print(
+                        "%s%02d clock relayed: af0 %+.6e s, af1 %+.3e, sigma %.1e s"
+                        % (sysc, prn, c["af0"], c["af1"], c["sigma"])
                     )
             except Exception as e:  # noqa: BLE001 -- keep the last file and retry
                 print("pointing not written: %s" % e, flush=True)

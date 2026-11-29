@@ -42,6 +42,11 @@ POINTING_CLK_SIGMA_S = 1e-3
 # and above. A predicted row is marked unhealthy (predict_all): it enters no shared estimate.
 PREDICTED_MARK = "ORBIT AND CLOCK PREDICTED FROM DECODED RECORDS"
 PREDICTED_CLK_SIGMA_S = 0.5e-6
+# A header comment giving a satellite's pointing records a relayed clock and its sigma, s
+# ("<mark>: C58 2.138E-05", gnss_oddsat_pointing.py --clock): a satellite clock measured by another
+# receiver to tens of microseconds. That places a whole code period, never a chip, so the
+# records keep clk_sigma_s and the broker still seeds the sub-period phase from elsewhere.
+RELAYED_CLOCK_MARK = "SV CLOCK RELAYED, SIGMA S"
 GPS_EPOCH = datetime(1980, 1, 6, tzinfo=timezone.utc)
 
 # Gravitational parameter / earth rotation per constellation ICD (S: WGS84, the MT9 frame;
@@ -309,15 +314,23 @@ def _parse_rinex_nav_file(path):
     records) gives each record clk_sigma_s = POINTING_CLK_SIGMA_S: its clock is unknown, so
     the broker seeds it from the search and keeps it out of its clock solves. A satellite a
     header comment names after PREDICTED_MARK gets clk_sigma_s = PREDICTED_CLK_SIGMA_S and
-    `predicted` instead."""
+    `predicted` instead. A satellite a header comment names after RELAYED_CLOCK_MARK gets that
+    comment's sigma as its clk_sigma_s."""
     op = gzip.open if path.endswith(".gz") else open
     with op(path, "rt", errors="replace") as f:
         lines = f.readlines()
     i = 0
     pointing = False
     predicted = set()
+    relayed = {}
     while i < len(lines) and "END OF HEADER" not in lines[i]:
         pointing |= POINTING_MARK in lines[i]
+        if lines[i].startswith(RELAYED_CLOCK_MARK + ":"):
+            f = lines[i][len(RELAYED_CLOCK_MARK) + 1 : 60].split()
+            try:
+                relayed[(f[0][0], int(f[0][1:]))] = float(f[1])
+            except (IndexError, ValueError):
+                pass
         if lines[i].startswith(PREDICTED_MARK + ":"):
             tag = lines[i][len(PREDICTED_MARK) + 1 : 60].strip()
             try:
@@ -429,7 +442,9 @@ def _parse_rinex_nav_file(path):
             e["toe_gpst"] = e["week"] * 604800.0 + e["toe_sow"]
         else:
             e["toe_gpst"] = (e["week"] + 1356.0) * 604800.0 + e["toe_sow"] - BDT_GPST
-        if pointing:
+        if (sysc, prn) in relayed:
+            e["clk_sigma_s"] = relayed[(sysc, prn)]
+        elif pointing:
             e["clk_sigma_s"] = POINTING_CLK_SIGMA_S
         if e["sqrta"] > 1000.0:  # sanity: reject empty/garbled records
             out.setdefault((sysc, prn), []).append(e)

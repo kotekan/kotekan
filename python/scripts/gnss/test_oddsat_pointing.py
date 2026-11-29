@@ -13,8 +13,12 @@
   sigma (within half an L2OF chip) and marked unhealthy, so they seed but enter no shared
   estimate. The ICD integrator from a predicted record follows the long-arc model. Past
   PREDICT_MAX_AGE_S the TLE's records come back; C58's records are unchanged.
+* A BeiDou satellite with a relayed clock (gx10_clock.json) carries it in its records, at each
+  record's epoch, and reads back with the relay's sigma, which predict_all passes on; the other
+  satellites keep the pointing sigma. Past valid_until_bdt the clock is dropped.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -214,6 +218,78 @@ class TestPredicted(unittest.TestCase):
         self.assertEqual(
             {e["clk_sigma_s"] for e in eph[("C", 58)]}, {ge.POINTING_CLK_SIGMA_S}
         )
+
+
+class TestRelayedClock(unittest.TestCase):
+    # C58's clock as the gx10 would relay it, toc mid-way through the records.
+    CLOCK = {
+        "written_utc": "2026-11-27T12:00:00Z",
+        "sats": {
+            "C58": {
+                "toc_bdt": "2026-11-27T11:00:00",
+                "af0_s": -0.0123456,
+                "af1": -1.7e-10,
+                "sigma_s": 2.0e-5,
+                "af1_sigma": 1.5e-10,
+                "valid_until_bdt": "2026-11-29T11:00:00",
+            }
+        },
+    }
+
+    def setUp(self):
+        self._tle = op.tle
+        op.tle = lambda norad, now=None: TLES[norad]
+        self.sats = op.parse_sats("R25:32275:8,C58:40748")
+        self.d = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        op.tle = self._tle
+        self.d.cleanup()
+
+    def built(self, clock, now=NOW):
+        path = os.path.join(self.d.name, "gx10_clock.json")
+        with open(path, "w") as f:
+            json.dump(clock, f)
+        clocks = op.relayed_clocks(path, self.sats, now)
+        text, _ = op.build(self.sats, now, 600.0, clocks=clocks)
+        rnx = os.path.join(self.d.name, "p.rnx")
+        op.write(rnx, text)
+        return ge.parse_rinex_nav(rnx), clocks
+
+    def test_carried(self):
+        eph, clocks = self.built(self.CLOCK)
+        self.assertEqual(list(clocks), [("C", 58)])
+        c = self.CLOCK["sats"]["C58"]
+        toc = op._bdt_seconds(c["toc_bdt"]) - ge.BDT_GPST  # GPST seconds
+        for e in eph[("C", 58)]:
+            want = c["af0_s"] + c["af1"] * (e["toc_gpst"] - toc)
+            self.assertAlmostEqual(e["af0"], want, delta=1e-12)
+            self.assertEqual(e["af1"], c["af1"])
+            # sigma_s grown by af1_sigma to the file's last epoch: 2.0e-5 -> 2.14e-5 here
+            self.assertAlmostEqual(
+                e["clk_sigma_s"], clocks[("C", 58)]["sigma"], delta=1e-7
+            )
+            self.assertTrue(2.0e-5 < e["clk_sigma_s"] < 3.0e-5)
+        self.assertEqual(
+            {e["clk_sigma_s"] for e in eph[("R", 25)]}, {ge.POINTING_CLK_SIGMA_S}
+        )
+        e = eph[("C", 58)][20]
+        pred = ge.predict_all(
+            eph, 45.0, -75.0, 100.0, e["toe_gpst"] - ge.gpst_of_utc(0.0), mask_deg=-90.0
+        )
+        self.assertEqual(pred[("C", 58)]["clk_sigma_s"], e["clk_sigma_s"])
+        self.assertAlmostEqual(pred[("C", 58)]["sat_clk_s"], e["af0"], delta=1e-7)
+
+    def test_expired(self):
+        late = (
+            op._bdt_seconds("2026-11-29T12:00:00") - ge.BDT_GPST - ge.gpst_of_utc(0.0)
+        )
+        eph, clocks = self.built(self.CLOCK, now=late)
+        self.assertEqual(clocks, {})
+        self.assertEqual(
+            {e["clk_sigma_s"] for e in eph[("C", 58)]}, {ge.POINTING_CLK_SIGMA_S}
+        )
+        self.assertEqual({e["af0"] for e in eph[("C", 58)]}, {0.0})
 
 
 if __name__ == "__main__":
