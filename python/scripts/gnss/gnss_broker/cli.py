@@ -2088,6 +2088,14 @@ def build_parser(description):
         help="comma-separated PRNs for --seed-from-chain",
     )
     ap.add_argument(
+        "--seed-from-offset-chips",
+        type=float,
+        default=0.0,
+        help="this chain's code phase minus --seed-from-chain's at the same instant, in chips, "
+        "added to the carried phase: M2-S's B2a and B2b lead its B3I by 0.13 and 0.20 chip "
+        "(gx10, 11-28/29). 0 (default) = the codes start together.",
+    )
+    ap.add_argument(
         "--xband-referee",
         default=None,
         metavar="CHAIN",

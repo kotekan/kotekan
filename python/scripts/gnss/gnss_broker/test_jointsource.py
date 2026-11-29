@@ -613,15 +613,17 @@ def test_far_slew_is_reborn():
 
 
 def test_far_slew_skips_cross_chain_seeds():
-    """A seed from another chain's track (--seed-from-chain) is known only modulo this chain's
-    code period, so a model whole periods away is the same lock: slewed, never re-born (C58 on
-    bds_b3i, 11-29: 70 re-births at whole milliseconds)."""
+    """A seed from another chain's track (--seed-from-chain) whose clock cannot place a code
+    period (a TLE pointing record) is known only modulo this chain's code period, so a model
+    whole periods away is the same lock: slewed, never re-born (C58 on bds_b3i, 11-29: 70
+    re-births at whole milliseconds)."""
     _o, _c, _l, ctx = run_dr_seed(
         make_rx("fed"), None, {}, argkw={"dr_slew_max_us": 100.0}
     )
     h1 = int(round(ctx.drp.t_fc_abs * HPS))
     held_h1 = deadreckon.held_phase(ctx.seeds[3], h1, HPS, REF, CARR, 1.0, MOD)
     ctx.args.seed_from_prns = {3}
+    ctx.drp.pd[("G", 3)]["clk_sigma_s"] = 1e-3
     ctx.sig_of = lambda st: 10.0  # locked
     src = types.SimpleNamespace(carrier_hz=CARR)
     saved = deadreckon.xband_source, deadreckon.xband_phys
@@ -631,7 +633,7 @@ def test_far_slew_skips_cross_chain_seeds():
         "t": c.drp.t_fc_abs,
         "phys": 0.0,
     }
-    deadreckon.xband_phys = lambda c, xs, t, drate: (held_h1 + 3 * L) % MOD
+    deadreckon.xband_phys = lambda c, xs, t, drate, model=None: (held_h1 + 3 * L) % MOD
     try:
         lines, ph = _rerun(ctx)
     finally:
@@ -642,6 +644,52 @@ def test_far_slew_skips_cross_chain_seeds():
         "3 code periods off a cross-chain model: slewed, not re-born (%r, %s)"
         % (ph[3] - held_h1, reborn),
     )
+
+
+def test_far_slew_cross_chain_with_a_period_clock():
+    """With a clock that places the code period (a relayed one, clk_sigma_s 20 us), a cross-chain
+    seed takes its whole periods from the model and only the phase within a period from the
+    other chain: a lock on the model's period is slewed, a lock on another period is re-born on
+    the model's (a B3I lock on the wrong NH20 segment)."""
+    for k, far in ((0, False), (3, True)):
+        _o, _c, _l, ctx = run_dr_seed(
+            make_rx("fed"), None, {}, argkw={"dr_slew_max_us": 100.0}
+        )
+        held = ctx.seeds[3]["code_phase_at_ref_chips"]
+        h1 = int(round(ctx.drp.t_fc_abs * HPS))
+        held_h1 = deadreckon.held_phase(ctx.seeds[3], h1, HPS, REF, CARR, 1.0, MOD)
+        ctx.args.seed_from_prns = {3}
+        ctx.drp.pd[("G", 3)]["clk_sigma_s"] = 2e-5
+        ctx.sig_of = lambda st: 10.0  # locked
+        # The model k periods from the lock; the other chain 0.2 chip from it, at its own period.
+        ctx.cp_predicted = lambda v, t, k=k: MODEL + k * L
+        src = types.SimpleNamespace(carrier_hz=CARR, chip_rate_hz=REF)
+        saved = deadreckon.xband_source
+        deadreckon.xband_source = lambda c, prn: {
+            "src": src,
+            "dop": 0.0,
+            "t": h1 / HPS,
+            "phys": held_h1 + 0.2,
+        }
+        try:
+            lines, ph = _rerun(ctx)
+        finally:
+            deadreckon.xband_source = saved
+        reborn = [m for m in lines if m.startswith("dead-reckon SLEW->BIRTH PRN 3")]
+        if far:
+            # On the model's period: the fixture's model is constant in time while the carried
+            # phase advances, so the birth (a hop from h1) sits a hop's 52 chips from it.
+            d = ((ph[3] - (held + 3 * L) + MOD / 2) % MOD) - MOD / 2
+            check(
+                reborn and abs(d) < 100.0,
+                "3 periods off the model's: re-born on the model's period (%r, %s)"
+                % (d, reborn),
+            )
+        else:
+            check(
+                not reborn and 0.0 < ph[3] - held_h1 <= ctx.drp.slew_cap + 1e-9,
+                "on the model's period: slewed (%r)" % (ph[3] - held_h1),
+            )
 
 
 def test_trk_unfit_falls_back_or_coasts():

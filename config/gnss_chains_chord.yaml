@@ -596,10 +596,12 @@ chains:
         presence-admit-displaced: true
         seed-phase-transport: true
         signal: bds_b2b
-        # C58 (BeiDou-3S M2-S), with no orbit and clock to half a chip, is seeded from bds_b2a's
-        # track: the same code epoch, the Doppler scaled by the carrier ratio.
-        seed-from-chain: bds_b2a
+        # C58 (BeiDou-3S M2-S), with no orbit and clock to half a chip, is seeded from bds_b3i's
+        # track, its strong lock: the same code epoch, B2b 0.20 chip ahead of B3I (gx10, 11-28/29),
+        # the Doppler scaled by the carrier ratio. B2b's 1-ms code needs no whole period.
+        seed-from-chain: bds_b3i
         seed-from-prns: "58"
+        seed-from-offset-chips: 0.20
         # The streamed data symbols' index on every seed (the node's set_nav_symbols wipe).
         dr-nav-symbols: true
         joint-trk-feed: true
@@ -754,9 +756,12 @@ chains:
         gdv-map: config/gdvmap_taua_20261030.json
         gdv-band: bds_b3i
         signal: bds_b3i
-        # C58 from bds_b2a's track, as on bds_b2b.
+        # C58 from bds_b2a's track, B3I 0.13 chip behind B2a: the phase within a millisecond only
+        # once gnss_oddsat_pointing carries the gx10's relayed clock (--clock), which places the
+        # NH20 segment from the model; until then the whole periods are b2a's too.
         seed-from-chain: bds_b2a
         seed-from-prns: "58"
+        seed-from-offset-chips: -0.13
         joint-trk-feed: true
         dr-clock-adopt: true
         seed-phase-transport: true

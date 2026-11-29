@@ -2177,14 +2177,38 @@ def xband_source(ctx, prn):
     return {"phys": phys, "t": t_ref, "dop": dop, "src": sd}
 
 
-def xband_phys(ctx, xs, t, drate):
-    """xband_source's phase carried to capture time t (this chain's Doppler rate drate) and taken
-    mod this chain's long code."""
+# A cross-chain seed takes its whole code periods from the model when the satellite's clock is
+# known to this fraction of a period (clk_sigma_s): 100 us at 1 ms, five sigma inside half a
+# period. A relayed coarse clock (gnss_oddsat_pointing --clock, ~20 us) passes; a TLE pointing
+# record's unknown clock (1 ms) does not.
+XBAND_RESOLVE_FRAC = 0.1
+
+
+def xband_resolves(ctx, v):
+    """True when PRN's model (prediction v) places its whole code period, so a cross-chain seed
+    takes the period from it and only the phase within a period from the other chain."""
+    return (
+        v.get("clk_sigma_s", 0.0) * ctx.args.chip_rate_hz
+        <= XBAND_RESOLVE_FRAC * ctx.code_len
+    )
+
+
+def xband_phys(ctx, xs, t, drate, model=None):
+    """xband_source's phase carried to capture time t (this chain's Doppler rate drate), plus
+    --seed-from-offset-chips, and taken mod this chain's long code. With `model`, this chain's
+    modelled phase at t (xband_resolves), the whole code periods are the model's: the other
+    chain's track holds its own period only as well as its long code lets it (B2a's 100-ms
+    pilot secondary never locked on C58), and a period it misplaces lands on this chain's
+    overlay segment."""
     sd, sgn = xs["src"], ctx.args.code_doppler_sign
     dt = t - xs["t"]
     adv = dt * sd.chip_rate_hz * (1.0 + sgn * xs["dop"] / sd.carrier_hz)
     acc = 0.5 * sgn * sd.chip_rate_hz * drate / ctx.args.carrier_hz * dt * dt
-    return (xs["phys"] + adv + acc) % ctx.drp.mod
+    ph = xs["phys"] + adv + acc + getattr(ctx.args, "seed_from_offset_chips", 0.0)
+    if model is not None:
+        L = ctx.code_len
+        ph = model + ((ph - model + L / 2.0) % L) - L / 2.0
+    return ph % ctx.drp.mod
 
 
 def dr_seed(ctx):
@@ -2319,10 +2343,12 @@ def dr_seed(ctx):
             # --seed-from-chain: the phase and Doppler come from the other chain's track instead
             # of the model; while that chain does not hold the PRN, its seed coasts untouched.
             _xs = None
+            _xm = False  # the model places the cross-chain seed's whole periods
             if prn in xb_prns:
                 _xs = xband_source(ctx, prn)
                 if _xs is None:
                     continue
+                _xm = xband_resolves(ctx, v)
             # A locked dead-reckoned satellite on a chain with no search, or a model-primary PRN,
             # gets a slewed refresh rather than a hold or a re-pin. Held, its prompt drifts out of
             # the +-1-chip window in minutes, since the model's residual code rate is not in the
@@ -2516,7 +2542,13 @@ def dr_seed(ctx):
                 if "slew" in ctx.joint_consume and _ok3:
                     _off = _base3 + _d3
             if _xs is not None:
-                _phys_fc = xband_phys(ctx, _xs, ctx.drp.t_fc_abs, drate)
+                _phys_fc = xband_phys(
+                    ctx,
+                    _xs,
+                    ctx.drp.t_fc_abs,
+                    drate,
+                    ctx.cp_predicted(v, ctx.drp.t_fc_abs) + _off if _xm else None,
+                )
             else:
                 _phys_fc = ctx.cp_predicted(v, ctx.drp.t_fc_abs) + _off
             cp0 = (
@@ -2551,18 +2583,25 @@ def dr_seed(ctx):
                 )
                 # _off as computed above, so this target and the birth phase cannot disagree.
                 if _xs is not None:
-                    _model = xband_phys(ctx, _xs, t_h, drate)
+                    _model = xband_phys(
+                        ctx,
+                        _xs,
+                        t_h,
+                        drate,
+                        ctx.cp_predicted(v, t_h) + _off if _xm else None,
+                    )
                 else:
                     _model = (ctx.cp_predicted(v, t_h) + _off) % ctx.drp.mod
                 _dcp = (
                     (_model - _held + ctx.drp.mod / 2.0) % ctx.drp.mod
                 ) - ctx.drp.mod / 2.0
-                # Not for a seed from another chain's track (--seed-from-chain): its phase is known
-                # only modulo this chain's code period, so whole periods away is the same lock.
+                # Not for a seed from another chain's track (--seed-from-chain) whose whole periods
+                # the model cannot place: its phase is known only modulo a code period, so whole
+                # periods away is the same lock.
                 _far_us = getattr(ctx.args, "dr_slew_max_us", 0.0)
                 if (
                     _far_us > 0.0
-                    and _xs is None
+                    and (_xs is None or _xm)
                     and abs(_dcp) > _far_us * 1e-6 * ctx.args.chip_rate_hz
                 ):
                     _log(
@@ -2651,7 +2690,15 @@ def dr_seed(ctx):
                         cp0,
                         dop_seed,
                         drate,
-                        " from %s's track" % ctx.args.seed_from_chain if _xs else "",
+                        (
+                            " from %s's track%s"
+                            % (
+                                ctx.args.seed_from_chain,
+                                ", periods from the model" if _xm else "",
+                            )
+                        )
+                        if _xs
+                        else "",
                     )
                 )
             ctx.dls.trim.pop(prn, None)  # that trim was built against the old anchor
@@ -2687,7 +2734,13 @@ def dr_seed(ctx):
             if ctx.args.seed_phase_transport:
                 _t_birth = _rh_birth / ctx.args.hops_per_sec
                 if _xs is not None:
-                    _phys_birth = xband_phys(ctx, _xs, _t_birth, drate)
+                    _phys_birth = xband_phys(
+                        ctx,
+                        _xs,
+                        _t_birth,
+                        drate,
+                        ctx.cp_predicted(v, _t_birth) + _off if _xm else None,
+                    )
                 else:
                     _phys_birth = (ctx.cp_predicted(v, _t_birth) + _off) % ctx.drp.mod
                 ctx.seeds[prn].put(

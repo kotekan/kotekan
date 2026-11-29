@@ -131,6 +131,29 @@ class XbandSeed(unittest.TestCase):
         want2 = 0.5 * B2A.chip_rate_hz * drate / F_B3I * 0.25 ** 2
         self.assertLess(abs(tr.wrap(got2 - got, 10230 * 20) - want2), 1e-9)
 
+    def test_model_places_the_whole_periods(self):
+        # B2a's track misplaces its millisecond (C58, 11-29). With a clock that places the
+        # period, the model gives the whole periods and the track the phase within one, and
+        # --seed-from-offset-chips shifts the carried phase.
+        ctx = make_ctx(812345.5, 0.0)
+        ctx.code_len = 10230
+        xs = dr.xband_source(ctx, 58)
+        t1 = xs["t"]
+        carried = dr.xband_phys(ctx, xs, t1, 0.0)
+        model = (carried + 7 * 10230 + 0.4) % (10230 * 20)
+        got = dr.xband_phys(ctx, xs, t1, 0.0, model)
+        self.assertLess(abs(tr.wrap(got - (carried + 7 * 10230), 10230 * 20)), 1e-6)
+        ctx.args.seed_from_offset_chips = 0.13
+        got = dr.xband_phys(ctx, xs, t1, 0.0, model)
+        self.assertLess(
+            abs(tr.wrap(got - (carried + 7 * 10230 + 0.13), 10230 * 20)), 1e-6
+        )
+
+    def test_period_clock(self):
+        ctx = _Obj(args=_Obj(chip_rate_hz=10.23e6), code_len=10230)
+        self.assertTrue(dr.xband_resolves(ctx, {"clk_sigma_s": 2e-5}))  # relayed
+        self.assertFalse(dr.xband_resolves(ctx, {"clk_sigma_s": 1e-3}))  # TLE pointing
+
 
 class DetectorsPrns(unittest.TestCase):
     def ctx(self, only):
