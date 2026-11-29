@@ -72,11 +72,11 @@ aggregator:
             - "BDS_B3I:58"
         # B2a's 100-chip pilot secondary is per PRN, so the search measures each detection's
         # alignment (nh_sync): C58's clock is known only to ~1 ms, which cannot pick the period.
-        # B3I's NH20 is shared, but C58's SV clock sits 40.8 ms off BDT, off every other
-        # satellite's alignment, so its search measures its own too.
+        # B3I's NH20 is the shared D1 one, which nh_sync refuses (no per-PRN code: the 14:51Z
+        # aggregator start on 11-29 failed on it): bds_b3i_search keeps nh_search, which scans
+        # the 20 alignments for its one PRN and reports the one found (cp_long, N mod 20).
         aggregator-nh-sync:
             - BDS_B2A_P
-            - BDS_B3I
         # PRNs on the BeiDou-3S codes (beidou3sCode.hpp), as in common.
         bds3s-prns: "58"
 

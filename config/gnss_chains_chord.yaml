@@ -763,8 +763,8 @@ chains:
         gdv-band: bds_b3i
         signal: bds_b3i
         # C58 (BeiDou-3S M2-S): the aggregator's bds_b3i_search, on M2-S's B3I code over the B3I
-        # comb (--search-band), seeds it and nothing else, its NH20 segment measured per detection
-        # (nh_sync); every other PRN stays model-seeded. Its detections neither set the
+        # comb (--search-band), seeds it and nothing else, its NH20 segment found by the search
+        # (nh_search, reported as cp_long); every other PRN stays model-seeded. Its detections neither set the
         # clock-frequency bias, vote on the time base nor feed the joint state, as on bds_b2a.
         # bds_b2a and bds_b2b seed C58 from this chain's lock.
         detectors: http://localhost:12050/bds_b3i_search

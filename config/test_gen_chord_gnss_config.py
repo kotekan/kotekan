@@ -398,8 +398,9 @@ def test_search_band():
     """--search-band BDS_B3I: on each node GPU holding B3I channels, a one-element tap and send
     of those channels to the GPU's search port + SEARCH_BAND_PORT_OFFSET; on the aggregator,
     --aggregator-band-search BDS_B3I:58 listens there, merges the feeds and searches them at
-    B3I's carrier as bds_b3i_search. Neither flag changes any other block, and a band with no
-    port offset or no PRNs is refused."""
+    B3I's carrier as bds_b3i_search, scanning the shared NH20's alignments (nh_search; nh_sync
+    needs a per-PRN secondary, which B3I has not). Neither flag changes any other block, and a
+    band with no port offset or no PRNs is refused."""
     agg = [
         "--aggregator-instance",
         "cx19:11040",
@@ -407,7 +408,7 @@ def test_search_band():
         "--aggregator-cores",
         "0,1,2,3,4,5",
     ]
-    band = ["--aggregator-band-search", "BDS_B3I:58", "--aggregator-nh-sync", "BDS_B3I"]
+    band = ["--aggregator-band-search", "BDS_B3I:58"]
     rc0, out0, _ = run_gen("--base", BASE, "--node", "cx19", *agg)
     rc, out, _ = run_gen("--base", BASE, "--node", "cx19", *agg, *band)
     a = yaml.safe_load(out0) if rc0 == 0 else {}
@@ -417,9 +418,10 @@ def test_search_band():
         s.get("signal") == "BDS_B3I"
         and s.get("prns") == [58]
         and s.get("f_offset") == 1268.52e6
-        and s.get("nh_sync") is True
+        and s.get("nh_search") is True
+        and "nh_sync" not in s
         and s.get("in_buf") == "agg_merged_bds_b3i_buf",
-        "bds_b3i_search on its own comb at B3I's carrier, PRN 58, nh_sync (rc %d)" % rc,
+        "bds_b3i_search on its own comb at B3I's carrier, PRN 58, nh_search (rc %d)" % rc,
     )
     lobe = set(range(6442, 6548))  # 1268.52 +- 10.23 MHz, the 195.3125 kHz grid
     check(
