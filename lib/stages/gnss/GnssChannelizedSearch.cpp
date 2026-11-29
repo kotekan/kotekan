@@ -87,6 +87,7 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
     const std::string win = config.get_default<std::string>(unique_name, "pfb_window", "hamming");
 
     _prns = config.get<std::vector<int>>(unique_name, "prns");
+    _bds3s_prns = config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {});
     if (_prns.empty()) {
         FATAL_ERROR("GnssChannelizedSearch: 'prns' is empty");
         return;
@@ -161,9 +162,8 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
             _sample_rate, _N,
             num_taps,     dsp::window_from_string(win),
             iq,           config.get_default<bool>(unique_name, "pfb_time_order", false)};
-        _replica = std::make_unique<gnss::ChannelizedReplicaBank>(
-            *sig, chz, f_offset, _prns,
-            config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {}));
+        _replica =
+            std::make_unique<gnss::ChannelizedReplicaBank>(*sig, chz, f_offset, _prns, _bds3s_prns);
     } catch (const std::exception& e) {
         FATAL_ERROR("GnssChannelizedSearch: {:s}", e.what());
         return;
@@ -311,8 +311,9 @@ void GnssChannelizedSearch::search_snapshot() {
         // Disk cache of the bank, which is the same on every restart (the anchor is derived, not
         // per run). The file name is a 64-bit hash of what the bank is built from: the signal
         // name, code and secondary lengths, chip rate, the channelization, each slot's carrier
-        // offset, Mp, anchor, PRN list and covering set. /tmp keeps the file (~170 MB at CHORD
-        // dimensions) node-local, off NFS. Bump CACHE_VERSION to invalidate every file.
+        // offset, Mp, anchor, PRN list, the PRNs on a BeiDou-3S code and the covering set. /tmp
+        // keeps the file (~170 MB at CHORD dimensions) node-local, off NFS. Bump CACHE_VERSION
+        // to invalidate every file.
         constexpr uint32_t CACHE_VERSION = 2;
         uint64_t ckey = 1469598103934665603ull;
         const auto mix = [&ckey](const void* d, size_t n) {
@@ -350,6 +351,9 @@ void GnssChannelizedSearch::search_snapshot() {
             mix(&anchor, sizeof anchor);
             mix(&n_prn, sizeof n_prn);
             mix(_prns.data(), _prns.size() * sizeof(int));
+            for (int p : _prns)
+                if (std::find(_bds3s_prns.begin(), _bds3s_prns.end(), p) != _bds3s_prns.end())
+                    mix(&p, sizeof p);
             mix(cov_global.data(), cov_global.size() * sizeof(int));
             mix(cov_local.data(), cov_local.size() * sizeof(int));
         }

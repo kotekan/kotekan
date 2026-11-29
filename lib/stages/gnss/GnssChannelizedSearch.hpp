@@ -169,6 +169,8 @@ private:
     /// Slot -> PRN, from config and then set_prns_callback. Written only by the worker
     /// (apply_prn_swaps) under @c _prn_mtx; other threads read it under the same lock.
     std::vector<int> _prns;
+    /// PRNs on their BeiDou-3S code (config @c bds3s_prns), passed to the replica bank.
+    std::vector<int> _bds3s_prns;
     /// The full Doppler extent (doppler_min..max, or the /clock_profile range) on the step grid:
     /// it sets the covering set and the GPU engine's size, and is scanned only for a hint whose
     /// window holds no grid point.
