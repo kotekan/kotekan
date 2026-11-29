@@ -62,10 +62,21 @@ aggregator:
             - GAL_E5A_Q
             - "GPS_L5_Q:131,133,135"
             - "BDS_B2A_P:58"
+        # Searches on a comb of their own, every node's --search-band feed for that signal (common
+        # search-band below), on each node GPU's search port + 100:
+        #   BDS_B3I:58         bds_b3i_search, C58 on M2-S's B3I code (G1 untruncated), seeding
+        #                      bds_b3i (detectors-prns 58), whose lock seeds bds_b2a and bds_b2b
+        #                      (KV 11-29: lock at rise, not 1.5 h later from b2a's weak track).
+        #                      Dropped once a site receiver relays C58 (about a week, KV 11-29).
+        aggregator-band-search:
+            - "BDS_B3I:58"
         # B2a's 100-chip pilot secondary is per PRN, so the search measures each detection's
         # alignment (nh_sync): C58's clock is known only to ~1 ms, which cannot pick the period.
+        # B3I's NH20 is shared, but C58's SV clock sits 40.8 ms off BDT, off every other
+        # satellite's alignment, so its search measures its own too.
         aggregator-nh-sync:
             - BDS_B2A_P
+            - BDS_B3I
         # PRNs on the BeiDou-3S codes (beidou3sCode.hpp), as in common.
         bds3s-prns: "58"
 
@@ -74,6 +85,10 @@ common:
     # key bds3s_prns, which every stage that builds a replica bank reads. C58 is in the prns of
     # bds_b2a (search-seeded), bds_b2b and bds_b3i (seeded from bds_b2a's track).
     bds3s-prns: "58"
+    # A second one-element search tap per GPU on B3I's covering channels (~7 per GPU, 1.4 MB/s), for
+    # the aggregator's bds_b3i_search (aggregator-band-search). One more consumer of
+    # host_voltage_buffer; like the primary tap it drops rather than blocks. Canary one node first.
+    search-band: BDS_B3I
     # GnssN2Project's channel loop on two cpus per GPU, a hyperthread pair (#225): proj_0 15+47, proj_1 19+51,
     # num_workers 2. The single-thread stage ran at 87-95% of its core and its stalls tripped the capture
     # (11-25 "stream is out of step"). Needs a binary with 14face496. The pair is a whole physical core

@@ -508,6 +508,12 @@ chains:
     # neither set the clock-frequency bias, vote on the time base nor feed the joint state.
         detectors: http://localhost:12050/bds_b2a_search
         detectors-prns: "58"
+    # While that search has no detection, C58 is seeded from bds_b3i's lock: B2a 0.13 chip ahead
+    # of B3I (gx10, 11-28/29), its 100-ms secondary segment from the model's relayed clock
+    # (gnss_oddsat_pointing --clock).
+        seed-from-chain: bds_b3i
+        seed-from-prns: "58"
+        seed-from-offset-chips: 0.13
         narrow-search: true
         freq-bias-adopt: true
         no-timebase-vote: true
@@ -756,12 +762,17 @@ chains:
         gdv-map: config/gdvmap_taua_20261030.json
         gdv-band: bds_b3i
         signal: bds_b3i
-        # C58 from bds_b2a's track, B3I 0.13 chip behind B2a: the phase within a millisecond only
-        # once gnss_oddsat_pointing carries the gx10's relayed clock (--clock), which places the
-        # NH20 segment from the model; until then the whole periods are b2a's too.
-        seed-from-chain: bds_b2a
-        seed-from-prns: "58"
-        seed-from-offset-chips: -0.13
+        # C58 (BeiDou-3S M2-S): the aggregator's bds_b3i_search, on M2-S's B3I code over the B3I
+        # comb (--search-band), seeds it and nothing else, its NH20 segment measured per detection
+        # (nh_sync); every other PRN stays model-seeded. Its detections neither set the
+        # clock-frequency bias, vote on the time base nor feed the joint state, as on bds_b2a.
+        # bds_b2a and bds_b2b seed C58 from this chain's lock.
+        detectors: http://localhost:12050/bds_b3i_search
+        detectors-prns: "58"
+        narrow-search: true
+        freq-bias-adopt: true
+        no-timebase-vote: true
+        joint-no-feed: true
         joint-trk-feed: true
         dr-clock-adopt: true
         seed-phase-transport: true

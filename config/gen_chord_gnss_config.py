@@ -200,6 +200,11 @@ FLEET_TRIM_MIN_INSTANCES = 2
 # bufferRecv closes any connection whose frame_size disagrees, so chains with fewer PRN slots or
 # covering channels pad with zero rows (the offline converter strips them).
 CUBE_PORT = 11070
+# The aggregator's band searches (--search-band on the nodes, --aggregator-band-search on the
+# aggregator): a node GPU's tap for SIGNAL sends to its search port plus SIGNAL's offset here, so
+# the two sides agree on the port by name, clear of the L5 feeds (11040 + 2 x slot), TELEM_PORT
+# and CUBE_PORT.
+SEARCH_BAND_PORT_OFFSET = {"BDS_B3I": 100}
 CUBE_WINDOW_RECORDS = 96
 CUBE_RING_DEPTH = 8
 CUBE_MAX_PRN = 32
@@ -613,6 +618,52 @@ def build_search_leg(cfg, node, gpu, chan_idx, args, freq_ids=None):
         },
     }
     return blocks, record_floats, n_elem
+
+
+def build_search_band_leg(cfg, gpu, chan_idx, args, signal):
+    """A search leg for another band (--search-band SIGNAL): build_search_leg's one-element
+    tap and send on SIGNAL's covering channels, to the aggregator's search for that band on
+    --search-port-base + SEARCH_BAND_PORT_OFFSET[SIGNAL] + gpu. On the primary tap's cores, and
+    without its RF monitor."""
+    elem0 = live_element_ranges(cfg["array"])[0][0]
+    n_chan = len(chan_idx)
+    cores = gnss_cores(cfg["runtime"], gpu)
+    pre = f"gnss{gpu}_srch{signal_tag(signal)}_"
+    spds = int(cfg.get("samples_per_data_set", 8192))
+    return {
+        f"{pre}buf": {
+            "kotekan_buffer": "standard",
+            "metadata_pool": "gnss_pool",
+            "num_frames": BUFFER_DEPTH,
+            "frame_size": f"samples_per_data_set * {n_chan} * 1",
+        },
+        f"{pre}tap": {
+            "kotekan_stage": "GnssChordVoltageTap",
+            "in_buf": f"host_voltage_buffer_{gpu}",
+            "out_buf": f"{pre}buf",
+            "chan_ids": chan_idx,
+            "n_elements": 1,
+            "element_offset": elem0 + args.reference_element,
+            "frame_chan_stride": "num_local_freq",
+            "frame_elem_stride": "num_elements",
+            "fft_length": cfg["fengine"]["fft_length"],
+            "cpu_affinity": [cores[(gpu + 1) % len(cores)]],
+        },
+        f"{pre}send": {
+            "kotekan_stage": "bufferSend",
+            "buf": f"{pre}buf",
+            "server_ip": args.search_host,
+            "server_port": args.search_port_base
+            + SEARCH_BAND_PORT_OFFSET[signal]
+            + gpu,
+            "drop_frames": True,
+            **send_pacing(cfg, spds, spds * n_chan),
+            "reconnect_time": 5,
+            "send_timeout": 2,
+            "use_config_tracker": False,
+            "cpu_affinity": [cores[(gpu + 3) % len(cores)]],
+        },
+    }
 
 
 def gnss_chain_vars(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=None):
@@ -2700,12 +2751,15 @@ def _comb_g(chan_ids, fft_len):
     return gcd(g, fft_len) if g else fft_len
 
 
-def search_stage(cfg, args, in_buf, chan_ids, core, signal=None, prns=None):
+def search_stage(
+    cfg, args, in_buf, chan_ids, core, signal=None, prns=None, carrier_hz=None
+):
     """The aggregator's GnssChannelizedSearch block.
 
     `signal` and `prns` default to the primary and its slots; an extra search
     (--aggregator-extra-search) names another signal on the same comb, so every other key,
-    the carrier included, stays the primary's."""
+    the carrier included, stays the primary's. A band search (--aggregator-band-search) gives
+    its own carrier_hz."""
     sig = cfg["signals"]
     fe = cfg["fengine"]
     n_chan = len(chan_ids)
@@ -2717,7 +2771,7 @@ def search_stage(cfg, args, in_buf, chan_ids, core, signal=None, prns=None):
         "sample_rate": float(fe["sampling_rate_MHz"]) * 1e6,
         # The sky carrier, not an IF: covering_bins() places the signal at f_offset, so 0.0
         # puts it at DC, where no covering channel overlaps this subband.
-        "f_offset": float(sig["carrier_hz"]),
+        "f_offset": float(carrier_hz or sig["carrier_hz"]),
         "spectrum_length": fe["num_bins"],
         "num_taps": fe["pfb_taps"],
         "pfb_window": fe["pfb_window"],
@@ -2798,6 +2852,64 @@ def aggregator_node(ent, default_base):
         )
 
 
+def _aggregator_feeds(out, feeds, cores, prefix):
+    """One bufferRecv and dequantize per feed of `feeds` (node, gpu, freq_ids, port), named
+    <prefix><i>_, into `out`. Returns the merge's inputs: the feeds' freq_ids concatenated in
+    feed order, their float buffers and their channel counts."""
+    union_ids = []
+    in_buf_names = []
+    in_channels = []
+    for i, (node, gpu, fids, listen_port) in enumerate(feeds):
+        n_chan = len(fids)
+        pre = f"{prefix}{i}_"
+        union_ids.extend(fids)
+        in_buf_names.append(f"{pre}f_buf")
+        in_channels.append(n_chan)
+        out.update(
+            {
+                f"{pre}in_buf": {
+                    "kotekan_buffer": "standard",
+                    "metadata_pool": "gnss_pool",
+                    "num_frames": BUFFER_DEPTH * 2,
+                    "frame_size": f"samples_per_data_set * {n_chan} * 1",
+                },
+                f"{pre}f_buf": {
+                    "kotekan_buffer": "standard",
+                    "metadata_pool": "gnss_pool",
+                    "num_frames": BUFFER_DEPTH * 2,
+                    "frame_size": f"samples_per_data_set * {n_chan} * 8",  # cfloat32
+                },
+                f"{pre}recv": {
+                    "kotekan_stage": "bufferRecv",
+                    "buf": f"{pre}in_buf",
+                    "listen_port": listen_port,
+                    "num_threads": 1,
+                    "drop_frames": True,
+                    # Must match the sender: see srch_send in build_search_leg.
+                    "use_config_tracker": False,
+                    "cpu_affinity": [cores[i % len(cores)]],
+                },
+                f"{pre}deq": {
+                    "kotekan_stage": "GnssChordDequantize",
+                    "in_buf": f"{pre}in_buf",
+                    "out_buf": f"{pre}f_buf",
+                    "n_channels": n_chan,
+                    "n_elements": 1,
+                    "element": 0,
+                    # The F-engine's channelized output is conjugated relative to the nominal
+                    # decode (indistinguishable from a nibble swap: the two differ by a constant
+                    # phase, which cancels in every x_i x_j* product); without this the despread
+                    # matches no satellite. The stage refuses false. See
+                    # GnssChordDequantize.cpp.
+                    "conjugate": True,
+                    "cpu_affinity": [cores[(i + 2) % len(cores)]],
+                },
+            }
+        )
+
+    return union_ids, in_buf_names, in_channels
+
+
 def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
     """One acquisition search over the union of several nodes' combs. One node GPU's feed holds
     ~7 of the ~106 L5 covering channels (-11.8 dB), which no amount of local integration
@@ -2869,57 +2981,7 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
         for gpu in sorted(pg):
             feeds.append((node, gpu, pg[gpu], base + gpu))
 
-    union_ids = []
-    in_buf_names = []
-    in_channels = []
-    for i, (node, gpu, fids, listen_port) in enumerate(feeds):
-        n_chan = len(fids)
-        pre = f"agg{i}_"
-        union_ids.extend(fids)
-        in_buf_names.append(f"{pre}f_buf")
-        in_channels.append(n_chan)
-        out.update(
-            {
-                f"{pre}in_buf": {
-                    "kotekan_buffer": "standard",
-                    "metadata_pool": "gnss_pool",
-                    "num_frames": BUFFER_DEPTH * 2,
-                    "frame_size": f"samples_per_data_set * {n_chan} * 1",
-                },
-                f"{pre}f_buf": {
-                    "kotekan_buffer": "standard",
-                    "metadata_pool": "gnss_pool",
-                    "num_frames": BUFFER_DEPTH * 2,
-                    "frame_size": f"samples_per_data_set * {n_chan} * 8",  # cfloat32
-                },
-                f"{pre}recv": {
-                    "kotekan_stage": "bufferRecv",
-                    "buf": f"{pre}in_buf",
-                    "listen_port": listen_port,
-                    "num_threads": 1,
-                    "drop_frames": True,
-                    # Must match the sender: see srch_send in build_search_leg.
-                    "use_config_tracker": False,
-                    "cpu_affinity": [cores[i % len(cores)]],
-                },
-                f"{pre}deq": {
-                    "kotekan_stage": "GnssChordDequantize",
-                    "in_buf": f"{pre}in_buf",
-                    "out_buf": f"{pre}f_buf",
-                    "n_channels": n_chan,
-                    "n_elements": 1,
-                    "element": 0,
-                    # The F-engine's channelized output is conjugated relative to the nominal
-                    # decode (indistinguishable from a nibble swap: the two differ by a constant
-                    # phase, which cancels in every x_i x_j* product); without this the despread
-                    # matches no satellite. The stage refuses false. See
-                    # GnssChordDequantize.cpp.
-                    "conjugate": True,
-                    "cpu_affinity": [cores[(i + 2) % len(cores)]],
-                },
-            }
-        )
-
+    union_ids, in_buf_names, in_channels = _aggregator_feeds(out, feeds, cores, "agg")
     n_union = len(union_ids)
     out.update(
         {
@@ -3005,14 +3067,89 @@ def build_aggregator_instance(cfg, nodes, args, port, spds=8192):
         if name in args.aggregator_nh_sync:
             out[key]["nh_search"] = False
             out[key]["nh_sync"] = True
+    for spec in getattr(args, "aggregator_band_search", None) or []:
+        _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth)
     unknown = set(args.aggregator_nh_sync) - {
-        s.partition(":")[0] for s in args.aggregator_extra_search or []
+        s.partition(":")[0]
+        for s in (args.aggregator_extra_search or [])
+        + (getattr(args, "aggregator_band_search", None) or [])
     }
     if unknown:
         raise SystemExit(
-            f"--aggregator-nh-sync {sorted(unknown)}: not an --aggregator-extra-search signal"
+            f"--aggregator-nh-sync {sorted(unknown)}: not an --aggregator-extra-search or "
+            "--aggregator-band-search signal"
         )
     return out, feeds, union_ids
+
+
+def _aggregator_band_search(cfg, nodes, args, out, cores, spec, nth):
+    """--aggregator-band-search SIGNAL:PRNS: SIGNAL's own feeds (every node GPU's
+    --search-band tap, on its search port + SEARCH_BAND_PORT_OFFSET[SIGNAL]), merged on the
+    F-engine sample counter as the primary's, and one search on that comb at SIGNAL's
+    carrier, named <chain>_search for a broker chain's `detectors:`. Returns the feeds."""
+    name, _, prn_s = spec.partition(":")
+    if name not in SEARCH_BAND_PORT_OFFSET:
+        raise SystemExit(
+            f"--aggregator-band-search {name}: no port offset (SEARCH_BAND_PORT_OFFSET has "
+            f"{sorted(SEARCH_BAND_PORT_OFFSET)})"
+        )
+    prns = [int(p) for p in prn_s.split(",") if p.strip()]
+    if not prns:
+        raise SystemExit(
+            f"--aggregator-band-search {name}: give the PRNs, e.g. {name}:58"
+        )
+    s = signal_table()[name]
+    tag = broker_chain_name(name)
+    feeds = []
+    for k, ent in enumerate(nodes):
+        node, base = aggregator_node(ent, args.search_port_base + 2 * k)
+        pg = {}
+        for fid in covering_channels(
+            node_channels(cfg, node),
+            float(s["carrier_hz"]),
+            float(s["chip_rate_hz"]),
+            float(cfg["signals"]["max_doppler_hz"]),
+        ):
+            pg.setdefault(gpu_of_channel(cfg, node, fid)[0], []).append(fid)
+        for gpu in sorted(pg):
+            feeds.append(
+                (node, gpu, pg[gpu], base + SEARCH_BAND_PORT_OFFSET[name] + gpu)
+            )
+    if not feeds:
+        raise SystemExit(f"--aggregator-band-search {name}: no node holds its channels")
+    ids, bufs, chans = _aggregator_feeds(out, feeds, cores, "agg_%s_" % tag)
+    merged = "agg_merged_%s_buf" % tag
+    key = tag + "_search"
+    out[merged] = {
+        "kotekan_buffer": "standard",
+        "metadata_pool": "gnss_pool",
+        "num_frames": BUFFER_DEPTH * 2,
+        "frame_size": f"samples_per_data_set * {len(ids)} * 8",
+    }
+    out["agg_%s_merge" % tag] = {
+        "kotekan_stage": "GnssChanAlignMerge",
+        "in_bufs": bufs,
+        "out_buf": merged,
+        "in_channels": chans,
+        "input_timeout_s": 5.0,
+        "cpu_affinity": [cores[3 % len(cores)]],
+    }
+    out[key] = search_stage(
+        cfg,
+        args,
+        merged,
+        ids,
+        cores[4 % len(cores)],
+        signal=name,
+        prns=prns,
+        carrier_hz=s["carrier_hz"],
+    )
+    out[key]["acquire_threads"] = nth
+    out[key]["cpu_affinity"] = list(cores[-max(nth, 6) :])
+    if name in args.aggregator_nh_sync:
+        out[key]["nh_search"] = False
+        out[key]["nh_sync"] = True
+    return feeds
 
 
 def build_cube_archive_instance(cfg, args, port):
@@ -4717,11 +4854,32 @@ def main():
         "it scans only the PRNs a broker hints (that chain's --narrow-search).",
     )
     ap.add_argument(
+        "--search-band",
+        action="append",
+        metavar="SIGNAL",
+        default=None,
+        choices=sorted(SEARCH_BAND_PORT_OFFSET),
+        help="on a node, a second one-element search tap and send per GPU on SIGNAL's "
+        "covering channels, to --search-host on the GPU's search port + SIGNAL's offset "
+        "(SEARCH_BAND_PORT_OFFSET), for the aggregator's --aggregator-band-search SIGNAL. "
+        "Repeatable.",
+    )
+    ap.add_argument(
+        "--aggregator-band-search",
+        action="append",
+        metavar="SIGNAL:PRNS",
+        default=None,
+        help="with --aggregator-instance, a GnssChannelizedSearch for SIGNAL at its own "
+        "carrier, on its own merged comb: every node GPU's --search-band SIGNAL feed. The "
+        "stage is named <chain>_search (BDS_B3I -> bds_b3i_search). Repeatable.",
+    )
+    ap.add_argument(
         "--aggregator-nh-sync",
         action="append",
         metavar="SIGNAL",
         default=[],
-        help="with --aggregator-extra-search SIGNAL, measure each detection's per-PRN secondary "
+        help="with --aggregator-extra-search or --aggregator-band-search SIGNAL, measure each "
+        "detection's per-PRN secondary "
         "alignment (nh_sync) instead of searching a shared one (nh_search), so a detection "
         "seeds a tracker on the tiled code (BDS_B2A_P, whose secondary is per PRN). Repeatable.",
     )
@@ -5481,6 +5639,15 @@ def main():
         "num_metadata_objects": 30 * BUFFER_DEPTH,
     }
 
+    band_chans = {}
+    for name in args.search_band or []:
+        s = signal_table()[name]
+        band_chans[name] = covering_channels(
+            node_channels(cfg, args.node),
+            float(s["carrier_hz"]),
+            float(s["chip_rate_hz"]),
+            float(sig["max_doppler_hz"]),
+        )
     record_floats = None
     for gpu, pairs in sorted(per_gpu.items()):
         blocks, record_floats, n_elem = build_search_leg(
@@ -5491,6 +5658,12 @@ def main():
             args,
             freq_ids=[f for f, _ in pairs],
         )
+        for name, bch in band_chans.items():
+            b_pairs = gpu_pairs_for(cfg, args.node, gpu, bch)
+            if b_pairs:
+                blocks.update(
+                    build_search_band_leg(cfg, gpu, [i for _, i in b_pairs], args, name)
+                )
         blocks.update(
             build_n2dual_branch(
                 cfg,

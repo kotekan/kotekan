@@ -370,6 +370,119 @@ def test_aggregator_nh_sync():
     )
 
 
+def _node_config(extra):
+    """A cx19 node config in process, its probes stubbed (test_bds3s_prns_root_key): the parsed
+    YAML, or the SystemExit message."""
+    names = (
+        "choco_eop_table",
+        "live_eop_table",
+        "choco_bad_inputs",
+        "live_bad_inputs",
+        "live_frame0_utc",
+        "stock_render_vars",
+    )
+    real = {n: getattr(g, n) for n in names}
+    for n in names:
+        setattr(g, n, lambda *a, **k: None)
+    try:
+        base = kotekan_src.src("config", "chord/pathfinder.j2")
+        argv = ["--base", base, "--node", "cx19", "--telem-host", "gnss"]
+        exc, out, _ = run_main(argv + ["--cube-host", "cf06"] + extra)
+    finally:
+        for n, f in real.items():
+            setattr(g, n, f)
+    return yaml.safe_load(out) if exc is None else exc
+
+
+def test_search_band():
+    """--search-band BDS_B3I: on each node GPU holding B3I channels, a one-element tap and send
+    of those channels to the GPU's search port + SEARCH_BAND_PORT_OFFSET; on the aggregator,
+    --aggregator-band-search BDS_B3I:58 listens there, merges the feeds and searches them at
+    B3I's carrier as bds_b3i_search. Neither flag changes any other block, and a band with no
+    port offset or no PRNs is refused."""
+    agg = [
+        "--aggregator-instance",
+        "cx19:11040",
+        "cx27:11042",
+        "--aggregator-cores",
+        "0,1,2,3,4,5",
+    ]
+    band = ["--aggregator-band-search", "BDS_B3I:58", "--aggregator-nh-sync", "BDS_B3I"]
+    rc0, out0, _ = run_gen("--base", BASE, "--node", "cx19", *agg)
+    rc, out, _ = run_gen("--base", BASE, "--node", "cx19", *agg, *band)
+    a = yaml.safe_load(out0) if rc0 == 0 else {}
+    b = yaml.safe_load(out) if rc == 0 else {}
+    s = b.get("bds_b3i_search", {})
+    check(
+        s.get("signal") == "BDS_B3I"
+        and s.get("prns") == [58]
+        and s.get("f_offset") == 1268.52e6
+        and s.get("nh_sync") is True
+        and s.get("in_buf") == "agg_merged_bds_b3i_buf",
+        "bds_b3i_search on its own comb at B3I's carrier, PRN 58, nh_sync (rc %d)" % rc,
+    )
+    lobe = set(range(6442, 6548))  # 1268.52 +- 10.23 MHz, the 195.3125 kHz grid
+    check(
+        s.get("channel_ids") and set(s["channel_ids"]) <= lobe,
+        "its comb is B3I's lobe only (%s..%s)"
+        % (min(s.get("channel_ids") or [0]), max(s.get("channel_ids") or [0])),
+    )
+    ports = {
+        v["listen_port"]
+        for k, v in b.items()
+        if k.startswith("agg_bds_b3i_") and k.endswith("_recv")
+    }
+    check(
+        ports and ports <= {11140, 11141, 11142, 11143},
+        "the band feeds listen on each node's base + 100 + gpu (%s)" % sorted(ports),
+    )
+    check(
+        rc0 == 0 and all(b.get(k) == v for k, v in a.items()),
+        "no other aggregator block changes",
+    )
+    for spec, why in (("GAL_E5B_Q:1", "no port offset"), ("BDS_B3I", "give the PRNs")):
+        rc2, _, err = run_gen(
+            "--base", BASE, "--node", "cx19", *agg, "--aggregator-band-search", spec
+        )
+        check(rc2 != 0 and why in err, "%s refused: %s (rc %d)" % (spec, why, rc2))
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    n0, n1 = _node_config([]), _node_config(["--search-band", "BDS_B3I"])
+    if not isinstance(n0, dict) or not isinstance(n1, dict):
+        check(False, "node configs render (%r, %r)" % (n0, n1)[:200])
+        return
+    cfg = node_cfg()
+    b3i = g.covering_channels(
+        g.node_channels(cfg, "cx19"),
+        1268.52e6,
+        10.23e6,
+        float(cfg["signals"]["max_doppler_hz"]),
+    )
+    want = {
+        gpu: [i for _, i in g.gpu_pairs_for(cfg, "cx19", gpu, b3i)] for gpu in (0, 1)
+    }
+    for gpu in (0, 1):
+        tap = n1.get("gnss%d_srch_bds_b3i_tap" % gpu)
+        send = n1.get("gnss%d_srch_bds_b3i_send" % gpu)
+        if not want[gpu]:
+            check(tap is None, "gpu%d holds no B3I channel: no band leg" % gpu)
+            continue
+        check(
+            tap is not None
+            and tap["chan_ids"] == want[gpu]
+            and tap["n_elements"] == 1
+            and tap["in_buf"] == "host_voltage_buffer_%d" % gpu
+            and send["server_port"] == 11040 + 100 + gpu,
+            "gpu%d: B3I tap on %d channels, sent to 11140 + gpu"
+            % (gpu, len(want[gpu])),
+        )
+    check(
+        all(n1.get(k) == v for k, v in n0.items() if k != "gnss_header"),
+        "no other node block changes",
+    )
+
+
 def test_unknown_descriptor_is_refused():
     for flags, where in (
         (["--gather-instance", "--extra-signal", "GPS_L9_X:1,2"], "--extra-signal"),
