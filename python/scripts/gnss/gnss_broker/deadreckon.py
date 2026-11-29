@@ -30,6 +30,7 @@ not by the donor's age alone; see dr_clock_adopt_rx.
 @author Keith Vanderlinde
 """
 
+import bisect
 import calendar
 import json
 import math
@@ -2140,6 +2141,14 @@ def dr_clock_long_chips(ctx):
     return k * ctx.code_len
 
 
+# Where the source chain's instances hold the lock their records agree to a fraction of a chip
+# (~0.2 chips of float32 noise each); an instance on a fresh seed or a lost lock is chips to
+# milliseconds away, and a mean over all of them lands in between (C58 on 11-29: bds_b2b re-born
+# 68 times on bds_b3i blips of 1500-5100 chips). The source phase is the mean of the densest run
+# of records this wide.
+XBAND_AGREE_CHIPS = 1.0
+
+
 def xband_source(ctx, prn):
     """--seed-from-chain: PRN's code phase and Doppler on another chain of this process, from that
     chain's tracker records, while its fleet holds the PRN present; else None.
@@ -2148,9 +2157,10 @@ def xband_source(ctx, prn):
     BeiDou-3S M2-S, C58, with only a TLE) but another band tracks: same satellite, same transmit
     time and chip rate, so the physical code phase carries across mod each chain's long code,
     and the Doppler scales with the carrier. Each record's phase (trkresid.phys_chips) is
-    carried to the newest record's hop at its own Doppler and the phases averaged: one record
-    holds ~0.2 chips of float32 noise. Returns {"phys" (source chips at "t"), "t", "dop" (source
-    Hz), "src" (its SignalDef)}."""
+    carried to the newest record's hop at its own Doppler, and the phase is the mean of the
+    records in the densest XBAND_AGREE_CHIPS-wide run, the Doppler their median at the newest hop.
+    Returns {"phys"
+    (source chips at "t"), "t", "dop" (source Hz), "src" (its SignalDef)}."""
     src = ctx.args.seed_from_chain
     present = ctx.rx.trk(src, t_now=ctx.t0)
     if not present or prn not in present or ctx.telem_client is None:
@@ -2164,16 +2174,37 @@ def xband_source(ctx, prn):
     sgn = ctx.args.code_doppler_sign
     h_ref = max(r[0] for r in recs)
     t_ref = h_ref / float(hps)
-    phases = []
+    pts = []
     for hop, cp, dop in recs:
         ph = _trkresid.phys_chips(
             cp, dop, hop, hps, sd.chip_rate_hz, sd.carrier_hz, L, sgn
         )
         dt = t_ref - hop / float(hps)
-        phases.append(ph + dt * sd.chip_rate_hz * (1.0 + sgn * dop / sd.carrier_hz))
-    ref = phases[0]
-    phys = (ref + statistics.fmean(_trkresid.wrap(p - ref, L) for p in phases)) % L
-    dop = statistics.fmean(r[2] for r in recs if r[0] == h_ref)
+        pts.append(
+            (
+                (ph + dt * sd.chip_rate_hz * (1.0 + sgn * dop / sd.carrier_hz)) % L,
+                dop,
+                hop,
+            )
+        )
+    pts.sort()
+    ph = [p[0] for p in pts]
+    ext = ph + [p + L for p in ph]  # the run may wrap past L
+    n, i0 = 0, 0
+    for i in range(len(ph)):
+        j = bisect.bisect_right(ext, ph[i] + XBAND_AGREE_CHIPS, i)
+        if j - i > n:
+            n, i0 = j - i, i
+    if 2 * n < len(ph):
+        _log_rl(
+            "xband-%d" % prn,
+            "XBAND PRN %d: only %d of %d %s records agree within %.1f chip"
+            % (prn, n, len(ph), src, XBAND_AGREE_CHIPS),
+            every_s=60.0,
+        )
+    phys = statistics.fmean(ext[i0 : i0 + n]) % L
+    run = [pts[k % len(ph)] for k in range(i0, i0 + n)]
+    dop = statistics.median([r[1] for r in run if r[2] == h_ref] or [r[1] for r in run])
     return {"phys": phys, "t": t_ref, "dop": dop, "src": sd}
 
 

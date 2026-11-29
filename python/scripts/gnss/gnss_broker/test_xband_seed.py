@@ -74,14 +74,16 @@ class _Telem(object):
         return {"gx10": self.frame}
 
 
-def make_ctx(phase0, dop, present=True):
+def make_ctx(phase0, dop, present=True, off=None):
     """A bds_b3i context whose bds_b2a neighbour holds PRN 58 at physical phase0 (B2a chips) at
-    HOP, Doppler dop at B2a, with records every 1 ms for 10 ms."""
+    HOP, Doppler dop at B2a, with records every 1 ms for 10 ms; `off` {k: chips} puts record k
+    that far off the track."""
     recs = []
     for k in range(10):
         hop = HOP + k * 1920
         dt = k * 1e-3
         ph = phase0 + dt * B2A.chip_rate_hz * (1.0 + dop / B2A.carrier_hz)
+        ph += (off or {}).get(k, 0.0)
         recs.append((hop, {58: (arg_for(ph, dop, hop), dop)}))
     args = _Obj(
         seed_from_chain="bds_b2a",
@@ -110,6 +112,21 @@ class XbandSeed(unittest.TestCase):
         self.assertAlmostEqual(xs["t"], t9, places=9)
         self.assertLess(abs(tr.wrap(xs["phys"] - want, L_B2A)), 1e-3)
         self.assertAlmostEqual(xs["dop"], dop, places=3)
+
+    def test_records_off_the_track_are_outvoted(self):
+        # An instance on a fresh seed or a lost lock sits chips to milliseconds off the others
+        # (bds_b3i on 11-29: blips of 1500-5100 chips); the phase is the agreeing records', not a
+        # mean pulled between them. Also across the long code's wrap.
+        for phase0 in (512345.25, L_B2A - 0.3):
+            dop = -1234.5
+            want = (
+                phase0 + 9e-3 * B2A.chip_rate_hz * (1.0 + dop / B2A.carrier_hz)
+            ) % L_B2A
+            for off in ({7: 3901.9, 8: 3901.9, 9: 3901.9}, {0: -10230.0, 4: 2731.2}):
+                xs = dr.xband_source(make_ctx(phase0, dop, off=off), 58)
+                self.assertLess(
+                    abs(tr.wrap(xs["phys"] - want, L_B2A)), 1e-3, (phase0, off)
+                )
 
     def test_no_source_without_presence(self):
         self.assertIsNone(dr.xband_source(make_ctx(100.0, 0.0, present=False), 58))
