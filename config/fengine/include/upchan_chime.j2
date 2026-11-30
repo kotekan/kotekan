@@ -15,9 +15,8 @@ upchannelization_factor: 128
 
 
 # The largest upchannelization factor of the FRB chain. Its upchannelizers delay their
-# output so that it is aligned in time with that of the largest factor. The HFB chain does
-# not share an output buffer with the FRB chain and sets its own value, see
-# `upchan_hfb_chime.j2` and `hfb_chime.j2`.
+# output so that it is aligned in time with that of the largest factor. The HFB beamformer
+# reads the same U = 128 voltages (see `hfb_chime.j2`).
 max_upchannelization_factor: 128
 
 # The schedule of the upchannelizer (used by setUpchanGain)
