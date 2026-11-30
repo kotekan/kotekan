@@ -428,7 +428,8 @@ BOOST_AUTO_TEST_CASE(finds_a_pulse_and_restarts_after_a_jump) {
     BOOST_CHECK_LE(row_end, found + 3 * pass);
 
     // The image of recent samples: rows of 32 samples counted from the search's first sample,
-    // 64 channels in 8 columns, every bin in use and at about 1 sigma (16 in the image).
+    // 64 channels in 8 columns, every bin in use (an even entry) and at about 1 sigma (2 * 8 in
+    // the image).
     std::vector<uint8_t> waterfall_bytes;
     std::shared_ptr<metadataObject> waterfall_meta;
     BOOST_REQUIRE_GE(p.waterfall.peek_newest_full_frame(waterfall_bytes, SIZE_MAX, waterfall_meta),
@@ -442,7 +443,7 @@ BOOST_AUTO_TEST_CASE(finds_a_pulse_and_restarts_after_a_jump) {
     BOOST_CHECK_EQUAL(waterfall_chord->get_time_downsampling_fpga(), row_step);
     double waterfall_square = 0;
     for (uint8_t byte : waterfall_bytes) {
-        BOOST_CHECK_NE((int8_t)byte, -128);
+        BOOST_CHECK_EQUAL(byte & 1, 0);
         waterfall_square += (double)(int8_t)byte * (int8_t)byte;
     }
     const double waterfall_rms = std::sqrt(waterfall_square / waterfall_bytes.size()) / 16;

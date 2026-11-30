@@ -297,8 +297,9 @@ incoherent_snr_buffer:
     metadata_pool: incoherent_power_pool
 
 # For a live display: the samples of the last 20 s as the search saw them, after its masks, in
-# bins of 32 samples (42 ms) by 8 channels (1.6 MHz), the newest row last. A value is in units
-# of 1/16 sigma of its bin and -128 marks a bin with nothing in use. Nothing consumes it;
+# bins of 32 samples (42 ms) by 8 channels (1.6 MHz), the newest row last. An entry is twice
+# the bin's value in units of 1/8 sigma, plus 1 when the bin is masked (the value is then that of
+# the samples before the masks); -128 marks a bin without a value. Nothing consumes it;
 # peek_hold keeps the newest image for choco's beam page, which asks about three times a second
 # and puts the frames together by their sequence numbers.
 incoherent_waterfall_buffer:
