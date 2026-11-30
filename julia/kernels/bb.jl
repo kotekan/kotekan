@@ -981,7 +981,7 @@ function make_bb_kernel()
             # Scale and quantize: J = clamp(round(J S / 2^24), -7, +7)
             apply!(emitter, :J, [:J, :S], (J, S) -> quote
                 let
-                    Jscaled = (Int64($J) * Int64($S) + $(Int64(1) << 23)) >> 0x18
+                    Jscaled = (Int64($J) * Int64($S) + $(Int64(1) << 23)) >> 24
                     Jnew = clamp(Jscaled, $(-Int64(7)):$(+Int64(7)))
                     hasoverflow |= Jnew != Jscaled
                     Jnew % Int32
