@@ -14,7 +14,7 @@ Base: `develop` at `b4a01af38` (#1926).
 | #1844 | `jbm/n2-truncate` | `b3ddcf97d` | 2026-11-05 | 2026-11-20 | hdf5N2Write: optional weight-based truncation of vis and weights |
 | #1847 | `jbm/gpu-ring-graph` | `7b3fc8f2b` | 2026-11-04 | 2026-11-05 | Pipeline graph: GPU rings as host ring nodes, GPU tables, /pipeline_gpu_svg |
 | #1848 | `jbm/n2-switch-per-freq` | `9d6821aeb` | 2026-11-05 | 2026-11-05 | hdf5N2Write: record fringestop and second-stage RFI switches per frequency |
-| #1849 | `jbm/n2-gains` | `8868a27f3` | 2026-11-05 | 2026-11-20 | bufferGains: buffer posted calibration gains; N2Accumulate records them |
+| #1849 | `jbm/n2-gains` | `0f6ce14b4` | 2026-11-05 | 2026-12-01 | bufferGains: buffer posted calibration gains; N2Accumulate records them |
 | #1851 | `jbm/async-start` | `944510918` | 2026-11-05 | 2026-11-06 | kotekan: start the pipeline on its own thread, report it in /status |
 | #1903 | `jbm/incoherent-search` | `5510aebd4` | 2026-11-17 | 2026-11-30 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
 | #1938 | `eschnett-claude/baseband-beamformer-shared-memory-bff285` | `05a9542eb` | 2026-12-01 | 2026-12-01 | Baseband beamformer: 32-bit sums, output scaled by a multiplier (`bb_scale`); #1970 is stacked on it |
