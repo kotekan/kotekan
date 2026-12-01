@@ -11,9 +11,6 @@
 
 namespace {
 
-// The largest number of output bins per frame: one per 64 samples of a 32768-sample frame
-constexpr int max_num_outputs = 512;
-
 constexpr int threads_per_block = 256;
 
 // |J|^2 of one sample
@@ -42,8 +39,8 @@ bb_power_kernel(std::uint16_t* __restrict__ const power, const std::uint8_t* __r
                 const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
                 const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
                 const std::ptrdiff_t ringbuf_pos) {
-    __shared__ unsigned long long sums[max_num_outputs];
-    __shared__ unsigned long long counts[max_num_outputs];
+    __shared__ unsigned long long sums[bb_power_max_num_outputs];
+    __shared__ unsigned long long counts[bb_power_max_num_outputs];
 
     const std::ptrdiff_t freq = blockIdx.x;
     const std::ptrdiff_t beam = blockIdx.y;
@@ -97,7 +94,7 @@ void launch_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
     assert(num_frequencies > 0);
     assert(num_times_per_output > 0 && num_times_per_output % 64 == 0);
     assert(num_times > 0 && num_times % num_times_per_output == 0);
-    assert(num_times / 64 <= max_num_outputs);
+    assert(num_times / num_times_per_output <= bb_power_max_num_outputs);
     assert(ringbuf_size >= num_times / 64 && 0 <= ringbuf_pos);
 
     const dim3 nthreads(threads_per_block, 1, 1);
