@@ -78,7 +78,6 @@ add_library(
     setFRB1Phase.cpp
     setFRBBeams.cpp
     calcFRB2Weights.cpp
-    calcFRB2Weights_Seth.cpp
     # RFI Pipeline Processes
     rfiVDIF.cpp
     rfiAVXVDIF.cpp
