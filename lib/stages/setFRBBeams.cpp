@@ -99,7 +99,14 @@ private:
     const double x_max;
     const double y_min;
     const double y_max;
+    const double r_max;
+    const double angle_step;
+    const uint32_t roundrobin_n_nodes;
     std::vector<FRBBeam> beams;
+    // permute index i to round-robin beams between roundrobin_n_nodes
+    // roundrobin_index(i) gives you the index where you should place
+    // the output in grid_beams[].
+    uint32_t roundrobin_index(uint32_t i);
 };
 
 REGISTER_KOTEKAN_STAGE(setFRBBeams);
@@ -115,8 +122,14 @@ setFRBBeams::setFRBBeams(Config& config, const std::string& unique_name,
     x_min(config.get_default<double>(unique_name, "x_min", 0.0)),
     x_max(config.get_default<double>(unique_name, "x_max", 0.0)),
     y_min(config.get_default<double>(unique_name, "y_min", 0.0)),
-    y_max(config.get_default<double>(unique_name, "y_max", 0.0)) {
-        
+    y_max(config.get_default<double>(unique_name, "y_max", 0.0)),
+    // seth's placement algorithm: will need (~10) spline terms also - don't currently have code for this
+    radius_max(config.get_default<double>(unique_name, "r_max", 0.0)),
+    angle_step(config.get_default<double>(unique_name, "angle_step", 0.0)),
+    // turn on round-robin mode and specify how many pirate nodes we expect
+    roundrobin_n_nodes(config.get_default<uint32_t>(
+        unique_name, "roundrobin_n_nodes", 0)) {
+
     // Get Buffer
     out_pos_buf = get_buffer("out_pos_buf");
     out_pos_buf->register_producer(unique_name);
@@ -157,6 +170,24 @@ setFRBBeams::setFRBBeams(Config& config, const std::string& unique_name,
 setFRBBeams::~setFRBBeams() {
     restServer& rest_server = restServer::instance();
     rest_server.remove_get_callback(unique_name + "/beams");
+}
+
+uint32_t setFRBBeams::roundrobin_index(uint32_t i) {
+    if (roundrobin_n_nodes == 0)
+        return i;
+    // We want to put the beams that are going to be sent to one node
+    // to be adjacent in the array; imagine reshaping the array into
+    // N_per_node by N_nodes and then filling it in a transposed order.
+
+    // 0 3 6   <- node 0
+    // 1 4 7   <- node 1
+    // 2 5
+    // <---> n_per_node
+    // round up
+    const uint32_t n_per_node = (num_beams + roundrobin_n_nodes - 1) / roundrobin_n_nodes;
+    const uint32_t i_node = i % roundrobin_n_nodes;
+    const uint32_t i_within_node = i / roundrobin_n_nodes;
+    return n_per_node * i_node + i_within_node;
 }
 
 void setFRBBeams::send_beams(connectionInstance& conn) const {
@@ -210,7 +241,19 @@ std::vector<FRBBeam> setFRBBeams::build_chime_beams() const {
 }
 
 std::vector<FRBBeam> setFRBBeams::build_seth_beams() const {
-    FATAL_ERROR("seth beams not implemented.");
+    // This is just a placeholder for Seth's algorithm - don't
+    // currently have the details about the spline used to place the
+    // beams radially
+    std::vector<FRBBeam> grid_beams(num_beams);
+    for (uint32_t b = 0; b < num_beams; b++) {
+        // hack - sqrt placement rather than Seth's spline-based approach
+        float radius = sqrt((float)i / (float)(num_beams-1)) * r_max * deg2rad;
+        float angle = b * angle_step * deg2rad;
+        float x = radius * cos(angle);
+        float y = radius * sin(angle);
+        uint32_t rr_b = roundrobin_index(b);
+        grid_beams.at(rr_b) = {.id=b, .x_dir_grid=sin(x), .y_dir_grid=sin(y)};
+    }
 }
 
 void setFRBBeams::main_thread() {
