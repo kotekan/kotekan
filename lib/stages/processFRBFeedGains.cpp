@@ -40,7 +40,10 @@ processFRBFeedGains::processFRBFeedGains(Config& config, const std::string& uniq
 
 void processFRBFeedGains::copy_upchannelize_f(const float* src_f, float16_t* dst_f, size_t fid) {
     (void)fid; // unused - coarse frequencies are just copied
-    auto scaling_factor = this->scaling_factor;
+    auto scaling_factor = [&]() {
+        std::lock_guard<std::mutex> lock(mtx);
+        return this->scaling_factor;
+    }();
     for (size_t u = 0; u < upchan_factor; ++u) {
         // copy ell elements from the source into each fine channel
         float16_t* u_ptr = dst_f + u * num_elements * num_components;
