@@ -57,7 +57,8 @@ constexpr double deg2rad = M_PI / 180.0;
  * @par Buffers
  * @buffer metadata_source     Any time-dependent buffer with an `fpga_seq_num`. Used to synchronize
  *                          output buffers. Only first frame is read. `host_voltage_buffer`
- * recommended.
+ * recommended. Its `coarse_freq`, if set, is copied to the output frames, where calcBBPhase can
+ * take its frequencies from.
  *      @buffer_format      Any
  *      @buffer_metadata    chordMetadata
  * @buffer out_pos_buf      Output beam positions in the GRID frame.
@@ -256,6 +257,10 @@ void setBBBeams::main_thread() {
 
     // Grab the seq num
     uint64_t input_seq = metadata_source_meta->get_fpga_seq_num();
+    // and the frequencies, which calcBBPhase needs for the phases
+    const std::vector<int> coarse_freq = metadata_source_meta->has_coarse_freq()
+                                             ? metadata_source_meta->get_coarse_freq()
+                                             : std::vector<int>();
 
     // All we need, release the frame.
     metadata_source->mark_frame_empty(unique_name, metadata_source_frame_id++);
@@ -320,6 +325,8 @@ void setBBBeams::main_thread() {
         pos_meta->set_from_frame_desc(out_pos_buf->get_frame_desc<kotekan::GenericNDArray>());
         pos_meta->set_fpga_seq_num(seq_num);
         pos_meta->set_time_downsampling_fpga(time_downsampling_fpga);
+        if (!coarse_freq.empty())
+            pos_meta->set_coarse_freq(coarse_freq);
 
         // Check consistency just in case
         pos_meta->check_frame_desc(out_pos_buf->get_frame_desc<kotekan::GenericNDArray>());
@@ -332,6 +339,8 @@ void setBBBeams::main_thread() {
         id_meta->set_from_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());
         id_meta->set_fpga_seq_num(seq_num);
         id_meta->set_time_downsampling_fpga(time_downsampling_fpga);
+        if (!coarse_freq.empty())
+            id_meta->set_coarse_freq(coarse_freq);
 
         // Check consistency just in case
         id_meta->check_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());

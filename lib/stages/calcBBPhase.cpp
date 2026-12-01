@@ -5,7 +5,7 @@
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
 #include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata
-#include "kotekanLogging.hpp"  // for DEBUG, FATAL_ERROR
+#include "kotekanLogging.hpp"  // for DEBUG, FATAL_ERROR, INFO
 
 #include "fmt.hpp" // for compile_string_to_view, format
 
@@ -30,13 +30,22 @@
  * each stream covers the same FPGA samples, so the three must have the same lifetime. Phases of
  * bad feeds are zero.
  *
+ * With the optional `gains` buffer, each phase is multiplied by the phase g/|g| of its input's
+ * complex gain, in the convention of the N2 files (the calibrated voltage is g E); an input whose
+ * gain is 0 or not finite does not contribute. The amplitudes of the gains are not used. The
+ * gains are polled: the first frame is waited for, and each phase matrix uses the newest frame.
+ *
  * @par Buffers
  * @buffer bb_beam_positions The beam positions, [B][X/Y], float32
  * @buffer bf_mask           The bad feed mask, [Tbf=1][P][D], int8, 1 = good
+ * @buffer gains             Optional. The gains, [F][P][D][C], float32, e.g. from bufferGains
  * @buffer bb_phase          The phases, [Tbb=1][F][P][B][D][C], int8
  * @buffer bb_scale          The scale, [F][P][B], int32; written once
  *
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
+ * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
+ *                           given, they are the `coarse_freq` of the first beam position frame
+ *                           (setBBBeams copies them from its metadata source).
  */
 class calcBBPhase : public kotekan::Stage {
     // Telescope setup
@@ -47,8 +56,9 @@ class calcBBPhase : public kotekan::Stage {
     const int num_times = config.get<int>(unique_name, "num_times");
     const int num_elements = num_dishes * num_polarizations;
 
-    const std::vector<int> frequency_channels =
-        config.get<std::vector<int>>(unique_name, "frequency_channels");
+    // Empty until the first beam position frame if not configured
+    std::vector<int> frequency_channels =
+        config.get_default<std::vector<int>>(unique_name, "frequency_channels", {});
 
     // Baseband beamformer setup
     const int bb_num_beams = config.get<int>(unique_name, "bb_num_beams");
@@ -71,8 +81,44 @@ class calcBBPhase : public kotekan::Stage {
     // Buffers
     Buffer* const bb_beam_positions_buffer;
     Buffer* const bf_mask_buffer;
+    Buffer* const gains_buffer; // optional
     Buffer* const A_buffer;
     Buffer* const S_buffer;
+
+    // The phase factor g/|g| of each input's gain, [F][P][D]; 0 for an input that does not
+    // contribute. Unit factors without the gains buffer.
+    std::vector<std::complex<float>> gain_phases;
+
+    /// Take the gains frames produced since the last call, the first one waiting, and set
+    /// `gain_phases` from the newest. Returns false at shutdown.
+    bool update_gain_phases(int& gains_frame_id, bool& have_gains) {
+        while (true) {
+            if (have_gains) {
+                if (gains_buffer->wait_for_full_frame_timeout(unique_name, gains_frame_id, {0, 0})
+                    != 0)
+                    return !stop_thread;
+            } else if (gains_buffer->wait_for_full_frame(unique_name, gains_frame_id) == nullptr) {
+                return false;
+            }
+            const std::shared_ptr<const chordMetadata> gains_meta =
+                get_chord_metadata(gains_buffer, gains_frame_id);
+            if (!gains_meta->has_coarse_freq()
+                || gains_meta->get_coarse_freq() != frequency_channels)
+                FATAL_ERROR("The frequencies of {:s}[{:d}] are not those of the phases",
+                            gains_buffer->buffer_name, gains_frame_id);
+            const float* const gains = static_cast<const float*>(
+                static_cast<const void*>(gains_buffer->frames[gains_frame_id]));
+            for (std::size_t i = 0; i < gain_phases.size(); ++i) {
+                const std::complex<float> g(gains[2 * i], gains[2 * i + 1]);
+                const float a = std::abs(g);
+                gain_phases[i] = std::isfinite(a) && a > 0 ? g / a : std::complex<float>(0, 0);
+            }
+            INFO("Phases from the gains of {:s}[{:d}]", gains_buffer->buffer_name, gains_frame_id);
+            gains_buffer->mark_frame_empty(unique_name, gains_frame_id);
+            gains_frame_id = (gains_frame_id + 1) % gains_buffer->num_frames;
+            have_gains = true;
+        }
+    }
 
 public:
     calcBBPhase(kotekan::Config& config, const std::string& unique_name,
@@ -82,8 +128,10 @@ public:
                   return const_cast<kotekan::Stage&>(stage).main_thread();
               }),
         bb_beam_positions_buffer(get_buffer("bb_beam_positions")),
-        bf_mask_buffer(get_buffer("bf_mask")), A_buffer(get_buffer("bb_phase")),
-        S_buffer(get_buffer("bb_scale"))
+        bf_mask_buffer(get_buffer("bf_mask")),
+        gains_buffer(config.exists(unique_name, "gains") ? get_buffer("gains") : nullptr),
+        A_buffer(get_buffer("bb_phase")), S_buffer(get_buffer("bb_scale")),
+        gain_phases(std::size_t(num_frequencies) * num_elements, std::complex<float>(1, 0))
     //
     {
         assert(bb_beam_positions_buffer);
@@ -92,6 +140,12 @@ public:
         assert(S_buffer);
         bb_beam_positions_buffer->register_consumer(unique_name);
         bf_mask_buffer->register_consumer(unique_name);
+        if (gains_buffer) {
+            gains_buffer->register_consumer(unique_name);
+            gains_buffer->require_frame_desc(kotekan::NDArray<float, 4>::describe(
+                "gain", {num_frequencies, num_polarizations, num_dishes, 2}, {"F", "P", "D", "C"},
+                {1, 1, 1, 1}));
+        }
         A_buffer->register_producer(unique_name);
         S_buffer->register_producer(unique_name);
 
@@ -138,14 +192,13 @@ public:
                         double(0x7fffffff) * bb_amplitude / std::exp2(24));
         const std::int32_t bb_scale = std::int32_t(std::lrint(bb_scale_real));
 
-        // Get frequencies
+        // Frequencies, set with the first beam position frame
         std::vector<float> frequencies(num_frequencies); // [Hz]
-        for (int freq = 0; freq < num_frequencies; ++freq) {
-            const freq_id_t channel = static_cast<freq_id_t>(frequency_channels.at(freq));
-            frequencies.at(freq) = telescope.to_freq_MHz(channel) * 1.0e+6f;
-        }
-        const std::vector<int> freq_upchan_factor(frequency_channels.size(), 1);
-        const std::vector<int> freq_upchan_index(frequency_channels.size(), 0);
+        const std::vector<int> freq_upchan_factor(num_frequencies, 1);
+        const std::vector<int> freq_upchan_index(num_frequencies, 0);
+
+        int gains_frame_id = 0;
+        bool have_gains = false;
 
         // Check buffer sizes
         assert(std::ptrdiff_t(bb_beam_positions_buffer->frame_size)
@@ -177,6 +230,27 @@ public:
                                 bb_beam_positions_buffer->buffer_name, bb_beam_positions_frame_id,
                                 beam, n_x, n_y);
             }
+
+            if (frame_index == 0) {
+                if (frequency_channels.empty()) {
+                    const std::shared_ptr<const chordMetadata> meta =
+                        get_chord_metadata(bb_beam_positions_buffer, bb_beam_positions_frame_id);
+                    if (!meta->has_coarse_freq())
+                        FATAL_ERROR("frequency_channels is not set, and {:s} has no coarse_freq",
+                                    bb_beam_positions_buffer->buffer_name);
+                    frequency_channels = meta->get_coarse_freq();
+                }
+                if (std::ptrdiff_t(frequency_channels.size()) != num_frequencies)
+                    FATAL_ERROR("There are {:d} frequency channels, but num_frequencies is {:d}",
+                                frequency_channels.size(), num_frequencies);
+                for (int freq = 0; freq < num_frequencies; ++freq) {
+                    const freq_id_t channel = static_cast<freq_id_t>(frequency_channels.at(freq));
+                    frequencies.at(freq) = telescope.to_freq_MHz(channel) * 1.0e+6f;
+                }
+            }
+
+            if (gains_buffer && !update_gain_phases(gains_frame_id, have_gains))
+                return;
 
             DEBUG("[{:s}/{:d}] Waiting for buffer...", bf_mask_buffer->buffer_name, frame_index);
             const std::int8_t* const bf_mask_frame =
@@ -230,7 +304,6 @@ public:
                             for (int dish = 0; dish < num_dishes; ++dish) {
                                 const std::ptrdiff_t idx = str_dish * dish + str_beam * beam
                                                            + str_polr * polr + str_freq * freq;
-                                // We choose A independent of polarization
                                 using std::clamp, std::lrint, std::polar, std::sqrt;
                                 const auto pow2 = [](auto x) { return x * x; };
                                 const int element = dish + polr * num_dishes;
@@ -247,7 +320,9 @@ public:
                                     n_x * dish_x / c0 + n_y * dish_y / c0 + n_z * dish_z / c0;
                                 const float f = frequencies.at(freq);
                                 const float phi = 2 * float(M_PI) * f * deltat;
-                                const std::complex<float> A = polar(bb_amplitude, phi);
+                                const std::complex<float> A =
+                                    polar(bb_amplitude, phi)
+                                    * gain_phases[std::size_t(freq) * num_elements + element];
                                 const std::complex<std::int8_t> iA(
                                     clamp(int(lrint(real(A))), -127, +127),
                                     clamp(int(lrint(imag(A))), -127, +127));
