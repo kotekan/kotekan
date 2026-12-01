@@ -12,6 +12,7 @@
 #include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "bufferGains.hpp"       // for gainsReader
 #include "prometheusMetrics.hpp" // for Counter, MetricFamily
 #include "timeUtil.hpp"          // for EOP
 
@@ -20,6 +21,7 @@
 #include <iosfwd>   // for ostream
 #include <json.hpp> // for json
 #include <mutex>    // for mutex
+#include <optional> // for optional
 #include <string>   // for string
 #include <time.h>   // for timespec
 #include <vector>   // for vector
@@ -391,6 +393,8 @@ private:
     void fold_bad_feed_mask_into_accum(const uint8_t* bad_feed_mask);
     /// The newest gains frame taken from @c in_gains_buf, [freq][element], output order
     std::vector<N2::cfloat> _gains;
+    /// Takes the newest frame of @c in_gains_buf; set when it is wired
+    std::optional<gainsReader> _gains_reader;
     int64_t _vis_samples_in_out_frame;
     /// FPGA ticks of the current bin during which first-stage RFI excision was enabled
     uint64_t _n_rfi_first_stage_enabled_ticks;
