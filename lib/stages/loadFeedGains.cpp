@@ -62,7 +62,7 @@ loadFeedGains::loadFeedGains(Config& config, const std::string& unique_name,
     if (metadata_sources.empty())
         FATAL_ERROR("metadata_source must name at least one buffer");
     for(auto metadata_buf : metadata_sources)
-	metadata_buf->register_consumer(unique_name);
+        metadata_buf->register_consumer(unique_name);
     // Initialize the vector holding freq ID
     freq_id.resize(num_local_freq, FREQ_ID_NOT_SET);
 
