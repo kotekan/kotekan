@@ -10,8 +10,8 @@
 #include "Stage.hpp"             // for Stage
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "kotekanLogging.hpp"    // for kotekanLogging
 #include "prometheusMetrics.hpp" // for Counter
-#include "kotekanLogging.hpp"  // for kotekanLogging
 
 #include <atomic>             // for atomic
 #include <condition_variable> // for condition_variable
@@ -45,8 +45,15 @@ struct bufferFrameHeader : public bufferFrameHeaderNoConfigTracker {
 };
 static_assert(sizeof(bufferFrameHeader) == 12, "bufferFrameHeader should be 12 bytes");
 
+/**
+ * @brief Holds details for one target of a bufferSend. Also used by
+ * other stages (eg, pirateFrbSend).
+ */
 class networkDestination : public kotekan::kotekanLogging {
 public:
+    networkDestination(const std::string& server_ip = "", uint16_t server_port = 0,
+                       uint32_t reconnect_timeout = 0, uint32_t send_timeout = 0);
+
     /// The connection file handle
     int socket_fd;
     /// The server port to connect to.
@@ -68,14 +75,27 @@ public:
     /// The thread we're using to connect
     std::thread connect_thread;
 
+    /// Set to true if this is the first transmission
+    std::atomic<bool> first_transmission_sent;
+
+    /// Set once the frame descriptor has been sent on the current connection.
+    /// Read and set by the send thread, and reset by the connect thread when a
+    /// new connection is established, so it is atomic (like first_transmission_sent).
+    std::atomic<bool> desc_sent;
+
+    /// Tracker hash as last signalled to the receiver. A differing current
+    /// hash, or the first frame of a connection, sets config_tracker_update.
+    std::string config_tracker_combined_hash;
+
+    void start_connect_thread(const std::string& name, const std::atomic_bool& stop_thread);
+
     /// Thread for connecting to the remote server
-    void test_thread(std::string name);
-    
-    /// Thread for connecting to the remote server
-    void connect_to_server(std::string name, std::atomic_bool const& stop_thread);
+    void connect_to_server(const std::string& name, const std::atomic_bool& stop_thread);
 
     /// Closes the open connection and starts the process of trying to reconnect
     void close_connection();
+
+    bool send_data(const uint8_t* data, int32_t len);
 };
 
 /**
@@ -92,7 +112,9 @@ public:
  * @par buffers
  * @buffer buf The buffer to send to the remote server.
  *        @buffer_format any
- *        @buffer_metadata any
+ *        @buffer_metadata any. Every frame must carry a metadata object (a frame
+ *                         without one is a FATAL_ERROR), and a buffer without a
+ *                         metadata_pool is refused at start.
  *
  * @conf server_ip       String, the IP address of the server to send data too.
  * @conf server_port     Int, default 11024. The port number on the remote server.
@@ -120,8 +142,7 @@ class bufferSend : public kotekan::Stage {
 public:
     /// Standard constructor
     bufferSend(kotekan::Config& config, const std::string& unique_name,
-               kotekan::bufferContainer& buffer_container,
-               std::string buffer_name="buf");
+               kotekan::bufferContainer& buffer_container, std::string buffer_name = "buf");
 
     /// Destructor
     ~bufferSend();
@@ -129,8 +150,8 @@ public:
     /// Main loop for sending data
     void main_thread() override;
 
-    /// Adds the target server to the pipeline dot graph
-    virtual std::string dot_string(const std::string& prefix) const override;
+    /// Adds the target server to the pipeline graph
+    void add_graph_details(kotekan::PipelineGraph& graph) const override;
 
 protected:
     /// The input buffer to send frames from.
@@ -141,6 +162,13 @@ protected:
 
     /// Threshold to drop frames
     float drop_threshold;
+
+    /// Flag to indicate if config tracker header data should be sent
+    bool use_config_tracker;
+
+    /// Flag to indicate the buffer's frame descriptor should be transmitted
+    /// (once per connection). Must match use_frame_desc on the receiver.
+    bool use_frame_desc;
 
     /**
      * @brief Number of frame dropped because the send is too slow.
@@ -157,18 +185,11 @@ protected:
     /// back to kotekan.
     virtual void done_with_frame(int frame_id);
 
-private:
     /// The input buffer name to grab.
     std::string buffer_name;
 
     /// Whether to drop frames or block if buffer is full
     bool drop_frames;
-
-    /// Flag to indicate if config tracker header data should be sent
-    bool use_config_tracker;
-
-    /// Serialized list of current config tracker hashes
-    std::string config_tracker_combined_hash;
 
     /// Send a frame
     bool send_frame(uint8_t* frame, int frame_id, networkDestination& dest);

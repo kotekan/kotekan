@@ -1,11 +1,12 @@
 #include "bufferSend.hpp"
 
 #include "Config.hpp"            // for Config
+#include "PipelineGraph.hpp"     // for PipelineGraph, GraphNode
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
 #include "configTracker.hpp"     // for ConfigTracker
-#include "kotekanLogging.hpp"    // for DEBUG2, ERROR, INFO, DEBUG, WARN
+#include "kotekanLogging.hpp"    // for DEBUG2, ERROR, FATAL_ERROR, INFO, DEBUG, WARN
 #include "metadata.hpp"          // for metadataObject
 #include "prometheusMetrics.hpp" // for Counter, Metrics
 
@@ -22,7 +23,7 @@
 #include <sys/socket.h> // for send, MSG_NOSIGNAL, AF_INET, connect, setsockopt, socket
 #include <sys/time.h>   // for timeval
 #include <thread>       // for thread
-#include <unistd.h>     // for close, sleep
+#include <unistd.h>     // for close
 
 // Some systems don't support MSG_NOSIGNAL and don't include it in socket.h
 #ifndef MSG_NOSIGNAL
@@ -38,16 +39,22 @@ using kotekan::prometheus::Metrics;
 REGISTER_KOTEKAN_STAGE(bufferSend);
 
 bufferSend::bufferSend(Config& config, const std::string& unique_name,
-                       bufferContainer& buffer_container,
-                       std::string buffer_name) :
+                       bufferContainer& buffer_container, std::string buffer_name) :
     Stage(config, unique_name, buffer_container, std::bind(&bufferSend::main_thread, this)),
+    dest(config.get<std::string>(unique_name, "server_ip"),
+         config.get_default<uint16_t>(unique_name, "server_port", 11024),
+         config.get_default<uint32_t>(unique_name, "reconnect_time", 5),
+         config.get_default<uint32_t>(unique_name, "send_timeout", 20)),
     dropped_frame_counter(
         Metrics::instance().add_counter("kotekan_buffer_send_dropped_frame_count", unique_name)) {
     buf = get_buffer(buffer_name);
+    // Every frame is sent with its metadata object; bufferRecv cannot accept a frame without one.
+    if (!buf->metadata_pool) {
+        FATAL_ERROR("Buffer {:s} has no metadata_pool: every frame sent needs a metadata object",
+                    buf->buffer_name);
+    }
     buf->register_consumer(unique_name);
 
-    uint32_t send_timeout = config.get_default<uint32_t>(unique_name, "send_timeout", 20);
-    uint32_t reconnect_time = config.get_default<uint32_t>(unique_name, "reconnect_time", 5);
     drop_frames = config.get_default<bool>(unique_name, "drop_frames", true);
     drop_threshold = config.get_default<float>(unique_name, "drop_threshold", 0.6);
 
@@ -59,20 +66,8 @@ bufferSend::bufferSend(Config& config, const std::string& unique_name,
     const bool ct_enabled = ConfigTracker::instance().is_enabled();
     use_config_tracker =
         config.get_default<bool>(unique_name, "use_config_tracker", ct_enabled) && ct_enabled;
-    config_tracker_combined_hash = "";
 
-    dest.connected = false;
-    dest.server_ip = config.get<std::string>(unique_name, "server_ip");
-    dest.server_port = config.get_default<uint32_t>(unique_name, "server_port", 11024);
-
-    bzero(&dest.server_addr, sizeof(dest.server_addr));
-    dest.server_addr.sin_family = AF_INET;
-    dest.server_addr.sin_addr.s_addr = inet_addr(dest.server_ip.c_str());
-    dest.server_addr.sin_port = htons(dest.server_port);
-
-    dest.socket_fd = -1;
-    dest.reconnect_time = reconnect_time;
-    dest.send_timeout = send_timeout;
+    use_frame_desc = config.get_default<bool>(unique_name, "use_frame_desc", false);
 }
 
 bufferSend::~bufferSend() {}
@@ -81,13 +76,7 @@ void bufferSend::main_thread() {
 
     int frame_id = 0;
 
-    //std::string dest_name = "bufferSend()", buffer_name
-
-    //dest.connect_thread = std::thread(&networkDestination::test_thread, std::ref(dest),
-    //unique_name);
-
-    dest.connect_thread = std::thread(&networkDestination::connect_to_server, std::ref(dest),
-                                      unique_name, std::ref(stop_thread));
+    dest.start_connect_thread(unique_name, stop_thread);
 
     while (!stop_thread) {
 
@@ -115,11 +104,8 @@ void bufferSend::main_thread() {
                 dest.close_connection();
                 continue;
             }
-            DEBUG("Sent frame: {:s}[{:d}] to {:s}:{:d}", buf->buffer_name, frame_id,
-                  dest.server_ip, dest.server_port);
-
-            // Record the tracker state we just signaled to the receiver.
-            config_tracker_combined_hash = ConfigTracker::instance().getTrackerHash();
+            DEBUG("Sent frame: {:s}[{:d}] to {:s}:{:d}", buf->buffer_name, frame_id, dest.server_ip,
+                  dest.server_port);
         } else {
             // Wait for connection and block
             INFO("Waiting for connection to {:s}:{:d}...", dest.server_ip, dest.server_port);
@@ -139,79 +125,129 @@ void bufferSend::main_thread() {
 }
 
 bool bufferSend::send_frame(uint8_t* frame, int frame_id, networkDestination& dest) {
-    int32_t n = 0;
-    int32_t n_sent = 0;
-
     auto meta = buf->get_metadata(frame_id);
+    if (!meta) {
+        // FATAL_ERROR throws out of this function, so end the connect thread first.
+        stop();
+        dest.close_connection();
+        dest.connect_thread.join();
+        FATAL_ERROR("Frame {:s}[{:d}] has no metadata object: its producer did not "
+                    "allocate one",
+                    buf->buffer_name, frame_id);
+    }
     auto metadata_size = meta->get_serialized_size();
     auto frame_size = buf->frame_size;
     bufferFrameHeader header;
     header.metadata_size = static_cast<uint32_t>(meta->get_serialized_size());
     header.frame_size = static_cast<uint32_t>(buf->frame_size);
+    // Flag a tracker update on the first frame of every connection, not
+    // only when this side's tracker hash changes: a receiver that
+    // (re)started after us holds no upstream configs and has no way to
+    // ask for them, so the first frame it sees must carry the flag.
     header.config_tracker_update =
-        config_tracker_combined_hash != ConfigTracker::instance().getTrackerHash();
+        !dest.first_transmission_sent
+        || dest.config_tracker_combined_hash != ConfigTracker::instance().getTrackerHash();
     // for legacy CHIME, do not send last field (config_tracker_update)
-    size_t header_len = use_config_tracker ? sizeof(bufferFrameHeader)
-                                           : sizeof(bufferFrameHeaderNoConfigTracker);
+    size_t header_len =
+        use_config_tracker ? sizeof(bufferFrameHeader) : sizeof(bufferFrameHeaderNoConfigTracker);
 
     if (header.config_tracker_update)
         DEBUG("Config tracker data has been updated, sending new config tracker data.");
-    DEBUG2("frame_size: {:d}, metadata_size: {:d}, config_tracker_update: {:d}",
-           header.frame_size, header.metadata_size, header.config_tracker_update);
+    DEBUG2("frame_size: {:d}, metadata_size: {:d}, config_tracker_update: {:d}", header.frame_size,
+           header.metadata_size, header.config_tracker_update);
 
     // Recover from partial sends
     DEBUG2("Sending header");
-    while ((n = send(dest.socket_fd, &((uint8_t*)&header)[n_sent], header_len - n_sent,
-                     MSG_NOSIGNAL))
-           > 0) {
-        n_sent += n;
-    }
-    // Handle errors
-    if (n < 0) {
+    if (!dest.send_data((uint8_t*)&header, header_len)) {
         ERROR("Error {:s}, failed to send header to {:s}:{:d}", strerror(errno), dest.server_ip,
               dest.server_port);
         return false;
     }
+    DEBUG("Sent frame header: {:s}[{:d}] to {:s}:{:d}", buf->buffer_name, frame_id, dest.server_ip,
+          dest.server_port);
 
     // If the frame sent successfully,
-    if (config_tracker_combined_hash != ConfigTracker::instance().getTrackerHash()) {
-        config_tracker_combined_hash = ConfigTracker::instance().getTrackerHash();
+    if (dest.config_tracker_combined_hash != ConfigTracker::instance().getTrackerHash()) {
+        dest.config_tracker_combined_hash = ConfigTracker::instance().getTrackerHash();
     }
-    DEBUG2("Sent header: {:d}", n_sent);
+    DEBUG2("Sent header: {:d}", header_len);
+
+    // Send the frame descriptor once per connection (independent of the
+    // config tracker), right after the first frame's header: a 4-byte
+    // JSON length followed by that many bytes. Later frames send neither.
+    if (use_frame_desc && !dest.desc_sent) {
+        auto desc = buf->get_frame_desc();
+        const std::string desc_json = desc ? desc->to_json().dump() : std::string();
+        uint32_t frame_desc_size = static_cast<uint32_t>(desc_json.size());
+        if (!dest.send_data((uint8_t*)&frame_desc_size, sizeof(frame_desc_size))) {
+            ERROR("Error {:s}, failed to send frame_desc size to {:s}:{:d}", strerror(errno),
+                  dest.server_ip, dest.server_port);
+            dest.close_connection();
+            return false;
+        }
+        if (frame_desc_size > 0) {
+            if (!dest.send_data((uint8_t*)desc_json.data(), frame_desc_size)) {
+                ERROR("Error {:s}, failed to send frame_desc to {:s}:{:d}", strerror(errno),
+                      dest.server_ip, dest.server_port);
+                dest.close_connection();
+                return false;
+            }
+        }
+        dest.desc_sent = true;
+    }
 
     // Send metadata
     DEBUG2("Sending metadata");
-    n_sent = 0;
     {
         char metabuf[metadata_size];
         meta->serialize(metabuf);
-        while ((n = send(dest.socket_fd, metabuf + n_sent, metadata_size - n_sent, MSG_NOSIGNAL))
-               > 0) {
-            n_sent += n;
+        if (!dest.send_data((uint8_t*)metabuf, metadata_size)) {
+            ERROR("Error {:s}, failed to send metadata to {:s}:{:d}", strerror(errno),
+                  dest.server_ip, dest.server_port);
+            return false;
         }
     }
-    if (n < 0) {
-        ERROR("Error {:s}, failed to metadata to {:s}:{:d}", strerror(errno), dest.server_ip,
-              dest.server_port);
-        return false;
-    }
-    DEBUG2("Sent metadata: {:d}", n_sent);
+    DEBUG2("Sent metadata: {:d}", metadata_size);
 
     // Send buffer frame.
     DEBUG2("Sending frame with {:d} bytes", frame_size);
-    n_sent = 0;
-    while ((n = send(dest.socket_fd, &frame[n_sent], (int32_t)frame_size - n_sent, MSG_NOSIGNAL))
-           > 0) {
-        n_sent += n;
-        // DEBUG("Total sent: {:d}", n_sent);
-    }
-    if (n < 0) {
+    if (!dest.send_data(frame, frame_size)) {
         ERROR("Error {:s}, failed to frame data to {:s}:{:d}", strerror(errno), dest.server_ip,
               dest.server_port);
         return false;
     }
-    DEBUG2("Sent frame: {:d}", n_sent);
+    DEBUG2("Sent frame: {:d}", frame_size);
+
+    // Set to true since we've sent a transmission.
+    dest.first_transmission_sent = true;
+
     return true;
+}
+
+networkDestination::networkDestination(const std::string& ip, uint16_t port, uint32_t reconnect_t,
+                                       uint32_t send_t) :
+    socket_fd(-1), server_port(port), server_ip(ip), connected(false), reconnect_time(reconnect_t),
+    send_timeout(send_t), first_transmission_sent(false), desc_sent(false),
+    config_tracker_combined_hash("") {
+    bzero(&server_addr, sizeof(server_addr));
+    server_addr.sin_family = AF_INET;
+    server_addr.sin_addr.s_addr = inet_addr(server_ip.c_str());
+    server_addr.sin_port = htons(server_port);
+}
+
+bool networkDestination::send_data(const uint8_t* data, int32_t len) {
+    int32_t n = 0;
+    int32_t n_sent = 0;
+    while ((n = send(socket_fd, &data[n_sent], len - n_sent, MSG_NOSIGNAL)) > 0) {
+        n_sent += n;
+    }
+    return (n >= 0);
+}
+
+void networkDestination::start_connect_thread(const std::string& name,
+                                              const std::atomic_bool& stop_thread) {
+    connect_thread = std::thread(&networkDestination::connect_to_server, this, std::ref(name),
+                                 std::ref(stop_thread));
 }
 
 void networkDestination::close_connection() {
@@ -226,7 +262,8 @@ void networkDestination::close_connection() {
     connection_state_cv.notify_all();
 }
 
-void networkDestination::connect_to_server(std::string name, std::atomic_bool const& stop_thread) {
+void networkDestination::connect_to_server(const std::string& name,
+                                           const std::atomic_bool& stop_thread) {
 
     while (!stop_thread) {
 
@@ -245,9 +282,14 @@ void networkDestination::connect_to_server(std::string name, std::atomic_bool co
                  "to retry...",
                  server_ip, server_port, strerror(errno), errno, reconnect_time);
             close(socket_fd);
-            // TODO Add a Stage level "breakable sleep" so this doesn't
-            // lock up the shutdown process for upto reconnect_time seconds.
-            sleep(reconnect_time);
+            socket_fd = -1;
+            // A stop ends this wait early: main_thread() calls close_connection(), which
+            // notifies, before it joins this thread.
+            {
+                std::unique_lock<std::mutex> connection_lock(connection_state_mutex);
+                connection_state_cv.wait_for(connection_lock, std::chrono::seconds(reconnect_time),
+                                             [&]() { return (bool)stop_thread; });
+            }
             continue;
         }
 
@@ -274,6 +316,8 @@ void networkDestination::connect_to_server(std::string name, std::atomic_bool co
         {
             std::unique_lock<std::mutex> connection_lock(connection_state_mutex);
             connected = true;
+            first_transmission_sent = false; // Reset first transmission flag
+            desc_sent = false;               // re-send the frame descriptor on the new connection
         }
 
         // Notify that connection is established
@@ -285,19 +329,28 @@ void networkDestination::connect_to_server(std::string name, std::atomic_bool co
     }
 }
 
-std::string bufferSend::dot_string(const std::string& prefix) const {
-    std::string dot = Stage::dot_string(prefix);
-    std::string target = fmt::format("{:s}:{:d}", dest.server_ip, dest.server_port);
-    dot += fmt::format("{:s}\"{:s}\" [shape=doubleoctagon style=filled,color=lightblue]", prefix,
-                       target);
-    dot += fmt::format("{:s}\"{:s}\" -> \"{:s}\"", prefix, get_unique_name(), target);
+/**
+   std::string bufferSend::dot_string(const std::string& prefix) const {
+   std::string dot = Stage::dot_string(prefix);
+   std::string target = fmt::format("{:s}:{:d}", dest.server_ip, dest.server_port);
+   dot += fmt::format("{:s}\"{:s}\" [shape=doubleoctagon style=filled,color=lightblue]", prefix,
+   target);
+   dot += fmt::format("{:s}\"{:s}\" -> \"{:s}\"", prefix, get_unique_name(), target);
+   return dot;
+*/
 
-    return dot;
+void bufferSend::add_graph_details(kotekan::PipelineGraph& graph) const {
+    // Node id is derived from the stage, not from the address, so that two stages
+    // sending to the same host:port stay distinct nodes.
+    const std::string dest_id = fmt::format("{:s}/destination", get_unique_name());
+    graph.add_node(dest_id)
+        .add_line(fmt::format(fmt("{:s}:{:d}"), dest.server_ip, dest.server_port))
+        .set_category(kotekan::GraphCategory::Endpoint);
+    graph.add_edge(get_unique_name(), dest_id);
 }
 
 bool bufferSend::got_frame(uint8_t*, int) {
     return true;
 }
 
-void bufferSend::done_with_frame(int) {
-}
+void bufferSend::done_with_frame(int) {}
