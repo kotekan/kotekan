@@ -783,6 +783,9 @@ class OneInstance(unittest.TestCase):
 
     BHPS = Fraction(1920000)
     BHPR = 1920
+    # the first record a new satellite folds (it starts the arc): the one that closes the block
+    # giving the pool its SOLO_POOL_BLK // 2-th step
+    WARM = (fa.SOLO_POOL_BLK // 2 + 1) * fa.SOLO_WIN_REC - 1
 
     def fold(self, st, rec, n, hop0=1920 * 10**6):
         out = []
@@ -805,9 +808,10 @@ class OneInstance(unittest.TestCase):
         sky = Sky(n_inst=1, noise_rad=0.3, seed=3)
         st = fa.SatAdr()
         ok = self.fold(st, lambda hop: sky.record(hop, None, insts=[0]), 3000)
-        self.assertTrue(all(ok[1:]), "every record after the first extends the arc")
+        self.assertFalse(any(ok[: self.WARM + 1]), "nothing folds before it is judged")
+        self.assertTrue(all(ok[self.WARM + 1 :]), "then every record extends one arc")
         self.assertFalse(st.silent)
-        self.assertEqual(st.n, 3000)
+        self.assertEqual(st.n, 3000 - self.WARM)
         self.assertTrue(st.grid, "1 s grid hops are snapshotted at the receiver's rate")
 
     def test_noise_goes_silent_then_a_carrier_starts_a_new_arc(self):
@@ -854,10 +858,10 @@ class OneInstance(unittest.TestCase):
         n = 4000
         hop0 = 1920 * 10**6
         ok = self.fold(st, rec, n, hop0=hop0)
-        self.assertTrue(all(ok[1:]), "one arc")
+        self.assertTrue(all(ok[self.WARM + 1 :]), "one arc")
         self.assertFalse(st.silent)
-        # res is model minus received; the window's lag costs ~0.013 cycles here
-        want = -(sky.phi_res(hop0 + (n - 1) * self.BHPR) - sky.phi_res(hop0))
+        # res is model minus received over the arc; the window's lag costs ~0.013 cycles here
+        want = -(sky.phi_res(hop0 + (n - 1) * self.BHPR) - sky.phi_res(st.hop0))
         self.assertAlmostEqual(st.res, want, delta=0.03)
 
     def test_a_dropout_is_dark_within_the_window(self):
@@ -875,7 +879,7 @@ class OneInstance(unittest.TestCase):
 
         st = fa.SatAdr()
         ok = self.fold(st, rec, 2600, hop0=hop0)
-        self.assertTrue(all(ok[1:2000]))
+        self.assertTrue(all(ok[self.WARM + 1 : 2000]))
         self.assertLessEqual(
             ok[2000:2040].count(True), fa.SOLO_WIN_REC, "dark within the window"
         )

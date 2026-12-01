@@ -225,14 +225,18 @@ SILENT_MIN_REC = 5  # records in a row to enter (or, still down, leave) silence 
 # of _solo_smooth (10 ms on the bladeRF: five GuoWang frames, ~10 dB above one 1 ms record), and
 # two verdicts judge it. Fast: the window's mean record power down dark_db against its level makes
 # the record dark at once; it sees a strong satellite lost (blockage) within the window, and a weak
-# one barely moves it. Slow: the unit phase steps between disjoint SOLO_WIN_REC-record blocks,
-# pooled over SOLO_POOL_BLK blocks (~0.3 s), below SOLO_R_MIN for SOLO_RUN_BLK blocks in a row is
-# silence (and as many above leaves it). Measured on gx10's GuoWang, the block steps' mean
-# resultant is 0.99 above ~15 deg elevation and ~0.77 at the horizon; noise reaches 0.5 over 30
-# blocks with probability ~exp(-7.5).
+# one barely moves it. Slow: the mean resultant R of the unit phase steps between disjoint
+# SOLO_WIN_REC-record blocks, pooled over SOLO_POOL_BLK blocks (~0.3 s). The lock holds while R >=
+# SOLO_R_MIN and is (re)gained only at R >= SOLO_R_LOCK, each verdict taking SOLO_RUN_BLK blocks in
+# a row, and a satellite folds nothing until half the pool has judged it. Measured on gx10
+# (GuoWang, Galileo E5b): noise and absent satellites have R ~0.15, never 0.3; tracked ones
+# 0.95-1.00; weaker ones that hold a phase 0.65-0.92; marginal ones near 20 dB-Hz 0.3-0.45, which
+# the hysteresis keeps silent instead of folding arcs of noise. Noise reaches 0.5 over 30 blocks
+# with probability ~exp(-7.5).
 SOLO_WIN_REC = 10
 SOLO_POOL_BLK = 30
 SOLO_R_MIN = 0.5
+SOLO_R_LOCK = 0.7
 SOLO_RUN_BLK = 3
 LVL_DECAY_DB_H = 20.0  # the level follows a fade slower than this (dB per hour)
 LVL_EMA_REC = 10000  # records (~100 s) the level averages over, once warm
@@ -378,12 +382,15 @@ def fold_record(
             st.nb_seen = st.nb
             n_b = len(st.zb)
             if n_b >= SOLO_POOL_BLK // 2:
-                agree = abs(sum(st.zb)) >= SOLO_R_MIN * n_b
-                st.run = st.run + 1 if (agree if st.silent else not agree) else 0
+                r = abs(sum(st.zb)) / n_b
+                gained = st.silent and r >= SOLO_R_LOCK
+                dropped = not st.silent and r < SOLO_R_MIN
+                st.run = st.run + 1 if (gained or dropped) else 0
                 if st.run >= SOLO_RUN_BLK:
                     st.silent, st.run = not st.silent, 0
         down = bool(drops) and min(drops) < -dark_db
-        coherent = not (st.silent or down)
+        lost = st.silent or down or len(st.zb) < SOLO_POOL_BLK // 2
+        coherent = not lost
     else:
         coherent = n_r >= R_MIN_INST and abs(z) >= R_MIN * n_r
         incoherent = n_r >= R_MIN_INST and not coherent
@@ -404,7 +411,8 @@ def fold_record(
             h[1] += 1
         else:
             h[0] -= decay_db
-    lost = st.silent or (min_inst == 1 and down)
+    if min_inst != 1:
+        lost = st.silent
     st.n_silent = len(live) if lost else 0
     if lost:
         live = vouch = v_dcmd = v_trim = xs = ()
