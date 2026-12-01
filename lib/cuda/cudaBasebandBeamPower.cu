@@ -90,7 +90,8 @@ void launch_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
     assert(power);
     assert(J);
     assert(bb_pl_mask);
-    assert(num_beams > 0 && num_beams <= 65535); // gridDim.y limit
+    assert(reinterpret_cast<std::uintptr_t>(J) % 16 == 0); // read as uint4
+    assert(num_beams > 0 && num_beams <= 65535);           // gridDim.y limit
     assert(num_frequencies > 0);
     assert(num_times_per_output > 0 && num_times_per_output % 64 == 0);
     assert(num_times > 0 && num_times % num_times_per_output == 0);

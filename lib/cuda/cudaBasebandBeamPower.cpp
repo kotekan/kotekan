@@ -17,7 +17,7 @@
 
 #include <array>          // for array
 #include <cstddef>        // for ptrdiff_t
-#include <cstdint>        // for uint8_t, uint16_t, uint64_t
+#include <cstdint>        // for uint8_t, uint16_t, uint64_t, uintptr_t
 #include <driver_types.h> // for cudaEvent_t
 #include <memory>         // for shared_ptr
 #include <string>         // for string
@@ -42,15 +42,14 @@ using kotekan::div_noremainder;
  *   @gpu_mem_quantity  @c J
  *   @gpu_mem_type      @c int4x2_swapped_withoffset
  *   @gpu_mem_dim_name  [@c Thi][@c B][@c F][@c P][@c T]
- *   @gpu_mem_shape     [1][@c bb_num_beams][@c num_frequencies][@c num_polarizations][@c num_times]
+ *   @gpu_mem_shape     [1][@c bb_num_beams][@c num_frequencies][2][@c num_times]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Input baseband beamformer PL mask
  *   @gpu_mem_buffer    @c ring
  *   @gpu_mem_quantity  @c bb_pl_mask
  *   @gpu_mem_type      @c uint1x8
  *   @gpu_mem_dim_name  [@c Thi64][@c F][@c P][@c Tlo64]
- *   @gpu_mem_shape     [@c buffer_depth * num_times / 64][@c num_frequencies][@c num_polarizations]
- *                      [@c 64 / 8]
+ *   @gpu_mem_shape     [@c buffer_depth * num_times / 64][@c num_frequencies][2][@c 64 / 8]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Output power
  *   @gpu_mem_buffer    @c array
@@ -64,7 +63,6 @@ using kotekan::div_noremainder;
  * @conf  num_times_per_output  Int.     Time samples per output bin. A multiple of 64 that
  *                                       divides num_times.
  * @conf  num_frequencies       Int.     Number of frequencies handled by this GPU.
- * @conf  num_polarizations     Int.     Number of polarizations (2).
  * @conf  bb_num_beams          Int.     Number of beams.
  * @conf  bb_beams_name         String.  Base name for the input beams.
  * @conf  bb_pl_mask_name       String.  Base name for the input PL mask.
@@ -88,7 +86,6 @@ private:
     const int num_times;
     const int num_times_per_output;
     const int num_frequencies;
-    const int num_polarizations;
     const int bb_num_beams;
 
     // Buffers
@@ -110,17 +107,15 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
     num_times(config.get<int>(unique_name, "num_times")),
     num_times_per_output(config.get<int>(unique_name, "num_times_per_output")),
     num_frequencies(config.get<int>(unique_name, "num_frequencies")),
-    num_polarizations(config.get<int>(unique_name, "num_polarizations")),
     bb_num_beams(config.get<int>(unique_name, "bb_num_beams")),
     // Buffers
     bb_beams(config.get<std::string>(unique_name, "bb_beams_name"), "J",
-             std::array<std::ptrdiff_t, 5>{1, bb_num_beams, num_frequencies, num_polarizations,
-                                           num_times},
+             std::array<std::ptrdiff_t, 5>{1, bb_num_beams, num_frequencies, 2, num_times},
              std::array<std::string, 5>{"Thi", "B", "F", "P", "T"},
              std::array<std::ptrdiff_t, 5>{num_times, 1, 1, 1, 1}, *this),
     bb_pl_mask(config.get<std::string>(unique_name, "bb_pl_mask_name"), "bb_pl_mask",
                std::array<std::ptrdiff_t, 4>{buffer_depth * div_noremainder(num_times, 64),
-                                             num_frequencies, num_polarizations, 64 / 8},
+                                             num_frequencies, 2, 64 / 8},
                std::array<std::string, 4>{"Thi64", "F", "P", "Tlo64"},
                std::array<std::ptrdiff_t, 4>{64, 1, 1, 8}, *this),
     bb_power(config.get<std::string>(unique_name, "bb_power_name"), "bb_power",
@@ -130,8 +125,6 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
              std::array<std::ptrdiff_t, 3>{num_times_per_output, 1, 1}, *this)
 //
 {
-    if (num_polarizations != 2)
-        FATAL_ERROR("num_polarizations is {:d}, but must be 2", num_polarizations);
     if (num_times_per_output % 64 != 0)
         FATAL_ERROR("num_times_per_output is {:d}, but must be a multiple of 64",
                     num_times_per_output);
@@ -181,6 +174,10 @@ cudaEvent_t cudaBasebandBeamPower::execute(cudaPipelineState& /*pipestate*/,
     // Time axis and frequencies are those of the beams; the frame covers num_times samples
     bb_power.set_metadata(beams_meta);
     bb_power.get_metadata()->set_time_downsampling_fpga(num_times_per_output);
+
+    // The kernel reads the beams 16 bytes at a time
+    if (reinterpret_cast<std::uintptr_t>(bb_beams.get_ndarray().data()) % 16 != 0)
+        FATAL_ERROR("The beams in GPU memory are not 16-byte aligned");
 
     const std::ptrdiff_t ringbuf_size = bb_pl_mask.get_ndarray().extent(0);
     launch_bb_power(reinterpret_cast<std::uint16_t*>(bb_power.get_ndarray().data()),
