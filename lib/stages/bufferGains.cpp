@@ -230,3 +230,36 @@ void bufferGains::main_thread() {
              frame_id);
     }
 }
+
+
+gainsReader::gainsReader(Buffer* buf, const std::string& consumer) : buf(buf), consumer(consumer) {
+    buf->register_consumer(consumer);
+}
+
+int gainsReader::update(const std::vector<int>& coarse_freq,
+                        std::vector<std::complex<float>>& gains) {
+    if (buf->frame_size != gains.size() * sizeof(std::complex<float>))
+        FATAL_ERROR_NON_OO("{:s}: frames of {:d} bytes, but {:d} gains", buf->buffer_name,
+                           buf->frame_size, gains.size());
+    for (int taken = 0;; ++taken) {
+        if (last_frame_id >= 0) {
+            const int status = buf->wait_for_full_frame_timeout(consumer, next_frame_id, {0, 0});
+            if (status == 1)
+                return taken;
+            if (status != 0)
+                return -1;
+        } else if (buf->wait_for_full_frame(consumer, next_frame_id) == nullptr) {
+            return -1;
+        }
+        const std::shared_ptr<const chordMetadata> meta = get_chord_metadata(buf, next_frame_id);
+        if (!meta->has_coarse_freq() || meta->get_coarse_freq() != coarse_freq)
+            FATAL_ERROR_NON_OO("The frequencies of {:s}[{:d}] are not those of {:s}",
+                               buf->buffer_name, next_frame_id, consumer);
+        std::copy_n(static_cast<const std::complex<float>*>(
+                        static_cast<const void*>(buf->frames[next_frame_id])),
+                    gains.size(), gains.begin());
+        buf->mark_frame_empty(consumer, next_frame_id);
+        last_frame_id = next_frame_id;
+        next_frame_id = (next_frame_id + 1) % buf->num_frames;
+    }
+}

@@ -17,6 +17,7 @@
 
 #include "json.hpp" // for json
 
+#include <algorithm>                         // for fill
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK_EQUAL, BOOST_REQUIRE
 #include <cmath>                             // for nanf
 #include <complex>                           // for complex
@@ -227,4 +228,40 @@ BOOST_AUTO_TEST_CASE(test_bad_initial_block) {
     const json cfg = make_config("gains_bad", block);
     BOOST_CHECK_THROW(harness h("gains_bad", cfg), std::runtime_error);
     configUpdater::instance().reset();
+}
+
+BOOST_AUTO_TEST_CASE(test_gains_reader) {
+    // A stage polling the gains takes every frame produced since it last looked and keeps the
+    // newest; with no new frame it keeps what it has.
+    chordMetadata metadata; // register the metadata type from the static library
+    auto pool = metadataPool::create(8, sizeof(chordMetadata), "reader_pool", "chordMetadata");
+    Buffer buf(4, num_local_freq * num_elements * sizeof(cfloat), pool, "reader_gains", "standard",
+               0, false, false, std::vector<int>{}, true);
+    buf.register_producer("producer");
+    gainsReader reader(&buf, "reader");
+    BOOST_CHECK(reader.buffer() == &buf);
+
+    auto produce = [&](int frame_id, float value) {
+        cfloat* frame = (cfloat*)buf.wait_for_empty_frame("producer", frame_id);
+        BOOST_REQUIRE(frame != nullptr);
+        std::fill(frame, frame + num_local_freq * num_elements, cfloat(value, -value));
+        buf.allocate_new_metadata_object(frame_id);
+        get_chord_metadata(&buf, frame_id)->set_coarse_freq(local_freq);
+        buf.mark_frame_full("producer", frame_id);
+    };
+
+    std::vector<cfloat> gains(num_local_freq * num_elements);
+    produce(0, 1);
+    produce(1, 2);
+    BOOST_CHECK_EQUAL(reader.update(local_freq, gains), 2);
+    BOOST_CHECK_EQUAL(reader.frame_id(), 1);
+    BOOST_CHECK(gains == std::vector<cfloat>(gains.size(), cfloat(2, -2)));
+
+    BOOST_CHECK_EQUAL(reader.update(local_freq, gains), 0);
+    BOOST_CHECK(gains == std::vector<cfloat>(gains.size(), cfloat(2, -2)));
+
+    produce(2, 3);
+    BOOST_CHECK_EQUAL(reader.update(local_freq, gains), 1);
+    BOOST_CHECK_EQUAL(reader.frame_id(), 2);
+    BOOST_CHECK(gains == std::vector<cfloat>(gains.size(), cfloat(3, -3)));
 }

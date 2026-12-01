@@ -132,4 +132,41 @@ private:
     kotekan::prometheus::Counter& invalid_updates_counter;
 };
 
+/**
+ * @class gainsReader
+ * @brief The newest gains of a bufferGains output buffer, for a stage that polls it.
+ *
+ * bufferGains produces a frame at startup and one per update, so a stage that uses the gains in
+ * force takes every frame produced since it last looked and keeps the newest. The first call to
+ * update() waits for a frame, so the stage never starts without gains; later calls do not wait.
+ */
+class gainsReader {
+public:
+    /// Registers @p consumer (the stage's unique name) as a consumer of @p buf.
+    gainsReader(Buffer* buf, const std::string& consumer);
+
+    /**
+     * @brief Take the frames produced since the last call and keep the newest in @p gains.
+     *
+     * @param coarse_freq  The caller's frequencies, in its order; a frame with others is fatal.
+     * @param gains        [F][P][D] complex, sized by the caller to the frame.
+     * @return The number of frames taken, or -1 at shutdown.
+     */
+    int update(const std::vector<int>& coarse_freq, std::vector<std::complex<float>>& gains);
+
+    Buffer* buffer() const {
+        return buf;
+    }
+    /// The frame the current gains came from; valid once update() has taken one.
+    int frame_id() const {
+        return last_frame_id;
+    }
+
+private:
+    Buffer* buf;
+    std::string consumer;
+    int next_frame_id = 0;
+    int last_frame_id = -1;
+};
+
 #endif // BUFFER_GAINS_HPP
