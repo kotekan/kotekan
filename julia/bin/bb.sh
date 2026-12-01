@@ -8,7 +8,7 @@ set -euxo pipefail
 scriptdir=$(dirname "$0")
 cd "$scriptdir/.."
 
-setups='charts chime chord hirax hirax128 pathfinder' # smallfinder
+setups='charts chime chord hirax hirax128 pathfinder pathfinder464' # smallfinder
 
 mkdir -p output
 
