@@ -36,6 +36,13 @@ processFeedGains::processFeedGains(Config& config, const std::string& unique_nam
     scaling_factor = config.get_default<float>(unique_name, "scaling_factor", 1.0);
     conjugate_gains = config.get_default<bool>(unique_name, "conjugate_gains", false);
 
+    // Set up callbacks for scaling factor
+    using namespace std::placeholders;
+    configUpdater::instance().subscribe(config.get<std::string>(unique_name, "updatable_config"),
+                                        [this](nlohmann::json& json_msg) -> bool {
+                                            return update_scaling_factor_callback(json_msg);
+                                        });
+
     // Input gain buffers
     json in_buf_list = config.get_value(unique_name, "gain_buffers");
     if (in_buf_list.size() != num_beams) {
@@ -119,6 +126,27 @@ void processFeedGains::copy_upchannelize(float* frame, size_t beam_id) {
             *u_ptr *= float16_t(-1.0);
         }
     }
+}
+
+/// Endpoint for providing new directory path for scaling_factor updates
+bool processFeedGains::update_scaling_factor_callback(nlohmann::json& json) {
+    float new_scaling_factor;
+
+    try {
+        new_scaling_factor = json.at("scaling_factor").get<float>();
+        INFO("Updating scaling factor");
+    } catch (std::exception const& e) {
+        WARN("Failed to parse scaling factor: {:s}", e.what());
+        return true;
+    }
+
+    // Record the beam-specific update
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        scaling_factor = new_scaling_factor;
+    }
+
+    return true;
 }
 
 void processFeedGains::main_thread() {
