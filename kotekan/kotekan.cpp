@@ -17,7 +17,7 @@
 
 #include <algorithm>   // for max
 #include <array>       // for array
-#include <assert.h>    // for assert
+#include <cassert>     // for assert
 #include <chrono>      // for milliseconds
 #include <csignal>     // for signal, size_t, SIGINT, SIGTERM, sig_atomic_t
 #include <exception>   // for exception
