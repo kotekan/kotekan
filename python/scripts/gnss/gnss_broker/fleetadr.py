@@ -73,8 +73,16 @@ The commanded increment must cover our step. The advance over (prev -> hop) need
 the replica ran at from prev, so only instances that were present at prev can vouch for it;
 if fewer than min_inst can, the arc ends: an increment we cannot account for is a break, not
 a guess.
+
+One instance (min_inst 1, a one-receiver instrument). There is no median to repair a slip and no
+fleet to vote on silence, and one record can be far too short to measure on: GuoWang's ranging
+half fills one of every two 1 ms records, so alternate records carry ~1% of the replica energy and
+a step between consecutive records is mostly noise. So each record's phasor is the instance's
+squared prompts summed over its last SOLO_WIN_REC records, weighted by replica energy, and the
+lock is judged on that (see _solo_smooth and fold_record).
 """
 import cmath
+import collections
 import math
 import struct
 from fractions import Fraction
@@ -144,7 +152,11 @@ class SatAdr(object):
         "n_silent",
         "silent",
         "run",
-        "zq",
+        "win",
+        "blk",
+        "zb",
+        "nb",
+        "nb_seen",
         "proj",
         "last_break",
     )
@@ -191,7 +203,14 @@ class SatAdr(object):
             False  # the satellite's prompts have lost the signal (see fold_record)
         )
         self.run = 0  # records in a row towards entering or leaving silence
-        self.zq = []  # min_inst 1: (z, n_r) of the last SOLO_POOL_REC records
+        # min_inst 1 (see _solo_smooth): inst -> its last SOLO_WIN_REC (weighted S, weight);
+        # inst -> [block sum, records, previous block sum]; the unit phase steps between the
+        # last SOLO_POOL_BLK blocks; blocks closed, and closed blocks already judged
+        self.win = {}
+        self.blk = {}
+        self.zb = []
+        self.nb = 0
+        self.nb_seen = 0
         # this cycle's projection basis over the instances' records: [sum of b over records
         # with a basis in force, their count, the largest rank, the OR of the sources]
         self.proj = [0.0, 0, 0, 0]
@@ -202,17 +221,56 @@ DARK_DB = 10.0  # the instances' prompt power this far below their level is down
 R_MIN = 0.5  # agreement of the instances' phase steps below this is noise (signal ~1, noise ~0.25)
 R_MIN_INST = 6  # instances needed for an agreement or level verdict
 SILENT_MIN_REC = 5  # records in a row to enter (or, still down, leave) silence (~50 ms)
-# A one-instance receiver (min_inst 1) has no instances to agree: it judges one instance's
-# steps over SOLO_POOL_REC records against SOLO_R_MIN instead. A steady carrier keeps its
-# steps aligned at any frequency, its mean resultant exp(-sigma^2/2) for step noise sigma:
-# ~0.7 at 37 dB-Hz in 1 ms records, 0.3 near 32 dB-Hz, where a 1 ms carrier slips half
-# cycles anyway. Noise reaches 0.3 over 150 records with probability ~exp(-13.5).
-SOLO_POOL_REC = 150
-SOLO_R_MIN = 0.3
+# A one-instance receiver (min_inst 1) has no instances to agree. Its record is the smoothed
+# phasor of _solo_smooth (10 ms on the bladeRF: five GuoWang frames, ~10 dB above one 1 ms
+# record), and two verdicts judge it. Fast: the smoothed power down dark_db against its level
+# makes the record dark at once. Slow: the unit phase steps between disjoint SOLO_WIN_REC-record
+# blocks, pooled over SOLO_POOL_BLK blocks (~0.3 s), below SOLO_R_MIN for SOLO_RUN_BLK blocks
+# in a row is silence (and as many above leaves it). Measured on gx10's GuoWang, the block steps'
+# mean resultant is 0.99 above ~15 deg elevation and ~0.77 at the horizon; noise reaches 0.5
+# over 30 blocks with probability ~exp(-7.5).
+SOLO_WIN_REC = 10
+SOLO_POOL_BLK = 30
+SOLO_R_MIN = 0.5
+SOLO_RUN_BLK = 3
 LVL_DECAY_DB_H = 20.0  # the level follows a fade slower than this (dB per hour)
 LVL_EMA_REC = 10000  # records (~100 s) the level averages over, once warm
 LVL_WARM_REC = 100  # records (~1 s) an instance must have been seen before it counts
 BREAK_LOG_MIN_REC = 100  # an arc shorter than this (~1 s) ends without a log line
+
+
+def _solo_smooth(st, i, v, hop, hpr):
+    """A one-instance record (min_inst 1): (dop_hz, trim_inc, S) with S the instance's squared
+    prompts over its last SOLO_WIN_REC records, weighted by replica energy (v[6], 1 when absent)
+    and normalised by the weights. A record's prompt is normalised by its replica energy e, so
+    its noise power goes as 1/e: weight e keeps a record that holds 1% of the replica (the empty
+    half of a GuoWang frame) from steering the phase. The phase is that of the window, ~half of it
+    behind `hop`: residual Hz x (SOLO_WIN_REC - 1) / 2 records of lag (~1e-3 cycles at 0.3 Hz).
+    The window restarts after a missing record. Also closes the instance's disjoint
+    SOLO_WIN_REC-record blocks and keeps the unit phase steps between them for the lock verdict.
+    """
+    w = v[6] if len(v) > 6 else 1.0
+    ws = w * v[2]
+    pv = st.inst_prev.get(i)
+    q = st.win.get(i)
+    b = st.blk.get(i)
+    if q is None or pv is None or pv[0] != hop - hpr:
+        q = st.win[i] = collections.deque(maxlen=SOLO_WIN_REC)
+        b = st.blk[i] = [0j, 0, None]
+    q.append((ws, w))
+    z = sum(x[0] for x in q)
+    wt = sum(x[1] for x in q)
+    b[0] += ws
+    b[1] += 1
+    if b[1] == SOLO_WIN_REC:
+        if b[2] is not None:
+            d = b[0] * b[2].conjugate()
+            st.zb.append(d / abs(d) if d else 0j)
+            del st.zb[:-SOLO_POOL_BLK]
+            st.nb += 1
+        b[2] = b[0]
+        b[0], b[1] = 0j, 0
+    return (v[0], v[1], z / wt if wt > 0.0 else 0j)
 
 
 def fold_record(
@@ -251,6 +309,8 @@ def fold_record(
     # lvl_decay_db_h under a dip it does not learn from. |S_i| is the prompt normalised by
     # its replica energy (records_of_frame).
     decay_db = lvl_decay_db_h * (hpr / float(hps)) / 3600.0
+    if min_inst == 1:
+        per_inst = {i: _solo_smooth(st, i, v, hop, hpr) for i, v in per_inst.items()}
     inst_prev = st.inst_prev
     inst_x = st.inst_x
     lvl = st.lvl
@@ -304,17 +364,19 @@ def fold_record(
             else:
                 dips.append((h, p_db))
     if min_inst == 1:
-        # One instance: judge its steps over the last SOLO_POOL_REC records. There is no power
-        # verdict either: a noise-only arc learns its level from noise and never drops.
-        st.zq.append((z, n_r))
-        del st.zq[:-SOLO_POOL_REC]
-        zt = sum(q[0] for q in st.zq)
-        nt = sum(q[1] for q in st.zq)
-        coherent = nt >= R_MIN_INST and abs(zt) >= SOLO_R_MIN * nt
-        incoherent = nt >= R_MIN_INST and not coherent
-        st.run = st.run + 1 if (coherent if st.silent else incoherent) else 0
-        if st.run >= SILENT_MIN_REC:
-            st.silent, st.run = not st.silent, 0
+        # One instance (see SOLO_WIN_REC): silence from the block steps, judged once per closed
+        # block, and the record dark at once when its smoothed power is down dark_db. A noise-only
+        # arc learns its level from noise and never drops, so silence is what ends it.
+        if st.nb != st.nb_seen:
+            st.nb_seen = st.nb
+            n_b = len(st.zb)
+            if n_b >= SOLO_POOL_BLK // 2:
+                agree = abs(sum(st.zb)) >= SOLO_R_MIN * n_b
+                st.run = st.run + 1 if (agree if st.silent else not agree) else 0
+                if st.run >= SOLO_RUN_BLK:
+                    st.silent, st.run = not st.silent, 0
+        down = bool(drops) and min(drops) < -dark_db
+        coherent = not (st.silent or down)
     else:
         coherent = n_r >= R_MIN_INST and abs(z) >= R_MIN * n_r
         incoherent = n_r >= R_MIN_INST and not coherent
@@ -335,15 +397,16 @@ def fold_record(
             h[1] += 1
         else:
             h[0] -= decay_db
-    st.n_silent = len(live) if st.silent else 0
-    if st.silent:
+    lost = st.silent or (min_inst == 1 and down)
+    st.n_silent = len(live) if lost else 0
+    if lost:
         live = vouch = v_dcmd = v_trim = xs = ()
     n_usable = len(live)
     if n_usable < min_inst:
         # too few usable instances (no prompt, or silent): remember them; the gap is judged
         # when enough return
         st.dark += 1
-        if st.silent:
+        if lost:
             st.dark_silent += 1
         for i, v in per_inst.items():
             inst_prev[i] = (hop, v[0], v[2])
@@ -432,9 +495,10 @@ def fold_record(
 
 
 def records_of_frame(f, want):
-    """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src)}} for one sender's frame,
-    decoded in one pass. The last three are the projection slots (gnssRecord.hpp), carried for
-    the published row only; the fold reads the first three.
+    """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src, e)}} for one sender's
+    frame, decoded in one pass. proj_* are the projection slots (gnssRecord.hpp), carried for the
+    published row only; the fold reads the first three, and a one-instance fold also the replica
+    energy e (_solo_smooth).
 
     S_i = H^2 + T^2 with H the head amplitude and T = A - H, as exported (no phi0 rotation; see
     the module note). A record with no prompt energy (P_energy <= 0) or with a non-finite fold
@@ -480,6 +544,7 @@ def records_of_frame(f, want):
                 cost,
                 int(k),
                 int(src),
+                e,
             )
     return out
 

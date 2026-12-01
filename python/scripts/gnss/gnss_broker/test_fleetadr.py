@@ -658,10 +658,12 @@ class TestFrames(unittest.TestCase):
                     a[telem.REC_PROJ_COST],
                     prn - 1,
                     r,
+                    e,
                 )
                 self.assertEqual(v, want, (prn, r))
                 self.assertEqual(
-                    [type(x) for x in v], [float, float, complex, float, int, int]
+                    [type(x) for x in v],
+                    [float, float, complex, float, int, int, float],
                 )
         self.assertEqual(fa.records_of_frame(f, {9}), {})
 
@@ -762,7 +764,7 @@ class TestFrames(unittest.TestCase):
             sorted(fa.records_of_frame(frames[111]["cx19.0"], {1})[1]), [0, 1, 3]
         )
         self.assertEqual(
-            fa.records_of_frame(frames[112]["cx19.0"], {1})[1][0][3:], (0.0, 0, 0)
+            fa.records_of_frame(frames[112]["cx19.0"], {1})[1][0][3:6], (0.0, 0, 0)
         )
         lines = []
         fl = fa.FleetAdr(hpr=HPR, log=lines.append)
@@ -775,8 +777,9 @@ class TestFrames(unittest.TestCase):
 
 class OneInstance(unittest.TestCase):
     """A one-receiver instrument (min_inst 1, the bladeRF): its own hop rate and record length,
-    and no instances to agree, so silence is judged on one instance's steps over
-    SOLO_POOL_REC records."""
+    and no instances to agree, so the record is the instance's energy-weighted phasor over
+    SOLO_WIN_REC records, dark when its power is down, and silent when the block steps stop
+    agreeing over SOLO_POOL_BLK blocks."""
 
     BHPS = Fraction(1920000)
     BHPR = 1920
@@ -817,16 +820,65 @@ class OneInstance(unittest.TestCase):
         ok = self.fold(st, noise, 400)
         self.assertTrue(st.silent, "noise steps disagree over the pool")
         self.assertLess(
-            ok.count(True), 80, "the arc stopped extending within tens of records"
+            ok.count(True),
+            (fa.SOLO_POOL_BLK // 2 + fa.SOLO_RUN_BLK + 2) * fa.SOLO_WIN_REC,
+            "the arc stopped extending once half the block pool had judged it",
         )
         arc = st.arc
         sky = Sky(n_inst=1, noise_rad=0.3, seed=4)
         self.fold(
             st,
             lambda hop: sky.record(hop, None, insts=[0]),
-            600,
+            900,
             hop0=1920 * 10**6 + 400 * 1920,
         )
         self.assertFalse(st.silent, "a steady carrier leaves silence")
         self.assertGreater(st.arc, arc, "and starts a new arc")
         self.assertGreater(st.n, 400)
+
+    def test_a_guowang_frame_does_not_slip(self):
+        # The ranging half of a 2 ms GuoWang frame fills the even records; the odd ones hold 1%
+        # of the replica energy and, normalised by it, are mostly noise. A step from one 1 ms
+        # record to the next slips half cycles; the energy-weighted window does not.
+        sky = Sky(n_inst=1, noise_rad=0.1, seed=7)
+        rng = random.Random(8)
+
+        def rec(hop):
+            dop, trim, S = sky.record(hop, None, insts=[0])[0]
+            if (hop // self.BHPR) % 2:
+                S += 10.0 * cmath.exp(1j * rng.uniform(-math.pi, math.pi))
+                return {0: (dop, trim, S, 0.0, 0, 0, 0.01)}
+            return {0: (dop, trim, S, 0.0, 0, 0, 1.0)}
+
+        st = fa.SatAdr()
+        n = 4000
+        hop0 = 1920 * 10**6
+        ok = self.fold(st, rec, n, hop0=hop0)
+        self.assertTrue(all(ok[1:]), "one arc")
+        self.assertFalse(st.silent)
+        # res is model minus received; the window's lag costs ~0.013 cycles here
+        want = -(sky.phi_res(hop0 + (n - 1) * self.BHPR) - sky.phi_res(hop0))
+        self.assertAlmostEqual(st.res, want, delta=0.03)
+
+    def test_a_dropout_is_dark_within_the_window(self):
+        sky = Sky(n_inst=1, noise_rad=0.05, seed=9)
+        rng = random.Random(10)
+        hop0 = 1920 * 10**6
+        gone = range(2000, 2040)
+
+        def rec(hop):
+            r = sky.record(hop, None, insts=[0])
+            if (hop - hop0) // self.BHPR in gone:
+                noise = 0.003 * cmath.exp(1j * rng.uniform(-math.pi, math.pi))
+                return {0: (r[0][0], 0.0, noise)}
+            return r
+
+        st = fa.SatAdr()
+        ok = self.fold(st, rec, 2600, hop0=hop0)
+        self.assertTrue(all(ok[1:2000]))
+        self.assertLessEqual(
+            ok[2000:2040].count(True), fa.SOLO_WIN_REC, "dark within the window"
+        )
+        self.assertEqual(st.arc, 2, "the return starts a new arc")
+        self.assertTrue(all(ok[-500:]))
+        self.assertFalse(st.silent, "power, not the slow verdict, carried the dropout")
