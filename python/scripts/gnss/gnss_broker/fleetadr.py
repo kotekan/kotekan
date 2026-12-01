@@ -221,14 +221,15 @@ DARK_DB = 10.0  # the instances' prompt power this far below their level is down
 R_MIN = 0.5  # agreement of the instances' phase steps below this is noise (signal ~1, noise ~0.25)
 R_MIN_INST = 6  # instances needed for an agreement or level verdict
 SILENT_MIN_REC = 5  # records in a row to enter (or, still down, leave) silence (~50 ms)
-# A one-instance receiver (min_inst 1) has no instances to agree. Its record is the smoothed
-# phasor of _solo_smooth (10 ms on the bladeRF: five GuoWang frames, ~10 dB above one 1 ms
-# record), and two verdicts judge it. Fast: the smoothed power down dark_db against its level
-# makes the record dark at once. Slow: the unit phase steps between disjoint SOLO_WIN_REC-record
-# blocks, pooled over SOLO_POOL_BLK blocks (~0.3 s), below SOLO_R_MIN for SOLO_RUN_BLK blocks
-# in a row is silence (and as many above leaves it). Measured on gx10's GuoWang, the block steps'
-# mean resultant is 0.99 above ~15 deg elevation and ~0.77 at the horizon; noise reaches 0.5
-# over 30 blocks with probability ~exp(-7.5).
+# A one-instance receiver (min_inst 1) has no instances to agree. Its record is the smoothed phasor
+# of _solo_smooth (10 ms on the bladeRF: five GuoWang frames, ~10 dB above one 1 ms record), and
+# two verdicts judge it. Fast: the window's mean record power down dark_db against its level makes
+# the record dark at once; it sees a strong satellite lost (blockage) within the window, and a weak
+# one barely moves it. Slow: the unit phase steps between disjoint SOLO_WIN_REC-record blocks,
+# pooled over SOLO_POOL_BLK blocks (~0.3 s), below SOLO_R_MIN for SOLO_RUN_BLK blocks in a row is
+# silence (and as many above leaves it). Measured on gx10's GuoWang, the block steps' mean
+# resultant is 0.99 above ~15 deg elevation and ~0.77 at the horizon; noise reaches 0.5 over 30
+# blocks with probability ~exp(-7.5).
 SOLO_WIN_REC = 10
 SOLO_POOL_BLK = 30
 SOLO_R_MIN = 0.5
@@ -240,9 +241,12 @@ BREAK_LOG_MIN_REC = 100  # an arc shorter than this (~1 s) ends without a log li
 
 
 def _solo_smooth(st, i, v, hop, hpr):
-    """A one-instance record (min_inst 1): (dop_hz, trim_inc, S) with S the instance's squared
-    prompts over its last SOLO_WIN_REC records, weighted by replica energy (v[6], 1 when absent)
-    and normalised by the weights. A record's prompt is normalised by its replica energy e, so
+    """A one-instance record (min_inst 1): (dop_hz, trim_inc, S, power) with S the instance's
+    squared prompts over its last SOLO_WIN_REC records, weighted by replica energy (v[6], 1 when
+    absent) and normalised by the weights, and power the same weighted mean of |S_k|. The power
+    verdict reads that incoherent mean: noise can cancel the coherent sum by 10 dB for a record
+    at ~30 dB-Hz, but not the mean of ten powers. A record's prompt is normalised by its replica
+    energy e, so
     its noise power goes as 1/e: weight e keeps a record that holds 1% of the replica (the empty
     half of a GuoWang frame) from steering the phase. The phase is that of the window, ~half of it
     behind `hop`: residual Hz x (SOLO_WIN_REC - 1) / 2 records of lag (~1e-3 cycles at 0.3 Hz).
@@ -257,9 +261,10 @@ def _solo_smooth(st, i, v, hop, hpr):
     if q is None or pv is None or pv[0] != hop - hpr:
         q = st.win[i] = collections.deque(maxlen=SOLO_WIN_REC)
         b = st.blk[i] = [0j, 0, None]
-    q.append((ws, w))
+    q.append((ws, w, w * abs(v[2])))
     z = sum(x[0] for x in q)
     wt = sum(x[1] for x in q)
+    pw = sum(x[2] for x in q)
     b[0] += ws
     b[1] += 1
     if b[1] == SOLO_WIN_REC:
@@ -270,7 +275,9 @@ def _solo_smooth(st, i, v, hop, hpr):
             st.nb += 1
         b[2] = b[0]
         b[0], b[1] = 0j, 0
-    return (v[0], v[1], z / wt if wt > 0.0 else 0j)
+    if wt <= 0.0:
+        return (v[0], v[1], 0j, 0.0)
+    return (v[0], v[1], z / wt, pw / wt)
 
 
 def fold_record(
@@ -349,7 +356,7 @@ def fold_record(
                 v_dcmd.append(pv[1] * dt)
                 v_trim.append(v[1])
                 xs.append(inst_x.get(i, x0) + cmath.phase(d) / FOUR_PI)
-        p_db = 10.0 * math.log10(abs(s))
+        p_db = 10.0 * math.log10(v[3] if min_inst == 1 else abs(s))
         h = lvl.get(i)  # [level dB, records learned]
         if h is None:
             lvl[i] = [p_db, 1]
@@ -365,8 +372,8 @@ def fold_record(
                 dips.append((h, p_db))
     if min_inst == 1:
         # One instance (see SOLO_WIN_REC): silence from the block steps, judged once per closed
-        # block, and the record dark at once when its smoothed power is down dark_db. A noise-only
-        # arc learns its level from noise and never drops, so silence is what ends it.
+        # block, and the record dark at once when its window's mean power is down dark_db. A
+        # noise-only arc learns its level from noise and never drops, so silence is what ends it.
         if st.nb != st.nb_seen:
             st.nb_seen = st.nb
             n_b = len(st.zb)
