@@ -137,11 +137,12 @@ struct harness {
         stage->join();
     }
 
-    void put_position(int frame) {
+    // The beam at the grid zenith, or switched off
+    void put_position(int frame, bool beam_on = true) {
         const int id = frame % 2;
         float* p = (float*)positions->wait_for_empty_frame("test", id);
         BOOST_REQUIRE(p != nullptr);
-        p[0] = p[1] = 0;
+        p[0] = p[1] = beam_on ? 0 : NAN;
         positions->allocate_new_metadata_object(id);
         auto meta = get_chord_metadata(positions.get(), id);
         meta->set_fpga_seq_num(frame * lifetime);
@@ -207,6 +208,10 @@ BOOST_AUTO_TEST_CASE(test_without_gains) {
     h.put_mask(0, 3);
     h.check_phase(
         0, [](int, int e) { return e == 3 ? std::complex<int>(0, 0) : std::complex<int>(127, 0); });
+    // A beam that is off has no phases
+    h.put_position(1, false);
+    h.put_mask(1, -1);
+    h.check_phase(1, [](int, int) { return std::complex<int>(0, 0); });
 }
 
 BOOST_AUTO_TEST_CASE(test_gain_weights) {
