@@ -169,6 +169,18 @@ updatable_config:
       start_time: 1535048997.
       update_id: "initial_flags"
 
+  upchan_gain:
+    kotekan_update_endpoint: json
+{%- set upchan_bandpass = [0.52225748, 0.58330915, 0.6868705, 0.80121821,
+                           0.89386546, 0.95477358, 0.98662733, 0.99942558,
+                           0.99988676, 0.98905127, 0.95874124, 0.90094667,
+                           0.81113021, 0.6999944, 0.59367968, 0.52614263] %}
+    upchan_gain: [{% for i in range(16) %}{{ 4.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
+
+  frb1_scaling_factor:
+    kotekan_update_endpoint: json
+    scaling_factor: 1.0 / 32.
+
   # Updatable Config for first-stage RFI excision
   rfi_first_stage_enabled:
     kotekan_update_endpoint: json
@@ -1176,7 +1188,7 @@ numa_{{ numa }}:
     # the complex feed gains
     host_upchan_U16_gain_buffer{{ numa_sfx }}:
         kotekan_buffer: ndarray
-        num_frames: 1
+        num_frames: host_buffer_depth
         # TODO: check if factor_upchan_out was the correct 16 to use here
         value_type: float16
         extents: [upchan_U16_max_num_channels * 16]
@@ -1309,6 +1321,7 @@ numa_{{ numa }}:
                            0.99988676, 0.98905127, 0.95874124, 0.90094667,
                            0.81113021, 0.6999944, 0.59367968, 0.52614263] %}
         upchan_gain: [{% for i in range(16) %}{{ 4.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
+        updatable_config: /updatable_config/upchan_gain
         upchan_gain_buffer: host_upchan_U16_gain_buffer{{ numa_sfx }}
         # The frequencies of this domain (in GPU buffer order) are taken from
         # the metadata of the first frame of each of these buffers.
@@ -1349,7 +1362,7 @@ numa_{{ numa }}:
             host_upchan_U16_voltage_ringbuffer: host_upchan_U16_voltage_ringbuffer{{ numa_sfx }}
         commands:
         - name: cudaInputData
-          do_once: true
+          do_once: false
           in_buf: host_upchan_U16_gain_buffer
           gpu_mem: upchan_U16_gain_buffer
         - name: cudaSyncInput
@@ -1394,6 +1407,7 @@ numa_{{ numa }}:
         # bytes, which the rank-3 [1, P, D] mask still is.
         in_mask_buf: host_bf_mask_buffer{{ numa_sfx }}
         out_buf: host_frb1_U16_phase_buffer{{ numa_sfx }}
+        updatable_config: /updatable_config/frb1_scaling_factor
 
     # Send the weights to their GPU ringbuffer. One set of weights covers
     # frb1_phase_lifetime_in_samples input samples, so this runs far less often
