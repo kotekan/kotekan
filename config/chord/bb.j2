@@ -9,7 +9,8 @@
   bufferSend sends frames of [samples_per_data_set / bb_num_times_per_output, 16, num_local_freq]
   uint16, and a record of the pointings ([16, 2] CIRS RA and Dec) at start and after each
   re-pointing, stamped with the first FPGA sample it applies to. The beams are tracking beams
-  0 to 15, pointed by /updatable_config/bb_tracking_beams (pathfinder.j2).
+  0 to 15, pointed and switched on and off by /updatable_config/bb_tracking_beams
+  (pathfinder.j2); the power is sent only while /bb_write_enabled is on.
 -#}
 {% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port with context %}
 # One phase matrix per bad feed mask frame
@@ -101,7 +102,8 @@ host_bb_pointing_buffer{{ n.sfx }}:
     numa_node: {{ n.id }}
 {%- endif %}
 
-host_bb_power_buffer{{ n.sfx }}:
+{% for name in ["host_bb_power_buffer", "host_bb_power_send_buffer"] %}
+{{ name }}{{ n.sfx }}:
     kotekan_buffer: ndarray
     num_frames: host_side_buffer_depth
     value_type: uint16
@@ -113,6 +115,7 @@ host_bb_power_buffer{{ n.sfx }}:
 {%- if n.id %}
     numa_node: {{ n.id }}
 {%- endif %}
+{% endfor %}
 {% endfor %}
 
 set_bb_beams:
@@ -225,13 +228,31 @@ run_bb:
           out_buf: host_bb_power_buffer
 {% endfor %}
 
+# The power is sent, and so written on the recv node, only while /bb_write_enabled is on.
+# It starts off; choco's tracking job turns it on while a beam is on. A change takes effect at
+# the next whole frame.
+bb_write_enabled:
+    kotekan_update_endpoint: json
+    enabled: false
+
+switch_bb_write:
+{% for n in numa_halves %}
+    power_{{ n.id }}:
+        kotekan_stage: bufferSwitch
+        cpu_affinity: {{ n.other_cpus }}
+        in_bufs:
+          - enabled: host_bb_power_buffer{{ n.sfx }}
+        out_buf: host_bb_power_send_buffer{{ n.sfx }}
+        updatable_config: /bb_write_enabled
+{% endfor %}
+
 send_bb_power:
 {% for n in numa_halves %}
     power_{{ n.id }}:
         kotekan_stage: bufferSend
         cpu_affinity: {{ n.other_cpus }}
         use_frame_desc: true
-        buf: host_bb_power_buffer{{ n.sfx }}
+        buf: host_bb_power_send_buffer{{ n.sfx }}
         server_ip: 10.222.0.51
         server_port: {{ bb_power_port }}
         reconnect_time: 10

@@ -28,12 +28,13 @@
 ] -%}
 {% set dtv_sent = dtv_products if dtv_calibration_mode|default(false) else dtv_products|selectattr("0", "in", ["mask", "stat"])|list -%}
 {#- Baseband beams, for pathfinder.j2 (with bb.j2) and recv.j2; import with context:
-    bb_enabled (default false): form the beams on the X-engines, send their power to recv1
-    and write it there.
+    bb_enabled (default false): form the beams on the X-engines; recv1 writes the power they
+    send while /bb_write_enabled is on (it starts off).
     bb_targets: up to 16 [ra_cirs_deg, dec_cirs_deg] the beams track at start, as CIRS
     (apparent) coordinates of date, not J2000: precession has moved J2000 positions by ~0.3 deg,
-    more than a beam width. The beams after the targets point at the celestial pole (RA 0,
-    Dec 90) until they are re-pointed through /updatable_config/bb_tracking_beams.
+    more than a beam width. The beams after the targets are off until
+    /updatable_config/bb_tracking_beams switches them on; choco's tracking job sets both
+    endpoints from its list of targets, so bb_targets is normally empty.
     bb_num_times_per_output (default 256, 1.31 ms): FPGA samples per power sample. A multiple
     of 64 that divides 8192. At 256 the array sends 182 MB/s (16 beams, 7424 channels, uint16)
     and recv1 writes 15.7 TB a day. -#}

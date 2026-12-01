@@ -125,14 +125,15 @@ updatable_config:
         gain: {}
         weight: {}
 {%- if bb_enabled %}
-    # Pointings of the tracking beams (bb.j2): CIRS RA and Dec in degrees. POST the whole list of
-    # {{ bb_num_beams }} to /updatable_config/bb_tracking_beams to re-point them from the next frame.
+    # The tracking beams (bb.j2): CIRS RA and Dec in degrees, and whether the beam is on. POST the
+    # whole list of {{ bb_num_beams }} to /updatable_config/bb_tracking_beams (choco's tracking job
+    # does); it applies from the next frame. A beam that is off has zero power.
     bb_tracking_beams:
         kotekan_update_endpoint: json
         tracking_beams:
 {%- for b in range(bb_num_beams) %}
 {%- set t = bb_targets[b] if b < bb_targets|length else [0.0, 90.0] %}
-            - {id: {{ b }}, ra_cirs_deg: {{ t[0] }}, dec_cirs_deg: {{ t[1] }}}
+            - {id: {{ b }}, ra_cirs_deg: {{ t[0] }}, dec_cirs_deg: {{ t[1] }}, active: {{ 'true' if b < bb_targets|length else 'false' }}}
 {%- endfor %}
 {%- endif %}
 
