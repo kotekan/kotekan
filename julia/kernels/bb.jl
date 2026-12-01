@@ -87,7 +87,7 @@ elseif setup ≡ :hirax128
     const Wd = 1
     const Wp = 2
 
-elseif setup ≡ :pathfinder || setup ≡ :smallfinder
+elseif setup ≡ :pathfinder || setup ≡ :pathfinder464 || setup ≡ :smallfinder
 
     # CHORD pathfinder
     const B = 16
