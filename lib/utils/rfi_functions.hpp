@@ -12,7 +12,7 @@
  */
 struct __attribute__((packed)) RFIHeader {
     /// Fixed version number
-    static constexpr uint16_t kVersion = 2;
+    static constexpr uint16_t kVersion = 3;
 
     /// uint16_t; runtime field, filled from `kVersion` by `set_version`
     uint16_t version;
@@ -49,6 +49,8 @@ struct RFIPayload {
     std::vector<freq_id_t> freq_ids;
     /// Fraction of flagged samples per freq. Has length `num_local_freq`.
     std::vector<frac_flagged_t> frac_flagged;
+    /// Fraction of frames dropped per freq. Has length `num_local_freq`.
+    std::vector<frac_flagged_t> frac_frames_dropped;
     /// Average SK per frequency. Has length `num_local_freq`.
     std::vector<spectral_kurtosis_t> sktilde_avg;
     /// Average SK per frequency and input. Has length `num_local_freq` * `num_elements`.
@@ -57,6 +59,7 @@ struct RFIPayload {
     // Constructor
     RFIPayload(size_t num_local_freq, size_t num_elements) :
         freq_ids(num_local_freq, freq_id_t{}), frac_flagged(num_local_freq, frac_flagged_t{}),
+        frac_frames_dropped(num_local_freq, frac_flagged_t{}),
         sktilde_avg(num_local_freq, spectral_kurtosis_t{}),
         skbar_avg(num_local_freq * num_elements, spectral_kurtosis_t{}) {}
 
@@ -68,6 +71,7 @@ struct RFIPayload {
         // Compute the total packet size
         uint32_t payload_length =
             (freq_ids.size() * sizeof(freq_id_t) + frac_flagged.size() * sizeof(frac_flagged_t)
+             + frac_frames_dropped.size() * sizeof(frac_flagged_t)
              + sktilde_avg.size() * sizeof(spectral_kurtosis_t)
              + skbar_avg.size() * sizeof(spectral_kurtosis_t))
             / header.num_local_freq;
@@ -91,6 +95,9 @@ struct RFIPayload {
             p += sizeof(freq_id_t);
             // copy the fraction of flagged samples
             memcpy(p, &frac_flagged[f], sizeof(frac_flagged_t));
+            p += sizeof(frac_flagged_t);
+            // copy the fraction of dropped frames
+            memcpy(p, &frac_frames_dropped[f], sizeof(frac_flagged_t));
             p += sizeof(frac_flagged_t);
             // copy average SKtilde
             memcpy(p, &sktilde_avg[f], sizeof(spectral_kurtosis_t));

@@ -974,6 +974,8 @@ numa_{{ numa }}:
         rfi_sktilde_buf: host_rfi_SKtilde_buffer{{ numa_sfx }}
         rfi_skbar_buf: host_rfi_SKbar_buffer{{ numa_sfx }}
         rfi_mask_buf: host_rfi_RFImask_buffer{{ numa_sfx }}
+        frame_mask_buf: host_rfi_RFIframemask_buffer{{ numa_sfx }}
+        sub_integration_ntime: n2k_sub_integration_ntime
         # Same value as legacy system. Can be increased or decreased based
         # on the rate at which we want to be sending packets
         frames_per_packet: 10
