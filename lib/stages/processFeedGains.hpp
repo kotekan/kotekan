@@ -95,6 +95,9 @@ protected:
     /// fixed scaling factor
     float scaling_factor;
 
+    /// Lock when changing status of scaling_factor callback
+    std::mutex mtx;
+
     /// Where the output stream begins, in FPGA samples after the first mask frame, for consumers
     /// whose data begin later than the voltages. Whole lifetimes of it skip mask frames. 0 by
     /// default.
@@ -106,6 +109,9 @@ protected:
     std::vector<int> coarse_freq;
 
 private:
+    /// configUpdater callback to set scaling_factor at runtime
+    bool update_scaling_factor_callback(nlohmann::json& json);
+
     /// Copy gain from a buffer and apply an upchannelization algorithm to gains for a single
     /// beam. Default duplicates the gain for each subfrequency.
     void copy_upchannelize(float* frame, size_t beam_id);
