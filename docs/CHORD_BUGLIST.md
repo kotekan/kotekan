@@ -1087,6 +1087,30 @@ and the cube leg's unit. Until this is understood, stop the broker and gather by
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
+### #249 — a GNSS satellite's lane is applied with geometry 0.2-0.55 s old: the steering table is rebuilt only per 3.5 mm of path error, and MEO lanes are not turned to the frame's time (2026-12-01, KV: "Let's file the MEO geometric corrections as a bug in the buglist -- they're far subdominant right now")
+**What [live, cx43 GPU 0, 12-01 14:15Z; `~/gnss/fixtures/l5_floor_1201/README.md`, `lane_sf.py`, `gate_lag.py`]:** the
+lane path has no transport delay to speak of: the 10.5 ms records and the N2 frames both run about 0.55 s behind the wall
+clock and reach `GnssN2Project` in step. The lateness is in the geometry the lane carries:
+- `ElemSteer::refresh` (`gnssElemSteer.hpp`) rebuilds a slot's table when the path error across the array reaches
+  `REBUILD_PATH_M` 3.5 mm or after `REBUILD_S` 0.5 s. For a GNSS satellite (1.0-1.6e-4 rad/s, array extent 73.6 m) that
+  is every 0.30-0.48 s: measured steps 0.342 s (G01) and 0.388 s (C41) = 3.5 mm / (rate x 73.6 m). The published lane is
+  conj(D(last rebuild)) x the averaged steered row, and `get_lanes`' `t_utc` is that rebuild time.
+- The rows inside the 0.5 s average were steered with a table up to one interval old, so the average sits another half
+  interval behind.
+- `build_lanes` turns a lane to the frame's time only above `LANE_RESTEER_RATE` 1e-3 rad/s (`GnssN2Project.hpp`): LEO
+  only.
+Together the lane's geometry is 0.5-1.5 rebuild intervals behind the frame it is applied to (mean about 0.36 s).
+**Size:** a strong lane turns 0.3-0.43% per s^2 from geometry alone, so this leaves about 0.05% of a satellite's power
+(-33 dB). The L5 core's proportional leak measures 0 +- 0.1-0.17% and its floor is additive (the same write-up), so
+this is far below what limits the projection today.
+**Fix (node, two small changes):** (1) rebuild the table of a slot that publishes lanes at every record (about 900
+phasors per satellite per rebuild), or lower `REBUILD_PATH_M` by 10x; (2) set `LANE_RESTEER_RATE` to 0 so every lane
+with a track is turned to the frame's time (`lane_turn`: about 226k phasors per frame per GPU, 6-9 ms of one thread
+over two workers; the stage uses 17.5-19 ms of the 42 ms frame on all seven nodes, 12-01).
+**When:** once the lanes' own leak matters, i.e. after the additive floor (the noise hole under lanes that turn inside a
+21 s bin, and the unattributed 0.31 Jy) is dealt with. Check with `lane_sf.py` on a `get_lanes` poll: the raw change of
+a strong lane at 1 s lag should fall from 0.24-0.66% to the re-steered 0.13-0.43%.
+
 ### #246 — a lane carried to another channel gets a different instrumental phase on each GPU: make it one fleet-wide phase per element and channel (2026-11-26, KV: "yes, let's rework the per-element delay so it's fleet-wide. It's one number per element, *per frequency*, isn't it?")
 **What [code, 11-26]:** lanes travel fleet-wide (`lane_relay.py`), but the instrumental phase a transfer applies depends
 on where it runs. A transfer on the measuring GPU uses that chain's own `InstDelay`, which needs two or more of its
