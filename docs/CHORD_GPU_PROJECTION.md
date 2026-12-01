@@ -538,3 +538,40 @@ GPU 0 on the GPU and GPU 1 on the CPU; the command lives in the stock `run_n2k`.
 6. Rollback: remove the key, regenerate, cycle: the stage's CPU path, as today but for the float
    basis.
 
+
+## 8. The noise model (2026-12-01)
+
+**Why.** A projection removes the noise along its lanes too. The lanes turn within a 21 s N² bin,
+so the bin's noise hole is the mean of P N P over ~500 frames, and the mean projector record gives
+it only to first order. The second-order rest is system noise left in the blank-sky beams: in the
+L5 core, 0.21 -> 0.38 Jy per channel and bin pair of the 0.49 Jy measured on 12-01
+(`~/gnss/fixtures/l5_floor_1201/README.md`). Nearly all of it comes from each input's noise level
+and the X-Y product of each dish (0.2 of the noise; products between dishes are 0.002).
+
+**What.** `GnssN2Project` `noise_model` keeps, per live channel, N on the stations axis: each
+station's auto and the product of each pair in `noise_model_pairs` (the two inputs of a dish). The
+live block is written as P (V - N) P + N; on the GPU, `cudaGnssN2Project` takes N off the dense V
+before W = V Qt and leaves the update as it was, which gives the same. N is learned from the
+projected blocks themselves (`gnss_n2proj::model_update`): E[Y] = N + P (E[V] - N) P, so each
+modelled entry moves toward Y by alpha / (P_aa P_bb), alpha = 1 - exp(-dt / noise_model_tau_s),
+with the fixed point N = E[V] on those entries. Nothing is fitted offline and nothing is loaded.
+The model holds no products between dishes, so no satellite power goes back into them.
+
+**Records.** The basis record is version 2 (the pairs after the stations; per slot a flag, then
+float d[n] and complex<float> s[n_pairs] after q), and N2Accumulate's mean-projector record is
+version 2 with the bin mean of N weighted as C (N2Accumulate.hpp). The bin's visibilities minus
+that mean are exactly the mean of P (V - N) P. Offline, `fixtures/deproj_1125/pmlib.py`
+`Record.read_model()` reads it and `pbar_real.py` takes it off per bin.
+
+**Gauges.** `kotekan_gnss_n2project_noise_frac{freq_id}` (mean modelled auto over mean raw auto,
+below 1 by the satellite power in the autos) and `..._noise_xpol{freq_id}` (mean |s| over
+sqrt(d_a d_b), ~0.2 on sky). With the model `auto_proj_db` reads the noise put back, near
+`auto_raw_db` less the satellites, and `null_db` reads lower than without it.
+
+**Tests.** Boost `test_gnss_n2project_math` (the record sizes, model_add around project() against
+the brute force, model_update settling on E[V]'s modelled entries under moving bases);
+`cuda_gnss_n2_project_test` (a version 2 case: every word within a count of the CPU path);
+`gpu_batch/run_n2accum_gnssproject_gpu_noise.yaml` with `scripts/gnss/n2proj_gpu_check.py
+--config ...` (each path's every frame is P (V - N) P + N of its raw frame and its own record);
+`cpu_batch/run_n2accum_gnssproject_noise.yaml` (N2Accumulate's version 2 record). Generator
+`--n2-project-noise-model` in gnss-broker.

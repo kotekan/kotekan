@@ -5,10 +5,11 @@ namespace gnss_cuda {
 namespace {
 
 // Basis record (GnssN2Project.hpp): 64-byte header, int32 stations[n], then per slot int32
-// freq_id, k, two unused and complex<float> q[k_slot][n]. The slots start 4 n bytes in, so
-// their floats are read one at a time (an odd n leaves them 4-byte aligned only).
-__device__ inline const uint8_t* rec_slot(const uint8_t* rec, int n, int k_slot, int s) {
-    return rec + 64 + 4 * (size_t)n + (size_t)s * (16 + 8 * (size_t)k_slot * n);
+// freq_id, k, flags, unused and complex<float> q[k_slot][n] (version 2: the noise model's pairs
+// before the slots and its d and s after q). The slots may be 4-byte aligned only, so their
+// floats are read one at a time.
+__device__ inline const uint8_t* rec_slot(const uint8_t* rec, const N2pRec& L, int s) {
+    return rec + L.head + (size_t)s * L.slot;
 }
 
 // Word offset of entry (i, j), i >= j, in one channel (gnss_n2proj::Layout::idx).
@@ -49,11 +50,12 @@ __global__ void k_dense_v(const int32_t* frame, const int* chan, float2* V) {
 }
 
 // One block per slot, a thread per input.
-__global__ void k_embed_q(const uint8_t* rec, int n, int k_slot, int k_ld, float2* Qt) {
+__global__ void k_embed_q(const uint8_t* rec, N2pRec L, int k_ld, float2* Qt) {
     __shared__ int inv[N2P_INPUTS];
     const int s = blockIdx.x, i = threadIdx.x;
     inv[i] = -1;
     __syncthreads();
+    const int n = L.n;
     const int32_t* st = (const int32_t*)(rec + 64);
     for (int a = i; a < n; a += blockDim.x) {
         const int e = st[a];
@@ -61,8 +63,8 @@ __global__ void k_embed_q(const uint8_t* rec, int n, int k_slot, int k_ld, float
             inv[e] = a;
     }
     __syncthreads();
-    const uint8_t* slot = rec_slot(rec, n, k_slot, s);
-    const int k = min(*(const int32_t*)(slot + 4), k_slot);
+    const uint8_t* slot = rec_slot(rec, L, s);
+    const int k = min(*(const int32_t*)(slot + 4), L.k_slot);
     const float* q = (const float*)(slot + 16);
     float2* out = Qt + (size_t)s * N2P_INPUTS * k_ld;
     const int a = inv[i];
@@ -76,20 +78,45 @@ __global__ void k_embed_q(const uint8_t* rec, int n, int k_slot, int k_ld, float
     }
 }
 
+// One block per slot. V(i, j) is V[s][i + 128 j].
+__global__ void k_model(const uint8_t* rec, N2pRec L, float2* V) {
+    const int s = blockIdx.x;
+    const uint8_t* slot = rec_slot(rec, L, s);
+    if (!(*(const int32_t*)(slot + 8) & 1) || *(const int32_t*)(slot + 4) <= 0)
+        return;
+    const int32_t* st = (const int32_t*)(rec + 64);
+    const int32_t* pr = (const int32_t*)(rec + 68 + 4 * (size_t)L.n);
+    const float* d = (const float*)(slot + 16 + 8 * (size_t)L.k_slot * L.n);
+    const float* sp = d + L.n; // complex<float> s[n_pairs]
+    float2* v = V + (size_t)s * N2P_INPUTS * N2P_INPUTS;
+    for (int a = threadIdx.x; a < L.n; a += blockDim.x)
+        v[(size_t)st[a] * (N2P_INPUTS + 1)].x -= d[a];
+    for (int p = threadIdx.x; p < L.n_pairs; p += blockDim.x) {
+        const int i = st[pr[2 * p]], j = st[pr[2 * p + 1]];
+        const float re = sp[2 * p], im = sp[2 * p + 1];
+        float2& vij = v[i + (size_t)N2P_INPUTS * j];
+        float2& vji = v[j + (size_t)N2P_INPUTS * i];
+        vij.x -= re;
+        vij.y -= im;
+        vji.x -= re;
+        vji.y += im;
+    }
+}
+
 // One block per (16x16 lower-triangle block, slot), a thread per entry.
-__global__ void k_update(int32_t* frame, const int* chan, const uint8_t* rec, int n, int k_slot,
-                         int k, int k_ld, const float2* Qt, const float2* Z) {
+__global__ void k_update(int32_t* frame, const int* chan, const uint8_t* rec, N2pRec L, int k,
+                         int k_ld, const float2* Qt, const float2* Z) {
     extern __shared__ float2 sm[]; // Qt and Z rows of the block's i and j: 4 x [k][16]
     __shared__ unsigned char is_st[N2P_INPUTS];
     const int s = blockIdx.y, b = blockIdx.x;
     const int t = threadIdx.y * N2P_BS + threadIdx.x;
-    if (*(const int32_t*)(rec_slot(rec, n, k_slot, s) + 4) <= 0)
+    if (*(const int32_t*)(rec_slot(rec, L, s) + 4) <= 0)
         return; // the whole block: nothing projected on this slot
     if (t < N2P_INPUTS)
         is_st[t] = 0;
     __syncthreads();
     const int32_t* st = (const int32_t*)(rec + 64);
-    for (int a = t; a < n; a += N2P_BS * N2P_BS) {
+    for (int a = t; a < L.n; a += N2P_BS * N2P_BS) {
         const int e = st[a];
         if (e >= 0 && e < N2P_INPUTS)
             is_st[e] = 1;
@@ -142,13 +169,19 @@ void launch_n2proj_gather(const int32_t* frame, const int* chan, int n_slots, in
     k_gather<<<dim3(18, n_slots), 256, 0, stream>>>((const int4*)frame, chan, (int4*)out);
 }
 
-void launch_n2proj_dense(const int32_t* frame, const int* chan, const uint8_t* rec, int n,
-                         int k_slot, int n_slots, int k_ld, float2* V, float2* Qt,
-                         cudaStream_t stream) {
+void launch_n2proj_dense(const int32_t* frame, const int* chan, const uint8_t* rec, N2pRec L,
+                         int n_slots, int k_ld, float2* V, float2* Qt, cudaStream_t stream) {
     if (n_slots <= 0)
         return;
     k_dense_v<<<dim3(N2P_INPUTS, n_slots), N2P_INPUTS, 0, stream>>>(frame, chan, V);
-    k_embed_q<<<n_slots, N2P_INPUTS, 0, stream>>>(rec, n, k_slot, k_ld, Qt);
+    k_embed_q<<<n_slots, N2P_INPUTS, 0, stream>>>(rec, L, k_ld, Qt);
+}
+
+void launch_n2proj_model(const uint8_t* rec, N2pRec L, int n_slots, float2* V,
+                         cudaStream_t stream) {
+    if (n_slots <= 0 || L.n_pairs < 0)
+        return;
+    k_model<<<n_slots, N2P_INPUTS, 0, stream>>>(rec, L, V);
 }
 
 cublasStatus_t n2proj_wz(cublasHandle_t handle, int n_slots, int k, int k_ld, const float2* V,
@@ -175,7 +208,7 @@ cublasStatus_t n2proj_wz(cublasHandle_t handle, int n_slots, int k, int k_ld, co
                                      N2P_INPUTS, sQ, m, k_ld, sM, &one, w, N2P_INPUTS, sQ, n_slots);
 }
 
-void launch_n2proj_update(int32_t* frame, const int* chan, const uint8_t* rec, int n, int k_slot,
+void launch_n2proj_update(int32_t* frame, const int* chan, const uint8_t* rec, N2pRec L,
                           int n_slots, int k, int k_ld, const float2* Qt, const float2* Z,
                           cudaStream_t stream) {
     if (n_slots <= 0 || k <= 0)
@@ -184,8 +217,8 @@ void launch_n2proj_update(int32_t* frame, const int* chan, const uint8_t* rec, i
     // Above the default 48 KB with is_st (k >= 96) the kernel must opt in, on the current device.
     if (sh + N2P_INPUTS > 48 * 1024)
         cudaFuncSetAttribute(k_update, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sh);
-    k_update<<<dim3(N2P_BLOCKS, n_slots), dim3(N2P_BS, N2P_BS), sh, stream>>>(
-        frame, chan, rec, n, k_slot, k, k_ld, Qt, Z);
+    k_update<<<dim3(N2P_BLOCKS, n_slots), dim3(N2P_BS, N2P_BS), sh, stream>>>(frame, chan, rec, L,
+                                                                              k, k_ld, Qt, Z);
 }
 
 } // namespace gnss_cuda

@@ -19,6 +19,10 @@ checks:
   - the gauges, per freq_id: lane_k and auto_raw_db equal on both stages, auto_proj_db within
     0.001 dB; null_db is reported (the GPU stage starts its EMA a frame later); the command's lag
     and dropped frames are reported.
+With version 2 records (GnssN2Project noise_model, run_n2accum_gnssproject_gpu_noise.yaml) the
+model changes every frame, so the two paths never apply the same record: instead each path's
+every frame must be, within a count, P (V - N) P + N re-computed here from the raw frame and the
+basis and model its own record holds; auto_proj_db is reported, not compared.
 Exit 0 when every check passes.
 """
 import argparse
@@ -67,21 +71,76 @@ def read_raw(path, frame_size):
 
 
 def record(b):
-    """(seq, src_seq, k[slots], slot bytes[slots]) of a basis record."""
+    """(seq, src_seq, k[slots], slot bytes[slots], freq_id[slots], the layout) of a basis
+    record, version 1 or 2 (the noise model's pairs before the slots)."""
     (seq,) = np.frombuffer(b, "<i8", 1, 0)
     ver, n, nint, slots, k_slot, slot_bytes, magic = np.frombuffer(b, "<i4", 7, 8)
     (src,) = np.frombuffer(b, "<i8", 1, 40)
-    assert ver == 1 and magic == 0x53414250, "not a basis record"
+    assert ver in (1, 2) and magic == 0x53414250, "not a basis record"
+    st = np.frombuffer(b, "<i4", n, 64)
+    npair, pairs = -1, None
     head = 64 + 4 * n
+    if ver == 2:
+        npair = int(np.frombuffer(b, "<i4", 1, head)[0])
+        pairs = np.frombuffer(b, "<i4", 2 * npair, head + 4).reshape(npair, 2)
+        head += 4 + 8 * npair
     sl = [b[head + s * slot_bytes : head + (s + 1) * slot_bytes] for s in range(slots)]
     k = [int(np.frombuffer(x, "<i4", 1, 4)[0]) for x in sl]
+    lay = dict(
+        ver=int(ver), n=int(n), k_slot=int(k_slot), st=st, npair=npair, pairs=pairs
+    )
     return (
         int(seq),
         int(src),
         k,
         sl,
         [int(np.frombuffer(x, "<i4", 1, 0)[0]) for x in sl],
+        lay,
     )
+
+
+IJ = np.tril_indices(128)  # i >= j: the words of an n2k channel
+
+
+def word_index():
+    i, j = IJ[0], IJ[1]
+    b = (i // 16) * (i // 16 + 1) // 2 + j // 16
+    return ((b * 16 + i % 16) * 16 + j % 16) * 2
+
+
+WI = word_index()
+
+
+def reproject(raw, slot, lay):
+    """The channel words P (V - N) P + N, rounded, for the raw words and one record slot."""
+    n, k_slot, st = lay["n"], lay["k_slot"], lay["st"]
+    k, flags = np.frombuffer(slot, "<i4", 2, 4)
+    if k <= 0:
+        return raw.copy()
+    V = np.zeros((128, 128), complex)
+    V[IJ] = raw[WI] + 1j * raw[WI + 1]
+    V[IJ[1], IJ[0]] = np.conj(V[IJ])
+    q = (
+        np.frombuffer(slot, "<c8", k_slot * n, 16)
+        .reshape(k_slot, n)[:k]
+        .astype(complex)
+    )
+    Qt = np.zeros((128, k), complex)
+    Qt[st] = q.T
+    N = np.zeros((128, 128), complex)
+    if lay["ver"] == 2 and flags & 1:
+        d = np.frombuffer(slot, "<f4", n, 16 + 8 * k_slot * n).astype(float)
+        s = np.frombuffer(slot, "<c8", lay["npair"], 16 + 8 * k_slot * n + 4 * n)
+        N[st, st] = d
+        a, b = st[lay["pairs"][:, 0]], st[lay["pairs"][:, 1]]
+        N[a, b] = s
+        N[b, a] = np.conj(s)
+    P = np.eye(128) - Qt @ Qt.conj().T
+    out = P @ (V - N) @ P + N
+    w = raw.copy()
+    w[WI] = np.rint(out[IJ].real)
+    w[WI + 1] = np.where(IJ[0] == IJ[1], 0, np.rint(out[IJ].imag))
+    return w
 
 
 def metrics(port):
@@ -203,6 +262,28 @@ def check_files(outdir, cfg, n_want):
     )
     slot_ch = [fids.index(x) for x in gr[0][4]]
     other = [ch for ch in range(nf) if ch not in slot_ch]
+    if gr[0][5]["ver"] == 2:
+        for name, F, recs in (("GPU", G, gr), ("CPU", C, cr)):
+            good = nw = nd = maxd = 0
+            for i in range(n):
+                for s, ch in enumerate(slot_ch):
+                    ref = reproject(R[i][ch], recs[i][3][s], recs[i][5])
+                    d = np.abs(F[i][ch].astype(np.int64) - ref)
+                    nw += d.size
+                    nd += np.count_nonzero(d)
+                    maxd = max(maxd, int(d.max()))
+            on = sum(
+                1
+                for r in recs[:n]
+                for x in r[3]
+                if np.frombuffer(x, "<i4", 1, 8)[0] & 1
+            )
+            check(
+                maxd <= 1 and on > 0,
+                "%s path: every frame is P (V - N) P + N of its raw frame and its own record, "
+                "within a count (%d of %d words differ, max |d| %d; the model on %d slots)"
+                % (name, nd, nw, maxd, on),
+            )
     same = close = none = none_ok = 0
     n_diff = n_words = max_d = 0
     for i in range(n):
@@ -217,7 +298,7 @@ def check_files(outdir, cfg, n_want):
             none += 1
             none_ok += np.array_equal(G[i], R[i])
     check(
-        same >= n // 2 and close == same,
+        (same >= n // 2 or gr[0][5]["ver"] == 2) and close == same,
         "%d of %d frames had the same basis on both paths; within a count on %d (%d of %d "
         "live-channel words differ, %.3f%%, max |d| %d)"
         % (same, n, close, n_diff, n_words, 100.0 * n_diff / max(n_words, 1), max_d),
@@ -299,7 +380,29 @@ def check_gauges(text, live_fids, n_want):
         "auto_raw_db equal on both stages",
     )
     d_ap = max(abs(ap[0][f] - ap[1][f]) for f in live_fids)
-    check(d_ap < 1e-3, "auto_proj_db within 0.001 dB (%.2g)" % d_ap)
+    if gauge(text, "noise_frac", gpu):
+        print(
+            "  noise model: auto_proj_db GPU - CPU stage up to %.3g dB (not compared)"
+            % d_ap
+        )
+        nf = [gauge(text, "noise_frac", s) for s in (gpu, cpu)]
+        xp = [gauge(text, "noise_xpol", s) for s in (gpu, cpu)]
+        print(
+            "  noise_frac / noise_xpol GPU, CPU stage: %s"
+            % ", ".join(
+                "%d %.3f/%.3f, %.3f/%.3f"
+                % (
+                    f,
+                    nf[0].get(f, 0),
+                    xp[0].get(f, 0),
+                    nf[1].get(f, 0),
+                    xp[1].get(f, 0),
+                )
+                for f in live_fids
+            )
+        )
+    else:
+        check(d_ap < 1e-3, "auto_proj_db within 0.001 dB (%.2g)" % d_ap)
     print(
         "  null_db GPU / CPU stage: %s"
         % ", ".join(

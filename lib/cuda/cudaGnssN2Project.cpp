@@ -73,6 +73,27 @@ cudaGnssN2Project::cudaGnssN2Project(Config& config, const std::string& unique_n
     if (k_slot < 1 || k_slot > (int)stations.size() || k_slot > 96)
         FATAL_ERROR("cudaGnssN2Project: k_lanes_max {:d} must be in [1, min(96, {:d})]", k_slot,
                     (int)stations.size());
+    const int n = (int)stations.size();
+    int n_pairs = -1;
+    if (config.exists(unique_name, "noise_model_pairs")) {
+        for (const std::vector<int>& pr :
+             config.get<std::vector<std::vector<int>>>(unique_name, "noise_model_pairs")) {
+            const auto ia = std::find(stations.begin(), stations.end(), pr.empty() ? -1 : pr[0]);
+            const auto ib = std::find(stations.begin(), stations.end(), pr.size() < 2 ? -1 : pr[1]);
+            if (pr.size() != 2 || ia == stations.end() || ib == stations.end() || ia == ib)
+                FATAL_ERROR("cudaGnssN2Project: noise_model_pairs entry {:d} is not a pair of two "
+                            "stations",
+                            (int)nm_pairs.size() / 2);
+            nm_pairs.push_back((int32_t)(std::min(ia, ib) - stations.begin()));
+            nm_pairs.push_back((int32_t)(std::max(ia, ib) - stations.begin()));
+        }
+        n_pairs = (int)nm_pairs.size() / 2;
+    }
+    rec_layout = {n, k_slot, n_pairs,
+                  n_pairs < 0 ? gnss_n2proj::basis_head_bytes(n)
+                              : gnss_n2proj::basis_head_bytes(n, n_pairs),
+                  n_pairs < 0 ? gnss_n2proj::basis_slot_bytes(k_slot, n)
+                              : gnss_n2proj::basis_slot_bytes(k_slot, n, n_pairs)};
     if (instance_num == 0) {
         in_basis->register_consumer(unique_name);
         live->register_producer(unique_name);
@@ -123,8 +144,7 @@ void cudaGnssN2Project::resolve(const chordMetadata& meta) {
     if (S == 0)
         FATAL_ERROR("cudaGnssN2Project: none of the {:d} live_freq_ids is on this GPU",
                     (int)live_freq_ids.size());
-    const size_t need =
-        gnss_n2proj::basis_head_bytes(n) + S * gnss_n2proj::basis_slot_bytes(k_slot, n);
+    const size_t need = rec_layout.head + S * rec_layout.slot;
     if (rec_bytes < need)
         FATAL_ERROR("cudaGnssN2Project: {:s} frames hold {:d} bytes; the record of {:d} slots "
                     "needs {:d}",
@@ -161,24 +181,29 @@ void cudaGnssN2Project::check_record(const uint8_t* rec) {
         FATAL_ERROR("cudaGnssN2Project: a record in {:s} before the first frame",
                     in_basis->buffer_name);
     const int n = (int)stations.size(), S = (int)st.slot_chan.size();
+    const int32_t version =
+        rec_layout.n_pairs < 0 ? gnss_n2proj::BASIS_VERSION : gnss_n2proj::BASIS_VERSION_MODEL;
     int32_t h[7];
     std::memcpy(h, rec + 8, sizeof(h));
-    if (h[0] != gnss_n2proj::BASIS_VERSION || h[6] != gnss_n2proj::BASIS_MAGIC || h[1] != n
-        || h[2] != 1 || h[3] != S || h[4] != k_slot
-        || h[5] != (int32_t)gnss_n2proj::basis_slot_bytes(k_slot, n))
+    if (h[0] != version || h[6] != gnss_n2proj::BASIS_MAGIC || h[1] != n || h[2] != 1 || h[3] != S
+        || h[4] != k_slot || h[5] != (int32_t)rec_layout.slot)
         FATAL_ERROR("cudaGnssN2Project: {:s} holds a record of version {:d}, {:d} stations, {:d} "
                     "integrations, {:d} slots of {:d}; expected version {:d}, {:d}, 1, {:d} of "
                     "{:d}",
-                    in_basis->buffer_name, h[0], h[1], h[2], h[3], h[4], gnss_n2proj::BASIS_VERSION,
-                    n, S, k_slot);
+                    in_basis->buffer_name, h[0], h[1], h[2], h[3], h[4], version, n, S, k_slot);
     if (std::memcmp(rec + 64, stations.data(), 4 * (size_t)n) != 0)
         FATAL_ERROR("cudaGnssN2Project: the record's stations are not this command's");
+    if (rec_layout.n_pairs >= 0) {
+        int32_t np;
+        std::memcpy(&np, rec + 64 + 4 * (size_t)n, sizeof(np));
+        if (np != rec_layout.n_pairs
+            || std::memcmp(rec + 68 + 4 * (size_t)n, nm_pairs.data(), 4 * nm_pairs.size()) != 0)
+            FATAL_ERROR("cudaGnssN2Project: the record's noise model pairs are not this "
+                        "command's");
+    }
     for (int s = 0; s < S; ++s) {
         int32_t sh[2];
-        std::memcpy(sh,
-                    rec + gnss_n2proj::basis_head_bytes(n)
-                        + s * gnss_n2proj::basis_slot_bytes(k_slot, n),
-                    sizeof(sh));
+        std::memcpy(sh, rec + rec_layout.head + s * rec_layout.slot, sizeof(sh));
         if (sh[0] != st.slot_fid[s] || sh[1] < 0 || sh[1] > k_slot)
             FATAL_ERROR("cudaGnssN2Project: record slot {:d} holds freq_id {:d} with k {:d}; "
                         "expected freq_id {:d}, k <= {:d}",
@@ -190,21 +215,25 @@ void cudaGnssN2Project::write_empty() {
     const cudaGnssN2ProjectState& st = state();
     const int n = (int)stations.size(), S = (int)st.slot_chan.size();
     std::memset(staging, 0, rec_bytes);
-    const int32_t h[7] = {gnss_n2proj::BASIS_VERSION,
+    const int32_t h[7] = {rec_layout.n_pairs < 0 ? gnss_n2proj::BASIS_VERSION
+                                                 : gnss_n2proj::BASIS_VERSION_MODEL,
                           n,
                           1,
                           S,
                           k_slot,
-                          (int32_t)gnss_n2proj::basis_slot_bytes(k_slot, n),
+                          (int32_t)rec_layout.slot,
                           gnss_n2proj::BASIS_MAGIC};
     std::memcpy(staging + 8, h, sizeof(h));
     const int64_t none = -1;
     std::memcpy(staging + gnss_n2proj::BASIS_SRC_SEQ, &none, sizeof(none));
     std::memcpy(staging + 64, stations.data(), 4 * (size_t)n);
+    if (rec_layout.n_pairs >= 0) {
+        std::memcpy(staging + 64 + 4 * (size_t)n, &rec_layout.n_pairs, sizeof(int32_t));
+        std::memcpy(staging + 68 + 4 * (size_t)n, nm_pairs.data(), 4 * nm_pairs.size());
+    }
     for (int s = 0; s < S; ++s)
-        std::memcpy(staging + gnss_n2proj::basis_head_bytes(n)
-                        + s * gnss_n2proj::basis_slot_bytes(k_slot, n),
-                    &st.slot_fid[s], sizeof(int32_t));
+        std::memcpy(staging + rec_layout.head + s * rec_layout.slot, &st.slot_fid[s],
+                    sizeof(int32_t));
 }
 
 int cudaGnssN2Project::wait_on_precondition() {
@@ -250,7 +279,7 @@ cudaEvent_t cudaGnssN2Project::execute(cudaPipelineState&, const std::vector<cud
         FATAL_ERROR("cudaGnssN2Project: {:s}[{:d}] has no metadata", corr_mem, gpu_frame_id);
     if (!st.resolved)
         resolve(*meta);
-    const int n = (int)stations.size(), S = (int)st.slot_chan.size();
+    const int S = (int)st.slot_chan.size();
     seq = meta->get_fpga_seq_num();
     tdf = meta->get_time_downsampling_fpga();
     if (st.records == 0)
@@ -261,9 +290,7 @@ cudaEvent_t cudaGnssN2Project::execute(cudaPipelineState&, const std::vector<cud
     k_applied.resize(S);
     int k_max = 0;
     for (int s = 0; s < S; ++s) {
-        std::memcpy(&k_applied[s],
-                    staging + gnss_n2proj::basis_head_bytes(n)
-                        + s * gnss_n2proj::basis_slot_bytes(k_slot, n) + 4,
+        std::memcpy(&k_applied[s], staging + rec_layout.head + s * rec_layout.slot + 4,
                     sizeof(int32_t));
         k_max = std::max(k_max, (int)k_applied[s]);
     }
@@ -280,14 +307,15 @@ cudaEvent_t cudaGnssN2Project::execute(cudaPipelineState&, const std::vector<cud
     CHECK_CUDA_ERROR(cudaMemcpyAsync(d_rec, staging, rec_bytes, cudaMemcpyHostToDevice, stream));
     gnss_cuda::launch_n2proj_gather(d_corr, st.d_chan, S, d_live, stream);
     if (k_max > 0) {
-        gnss_cuda::launch_n2proj_dense(d_corr, st.d_chan, d_rec, n, k_slot, S, k_slot, st.d_v,
+        gnss_cuda::launch_n2proj_dense(d_corr, st.d_chan, d_rec, rec_layout, S, k_slot, st.d_v,
                                        st.d_q, stream);
+        gnss_cuda::launch_n2proj_model(d_rec, rec_layout, S, st.d_v, stream);
         cublasStatus_t bs = cublasSetStream(st.blas, stream);
         if (bs == CUBLAS_STATUS_SUCCESS)
             bs = gnss_cuda::n2proj_wz(st.blas, S, k_max, k_slot, st.d_v, st.d_q, st.d_w, st.d_m);
         if (bs != CUBLAS_STATUS_SUCCESS)
             FATAL_ERROR("cudaGnssN2Project: cuBLAS: {:s}", cublasGetStatusString(bs));
-        gnss_cuda::launch_n2proj_update(d_corr, st.d_chan, d_rec, n, k_slot, S, k_max, k_slot,
+        gnss_cuda::launch_n2proj_update(d_corr, st.d_chan, d_rec, rec_layout, S, k_max, k_slot,
                                         st.d_q, st.d_w, stream);
     }
     gnss_cuda::launch_n2proj_gather(d_corr, st.d_chan, S, d_live + half, stream);

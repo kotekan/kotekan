@@ -56,6 +56,18 @@ inline size_t basis_head_bytes(int n) {
 inline size_t basis_slot_bytes(int k_slot, int n) {
     return 16 + 8 * (size_t)k_slot * n;
 }
+/// Version 2 carries the noise model applied with the basis (GnssN2Project noise_model): the
+/// header goes on after the stations with int32 n_pairs and int32 pairs[n_pairs][2] (positions
+/// on the stations axis, a < b), and each slot after q with float d[n] and complex<float>
+/// s[n_pairs]; the slot's third int32 holds BASIS_FLAG_MODEL when d and s are set.
+constexpr int32_t BASIS_VERSION_MODEL = 2;
+constexpr int32_t BASIS_FLAG_MODEL = 1;
+inline size_t basis_head_bytes(int n, int n_pairs) {
+    return basis_head_bytes(n) + 4 + 8 * (size_t)n_pairs;
+}
+inline size_t basis_slot_bytes(int k_slot, int n, int n_pairs) {
+    return basis_slot_bytes(k_slot, n) + 4 * (size_t)n + 8 * (size_t)n_pairs;
+}
 
 /// cudaGnssN2Project's live-block frame, version 1: a 64-byte header (int64 seq, the applied
 /// record's source seq (-1 none); int32 version, n_slots, words per slot, magic), int32 k[n_slots]
@@ -240,6 +252,41 @@ inline void project(int n, int k, const cd* q, cd* V, std::vector<cd>& W, std::v
 inline void round_to_float(cd* q, size_t len) {
     for (size_t i = 0; i < len; ++i)
         q[i] = cd(std::complex<float>(q[i]));
+}
+
+/// V <- V + sign N for the noise model N of one channel on the stations axis: diag(d), and per
+/// pair p = (a, b) s_p at V[a][b] and conj(s_p) at V[b][a]. With N subtracted before project()
+/// and added after, the block becomes (I - Q Q^H) (V - N) (I - Q Q^H) + N.
+inline void model_add(int n, int n_pairs, const int32_t* pairs, const double* d, const cd* s,
+                      double sign, cd* V) {
+    for (int a = 0; a < n; ++a)
+        V[(size_t)a * n + a] += sign * d[a];
+    for (int p = 0; p < n_pairs; ++p) {
+        const int a = pairs[2 * p], b = pairs[2 * p + 1];
+        V[(size_t)a * n + b] += sign * s[p];
+        V[(size_t)b * n + a] += sign * std::conj(s[p]);
+    }
+}
+
+/// One step of the noise model's estimate from the block it was applied to, Y = P (V - N) P + N
+/// with P = I - Q Q^H for the @p k rows of @p q. E[Y] = N + P (E[V] - N) P, so each entry of N
+/// moves toward Y by @p alpha over the projector's weight on it (P_aa P_bb); the fixed point is
+/// E[Y] = N on the model's entries, i.e. N = E[V] there. An input the basis nearly removes
+/// (P_aa < 0.2) says little about its own noise and keeps its estimate. @p pd is scratch.
+inline void model_update(int n, int k, const cd* q, int n_pairs, const int32_t* pairs, const cd* Y,
+                         double alpha, double* d, cd* s, std::vector<double>& pd) {
+    pd.assign(n, 1.0);
+    for (int j = 0; j < k; ++j)
+        for (int a = 0; a < n; ++a)
+            pd[a] -= std::norm(q[(size_t)j * n + a]);
+    for (int a = 0; a < n; ++a)
+        if (pd[a] >= 0.2)
+            d[a] += alpha * (Y[(size_t)a * n + a].real() - d[a]) / (pd[a] * pd[a]);
+    for (int p = 0; p < n_pairs; ++p) {
+        const int a = pairs[2 * p], b = pairs[2 * p + 1];
+        if (pd[a] >= 0.2 && pd[b] >= 0.2)
+            s[p] += alpha * (Y[(size_t)a * n + b] - s[p]) / (pd[a] * pd[b]);
+    }
 }
 
 /// The products between the stations @p st and the inputs @p ot outside them, as X[a][o] =

@@ -11,6 +11,7 @@
 #include "bufferContainer.hpp"
 #include "cudaCommand.hpp"
 #include "cudaDeviceInterface.hpp"
+#include "cudaGnssN2ProjectKernel.hpp"
 #include "prometheusMetrics.hpp"
 
 #include <cstdint>
@@ -83,6 +84,10 @@ public:
  * @conf in_basis_buf         String. The records GnssN2Project builds (its basis_buf).
  * @conf live_buf             String. The live-block frames, for GnssN2Project's in_buf.
  * @conf gpu_mem_basis        String. The applied record's device region, for cudaOutputData.
+ * @conf noise_model_pairs    Int list [m][2]. GnssN2Project's, when it runs noise_model: the
+ *                            records are then version 2, and each slot's noise model N is
+ *                            taken off the block before the projection's products and stays
+ *                            in it after, so the block becomes P (V - N) P + N.
  */
 class cudaGnssN2Project : public cudaCommand {
 public:
@@ -108,6 +113,8 @@ private:
     const std::vector<int> live_freq_ids;
     const int k_slot;
     const std::string corr_mem, basis_mem, live_mem;
+    std::vector<int32_t> nm_pairs; ///< noise model pairs, station positions; empty without
+    gnss_cuda::N2pRec rec_layout;  ///< the records' layout (version 2 with noise_model_pairs)
     Buffer* in_basis;
     Buffer* live;
     const size_t corr_bytes, rec_bytes;

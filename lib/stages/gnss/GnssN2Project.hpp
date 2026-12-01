@@ -234,6 +234,25 @@
  *  - int32 stations[n];
  *  - n_integrations x n_slots slots of slot_bytes = 16 + 8 k_slot n: int32 freq_id, k, two
  *    int32 unused; complex<float> q[k_slot][n] on the stations axis, the first k rows set.
+ * Version 2 (noise_model) adds int32 n_pairs and int32 pairs[n_pairs][2] after the stations,
+ * and to each slot the flag BASIS_FLAG_MODEL in its third int32 and, after q, the model applied:
+ * float d[n], complex<float> s[n_pairs] (gnssN2ProjectMath.hpp).
+ *
+ * Noise model. A projection removes the noise along its lanes too, and the lanes move within an
+ * N2 bin, so the bin's noise hole is the mean of P N P over its frames, which the mean projector
+ * gives only to first order. With noise_model the stage keeps, per live channel, a model N of the
+ * block's expectation on the stations axis: each station's auto and the product of each pair in
+ * noise_model_pairs. The block is written as P (V - N) P + N, so the bin's visibilities minus the
+ * bin mean of N are the mean of P (V - N) P, with no hole. N is estimated from the projected
+ * blocks themselves (gnss_n2proj::model_update, time constant noise_model_tau_s) and goes into
+ * the version 2 record with the basis it was applied with; N2Accumulate records its bin mean.
+ * The model holds no products between dishes, so no satellite power is added back into them.
+ * noise_frac (mean modelled auto over mean raw auto) and noise_xpol (mean |s_p| over
+ * sqrt(d_a d_b)) per freq_id report it.
+ * @conf noise_model         Bool (false). Needs source lanes and basis_buf.
+ * @conf noise_model_tau_s   Double. The estimate's time constant, s (10).
+ * @conf noise_model_pairs   Int list [m][2]. Station pairs whose product is modelled (the two
+ *                           inputs of each dish); empty models the autos only.
  *
  * @buffer basis_buf  Optional. The basis record, one frame per input frame, no metadata.
  *
@@ -340,6 +359,8 @@ private:
         std::vector<gnss::ElemSteer::cf> lane_sh; ///< lane_resteer scratch [n_elem]
         std::vector<cd> inst_uf, inst_us;         ///< inst_u_at scratch [n_elem]
         std::vector<double> rank_y;
+        std::vector<double> nd, pd; ///< noise model: d as applied (float-rounded); scratch
+        std::vector<cd> ns;         ///< noise model: s as applied
         uint64_t lane_dup = 0, lane_used = 0, proj = 0;
     };
     std::vector<Scratch> work; ///< per worker
@@ -370,8 +391,10 @@ private:
     size_t basis_head_bytes = 0, basis_slot_bytes = 0;
     int live_slots = 0;
     std::vector<int> live_slot; ///< per local channel: its basis and dump slot, -1 if not live
-    /// Write a slot: @p freq_id and the first @p k rows of @p q ([k][n]).
-    void write_basis_slot(uint8_t* slot, int freq_id, int k, const cd* q) const;
+    /// Write a slot: @p freq_id and the first @p k rows of @p q ([k][n]); with the noise model
+    /// also its flag and @p d and @p s (nullptr: none on this channel).
+    void write_basis_slot(uint8_t* slot, int freq_id, int k, const cd* q, const double* d = nullptr,
+                          const cd* s = nullptr) const;
 
     // Fleet lanes (docs/CHORD_FLEET_LANES.md)
     const bool fleet_lanes;
@@ -410,6 +433,15 @@ private:
     const double lane_inst_phase_max_age_s;
     /// cudaGnssN2Project projects the frame; this stage builds the bases from its live blocks.
     const bool gpu;
+
+    // Noise model
+    const bool noise_model;
+    const double noise_model_tau_s;
+    int nm_n = -1;                   ///< pairs modelled; -1 without the model (record version 1)
+    std::vector<int32_t> nm_pairs;   ///< [pair][2] positions on the stations axis, a < b
+    std::vector<double> nm_d;        ///< per channel [n]: modelled autos
+    std::vector<cd> nm_s;            ///< per channel [nm_n]: modelled pair products
+    std::vector<char> nm_set;        ///< per channel: the model has been seeded
     gnss::InstPhaseTable inst_phase; ///< main_thread's; empty = none
     gnss::InstPhaseTable inst_phase_pending;
     bool inst_phase_pending_set = false;

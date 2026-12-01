@@ -278,3 +278,108 @@ BOOST_AUTO_TEST_CASE(record_and_live_block_sizes) {
     BOOST_CHECK_EQUAL(gnss_n2proj::live_head_bytes(43) + 2 * 43 * L.per_freq() * sizeof(int32_t),
                       6340864u);
 }
+
+// Version 2 record sizes at production shape (113 stations, 56 dish pairs, 40 directions).
+BOOST_AUTO_TEST_CASE(record_sizes_with_the_noise_model) {
+    BOOST_CHECK_EQUAL(gnss_n2proj::basis_head_bytes(113, 56), 968u);
+    BOOST_CHECK_EQUAL(gnss_n2proj::basis_slot_bytes(40, 113, 56), 37076u);
+    BOOST_CHECK_EQUAL(gnss_n2proj::basis_head_bytes(113, 0), 520u);
+}
+
+namespace {
+// A noise model over n stations with a pair for station a and a + n/2: autos near 1, pair
+// products near 0.2.
+void noise_model(int n, std::vector<int32_t>& pairs, std::vector<double>& d, std::vector<cd>& s) {
+    pairs.clear();
+    for (int a = 0; a < n / 2; ++a) {
+        pairs.push_back(a);
+        pairs.push_back(a + n / 2);
+    }
+    d.resize(n);
+    for (double& x : d)
+        x = 1.0 + 0.12 * g(rng);
+    s.resize(pairs.size() / 2);
+    for (cd& x : s)
+        x = cd(0.15 * g(rng), 0.15 * g(rng));
+}
+
+std::vector<cd> dense_model(int n, const std::vector<int32_t>& pairs, const std::vector<double>& d,
+                            const std::vector<cd>& s) {
+    std::vector<cd> N((size_t)n * n, cd(0.0, 0.0));
+    gnss_n2proj::model_add(n, (int)s.size(), pairs.data(), d.data(), s.data(), 1.0, N.data());
+    return N;
+}
+} // namespace
+
+// model_add around project() gives P (V - N) P + N, against the brute-force projection.
+BOOST_AUTO_TEST_CASE(model_add_around_project) {
+    const int n = 24, k = 7;
+    std::vector<int32_t> pairs;
+    std::vector<double> d;
+    std::vector<cd> s;
+    noise_model(n, pairs, d, s);
+    const std::vector<cd> V = hermitian(n), N = dense_model(n, pairs, d, s);
+    gnss::ProjBasis B = basis(n, k);
+    const std::vector<cd> q(B.q.begin(), B.q.begin() + (size_t)k * n);
+    std::vector<cd> VmN((size_t)n * n);
+    for (size_t x = 0; x < VmN.size(); ++x)
+        VmN[x] = V[x] - N[x];
+    std::vector<cd> R = reference(n, n, k, q, VmN);
+    for (size_t x = 0; x < R.size(); ++x)
+        R[x] += N[x];
+    std::vector<cd> got = V, W, M;
+    gnss_n2proj::model_add(n, (int)s.size(), pairs.data(), d.data(), s.data(), -1.0, got.data());
+    gnss_n2proj::project(n, k, q.data(), got.data(), W, M);
+    gnss_n2proj::model_add(n, (int)s.size(), pairs.data(), d.data(), s.data(), 1.0, got.data());
+    double err = 0.0, ref = 0.0;
+    for (size_t x = 0; x < R.size(); ++x) {
+        err += std::norm(got[x] - R[x]);
+        ref += std::norm(R[x]);
+    }
+    BOOST_CHECK_LT(std::sqrt(err / ref), 1e-12);
+}
+
+// model_update on the expectation of the block a moving basis leaves, E[Y] = N + P (E[V] - N) P,
+// starts from the raw autos (satellite power in them, no pair products) and settles on E[V]'s
+// autos and pair products, whatever the rest of E[V] holds.
+BOOST_AUTO_TEST_CASE(model_update_settles_on_the_expected_block) {
+    const int n = 24, k = 9;
+    std::vector<int32_t> pairs;
+    std::vector<double> d_true;
+    std::vector<cd> s_true;
+    noise_model(n, pairs, d_true, s_true);
+    std::vector<cd> EV = dense_model(n, pairs, d_true, s_true);
+    // weak products between other stations, as sky would put there
+    for (int a = 0; a < n; ++a)
+        for (int b = a + 1; b < n; ++b)
+            if (b != a + n / 2) {
+                const cd x(0.005 * g(rng), 0.005 * g(rng));
+                EV[(size_t)a * n + b] += x;
+                EV[(size_t)b * n + a] += std::conj(x);
+            }
+    std::vector<double> d(n), pd;
+    std::vector<cd> s(s_true.size(), cd(0.0, 0.0));
+    for (int a = 0; a < n; ++a)
+        d[a] = 1.3 * d_true[a];
+    const double alpha = 0.01;
+    for (int it = 0; it < 4000; ++it) {
+        gnss::ProjBasis B = basis(n, k);
+        const std::vector<cd> q(B.q.begin(), B.q.begin() + (size_t)k * n);
+        const std::vector<cd> N = dense_model(n, pairs, d, s);
+        std::vector<cd> D((size_t)n * n);
+        for (size_t x = 0; x < D.size(); ++x)
+            D[x] = EV[x] - N[x];
+        std::vector<cd> Y = reference(n, n, k, q, D);
+        for (size_t x = 0; x < Y.size(); ++x)
+            Y[x] += N[x];
+        gnss_n2proj::model_update(n, k, q.data(), (int)s.size(), pairs.data(), Y.data(), alpha,
+                                  d.data(), s.data(), pd);
+    }
+    double ed = 0.0, es = 0.0;
+    for (int a = 0; a < n; ++a)
+        ed = std::max(ed, std::fabs(d[a] - d_true[a]) / d_true[a]);
+    for (size_t p = 0; p < s.size(); ++p)
+        es = std::max(es, std::abs(s[p] - s_true[p]));
+    BOOST_CHECK_LT(ed, 2e-3);
+    BOOST_CHECK_LT(es, 2e-3);
+}

@@ -1036,22 +1036,36 @@ bool N2Accumulate::receive_dtv_mask_enabled(nlohmann::json& update) {
 void N2Accumulate::init_proj(const uint8_t* basis, const std::vector<int>& coarse_freq) {
     int32_t head[7];
     std::memcpy(head, basis + 8, sizeof(head));
-    if (head[0] != 1 || head[6] != 0x53414250 || head[1] < 1 || head[1] > _num_elements
-        || head[2] != _n_integrations_per_n2k_frame || head[3] < 0 || head[4] < 0
-        || head[5] != 16 + 8 * head[4] * head[1])
-        FATAL_ERROR("N2Accumulate: {:s} is not a version 1 basis record for {:d} "
+    int32_t n_pairs = 0;
+    if (head[0] == 2 && head[1] >= 1 && head[1] <= _num_elements)
+        std::memcpy(&n_pairs, basis + 64 + 4 * (size_t)head[1], sizeof(n_pairs));
+    const int32_t model_bytes = head[0] == 2 ? 4 * head[1] + 8 * n_pairs : 0;
+    if ((head[0] != 1 && head[0] != 2) || head[6] != 0x53414250 || head[1] < 1
+        || head[1] > _num_elements || head[2] != _n_integrations_per_n2k_frame || head[3] < 0
+        || head[4] < 0 || n_pairs < 0 || n_pairs > head[1]
+        || head[5] != 16 + 8 * head[4] * head[1] + model_bytes)
+        FATAL_ERROR("N2Accumulate: {:s} is not a version 1 or 2 basis record for {:d} "
                     "sub-integrations per frame",
                     in_proj_basis_buf->buffer_name, _n_integrations_per_n2k_frame);
+    _proj_version = head[0];
     _proj_n = head[1];
     _proj_slots = head[3];
-    _proj_head_bytes = 64 + 4 * (size_t)_proj_n;
+    _proj_n_pairs = n_pairs;
+    _proj_k_slot = head[4];
+    _proj_head_bytes =
+        64 + 4 * (size_t)_proj_n + (_proj_version == 2 ? 4 + 8 * (size_t)n_pairs : 0);
     _proj_slot_bytes = (size_t)head[5];
+    _proj_pairs.resize(2 * (size_t)n_pairs);
+    if (n_pairs > 0)
+        std::memcpy(_proj_pairs.data(), basis + 68 + 4 * (size_t)_proj_n, 8 * (size_t)n_pairs);
+    for (const int32_t a : _proj_pairs)
+        if (a < 0 || a >= _proj_n)
+            FATAL_ERROR("N2Accumulate: a noise model pair names station {:d} of {:d}", a, _proj_n);
     if ((size_t)in_proj_basis_buf->frame_size
         < _proj_head_bytes + (size_t)_n_integrations_per_n2k_frame * _proj_slots * _proj_slot_bytes)
         FATAL_ERROR("N2Accumulate: {:s}'s frames are smaller than its header says",
                     in_proj_basis_buf->buffer_name);
-    const size_t out_bytes =
-        _proj_head_bytes + (size_t)_proj_slots * (16 + 4 * (size_t)_proj_n * (_proj_n + 1));
+    const size_t out_bytes = _proj_head_bytes + (size_t)_proj_slots * proj_mean_slot_bytes();
     if ((size_t)out_proj_mean_buf->frame_size < out_bytes)
         FATAL_ERROR("N2Accumulate: {:s} frames hold {:d} bytes; {:d} slots of {:d} stations need "
                     "{:d}",
@@ -1086,6 +1100,9 @@ void N2Accumulate::init_proj(const uint8_t* basis, const std::vector<int>& coars
     _proj_tmp.assign((size_t)_proj_slots * 2 * _proj_n, 0.0);
     _proj_n_valid.assign(_proj_slots, 0);
     _proj_frames.assign(_proj_slots, 0);
+    _proj_d.assign((size_t)_proj_slots * _proj_n, 0.0);
+    _proj_s.assign((size_t)_proj_slots * 2 * _proj_n_pairs, 0.0);
+    _proj_model_frames.assign(_proj_slots, 0);
     INFO("N2Accumulate: the mean projector of {:d} channels over {:d} stations into {:s}",
          _proj_slots, _proj_n, out_proj_mean_buf->buffer_name);
 }
@@ -1093,11 +1110,32 @@ void N2Accumulate::init_proj(const uint8_t* basis, const std::vector<int>& coars
 void N2Accumulate::accum_proj(int slot, const uint8_t* basis_t, int32_t count,
                               const std::vector<std::complex<float>>& phase) {
     const uint8_t* p = basis_t + (size_t)slot * _proj_slot_bytes;
-    int32_t k;
+    int32_t k, flags;
     std::memcpy(&k, p + 4, sizeof(k));
-    if (k <= 0 || count <= 0)
+    std::memcpy(&flags, p + 8, sizeof(flags));
+    if (count <= 0)
         return;
     const int n = _proj_n;
+    // The noise model was added back to the frame whatever its k, so it counts with every frame.
+    if (_proj_version == 2 && (flags & 1)) {
+        const float* d = (const float*)(p + 16 + 8 * (size_t)_proj_k_slot * n);
+        const std::complex<float>* sp = (const std::complex<float>*)(d + n);
+        double* ad = _proj_d.data() + (size_t)slot * n;
+        double* as = _proj_s.data() + (size_t)slot * 2 * _proj_n_pairs;
+        for (int a = 0; a < n; ++a)
+            ad[a] += count * (double)d[a];
+        for (int q = 0; q < _proj_n_pairs; ++q) {
+            std::complex<float> v = sp[q];
+            if (_do_fringestop && !_debug_accum_mode)
+                v *= phase[_proj_stations[_proj_pairs[2 * q]]]
+                     * std::conj(phase[_proj_stations[_proj_pairs[2 * q + 1]]]);
+            as[q] += count * (double)v.real();
+            as[_proj_n_pairs + q] += count * (double)v.imag();
+        }
+        ++_proj_model_frames[slot];
+    }
+    if (k <= 0)
+        return;
     const std::complex<float>* q = (const std::complex<float>*)(p + 16);
     double* cr = _proj_acc.data() + (size_t)slot * 2 * n * n;
     double* ci = cr + (size_t)n * n;
@@ -1133,18 +1171,28 @@ void N2Accumulate::output_proj_mean(kotekan::prometheus::Counter& dropped) {
         const int64_t ticks = _vis_samples_in_out_frame * _n_fpga_samples_per_n2k_correlation;
         const timespec ts = _tel.to_time(_accum_fpga_start_tick);
         const double t_start = ts.tv_sec + 1e-9 * ts.tv_nsec;
-        const int32_t head[5] = {1, n, _proj_slots, _do_fringestop ? 1 : 0, 0x4e41454d};
+        const int32_t head[5] = {_proj_version, n, _proj_slots, _do_fringestop ? 1 : 0, 0x4e41454d};
         std::memset(out, 0, 64);
         std::memcpy(out, &_accum_fpga_start_tick, 8);
         std::memcpy(out + 8, &ticks, 8);
         std::memcpy(out + 16, &t_start, 8);
         std::memcpy(out + 24, head, sizeof(head));
+        std::vector<int> pos_out(n); // basis station position -> output position
         for (int p = 0; p < n; ++p) {
             const int32_t st = _reorder.at(_proj_stations[_proj_out[p]]);
             std::memcpy(out + 64 + 4 * (size_t)p, &st, 4);
+            pos_out[_proj_out[p]] = p;
+        }
+        if (_proj_version == 2) {
+            std::memcpy(out + 64 + 4 * (size_t)n, &_proj_n_pairs, 4);
+            for (int q = 0; q < _proj_n_pairs; ++q) {
+                const int32_t a = pos_out[_proj_pairs[2 * q]], b = pos_out[_proj_pairs[2 * q + 1]];
+                const int32_t pr[2] = {std::min(a, b), std::max(a, b)};
+                std::memcpy(out + 68 + 4 * (size_t)n + 8 * (size_t)q, pr, 8);
+            }
         }
         uint8_t* slot = out + _proj_head_bytes;
-        for (int s = 0; s < _proj_slots; ++s, slot += 16 + 4 * (size_t)n * (n + 1)) {
+        for (int s = 0; s < _proj_slots; ++s, slot += proj_mean_slot_bytes()) {
             const int32_t sh[2] = {_proj_freq_id[s], _proj_frames[s]};
             std::memcpy(slot, sh, sizeof(sh));
             std::memcpy(slot + 8, &_proj_n_valid[s], 8);
@@ -1160,6 +1208,22 @@ void N2Accumulate::output_proj_mean(kotekan::prometheus::Counter& dropped) {
                     const double im = a <= b ? ci[i] : -ci[i];
                     *tri++ = std::complex<float>(norm * cr[i], norm * im);
                 }
+            if (_proj_version == 2) {
+                const double* ad = _proj_d.data() + (size_t)s * n;
+                const double* as = _proj_s.data() + (size_t)s * 2 * _proj_n_pairs;
+                float* d = (float*)tri;
+                for (int p = 0; p < n; ++p)
+                    d[p] = (float)(norm * ad[_proj_out[p]]);
+                std::complex<float>* sp = (std::complex<float>*)(d + n);
+                for (int q = 0; q < _proj_n_pairs; ++q) {
+                    // N at (a, b) in the output's order; the conjugate if that swaps the pair.
+                    const bool swap = pos_out[_proj_pairs[2 * q]] > pos_out[_proj_pairs[2 * q + 1]];
+                    const double im = norm * as[_proj_n_pairs + q];
+                    sp[q] = std::complex<float>(norm * as[q], swap ? -im : im);
+                }
+                const int32_t tail[2] = {_proj_model_frames[s], 0};
+                std::memcpy(sp + _proj_n_pairs, tail, sizeof(tail));
+            }
         }
         out_proj_mean_buf->mark_frame_full(unique_name, _proj_mean_frame_id);
         _proj_mean_frame_id = (_proj_mean_frame_id + 1) % out_proj_mean_buf->num_frames;
@@ -1168,6 +1232,9 @@ void N2Accumulate::output_proj_mean(kotekan::prometheus::Counter& dropped) {
     std::fill(_proj_acc.begin(), _proj_acc.end(), 0.0);
     std::fill(_proj_n_valid.begin(), _proj_n_valid.end(), 0);
     std::fill(_proj_frames.begin(), _proj_frames.end(), 0);
+    std::fill(_proj_d.begin(), _proj_d.end(), 0.0);
+    std::fill(_proj_s.begin(), _proj_s.end(), 0.0);
+    std::fill(_proj_model_frames.begin(), _proj_model_frames.end(), 0);
 }
 
 void N2Accumulate::fold_bad_feed_mask_into_accum(const uint8_t* bad_feed_mask) {

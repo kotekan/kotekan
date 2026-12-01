@@ -82,7 +82,9 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     lane_inst_phase(config.get_default<bool>(unique_name, "lane_inst_phase", false)),
     lane_inst_phase_max_age_s(
         config.get_default<double>(unique_name, "lane_inst_phase_max_age_s", 900.0)),
-    gpu(config.get_default<bool>(unique_name, "gpu", false)) {
+    gpu(config.get_default<bool>(unique_name, "gpu", false)),
+    noise_model(config.get_default<bool>(unique_name, "noise_model", false)),
+    noise_model_tau_s(config.get_default<double>(unique_name, "noise_model_tau_s", 10.0)) {
     if (source != "eigen" && source != "lanes" && source != "lanes+residual")
         FATAL_ERROR("GnssN2Project: source '{:s}' must be eigen, lanes or lanes+residual", source);
     eigen_channels = config.get_default<std::string>(unique_name, "eigen_channels", "all");
@@ -288,6 +290,33 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         basis_k = use_lanes ? k_lanes_max : k_max;
         basis_head_bytes = gnss_n2proj::basis_head_bytes(n);
         basis_slot_bytes = gnss_n2proj::basis_slot_bytes(basis_k, n);
+    }
+    if (noise_model) {
+        if (source != "lanes" || !basis_buf)
+            FATAL_ERROR("GnssN2Project: noise_model needs source lanes ({:s}) and basis_buf",
+                        source);
+        if (!(noise_model_tau_s > 0.0))
+            FATAL_ERROR("GnssN2Project: noise_model_tau_s {:f} must be > 0", noise_model_tau_s);
+        for (const std::vector<int>& pr : config.get_default<std::vector<std::vector<int>>>(
+                 unique_name, "noise_model_pairs", {})) {
+            const auto ia = std::find(stations.begin(), stations.end(), pr.empty() ? -1 : pr[0]);
+            const auto ib = std::find(stations.begin(), stations.end(), pr.size() < 2 ? -1 : pr[1]);
+            if (pr.size() != 2 || ia == stations.end() || ib == stations.end() || ia == ib)
+                FATAL_ERROR("GnssN2Project: noise_model_pairs entry {:d} is not a pair of two "
+                            "stations",
+                            (int)nm_pairs.size() / 2);
+            nm_pairs.push_back((int32_t)(std::min(ia, ib) - stations.begin()));
+            nm_pairs.push_back((int32_t)(std::max(ia, ib) - stations.begin()));
+        }
+        nm_n = (int)nm_pairs.size() / 2;
+        basis_head_bytes = gnss_n2proj::basis_head_bytes(n, nm_n);
+        basis_slot_bytes = gnss_n2proj::basis_slot_bytes(basis_k, n, nm_n);
+        nm_d.assign((size_t)num_local_freq * n, 0.0);
+        nm_s.assign((size_t)num_local_freq * nm_n, cd(0.0, 0.0));
+        nm_set.assign(num_local_freq, 0);
+        INFO("GnssN2Project: noise model on the autos and {:d} station pairs, time constant "
+             "{:.1f} s; basis record version {:d}",
+             nm_n, noise_model_tau_s, gnss_n2proj::BASIS_VERSION_MODEL);
     }
     work.resize((size_t)num_workers);
     for (Scratch& w : work) {
@@ -530,13 +559,23 @@ void GnssN2Project::dump_channel(uint8_t* slot, const Scratch& w, int f, const c
     }
 }
 
-void GnssN2Project::write_basis_slot(uint8_t* slot, int freq_id, int k, const cd* q) const {
+void GnssN2Project::write_basis_slot(uint8_t* slot, int freq_id, int k, const cd* q,
+                                     const double* d, const cd* s) const {
     const size_t n = stations.size();
-    const int32_t head[4] = {freq_id, k, 0, 0};
+    const int32_t head[4] = {freq_id, k, d ? gnss_n2proj::BASIS_FLAG_MODEL : 0, 0};
     std::memcpy(slot, head, sizeof(head));
     std::complex<float>* v = (std::complex<float>*)(slot + sizeof(head));
     for (size_t i = 0; i < (size_t)k * n; ++i)
         v[i] = std::complex<float>(q[i]);
+    if (!noise_model)
+        return;
+    // The model's blocks follow all k_slot rows; a channel without the model leaves them zero.
+    float* dd = (float*)(slot + sizeof(head) + 8 * (size_t)basis_k * n);
+    std::complex<float>* ss = (std::complex<float>*)(dd + n);
+    for (size_t a = 0; a < n; ++a)
+        dd[a] = d ? (float)d[a] : 0.0f;
+    for (int p = 0; p < nm_n; ++p)
+        ss[p] = s ? std::complex<float>(s[p]) : std::complex<float>(0.0f, 0.0f);
 }
 
 void GnssN2Project::take_fleet(double now_s) {
@@ -862,6 +901,10 @@ void GnssN2Project::main_thread() {
                                                      unique_name, {"freq_id"});
     auto& g_auto_proj = Metrics::instance().add_gauge("kotekan_gnss_n2project_auto_proj_db",
                                                       unique_name, {"freq_id"});
+    auto& g_noise_frac = Metrics::instance().add_gauge("kotekan_gnss_n2project_noise_frac",
+                                                       unique_name, {"freq_id"});
+    auto& g_noise_xpol = Metrics::instance().add_gauge("kotekan_gnss_n2project_noise_xpol",
+                                                       unique_name, {"freq_id"});
     auto& g_lane_used =
         Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_directions_used", unique_name);
     auto& g_lane_dup = Metrics::instance().add_gauge(
@@ -1008,6 +1051,7 @@ void GnssN2Project::main_thread() {
             }
         }
         const double dt_int = dt / n_integrations;
+        const double nm_alpha = noise_model ? 1.0 - std::exp(-dt_int / noise_model_tau_s) : 0.0;
         const bool solve_now = (frame_count % (uint64_t)solve_every) == 0;
         const double now_s =
             std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -1072,7 +1116,8 @@ void GnssN2Project::main_thread() {
                 break;
             // The frame the basis was built from; on the CPU path also the one it is applied to.
             const int64_t seq = meta ? meta->get_fpga_seq_num() : -1;
-            const int32_t head[7] = {gnss_n2proj::BASIS_VERSION,
+            const int32_t head[7] = {noise_model ? gnss_n2proj::BASIS_VERSION_MODEL
+                                                 : gnss_n2proj::BASIS_VERSION,
                                      n,
                                      n_integrations,
                                      live_slots,
@@ -1084,6 +1129,10 @@ void GnssN2Project::main_thread() {
             std::memcpy(basis + 8, head, sizeof(head));
             std::memcpy(basis + gnss_n2proj::BASIS_SRC_SEQ, &seq, sizeof(seq));
             std::memcpy(basis + 64, stations.data(), 4 * (size_t)n);
+            if (noise_model) {
+                std::memcpy(basis + 64 + 4 * (size_t)n, &nm_n, sizeof(nm_n));
+                std::memcpy(basis + 68 + 4 * (size_t)n, nm_pairs.data(), 4 * nm_pairs.size());
+            }
         }
 
         // lane_probe: one channel per frame, in turn.
@@ -1108,6 +1157,26 @@ void GnssN2Project::main_thread() {
                 gnss_n2proj::extract(layout, fin, stations, w.V.data());
                 mean_auto[f] = gnss_n2proj::mean_auto(n, w.V.data());
                 auto_raw[f] = mean_auto[f];
+                // The noise model as applied this frame: seeded from the first raw block, and
+                // rounded to the record's precision so the record holds what is applied.
+                const bool nm = noise_model && live_ch[f];
+                double* nd = nm ? &nm_d[(size_t)f * n] : nullptr;
+                cd* ns = nm ? &nm_s[(size_t)f * nm_n] : nullptr;
+                if (nm && !nm_set[f]) {
+                    for (int a = 0; a < n; ++a)
+                        nd[a] = w.V[(size_t)a * n + a].real();
+                    for (int p = 0; p < nm_n; ++p)
+                        ns[p] = w.V[(size_t)nm_pairs[2 * p] * n + nm_pairs[2 * p + 1]];
+                    nm_set[f] = 1;
+                }
+                if (nm) {
+                    w.nd.resize(n);
+                    w.ns.resize(nm_n);
+                    for (int a = 0; a < n; ++a)
+                        w.nd[a] = (float)nd[a];
+                    for (int p = 0; p < nm_n; ++p)
+                        w.ns[p] = cd(std::complex<float>(ns[p]));
+                }
                 // #190: the known directions first, on the live channels (the only ones a
                 // chain publishes for); what follows sees the residual.
                 int kl = 0;
@@ -1130,8 +1199,15 @@ void GnssN2Project::main_thread() {
                     if (dump_f)
                         dump_channel(dump + 64 + (size_t)live_slot[f] * dump_slot_bytes, w, f,
                                      w.V.data());
-                    if (kl > 0 && !gpu)
+                    if (kl > 0 && !gpu) {
+                        if (nm)
+                            gnss_n2proj::model_add(n, nm_n, nm_pairs.data(), w.nd.data(),
+                                                   w.ns.data(), -1.0, w.V.data());
                         gnss_n2proj::project(n, kl, w.lanes.q.data(), w.V.data(), w.W, w.M);
+                        if (nm)
+                            gnss_n2proj::model_add(n, nm_n, nm_pairs.data(), w.nd.data(),
+                                                   w.ns.data(), 1.0, w.V.data());
+                    }
                 }
                 lane_k[f] = kl;
                 // eigen_channels list: a live channel outside it gets the lanes only.
@@ -1193,12 +1269,19 @@ void GnssN2Project::main_thread() {
                     write_basis_slot(
                         basis + basis_head_bytes
                             + ((size_t)t * live_slots + live_slot[f]) * basis_slot_bytes,
-                        freq_ids[f], kl > 0 ? kl : k, kl > 0 ? w.lanes.q.data() : w.q.data());
+                        freq_ids[f], kl > 0 ? kl : k, kl > 0 ? w.lanes.q.data() : w.q.data(),
+                        nm ? w.nd.data() : nullptr, nm ? w.ns.data() : nullptr);
                 // With gpu, the GPU's projected block, projected with the basis it applied.
                 const bool projected = gpu ? k_app[f] > 0 : (k > 0 || kl > 0);
                 if (gpu && projected)
                     gnss_n2proj::extract(layout, proj + off, stations, w.V.data());
                 auto_proj[f] = projected ? gnss_n2proj::mean_auto(n, w.V.data()) : auto_raw[f];
+                // The model learns from the block it was applied to. With gpu that block was
+                // projected with the previous frame's basis; this frame's stands in for it in
+                // the step size only.
+                if (nm)
+                    gnss_n2proj::model_update(n, projected ? kl : 0, w.lanes.q.data(), nm_n,
+                                              nm_pairs.data(), w.V.data(), nm_alpha, nd, ns, w.pd);
                 if (projected) {
                     if (eigen_ch[f])
                         nul.push_cov(f, w.V.data(), dt_int);
@@ -1285,6 +1368,19 @@ void GnssN2Project::main_thread() {
                                                                : -120.0);
                 g_auto_proj.labels({fid}).set(auto_proj[f] > 0.0 ? 10.0 * std::log10(auto_proj[f])
                                                                  : -120.0);
+                if (noise_model && live_ch[f] && nm_set[f]) {
+                    const double* nd = &nm_d[(size_t)f * n];
+                    const cd* ns = &nm_s[(size_t)f * nm_n];
+                    double dm = 0.0, xp = 0.0;
+                    for (int a = 0; a < n; ++a)
+                        dm += nd[a] / n;
+                    for (int p = 0; p < nm_n; ++p) {
+                        const double dd = nd[nm_pairs[2 * p]] * nd[nm_pairs[2 * p + 1]];
+                        xp += dd > 0.0 ? std::abs(ns[p]) / std::sqrt(dd) / nm_n : 0.0;
+                    }
+                    g_noise_frac.labels({fid}).set(auto_raw[f] > 0.0 ? dm / auto_raw[f] : 0.0);
+                    g_noise_xpol.labels({fid}).set(xp);
+                }
                 if (use_lanes && live_ch[f]) {
                     g_lane_k.labels({fid}).set(lane_k[f]);
                     g_lane_rqc.labels({fid}).set(lane_rq_conj_db[f]);

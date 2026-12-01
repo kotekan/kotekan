@@ -182,6 +182,14 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *  - n_slots slots of 16 + 4 n (n + 1) bytes: int32 freq_id, n_frames (frames accumulated);
  *    int64 n_valid (their valid samples, the visibilities' normalisation); complex<float> C's
  *    upper triangle over the stations (i <= j, row-major).
+ * With a version 2 basis record (GnssN2Project noise_model, which writes each live block as
+ * P (V - N) P + N) the record is version 2 and also holds the bin mean of N, weighted as C, so
+ * the visibilities minus it are the mean of P (V - N) P:
+ *  - after the stations: int32 n_pairs, int32 pairs[n_pairs][2] (positions in the stations
+ *    list above, a < b);
+ *  - each slot adds after C: float d[n] (the autos of N, stations order), complex<float>
+ *    s[n_pairs] (N at each pair, fringestopped with the visibilities), int32 the frames that
+ *    carried the model, int32 unused.
  *         @buffer_format   Raw bytes, no metadata
  * @buffer  out_buf         The accumulated and tagged data. The metadata carries k, in either
  * variance mode, as n_usable_variance_pairs.
@@ -342,14 +350,28 @@ private:
     std::vector<double> _proj_tmp; ///< per slot: one direction, real then imaginary [n]
     std::vector<int64_t> _proj_n_valid;
     std::vector<int32_t> _proj_frames;
+    /// Version 2 basis records: the noise model's pairs ([pair][2], basis station positions) and
+    /// per slot sum_s n_s d_s [n], sum_s n_s s_s (real, imaginary [n_pairs]) and the frames
+    /// that carried it
+    int _proj_version = 1;
+    int _proj_n_pairs = 0;
+    int _proj_k_slot = 0;
+    std::vector<int32_t> _proj_pairs;
+    std::vector<double> _proj_d, _proj_s;
+    std::vector<int32_t> _proj_model_frames;
     int _proj_mean_frame_id = 0;
     /// Take the basis record's geometry from its first frame and map its slots onto the
     /// frequencies of @p coarse_freq
     void init_proj(const uint8_t* basis, const std::vector<int>& coarse_freq);
     /// Add @p count Q Q^H of the slot in @p basis_t (one sub-integration's slots), with the
-    /// fringestop @p phase when on
+    /// fringestop @p phase when on, and with a version 2 record @p count times its noise model
     void accum_proj(int slot, const uint8_t* basis_t, int32_t count,
                     const std::vector<std::complex<float>>& phase);
+    /// Bytes of one slot of the mean-projector record (version 1 or 2)
+    size_t proj_mean_slot_bytes() const {
+        return 16 + 4 * (size_t)_proj_n * (_proj_n + 1)
+               + (_proj_version == 2 ? 4 * (size_t)_proj_n + 8 * (size_t)_proj_n_pairs + 8 : 0);
+    }
     /// Write the bin's mean projector (or count a drop) and reset the sums
     void output_proj_mean(kotekan::prometheus::Counter& dropped);
 
