@@ -315,15 +315,8 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     }
 
     if (in_gains_buf != nullptr) {
-        const std::shared_ptr<const kotekan::GenericNDArray> gains_desc =
-            in_gains_buf->require_frame_desc<kotekan::GenericNDArray>();
-        if (gains_desc->get_value_datatype() != kotekan::float32 || gains_desc->get_rank() != 4
-            || gains_desc->get_extent(0) != _num_freq_per_n2k_frame
-            || gains_desc->get_extent(1) != _num_polarizations
-            || gains_desc->get_extent(2) != _num_dishes || gains_desc->get_extent(3) != 2)
-            FATAL_ERROR("in_gains_buf {:s} must be float32 [{:d}, {:d}, {:d}, 2]",
-                        in_gains_buf->buffer_name, _num_freq_per_n2k_frame, _num_polarizations,
-                        _num_dishes);
+        in_gains_buf->require_frame_desc(
+            gains_frame_desc(_num_freq_per_n2k_frame, _num_polarizations, _num_dishes));
         _gains.assign(_num_freq_per_n2k_frame * _num_elements, N2::cfloat{-1.0f, 0.0f});
     }
 

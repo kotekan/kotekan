@@ -8,6 +8,7 @@
 #define BUFFER_GAINS_HPP
 
 #include "Config.hpp"            // for Config
+#include "FrameDesc.hpp"         // for FrameDesc
 #include "Stage.hpp"             // for Stage
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
@@ -18,6 +19,7 @@
 #include <atomic>             // for atomic
 #include <complex>            // for complex
 #include <condition_variable> // for condition_variable
+#include <memory>             // for shared_ptr
 #include <mutex>              // for mutex
 #include <optional>           // for optional
 #include <stddef.h>           // for size_t
@@ -132,6 +134,10 @@ private:
     kotekan::prometheus::Counter& invalid_updates_counter;
 };
 
+/// The frame layout of a gains buffer, as bufferGains writes it: float32 "gain" [F][P][D][C].
+std::shared_ptr<const kotekan::FrameDesc> gains_frame_desc(int num_freq, int num_polarizations,
+                                                           int num_dishes);
+
 /**
  * @class gainsReader
  * @brief The newest gains of a bufferGains output buffer, for a stage that polls it.
@@ -154,9 +160,6 @@ public:
      */
     int update(const std::vector<int>& coarse_freq, std::vector<std::complex<float>>& gains);
 
-    Buffer* buffer() const {
-        return buf;
-    }
     /// The frame the current gains came from; valid once update() has taken one.
     int frame_id() const {
         return last_frame_id;

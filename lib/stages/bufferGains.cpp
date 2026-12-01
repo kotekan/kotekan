@@ -53,9 +53,7 @@ bufferGains::bufferGains(Config& config, const std::string& unique_name,
     out_buf = get_buffer("out_buf");
     out_buf->register_producer(unique_name);
     // The buffer must be declared in the config; this checks that we agree with it.
-    out_buf->require_frame_desc(kotekan::NDArray<float, 4>::describe(
-        "gain", {num_local_freq, num_polarizations, num_dishes, 2}, {"F", "P", "D", "C"},
-        {1, 1, 1, 1}));
+    out_buf->require_frame_desc(gains_frame_desc(num_local_freq, num_polarizations, num_dishes));
 
     metadata_source = get_buffer("metadata_source");
     metadata_source->register_consumer(unique_name);
@@ -231,6 +229,12 @@ void bufferGains::main_thread() {
     }
 }
 
+
+std::shared_ptr<const kotekan::FrameDesc> gains_frame_desc(int num_freq, int num_polarizations,
+                                                           int num_dishes) {
+    return kotekan::NDArray<float, 4>::describe(
+        "gain", {num_freq, num_polarizations, num_dishes, 2}, {"F", "P", "D", "C"}, {1, 1, 1, 1});
+}
 
 gainsReader::gainsReader(Buffer* buf, const std::string& consumer) : buf(buf), consumer(consumer) {
     buf->register_consumer(consumer);
