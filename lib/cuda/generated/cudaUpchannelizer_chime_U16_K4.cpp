@@ -347,7 +347,7 @@ cudaUpchannelizer_chime_U16_K4::cudaUpchannelizer_chime_U16_K4(Config& config,
     info_name(unique_name + "/gpu_mem_info"),
 
     G_buffer(G_name, G_quantity, reverse(G_lengths), reverse(G_labels), reverse(G_dimscalings),
-             *this, buffer_type_t::do_once),
+             *this),
     E_buffer(E_name, E_quantity, reverse(E_lengths), reverse(E_labels), reverse(E_dimscalings),
              *this),
     Ebar_buffer(Ebar_name, Ebar_quantity, reverse(Ebar_lengths), reverse(Ebar_labels),
