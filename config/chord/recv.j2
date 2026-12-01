@@ -36,7 +36,7 @@
 # 8192-sample blocks per half. telescope.j2 holds the shapes and ports for both sides, and
 # dtv_enabled false leaves the DTV buffers and stages out.
 {% from "telescope.j2" import num_local_freq, dtv_enabled, dtv_blocks_per_frame, dtv_sent with context %}
-{% from "telescope.j2" import bb_enabled, bb_num_beams, bb_num_times_per_output, bb_power_port with context %}
+{% from "telescope.j2" import bb_enabled, bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port with context %}
 
 ---
 {% include "common.j2" %}
@@ -259,7 +259,7 @@ write_dtv:
 # match bb.j2. At bb_num_times_per_output 256 this is 182 MB/s, 15.7 TB a day.
 bb_power_pool:
     kotekan_metadata_pool: chordMetadata
-    num_metadata_objects: 2100
+    num_metadata_objects: 2200
 
 bb_power_buffer:
     kotekan_buffer: ndarray
@@ -288,6 +288,36 @@ write_bb_power:
     prefix_hostname: false
     # 16 halves send 382 frames a second: 4096 frames are 10.7 s, 1.9 GB at 256.
     frames_per_file: 4096
+    record_per_frame_metadata: true
+
+# Where the beams pointed: one record from each half at start and after each re-pointing,
+# [16, 2] CIRS RA and Dec in degrees, with the FPGA_SEQ_NUM it applies from. One file per
+# 16 records, i.e. per start or re-pointing of the array.
+bb_pointing_buffer:
+    kotekan_buffer: ndarray
+    num_frames: 64
+    value_type: float32
+    extents: [{{ bb_num_beams }}, 2]
+    quantity_name: "bb_pointing"
+    dimnames: ["B", "RA/Dec"]
+    dimscalings: [1, 1]
+    metadata_pool: bb_power_pool
+
+buffer_recv_bb_pointing:
+    kotekan_stage: bufferRecv
+    use_frame_desc: true
+    buf: bb_pointing_buffer
+    listen_port: {{ bb_pointing_port }}
+
+write_bb_pointing:
+    kotekan_stage: hdf5FileWrite
+    log_level: warn
+    in_buf: bb_pointing_buffer
+    base_dir: /mnt/cs00/data/bb_power
+    acq_dir: true
+    file_name: bb_pointing
+    prefix_hostname: false
+    frames_per_file: 16
     record_per_frame_metadata: true
 {% endif %}
 
