@@ -9,10 +9,10 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format
 
-#include <algorithm>  // for clamp
+#include <algorithm>  // for clamp, min
 #include <array>      // for array
 #include <cassert>    // for assert
-#include <cmath>      // for exp2, isfinite, lrint, sqrt, M_PI
+#include <cmath>      // for exp2, isfinite, lrint, sqrt, INFINITY, M_PI
 #include <complex>    // for complex, imag, polar, real
 #include <cstddef>    // for ptrdiff_t
 #include <cstdint>    // for int8_t, int32_t
@@ -30,10 +30,13 @@
  * each stream covers the same FPGA samples, so the three must have the same lifetime. Phases of
  * bad feeds are zero.
  *
- * With the optional `gains` buffer, each phase is multiplied by the phase g/|g| of its input's
- * complex gain, in the convention of the N2 files (the calibrated voltage is g E); an input whose
- * gain is 0 or not finite does not contribute. The amplitudes of the gains are not used. The
- * gains are polled: the first frame is waited for, and each phase matrix uses the newest frame.
+ * With the optional `gains` buffer, each phase is multiplied by the weight 1/conj(g) of its
+ * input's complex gain g, in the convention of the N2 files (the calibrated voltage is g E), and
+ * the weights of each frequency and polarization are scaled so that the largest is 1. With
+ * inputs of equal noise, as the F-engine's digital gains make them, these weights maximize the
+ * signal-to-noise ratio of the beam. An input whose gain is 0 or not finite does not contribute.
+ * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
+ * frame.
  *
  * @par Buffers
  * @buffer bb_beam_positions The beam positions, [B][X/Y], float32
@@ -85,13 +88,13 @@ class calcBBPhase : public kotekan::Stage {
     Buffer* const A_buffer;
     Buffer* const S_buffer;
 
-    // The phase factor g/|g| of each input's gain, [F][P][D]; 0 for an input that does not
-    // contribute. Unit factors without the gains buffer.
-    std::vector<std::complex<float>> gain_phases;
+    // The weight of each input from its gain, [F][P][D]; 0 for an input that does not
+    // contribute. Unit weights without the gains buffer.
+    std::vector<std::complex<float>> gain_weights;
 
     /// Take the gains frames produced since the last call, the first one waiting, and set
-    /// `gain_phases` from the newest. Returns false at shutdown.
-    bool update_gain_phases(int& gains_frame_id, bool& have_gains) {
+    /// `gain_weights` from the newest. Returns false at shutdown.
+    bool update_gain_weights(int& gains_frame_id, bool& have_gains) {
         while (true) {
             if (have_gains) {
                 if (gains_buffer->wait_for_full_frame_timeout(unique_name, gains_frame_id, {0, 0})
@@ -108,12 +111,24 @@ class calcBBPhase : public kotekan::Stage {
                             gains_buffer->buffer_name, gains_frame_id);
             const float* const gains = static_cast<const float*>(
                 static_cast<const void*>(gains_buffer->frames[gains_frame_id]));
-            for (std::size_t i = 0; i < gain_phases.size(); ++i) {
-                const std::complex<float> g(gains[2 * i], gains[2 * i + 1]);
-                const float a = std::abs(g);
-                gain_phases[i] = std::isfinite(a) && a > 0 ? g / a : std::complex<float>(0, 0);
+            // 1/conj(g) = g/|g|^2, scaled by the smallest |g| of each frequency and polarization
+            for (int fp = 0; fp < num_frequencies * num_polarizations; ++fp) {
+                float min_abs = INFINITY;
+                for (int d = 0; d < num_dishes; ++d) {
+                    const int i = fp * num_dishes + d;
+                    const float a = std::abs(std::complex<float>(gains[2 * i], gains[2 * i + 1]));
+                    if (std::isfinite(a) && a > 0)
+                        min_abs = std::min(min_abs, a);
+                }
+                for (int d = 0; d < num_dishes; ++d) {
+                    const int i = fp * num_dishes + d;
+                    const std::complex<float> g(gains[2 * i], gains[2 * i + 1]);
+                    const float a = std::abs(g);
+                    gain_weights[i] = std::isfinite(a) && a > 0 ? g * (min_abs / (a * a))
+                                                                : std::complex<float>(0, 0);
+                }
             }
-            INFO("Phases from the gains of {:s}[{:d}]", gains_buffer->buffer_name, gains_frame_id);
+            INFO("Weights from the gains of {:s}[{:d}]", gains_buffer->buffer_name, gains_frame_id);
             gains_buffer->mark_frame_empty(unique_name, gains_frame_id);
             gains_frame_id = (gains_frame_id + 1) % gains_buffer->num_frames;
             have_gains = true;
@@ -131,7 +146,7 @@ public:
         bf_mask_buffer(get_buffer("bf_mask")),
         gains_buffer(config.exists(unique_name, "gains") ? get_buffer("gains") : nullptr),
         A_buffer(get_buffer("bb_phase")), S_buffer(get_buffer("bb_scale")),
-        gain_phases(std::size_t(num_frequencies) * num_elements, std::complex<float>(1, 0))
+        gain_weights(std::size_t(num_frequencies) * num_elements, std::complex<float>(1, 0))
     //
     {
         assert(bb_beam_positions_buffer);
@@ -249,7 +264,7 @@ public:
                 }
             }
 
-            if (gains_buffer && !update_gain_phases(gains_frame_id, have_gains))
+            if (gains_buffer && !update_gain_weights(gains_frame_id, have_gains))
                 return;
 
             DEBUG("[{:s}/{:d}] Waiting for buffer...", bf_mask_buffer->buffer_name, frame_index);
@@ -322,7 +337,7 @@ public:
                                 const float phi = 2 * float(M_PI) * f * deltat;
                                 const std::complex<float> A =
                                     polar(bb_amplitude, phi)
-                                    * gain_phases[std::size_t(freq) * num_elements + element];
+                                    * gain_weights[std::size_t(freq) * num_elements + element];
                                 const std::complex<std::int8_t> iA(
                                     clamp(int(lrint(real(A))), -127, +127),
                                     clamp(int(lrint(imag(A))), -127, +127));

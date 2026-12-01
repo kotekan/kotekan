@@ -29,7 +29,8 @@ using json = nlohmann::json;
 BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
 
 // The test telescope has 2 dishes. One beam at the grid zenith, where every dish has phase 0,
-// so a phase matrix entry is 127.5 g/|g|, rounded and clamped to 127.
+// so a phase matrix entry is 127.5 w, rounded and clamped to 127, with w = 1/conj(g) scaled so
+// that the largest weight of each frequency and polarization is 1.
 static const int num_dishes = 2;
 static const int num_polarizations = 2;
 static const int num_elements = num_dishes * num_polarizations;
@@ -42,9 +43,24 @@ static double gain_angle(int f, int e) {
     return 0.3 + 0.7 * f + 1.1 * e;
 }
 
-static std::complex<int> expected_entry(double angle) {
+// |g| of element e (e = dish + polarization * num_dishes), 0 for the element `zero`
+static double gain_abs(int e, int zero) {
+    return e == zero ? 0 : 1 + e;
+}
+
+// The entry of element e at frequency f: g/|g|^2 times the smallest nonzero |g| of e's
+// polarization, as 127.5 times that, rounded and clamped
+static std::complex<int> expected_entry(int f, int e, int zero) {
+    if (gain_abs(e, zero) == 0)
+        return {0, 0};
+    const int first = e / num_dishes * num_dishes;
+    double min_abs = INFINITY;
+    for (int d = first; d < first + num_dishes; ++d)
+        if (gain_abs(d, zero) > 0)
+            min_abs = std::min(min_abs, gain_abs(d, zero));
+    const double w = min_abs / gain_abs(e, zero);
     auto quantize = [](double x) { return std::clamp(int(std::lrint(127.5 * x)), -127, 127); };
-    return {quantize(std::cos(angle)), quantize(std::sin(angle))};
+    return {quantize(w * std::cos(gain_angle(f, e))), quantize(w * std::sin(gain_angle(f, e)))};
 }
 
 struct harness {
@@ -146,7 +162,7 @@ struct harness {
         mask->mark_frame_full("test", id);
     }
 
-    // |g| = 2 at gain_angle(f, e), except a zero gain for element `zero`
+    // |g| = gain_abs(e, zero) at gain_angle(f, e)
     void put_gains(int frame, int zero) {
         const int id = frame % 2;
         float* g = (float*)gains->wait_for_empty_frame("test", id);
@@ -154,7 +170,7 @@ struct harness {
         for (int f = 0; f < num_frequencies; ++f)
             for (int e = 0; e < num_elements; ++e) {
                 const int i = f * num_elements + e;
-                const double a = e == zero ? 0 : 2;
+                const double a = gain_abs(e, zero);
                 g[2 * i] = float(a * std::cos(gain_angle(f, e)));
                 g[2 * i + 1] = float(a * std::sin(gain_angle(f, e)));
             }
@@ -175,8 +191,11 @@ struct harness {
                 // [F][P][B=1][D][C] with e = dish + polr * num_dishes
                 const int idx = f * num_elements + e;
                 const std::complex<int> want = entry(f, e);
-                BOOST_CHECK_EQUAL(int(A[2 * idx]), want.real());
-                BOOST_CHECK_EQUAL(int(A[2 * idx + 1]), want.imag());
+                // The stage rounds a float, this test a double: allow 1 in the last place
+                BOOST_CHECK_MESSAGE(std::abs(int(A[2 * idx]) - want.real()) <= 1
+                                        && std::abs(int(A[2 * idx + 1]) - want.imag()) <= 1,
+                                    "f=" << f << " e=" << e << ": got (" << int(A[2 * idx]) << ", "
+                                         << int(A[2 * idx + 1]) << "), want " << want);
             }
         phase->mark_frame_empty("test", id);
     }
@@ -190,20 +209,18 @@ BOOST_AUTO_TEST_CASE(test_without_gains) {
         0, [](int, int e) { return e == 3 ? std::complex<int>(0, 0) : std::complex<int>(127, 0); });
 }
 
-BOOST_AUTO_TEST_CASE(test_gain_phases) {
+BOOST_AUTO_TEST_CASE(test_gain_weights) {
     harness h(true);
-    // The first phase matrix waits for the first gains
+    // The first phase matrix waits for the first gains. Element 1 has gain 0 and element 3 is
+    // a bad feed, whose weight still counts in the scaling of its polarization.
     h.put_position(0);
     h.put_gains(0, 1);
     h.put_mask(0, 3);
-    h.check_phase(0, [](int f, int e) {
-        return e == 1 || e == 3 ? std::complex<int>(0, 0) : expected_entry(gain_angle(f, e));
-    });
+    h.check_phase(
+        0, [](int f, int e) { return e == 3 ? std::complex<int>(0, 0) : expected_entry(f, e, 1); });
     // New gains reach the next phase matrix
     h.put_gains(1, 2);
     h.put_position(1);
     h.put_mask(1, -1);
-    h.check_phase(1, [](int f, int e) {
-        return e == 2 ? std::complex<int>(0, 0) : expected_entry(gain_angle(f, e));
-    });
+    h.check_phase(1, [](int f, int e) { return expected_entry(f, e, 2); });
 }
