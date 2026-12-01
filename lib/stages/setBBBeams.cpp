@@ -1,3 +1,5 @@
+#include "setBBBeams.hpp"
+
 #include "Config.hpp"          // for Config
 #include "N2Util.hpp"          // for frameID
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
@@ -5,10 +7,15 @@
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
 #include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, CHORD_META_MAX_DIM, CHO...
-#include "kotekanLogging.hpp"  // for FATAL_ERROR, DEBUG, INFO
+#include "configUpdater.hpp"   // for configUpdater
+#include "kotekanLogging.hpp"  // for FATAL_ERROR, DEBUG, INFO, WARN
 #include "restServer.hpp"      // for restServer, connectionInstance
 
-#include <vector>
+#include <cmath>      // for isfinite, fabs, NAN
+#include <exception>  // for exception
+#include <functional> // for bind, placeholders
+#include <mutex>      // for lock_guard
+#include <vector>     // for vector
 
 using Beams::FixedBBBeam;
 using Beams::TrackingBBBeam;
@@ -20,105 +27,6 @@ using kotekan::Stage;
 using N2::frameID;
 
 constexpr double deg2rad = M_PI / 180.0;
-
-/**
- * @class setBBBeams
- * @brief Produce baseband beam positions and ids.
- *
- * This stage produces the baseband beam positions and IDs used downstream. Beams may be "fixed" or
- * "tracking".  Fixed beams are fixed relative to the telescope, and scan with the Earth's
- * rotation. Tracking beams track a point on the sky, and move relative to the telescope.
- *
- * Fixed beam positions may be set in multiple ways depending on the `fixed_mode` parameter:
- *   - `"manual"`: Read beams from the `fixed_beams` config parameter, which is a list of
- *              FixedBBBeam objects.
- *   - `"grid"`: A rectangular grid of beams on the sky, uniform in vector components nx & ny.
- *              Requires `num_x`, `num_y`, `x_min`, `x_max`, `y_min`, `y_max` parameters. With a
- *              single beam along an axis, that beam sits midway between the minimum and maximum.
- *   - `"grid_degrees"`: As `grid`, but the grid is uniform in angle theta_x and theta_y from
- *              telescope zenith. `x_min`, etc are interpreted as angles in degrees.
- *
- * Tracking beams are only set via the `tracking_beams` config parameter, which takes a list of
- * `TrackingBBBeam` objects, each with the RA & DEC of the target location in CIRS.
- *
- * The output beam position buffer contains the nx and ny components of each beam pointing
- * vector in the GRID frame (ie. direction cosines relative to the telescope). Tracking beams will
- * have time dependent beam positions.
- *
- * Beam IDs are u64 values used to identify beams in post.
- *
- * This stage runs continuously, emitting one frame every `time_downsampling_fpga` FPGA samples,
- * so that tracking beams can be time-dependent. The positions are consumed by calcBBPhase, which
- * turns them into a phase matrix at the same cadence.
- *
- * NOTE: This stage is likely a placeholder, or will require (possibly telescope-specific) upgrades
- * to be used in production (e.g. updating beams via REST).
- *
- * @par Buffers
- * @buffer metadata_source     Any time-dependent buffer with an `fpga_seq_num`. Used to synchronize
- *                          output buffers. Only first frame is read. `host_voltage_buffer`
- * recommended. Its `coarse_freq`, if set, is copied to the output frames, where calcBBPhase can
- * take its frequencies from.
- *      @buffer_format      Any
- *      @buffer_metadata    chordMetadata
- * @buffer out_pos_buf      Output beam positions in the GRID frame.
- *      @buffer_format      NDArray float32 [num_beams, 2]
- *      @buffer_metadata    chordMetadata
- * @buffer out_id_buf       Output beam IDs in the GRID frame.
- *      @buffer_format      NDArray uint64 [num_beams]
- *      @buffer_metadata    chordMetadata
- *
- * @conf fixed_mode         string. Mode to generate fixed beams.
- * @conf num_beams          uint32. Total number of beams to produce (fixed + tracking). Must be
- *                          consistent with fixed + tracking.
- * @conf time_downsampling_fpga   uint64. Number of fpga sequence number ticks between output
- * frames.
- * @conf fixed_beams        List of FixedBBBeam.  For `fixed_mode` = "manual". Beams to produce.
- * @conf num_x              uint32. For `fixed_mode` = "grid" or "grid_degrees". Number of beams in
- *                          grid X direction (~East/West)
- * @conf num_y              uint32. For `fixed_mode` = "grid" or "grid_degrees". Number of beams in
- *                          grid Y direction (~North/South)
- * @conf x_min              double. For `fixed_mode` = "grid" or "grid_degrees". Minimum value of nx
- *                          ("grid", dimensionless) or theta_x ("grid_degrees", degrees)
- * @conf x_max              double. For `fixed_mode` = "grid" or "grid_degrees". Maximum value of nx
- *                          ("grid", dimensionless) or theta_x ("grid_degrees", degrees)
- * @conf y_min              double. For `fixed_mode` = "grid" or "grid_degrees". Minimum value of ny
- *                          ("grid", dimensionless) or theta_y ("grid_degrees", degrees)
- * @conf y_max              double. For `fixed_mode` = "grid" or "grid_degrees". Maximum value of ny
- *                          ("grid", dimensionless) or theta_y ("grid_degrees", degrees)
- * @conf tracking_beams     List of TrackingBBBeam.  The tracking beams to produce.
- *
- */
-class setBBBeams : public Stage {
-public:
-    setBBBeams(Config& config, const std::string& unique_name, bufferContainer& buffer_container);
-    ~setBBBeams();
-    void main_thread() override;
-
-    void send_beams(connectionInstance& conn) const;
-
-protected:
-    std::vector<FixedBBBeam> build_grid_beams() const;
-    std::vector<FixedBBBeam> build_grid_deg_beams() const;
-
-private:
-    Buffer* metadata_source;
-    Buffer* out_pos_buf;
-    Buffer* out_id_buf;
-    const std::string fixed_mode;
-    const uint32_t num_beams;
-    const uint64_t time_downsampling_fpga;
-    const std::vector<FixedBBBeam> fixed_beam_table;
-    const std::vector<TrackingBBBeam> tracking_beam_table;
-    const uint32_t num_x;
-    const uint32_t num_y;
-    const double x_min;
-    const double x_max;
-    const double y_min;
-    const double y_max;
-    std::vector<FixedBBBeam> fixed_beams;
-    std::vector<TrackingBBBeam> tracking_beams;
-};
 
 REGISTER_KOTEKAN_STAGE(setBBBeams);
 
@@ -145,11 +53,13 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
     out_pos_buf->register_producer(unique_name);
     out_id_buf = get_buffer("out_id_buf");
     out_id_buf->register_producer(unique_name);
+    out_pointing_buf =
+        config.exists(unique_name, "out_pointing_buf") ? get_buffer("out_pointing_buf") : nullptr;
+    if (out_pointing_buf != nullptr)
+        out_pointing_buf->register_producer(unique_name);
 
     // Check mode & assign num_beams
     if (fixed_mode == "manual") {
-        if (fixed_beam_table.size() == 0 && tracking_beam_table.size() == 0)
-            FATAL_ERROR("manual mode, but `fixed_beams` and `tracking_beams` are empty");
         fixed_beams = fixed_beam_table;
     } else if (fixed_mode == "grid") {
         if (num_x == 0 || num_y == 0)
@@ -163,7 +73,15 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
         FATAL_ERROR("Unknown fixed_mode: {:s}", fixed_mode);
     }
     tracking_beams = tracking_beam_table;
+    // The initial block arrives through this callback during subscribe()
+    if (config.exists(unique_name, "updatable_config/tracking_beams"))
+        kotekan::configUpdater::instance().subscribe(
+            config.get<std::string>(unique_name, "updatable_config/tracking_beams"),
+            std::bind(&setBBBeams::update_tracking_beams, this, std::placeholders::_1));
+    initialised = true;
 
+    if (fixed_mode == "manual" && fixed_beams.empty() && tracking_beams.empty())
+        FATAL_ERROR("manual mode, but `fixed_beams` and `tracking_beams` are empty");
     if (fixed_beams.size() + tracking_beams.size() != num_beams)
         FATAL_ERROR("Number of fixed {:d} + tracking {:d} beams != num_beams {:d}",
                     fixed_beams.size(), tracking_beams.size(), num_beams);
@@ -177,6 +95,9 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
         "bb_beam_positions", {static_cast<ptrdiff_t>(num_beams), 2}, {"B", "X/Y"}, {1, 1}));
     out_id_buf->require_frame_desc(kotekan::NDArray<uint64_t, 1>::describe(
         "bb_beam_ids", {static_cast<ptrdiff_t>(num_beams)}, {"B"}, {1}));
+    if (out_pointing_buf != nullptr)
+        out_pointing_buf->require_frame_desc(kotekan::NDArray<float, 2>::describe(
+            "bb_pointing", {static_cast<ptrdiff_t>(num_beams), 2}, {"B", "RA/Dec"}, {1, 1}));
 }
 
 setBBBeams::~setBBBeams() {
@@ -184,11 +105,44 @@ setBBBeams::~setBBBeams() {
     rest_server.remove_get_callback(unique_name + "/beams");
 }
 
-void setBBBeams::send_beams(connectionInstance& conn) const {
+void setBBBeams::send_beams(connectionInstance& conn) {
     nlohmann::json reply = {};
     reply.emplace("fixed_beams", fixed_beams);
-    reply.emplace("tracking_beams", tracking_beams);
+    {
+        std::lock_guard<std::mutex> lock(tracking_mtx);
+        reply.emplace("tracking_beams", tracking_beams);
+    }
     conn.send_json_reply(reply);
+}
+
+bool setBBBeams::update_tracking_beams(nlohmann::json& json) {
+    // Returning false from a configUpdater callback stops kotekan, so it is reserved for an
+    // invalid initial block; an invalid update is logged and ignored.
+    std::vector<TrackingBBBeam> beams;
+    try {
+        beams = json.at("tracking_beams").get<std::vector<TrackingBBBeam>>();
+    } catch (std::exception& e) {
+        WARN("Ignoring tracking beams update: {:s}", e.what());
+        return initialised;
+    }
+    for (const TrackingBBBeam& b : beams)
+        if (!std::isfinite(b.ra_cirs_deg) || !std::isfinite(b.dec_cirs_deg)
+            || std::fabs(b.dec_cirs_deg) > 90) {
+            WARN("Ignoring tracking beams update: beam {:d} is at RA {:g}, Dec {:g}", b.id,
+                 b.ra_cirs_deg, b.dec_cirs_deg);
+            return initialised;
+        }
+    std::lock_guard<std::mutex> lock(tracking_mtx);
+    if (initialised && beams.size() != tracking_beams.size()) {
+        WARN("Ignoring tracking beams update: {:d} beams, but there are {:d}", beams.size(),
+             tracking_beams.size());
+        return true;
+    }
+    tracking_beams = std::move(beams);
+    ++tracking_version;
+    INFO("Tracking beams update {:d}: {:s}", tracking_version,
+         nlohmann::json(tracking_beams).dump());
+    return true;
 }
 
 std::vector<FixedBBBeam> setBBBeams::build_grid_beams() const {
@@ -237,6 +191,10 @@ void setBBBeams::main_thread() {
 
     frameID metadata_source_frame_id(metadata_source);
     frameID pos_frame_id(out_pos_buf);
+    // Only used when out_pointing_buf is wired
+    int pointing_frame_id = 0;
+    uint64_t pointing_version = 0;
+    bool pointing_written = false;
     frameID id_frame_id(out_id_buf);
 
     if (stop_thread)
@@ -293,7 +251,16 @@ void setBBBeams::main_thread() {
         const uint64_t t_inst_ns = tel.to_time_ns(seq_num + time_downsampling_fpga / 2);
         const EOP eop = tel.get_EOP_at_time_ns(t_inst_ns);
 
-        DEBUG("Writing {:d} beams to {:s} and {:s}", fixed_beams.size() + tracking_beams.size(),
+        // The tracking beams in force for this frame
+        std::vector<TrackingBBBeam> tracking;
+        uint64_t version;
+        {
+            std::lock_guard<std::mutex> lock(tracking_mtx);
+            tracking = tracking_beams;
+            version = tracking_version;
+        }
+
+        DEBUG("Writing {:d} beams to {:s} and {:s}", fixed_beams.size() + tracking.size(),
               out_pos_buf->buffer_name, out_id_buf->buffer_name);
 
         // Write the fixed beams
@@ -305,12 +272,12 @@ void setBBBeams::main_thread() {
 
         // Write the tracking beams
         const size_t b_off = fixed_beams.size();
-        for (size_t b = 0; b < tracking_beams.size(); b++) {
-            beam_id[b + b_off] = tracking_beams.at(b).id;
+        for (size_t b = 0; b < tracking.size(); b++) {
+            beam_id[b + b_off] = tracking.at(b).id;
 
             // Get the pointing vector in the grid frame for this beam from its RA and DEC.
-            vec3d_t n_grid = tel.vec_cirs_ra_dec_to_grid(tracking_beams.at(b).ra_cirs_deg,
-                                                         tracking_beams.at(b).dec_cirs_deg, eop);
+            vec3d_t n_grid = tel.vec_cirs_ra_dec_to_grid(tracking.at(b).ra_cirs_deg,
+                                                         tracking.at(b).dec_cirs_deg, eop);
             // Set the beam position
             beam_pos[2 * (b + b_off) + 0] = n_grid[0];
             beam_pos[2 * (b + b_off) + 1] = n_grid[1];
@@ -344,6 +311,30 @@ void setBBBeams::main_thread() {
 
         // Check consistency just in case
         id_meta->check_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());
+
+        // Record the pointings from the first frame they apply to
+        if (out_pointing_buf != nullptr && (!pointing_written || version != pointing_version)) {
+            float* pointing =
+                (float*)out_pointing_buf->wait_for_empty_frame(unique_name, pointing_frame_id);
+            if (pointing == nullptr)
+                break;
+            for (size_t b = 0; b < b_off; b++)
+                pointing[2 * b + 0] = pointing[2 * b + 1] = NAN;
+            for (size_t b = 0; b < tracking.size(); b++) {
+                pointing[2 * (b + b_off) + 0] = tracking.at(b).ra_cirs_deg;
+                pointing[2 * (b + b_off) + 1] = tracking.at(b).dec_cirs_deg;
+            }
+            out_pointing_buf->allocate_new_metadata_object(pointing_frame_id);
+            const std::shared_ptr<chordMetadata> pointing_meta =
+                get_chord_metadata(out_pointing_buf, pointing_frame_id);
+            pointing_meta->set_from_frame_desc(
+                out_pointing_buf->get_frame_desc<kotekan::GenericNDArray>());
+            pointing_meta->set_fpga_seq_num(seq_num);
+            out_pointing_buf->mark_frame_full(unique_name, pointing_frame_id);
+            pointing_frame_id = (pointing_frame_id + 1) % out_pointing_buf->num_frames;
+            pointing_version = version;
+            pointing_written = true;
+        }
 
         // Increment frames so next loop gets a new seq_num
         num_frames++;
