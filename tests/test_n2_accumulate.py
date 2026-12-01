@@ -186,6 +186,8 @@ def setup(request, accum_setup):
     # prod_config and accum_setup are shared between params, so set or clear both
     config.pop("rfi_first_stage_enabled", None)
     accum_setup.pop("rfi_first_stage_enabled_updatable_config", None)
+    config.pop("dtv_mask_enabled", None)
+    accum_setup.pop("dtv_mask_enabled_updatable_config", None)
     if "first_stage_off_frame" in request.param:
         frame_len = config["samples_per_data_set"]
         off_seq = (
@@ -196,10 +198,15 @@ def setup(request, accum_setup):
             "enabled": False,
             "valid_at_time_ns": tel.get_t_inst_ns(off_seq, request.param["tel"]),
         }
-        accum_setup[
-            "rfi_first_stage_enabled_updatable_config"
-        ] = "/rfi_first_stage_enabled"
+        accum_setup["rfi_first_stage_enabled_updatable_config"] = (
+            "/rfi_first_stage_enabled"
+        )
         request.param["first_stage_off_seq"] = off_seq
+        # The DTV mask config names the same time, but applies from startup
+        config["dtv_mask_enabled"] = dict(
+            config["rfi_first_stage_enabled"], enabled=True
+        )
+        accum_setup["dtv_mask_enabled_updatable_config"] = "/dtv_mask_enabled"
 
     request.param["rng"] = np.random.default_rng(seed=_TEST_SEED)
 
@@ -227,7 +234,7 @@ def make_zeroed_chord_buffer(
 ):
     """
     Produce ChordBuffer objects containing 0's in sequence.
-    
+
     Parameters
     ----------
     name : String
@@ -1059,7 +1066,8 @@ def expected_accum(
 
     Returns
     ------
-    NDArrays containing accum data: vis, weights, valid counts, RFI counts, PL counts
+    NDArrays containing accum data: vis, weights, valid counts, RFI counts, PL counts,
+    usable variance pairs
     """
 
     config = setup["config"]
@@ -1164,7 +1172,7 @@ def expected_accum(
             dcorr = (corr2 - corr1).astype(np.float32)
             dcorr2 = dcorr[..., 0] ** 2 + dcorr[..., 1] ** 2
             accum_var_chime[i] += mask_32[:, None, None, None] * dcorr2
-            accum_bias_chime[i] += (mask_32 * (dN ** 2))[:, None, None, None]
+            accum_bias_chime[i] += (mask_32 * (dN**2))[:, None, None, None]
 
             # Accumulate the EvenOddPosDef variance. Less worried about replicating truncation here.
             inv_N1 = safe_invert(N1, float)
@@ -1191,7 +1199,7 @@ def expected_accum(
             bias = accum_bias_chime[i, f] * (vis[..., 0] ** 2 + vis[..., 1] ** 2)
             accum_n2_var_chime[i, f, :] = (accum_var_chime[i, f] - bias)[
                 corr_idx_b, corr_idx_i, corr_idx_j
-            ] * (inv_N_32 ** 2)
+            ] * (inv_N_32**2)
 
             # compute final EvenOddPosDef var
             # Normalize by pairs that contributed to the variance estimate.
@@ -1211,7 +1219,7 @@ def expected_accum(
     elif accum_setup["variance_mode"] == "EvenOddPosDef":
         w = safe_invert(accum_n2_var_pos, float)
 
-    return vis, w, accum_count, accum_rficount, accum_plcount
+    return vis, w, accum_count, accum_rficount, accum_plcount, accum_usable_pairs
 
 
 def test_structure(accum_data, accum_list, setup):
@@ -1383,7 +1391,7 @@ def test_counts(accum_data, expected_accum, accum_list, setup):
 
     config = setup["config"]
 
-    _, _, exp_cnts, exp_rficnts, exp_plcnts = expected_accum
+    _, _, exp_cnts, exp_rficnts, exp_plcnts, exp_pairs = expected_accum
 
     for idx, frame in enumerate(accum_data):
         t = idx // config["num_local_freq"]
@@ -1392,6 +1400,7 @@ def test_counts(accum_data, expected_accum, accum_list, setup):
         assert frame.metadata.n_valid_fpga_ticks == exp_cnts[t, f]
         assert frame.metadata.n_rfi_fpga_ticks == exp_rficnts[t, f]
         assert frame.metadata.n_pl_fpga_ticks == exp_plcnts[t, f]
+        assert frame.metadata.n_usable_variance_pairs == exp_pairs[t, f]
         assert frame.metadata.n_rfi_only_fpga_ticks == accum_list[t]["seq_len"] - (
             exp_cnts[t, f] + exp_plcnts[t, f]
         )
@@ -1420,6 +1429,23 @@ def test_first_stage_enabled(accum_data, accum_list, setup):
         assert frame.metadata.n_rfi_first_stage_enabled_fpga_ticks == expected
 
 
+def test_dtv_mask_enabled(accum_data, accum_list, setup):
+
+    if setup["fail"]:
+        return
+
+    config = setup["config"]
+    sub_len = config["sub_integration_ntime"]
+    with_endpoint = setup.get("first_stage_off_seq") is not None
+
+    for idx, frame in enumerate(accum_data):
+        accum = accum_list[idx // config["num_local_freq"]]
+        # Without the endpoint the count is zero. The config value applies from
+        # startup, whatever its valid_at_time_ns.
+        expected = sub_len * len(accum["sub_idx"]) if with_endpoint else 0
+        assert frame.metadata.n_dtv_mask_enabled_fpga_ticks == expected
+
+
 def test_vis(accum_data, expected_accum, accum_list, setup):
 
     if setup["fail"]:
@@ -1427,7 +1453,7 @@ def test_vis(accum_data, expected_accum, accum_list, setup):
 
     config = setup["config"]
 
-    exp_vis, _, _, _, _ = expected_accum
+    exp_vis, _, _, _, _, _ = expected_accum
 
     for idx, frame in enumerate(accum_data):
         t = idx // config["num_local_freq"]
@@ -1471,7 +1497,7 @@ def test_weight(accum_data, expected_accum, accum_list, setup, accum_setup):
 
     config = setup["config"]
 
-    _, exp_w, _, _, _ = expected_accum
+    _, exp_w, _, _, _, _ = expected_accum
 
     for idx, frame in enumerate(accum_data):
         t = idx // config["num_local_freq"]
