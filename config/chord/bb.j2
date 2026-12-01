@@ -3,7 +3,7 @@
   GPU, tracking bb_targets (telescope.j2), and sends their power to the recv node, which writes
   it (recv.j2).
   setBBBeams gives the beam directions, calcBBPhase turns them into phases with the bad feed
-  mask and the phases of the calibration gains (bufferGains), cudaBasebandBeamformer forms the
+  mask and weights 1/conj(g) from the calibration gains (bufferGains), cudaBasebandBeamformer forms the
   int4 beams from the voltage ring, cudaPLMaskBasebandBeamformer marks their lost samples and
   cudaBasebandBeamPower averages |J_X|^2 + |J_Y|^2 over bb_num_times_per_output samples.
   bufferSend sends frames of [samples_per_data_set / bb_num_times_per_output, 16, num_local_freq]
@@ -12,8 +12,8 @@
 {% from "telescope.j2" import bb_num_beams, bb_targets, bb_num_times_per_output, bb_power_port with context %}
 # One phase matrix per bad feed mask frame
 bb_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
-# J = bb_gain · Σ_d exp(iφ_d) E_d. 1/sqrt(num_dishes) keeps the noise of the int4 beams at that
-# of one input.
+# J = bb_gain · Σ_d w_d exp(iφ_d) E_d, with the largest gain weight w_d 1. 1/sqrt(num_dishes)
+# keeps the noise of the int4 beams at that of one input.
 bb_gain: 1 / 8
 
 {% for n in numa_halves %}

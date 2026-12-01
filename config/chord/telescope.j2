@@ -38,6 +38,8 @@
     of 64 that divides 8192. At 256 the array sends 182 MB/s (16 beams, 7424 channels, uint16)
     and recv1 writes 15.7 TB a day. -#}
 {% set bb_enabled = bb_enabled|default(false) -%}
+{#- The beams the pathfinder beamformer kernel is built for (B in julia/kernels/bb.jl); the
+    kernel refuses another count when it starts. -#}
 {% set bb_num_beams = 16 -%}
 {% set bb_targets = bb_targets|default([]) -%}
 {% set bb_num_times_per_output = bb_num_times_per_output|default(256) -%}
