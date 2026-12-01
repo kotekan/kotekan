@@ -2,6 +2,7 @@
 //
 // See cudaBasebandBeamPower.hpp for the public launcher API.
 
+#include "DataType.hpp" // for int4x2_swapped_withoffset_t
 #include "cudaBasebandBeamPower.hpp"
 
 #include <cassert>
@@ -14,7 +15,7 @@ namespace {
 constexpr int threads_per_block = 256;
 
 // |J|^2 of one sample
-__host__ __device__ inline std::uint32_t sample_power(const std::uint8_t b) {
+__device__ inline std::uint32_t sample_power(const std::uint8_t b) {
     const int re = int(b >> 4) - 8;
     const int im = int(b & 15) - 8;
     return std::uint32_t(re * re + im * im);
@@ -126,8 +127,10 @@ void cpu_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
                         const std::uint64_t valid =
                             bb_pl_mask[(row * num_frequencies + freq) * 2 + polr];
                         if ((valid >> (t % 64)) & 1) {
-                            sum += sample_power(
-                                J[((beam * num_frequencies + freq) * 2 + polr) * num_times + t]);
+                            // Decoded with the host type, independently of the kernel
+                            const kotekan::int4x2_swapped_withoffset_t sample{
+                                J[((beam * num_frequencies + freq) * 2 + polr) * num_times + t]};
+                            sum += sample[0] * sample[0] + sample[1] * sample[1];
                             ++count;
                         }
                     }

@@ -4,6 +4,7 @@
 // testPLMaskBasebandBeamformer.
 
 #include "Config.hpp"                // for Config
+#include "DataType.hpp"              // for int4x2_swapped_withoffset_t
 #include "Stage.hpp"                 // for Stage
 #include "StageFactory.hpp"          // for REGISTER_KOTEKAN_STAGE
 #include "bufferContainer.hpp"       // for bufferContainer
@@ -112,14 +113,17 @@ public:
         }
 
         // Values by hand: one beam, one frequency, 128 samples per polarization, two bins.
-        // Byte 0x88 is 0 + 0i, 0x98 is 1 + 0i, 0x00 is -8 - 8i (power 128).
+        // Samples 0, 1 and -8 - 8i (power 128).
+        using sample = kotekan::int4x2_swapped_withoffset_t;
+        const std::uint8_t zero = sample(0, 0).val, one = sample(1, 0).val,
+                           most = sample(-8, -8).val;
         {
             const ptrdiff_t num_times = 128;
-            std::vector<std::uint8_t> J(2 * num_times, 0x88);
+            std::vector<std::uint8_t> J(2 * num_times, zero);
             for (ptrdiff_t t = 0; t < 64; ++t)
-                J[t] = 0x98; // X, first bin: power 1 per sample
+                J[t] = one; // X, first bin: power 1 per sample
             for (ptrdiff_t t = 64; t < 128; ++t)
-                J[num_times + t] = 0x00; // Y, second bin: power 128 per sample
+                J[num_times + t] = most; // Y, second bin: power 128 per sample
             std::vector<std::uint64_t> mask(2 * 2, ~std::uint64_t(0));
             // First bin: X and Y valid, mean 1/2 per polarization sample, times 2 and 256: 256
             // Second bin: only Y valid, mean 128, times 512: saturates
