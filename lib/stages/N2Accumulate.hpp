@@ -183,8 +183,10 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *    int64 n_valid (their valid samples, the visibilities' normalisation); complex<float> C's
  *    upper triangle over the stations (i <= j, row-major).
  * With a version 2 basis record (GnssN2Project noise_model, which writes each live block as
- * P (V - N) P + N) the record is version 2 and also holds the bin mean of N, weighted as C, so
- * the visibilities minus it are the mean of P (V - N) P:
+ * P (V - N) P + N, N in each frame's units) the record is version 3 and also holds
+ * sum_s N_s / sum_s n_s over the frames that carried N, as the visibilities hold it, so the
+ * visibilities minus it are those of P (V - N) P. Version 2 (2026-12-01 from 17:32Z) weighted
+ * N_s by n_s, n_frames / n_valid too large when every frame has the same count:
  *  - after the stations: int32 n_pairs, int32 pairs[n_pairs][2] (positions in the stations
  *    list above, a < b);
  *  - each slot adds after C: float d[n] (the autos of N, stations order), complex<float>
@@ -351,8 +353,8 @@ private:
     std::vector<int64_t> _proj_n_valid;
     std::vector<int32_t> _proj_frames;
     /// Version 2 basis records: the noise model's pairs ([pair][2], basis station positions) and
-    /// per slot sum_s n_s d_s [n], sum_s n_s s_s (real, imaginary [n_pairs]) and the frames
-    /// that carried it
+    /// per slot sum_s d_s [n], sum_s s_s (real, imaginary [n_pairs]) and the frames that
+    /// carried it
     int _proj_version = 1;
     int _proj_n_pairs = 0;
     int _proj_k_slot = 0;

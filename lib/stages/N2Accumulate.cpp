@@ -1113,28 +1113,28 @@ void N2Accumulate::accum_proj(int slot, const uint8_t* basis_t, int32_t count,
     int32_t k, flags;
     std::memcpy(&k, p + 4, sizeof(k));
     std::memcpy(&flags, p + 8, sizeof(flags));
-    if (count <= 0)
-        return;
     const int n = _proj_n;
-    // The noise model was added back to the frame whatever its k, so it counts with every frame.
+    // The noise model is in each frame's own units (a sum over its samples) and was added back
+    // whatever the frame's k or count, so the visibilities hold sum_s N_s / sum_s n_s: it is
+    // summed unweighted, over every frame that carried it.
     if (_proj_version == 2 && (flags & 1)) {
         const float* d = (const float*)(p + 16 + 8 * (size_t)_proj_k_slot * n);
         const std::complex<float>* sp = (const std::complex<float>*)(d + n);
         double* ad = _proj_d.data() + (size_t)slot * n;
         double* as = _proj_s.data() + (size_t)slot * 2 * _proj_n_pairs;
         for (int a = 0; a < n; ++a)
-            ad[a] += count * (double)d[a];
+            ad[a] += (double)d[a];
         for (int q = 0; q < _proj_n_pairs; ++q) {
             std::complex<float> v = sp[q];
             if (_do_fringestop && !_debug_accum_mode)
                 v *= phase[_proj_stations[_proj_pairs[2 * q]]]
                      * std::conj(phase[_proj_stations[_proj_pairs[2 * q + 1]]]);
-            as[q] += count * (double)v.real();
-            as[_proj_n_pairs + q] += count * (double)v.imag();
+            as[q] += (double)v.real();
+            as[_proj_n_pairs + q] += (double)v.imag();
         }
         ++_proj_model_frames[slot];
     }
-    if (k <= 0)
+    if (k <= 0 || count <= 0)
         return;
     const std::complex<float>* q = (const std::complex<float>*)(p + 16);
     double* cr = _proj_acc.data() + (size_t)slot * 2 * n * n;
@@ -1171,7 +1171,9 @@ void N2Accumulate::output_proj_mean(kotekan::prometheus::Counter& dropped) {
         const int64_t ticks = _vis_samples_in_out_frame * _n_fpga_samples_per_n2k_correlation;
         const timespec ts = _tel.to_time(_accum_fpga_start_tick);
         const double t_start = ts.tv_sec + 1e-9 * ts.tv_nsec;
-        const int32_t head[5] = {_proj_version, n, _proj_slots, _do_fringestop ? 1 : 0, 0x4e41454d};
+        // Version 3: the noise model as the visibilities hold it (version 2 weighted it by count).
+        const int32_t head[5] = {_proj_version == 2 ? 3 : 1, n, _proj_slots, _do_fringestop ? 1 : 0,
+                                 0x4e41454d};
         std::memset(out, 0, 64);
         std::memcpy(out, &_accum_fpga_start_tick, 8);
         std::memcpy(out + 8, &ticks, 8);

@@ -558,10 +558,13 @@ with the fixed point N = E[V] on those entries. Nothing is fitted offline and no
 The model holds no products between dishes, so no satellite power goes back into them.
 
 **Records.** The basis record is version 2 (the pairs after the stations; per slot a flag, then
-float d[n] and complex<float> s[n_pairs] after q), and N2Accumulate's mean-projector record is
-version 2 with the bin mean of N weighted as C (N2Accumulate.hpp). The bin's visibilities minus
-that mean are exactly the mean of P (V - N) P. Offline, `fixtures/deproj_1125/pmlib.py`
-`Record.read_model()` reads it and `pbar_real.py` takes it off per bin.
+float d[n] and complex<float> s[n_pairs] after q), and N2Accumulate's mean-projector record holds
+sum_s N_s / sum_s n_s over the frames that carried N, as the visibilities hold it (version 3,
+N2Accumulate.hpp), so the bin's visibilities minus it are exactly those of P (V - N) P. The first
+deployment (12-01 from 17:32Z) wrote version 2, which weighted N_s by n_s; with equal counts per
+frame that is n_frames / n_valid too large, and the readers rescale it. Offline,
+`fixtures/deproj_1125/pmlib.py` `Record.read_model()` reads both and `pbar_real.py` takes N off per
+bin.
 
 **Gauges.** `kotekan_gnss_n2project_noise_frac{freq_id}` (mean modelled auto over mean raw auto,
 below 1 by the satellite power in the autos) and `..._noise_xpol{freq_id}` (mean |s| over
