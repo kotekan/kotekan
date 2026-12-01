@@ -12,6 +12,9 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 
+// The most output bins one frame can have: the kernel keeps their sums in shared memory
+constexpr std::ptrdiff_t bb_power_max_num_outputs = 512;
+
 // Array layouts. The PL mask is a ring buffer along time, measured in `time_64` rows (each
 // `uint64` holds 64 consecutive time bits, bit `t % 64` for time `t`); logical row `r` lives at
 // physical row `(ringbuf_pos + r) % ringbuf_size`:

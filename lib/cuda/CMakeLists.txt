@@ -78,7 +78,6 @@ if(NOT ${IWYU})
                 generated/cudaBasebandBeamformer_hirax.cpp
                 generated/cudaBasebandBeamformer_hirax128.cpp
                 generated/cudaBasebandBeamformer_pathfinder.cpp
-                generated/cudaBasebandBeamformer_pathfinder464.cpp
                 generated/cudaCHIMEFRBBeamformer_chime_U16_K4.cpp
                 generated/cudaCHIMEFRBBeamformer_chime_U128_K4.cpp
                 generated/cudaCHIMEFRBBeamformer_chime_U16_K8.cpp

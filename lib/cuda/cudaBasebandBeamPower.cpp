@@ -135,6 +135,9 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
     if (num_times_per_output % 64 != 0)
         FATAL_ERROR("num_times_per_output is {:d}, but must be a multiple of 64",
                     num_times_per_output);
+    if (num_times / num_times_per_output > bb_power_max_num_outputs)
+        FATAL_ERROR("num_times / num_times_per_output is {:d}, but must be at most {:d}",
+                    num_times / num_times_per_output, bb_power_max_num_outputs);
 
     bb_beams.register_consumer();
     bb_pl_mask.register_consumer();

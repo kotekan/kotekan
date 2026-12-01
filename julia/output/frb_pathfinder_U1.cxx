@@ -98,7 +98,7 @@ private:
     static constexpr int cuda_downsampling_factor = 192;
     static constexpr int cuda_number_of_complex_components = 2;
     static constexpr int cuda_number_of_dishes = 64;
-    static constexpr int cuda_number_of_frequencies = 384;
+    static constexpr int cuda_number_of_frequencies = 464;
     static constexpr int cuda_number_of_polarizations = 2;
     static constexpr int cuda_number_of_timesamples = 32768;
     static constexpr int cuda_granularity_number_of_timesamples = 48;
@@ -125,7 +125,7 @@ private:
     // Kernel call parameters:
     static constexpr int threads_x = 32;
     static constexpr int threads_y = 6;
-    static constexpr int max_blocks = 384;
+    static constexpr int max_blocks = 464;
     static constexpr int shmem_bytes = 13920;
 
     // Kernel name:
@@ -281,7 +281,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, Ebar_rank> Ebar_lengths = {
         64,
         2,
-        384,
+        464,
         32768,
     };
     static constexpr std::array<std::ptrdiff_t, Ebar_rank> Ebar_dimscalings = {
@@ -363,7 +363,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, info_rank> info_lengths = {
         32,
         6,
-        384,
+        464,
     };
     static constexpr std::array<std::ptrdiff_t, info_rank> info_dimscalings = {
         1,
