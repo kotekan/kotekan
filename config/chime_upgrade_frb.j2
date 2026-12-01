@@ -22,7 +22,7 @@ type: config
 log_level: info
 
 # Test configuration parameters
-{% set using_dpdk = True %}
+{% set using_dpdk = False %}
 {% set fake_upchan_voltage = False %}
 {% set do_once_and_dump = False %}
 {% set send_baseband = False %}
@@ -47,7 +47,7 @@ num_ev_to_calculate: 4            # from n2 test case
 samples_per_data_set: 16384
 sample_period_ns: 2560
 network_frame_arrival_period: 16384 * sample_period_ns / 1e9
-baseband_buffer_depth: 3*272 # = ~33 seconds after accounting for active frames
+baseband_buffer_depth: 3*32 #272 # = ~33 seconds after accounting for active frames
 # see where / if / how to use host_buffer_depth and gpu_buffer_depth
 # must be at least size of gpu_buffer_depth
 host_buffer_depth: 12
@@ -82,12 +82,15 @@ fpga_controller:
 telescope:
   name: CHIMETelescope
   require_gps: true
-  query_gps: true # GPS time is provided via coco
+  query_gps: false # GPS time is provided via coco
   gps_host_info: /fpga_controller
-  query_frequency_map: true # Frequency map is provided via coco
-  require_frequency_map: true # Make sure we have the full frequency map
-  allow_default_frequency_map: false # Don't fall back on default map
+  query_frequency_map: false # Frequency map is provided via coco
+  require_frequency_map: false # Make sure we have the full frequency map
+  allow_default_frequency_map: true # Don't fall back on default map
   eop_updatable_config: /earth_rotation_data
+
+gps_time:
+  frame0_nano: 1790027456999999960
 
 earth_rotation_data:
   kotekan_update_endpoint: json
@@ -98,12 +101,13 @@ updatable_config:
   frb_gain:
     0:
       kotekan_update_endpoint: "json"
-      gain_directory: /mnt/frb-archiver/daily_gain_solutions/Latest_FRB
+      #gain_directory: /mnt/frb-archiver/daily_gain_solutions/Latest_FRB
+      gain_directory: frb_gains
   # bad input mask, assumed to be in cylinder order
   bad_inputs:
       kotekan_update_endpoint: json
       # yamlfix:off
-      bad_inputs: {%- if using_dpdk %}
+      bad_inputs: {%- if (1 or using_dpdk) %}
                   [  46,   84,  107,  136,  142,  256,  257,  319,  348,  357,  369,
                     370,  453,  550,  551,  579,  638,  688,  739,  742,  768,  784,
                     807,  855,  944,  960,  967,  971,  981,  986, 1005, 1010, 1020,
@@ -140,7 +144,7 @@ updatable_config:
     enabled: false
   enable_frb_out:
     kotekan_update_endpoint: "json"
-    enabled: false
+    enabled: true
 
 dataset_manager:
   use_dataset_broker: False
@@ -372,9 +376,22 @@ dbg_read_lostsamples_{{ id }}:
 {%- endfor %}
 ##}
 
-{% for id in range(16) %}   # num_frequencies = 16
+
+{% for id in range(0,16) %}   # num_frequencies = 16
+{% if id == 7 %}
+fake_voltages_7:
+    kotekan_stage: hdf5FileRead
+    input_dir: b0329-data
+    # this is both (up to .h5) the name of the file and the name of the dataset
+    # in the file
+    file_name: host_voltage_buffer_7
+    out_buf: host_voltage_buffer_7
+{% else %}
 fake_voltages_{{ id }}:
     kotekan_stage: testDataGen
+    first_frame_index: 3226958
+    # set globally
+    # samples_per_data_set: samples_per_data_set
     type: const_offset
     value: 0x88
     array_shape: [ 1, 16384, 2048 ]
@@ -384,11 +401,15 @@ fake_voltages_{{ id }}:
     manual_freq_ids:
         - {{ frequency_channels[id] }}
     out_buf: host_voltage_buffer_{{ id }}
+{% endif %}
 {% endfor %}
 
 {% for id in range(16//4) %}   # num_frequencies = 16
 fake_lost_samples_{{ id }}:
     kotekan_stage: testDataGen
+    first_frame_index: 3226958
+    # set globally
+    # samples_per_data_set: samples_per_data_set
     type: ramp # to get uint8 as data type
     value: 0
     name: lost_samples
@@ -1409,7 +1430,7 @@ FRB:
         kotekan_stage: setUpchanGain
         upchan_factor: factor_upchan_out
         upchan_max_num_channels: upchan_U16_max_num_channels
-{%-if using_dpdk %}
+{%-if (1 or using_dpdk) %}
         # these coefficients are taken from commit
         # 00a332717 "correction upchan bandpass (#395)
 {% set bandpass_shape_vals = [ 0.52225748, 0.58330915, 0.6868705, 0.80121821, 0.89386546, 0.95477358, 0.98662733, 0.99942558, 0.99988676, 0.98905127, 0.95874124, 0.90094667, 0.81113021, 0.6999944, 0.59367968, 0.52614263, ] %}
@@ -1866,9 +1887,32 @@ write_failed_vis:
 #    file_name: host_frb3_offsetscale_buffer
 #    create_single_file: true
 #    input_order: CHIMEBeamformer
+#
+#write_frb1:
+#    kotekan_stage: hdf5FileWrite
+#    #max_frames: 1
+#    log_level: warn
+#    use_compression: false
+#    base_dir: frb_beams
+#    in_buf: host_frb1_beams_buffer
+#    file_name: host_frb1_beams_buffer
+#    create_single_file: true
+#    input_order: CHIMEBeamformer
+#
+#write_upchan_U16_voltage:
+#    kotekan_stage: hdf5FileWrite
+#    #max_frames: 1
+#    log_level: warn
+#    use_compression: false
+#    base_dir: frb_beams
+#    in_buf: host_upchan_U16_voltage_buffer
+#    file_name: host_upchan_U16_voltage_buffer
+#    create_single_file: true
+#    input_order: CHIMEBeamformer
 
 write_frb2:
     kotekan_stage: hdf5FileWrite
+    max_frames: 79
     log_level: warn
     use_compression: false
     base_dir: frb_beams
