@@ -36,14 +36,12 @@ __host__ __device__ inline std::uint16_t scaled_mean(const std::uint64_t sum,
 } // namespace
 
 // One block per (beam, frequency); one thread per 64 samples of one polarization at a time
-__global__ void bb_power_kernel(std::uint16_t* __restrict__ const power,
-                                const std::uint8_t* __restrict__ const J,
-                                const std::uint64_t* __restrict__ const bb_pl_mask,
-                                const std::ptrdiff_t num_beams, const std::ptrdiff_t num_frequencies,
-                                const std::ptrdiff_t num_times,
-                                const std::ptrdiff_t num_times_per_output,
-                                const std::ptrdiff_t ringbuf_size,
-                                const std::ptrdiff_t ringbuf_pos) {
+__global__ void
+bb_power_kernel(std::uint16_t* __restrict__ const power, const std::uint8_t* __restrict__ const J,
+                const std::uint64_t* __restrict__ const bb_pl_mask, const std::ptrdiff_t num_beams,
+                const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
+                const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
+                const std::ptrdiff_t ringbuf_pos) {
     __shared__ unsigned long long sums[max_num_outputs];
     __shared__ unsigned long long counts[max_num_outputs];
 
@@ -104,10 +102,9 @@ void launch_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
 
     const dim3 nthreads(threads_per_block, 1, 1);
     const dim3 nblocks(num_frequencies, num_beams, 1);
-    bb_power_kernel<<<nblocks, nthreads, 0, stream>>>(power, J, bb_pl_mask, num_beams,
-                                                      num_frequencies, num_times,
-                                                      num_times_per_output, ringbuf_size,
-                                                      ringbuf_pos);
+    bb_power_kernel<<<nblocks, nthreads, 0, stream>>>(
+        power, J, bb_pl_mask, num_beams, num_frequencies, num_times, num_times_per_output,
+        ringbuf_size, ringbuf_pos);
 }
 
 void cpu_bb_power(std::uint16_t* const power, const std::uint8_t* const J,

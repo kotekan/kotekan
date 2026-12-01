@@ -152,7 +152,7 @@ int cudaBasebandBeamPower::wait_on_precondition() {
           gpu_frame_id);
     return bb_pl_mask.wait_and_claim_readable([&](const std::ptrdiff_t available) {
         return available >= rows ? read_descriptor_t{.claimed = rows, .read = rows}
-                                  : read_descriptor_t{.claimed = 0, .read = 0};
+                                 : read_descriptor_t{.claimed = 0, .read = 0};
     });
 }
 

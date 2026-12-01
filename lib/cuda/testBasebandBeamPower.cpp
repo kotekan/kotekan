@@ -34,16 +34,13 @@ public:
     virtual ~testBasebandBeamPower() {}
 
     // Run GPU and CPU on the same input and compare; returns the CPU output
-    std::vector<std::uint16_t> compare(const std::vector<std::uint8_t>& J,
-                                       const std::vector<std::uint64_t>& mask,
-                                       const std::ptrdiff_t num_beams,
-                                       const std::ptrdiff_t num_frequencies,
-                                       const std::ptrdiff_t num_times,
-                                       const std::ptrdiff_t num_times_per_output,
-                                       const std::ptrdiff_t ringbuf_size,
-                                       const std::ptrdiff_t ringbuf_pos) {
-        const std::ptrdiff_t out_count = num_times / num_times_per_output * num_beams
-                                         * num_frequencies;
+    std::vector<std::uint16_t>
+    compare(const std::vector<std::uint8_t>& J, const std::vector<std::uint64_t>& mask,
+            const std::ptrdiff_t num_beams, const std::ptrdiff_t num_frequencies,
+            const std::ptrdiff_t num_times, const std::ptrdiff_t num_times_per_output,
+            const std::ptrdiff_t ringbuf_size, const std::ptrdiff_t ringbuf_pos) {
+        const std::ptrdiff_t out_count =
+            num_times / num_times_per_output * num_beams * num_frequencies;
 
         std::uint8_t* d_J = nullptr;
         std::uint64_t* d_mask = nullptr;
