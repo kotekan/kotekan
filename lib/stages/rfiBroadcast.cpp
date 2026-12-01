@@ -7,8 +7,9 @@
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
 #include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata
-#include "kotekanLogging.hpp"  // for FATAL_ERROR, DEBUG
-#include "rfi_functions.hpp"   // for RFIPayload, RFIHeader
+#include "div.hpp"
+#include "kotekanLogging.hpp" // for FATAL_ERROR, DEBUG
+#include "rfi_functions.hpp"  // for RFIPayload, RFIHeader
 
 #include <algorithm>    // for fill, copy_n, nth_element, fill_n
 #include <arpa/inet.h>  // for htons, inet_pton
@@ -43,11 +44,15 @@ rfiBroadcast::rfiBroadcast(Config& config, const std::string& unique_name,
     rfi_mask_buf = get_buffer("rfi_mask_buf");
     rfi_mask_buf->register_consumer(unique_name);
 
+    frame_mask_buf = get_buffer("frame_mask_buf");
+    frame_mask_buf->register_consumer(unique_name);
+
     // Standard config params defining the expected buffer shapes
     num_elements = config.get<size_t>(unique_name, "num_elements");
     num_local_freq = config.get<size_t>(unique_name, "num_local_freq");
     num_global_freq = config.get<size_t>(unique_name, "num_global_freq");
     samples_per_data_set = config.get<size_t>(unique_name, "samples_per_data_set");
+    sub_integration_ntime = config.get<size_t>(unique_name, "sub_integration_ntime");
     rfi_downsampling_factor = config.get<size_t>(unique_name, "rfi_downsampling_factor");
     rfi_second_downsampling_factor =
         config.get<size_t>(unique_name, "rfi_second_downsampling_factor");
@@ -61,6 +66,10 @@ rfiBroadcast::rfiBroadcast(Config& config, const std::string& unique_name,
         FATAL_ERROR("`samples_per_data_set` is not representable as bits: {:d}/{:d}",
                     samples_per_data_set, BITS_PER_BYTE);
     }
+
+    if (samples_per_data_set % sub_integration_ntime != 0)
+        FATAL_ERROR("`sub_integration_ntime (={:d}) does not divide the number of samples (={:d})`",
+                    sub_integration_ntime, samples_per_data_set);
 
     // Compute the derived number of time samples for sktilde and skbar, respectively
     if (samples_per_data_set % rfi_downsampling_factor != 0) {
@@ -101,6 +110,13 @@ rfiBroadcast::rfiBroadcast(Config& config, const std::string& unique_name,
             "`rfi_skbar_buf` does not have the expected frame size. Expected {:d}, got {:d}",
             _skbar_expected_frame_size, sk_bar_buf->frame_size);
 
+    size_t _frame_mask_expected_frame_size =
+        sizeof(uint8_t) * num_local_freq * samples_per_data_set / sub_integration_ntime;
+    if (frame_mask_buf->frame_size != _frame_mask_expected_frame_size)
+        FATAL_ERROR(
+            "`frame_mask_buf` does not have the expected frame size. Expected {:d}, got {:d}",
+            _frame_mask_expected_frame_size, frame_mask_buf->frame_size);
+
     // Construct the beamformer -> cylinder reorder table
     // NB: the CHIME receiver system _always_ expects inputs to be in cylinder order
     // reorder[beamformer_idx] = cylinder_idx
@@ -129,6 +145,7 @@ void rfiBroadcast::main_thread() {
     N2::frameID sktilde_frame_id(sk_tilde_buf);
     N2::frameID skbar_frame_id(sk_bar_buf);
     N2::frameID rfi_mask_frame_id(rfi_mask_buf);
+    N2::frameID frame_mask_frame_id(frame_mask_buf);
 
     // Initialize the payload struct
     RFIPayload payload(num_local_freq, num_elements);
@@ -137,6 +154,9 @@ void rfiBroadcast::main_thread() {
     const size_t SE = num_elements * RFI_BUF_S;
     const size_t FS = num_local_freq * RFI_BUF_S;
     const size_t FSE = FS * num_elements;
+
+    auto num_subintegrations =
+        kotekan::div_noremainder(samples_per_data_set, sub_integration_ntime);
 
     // Sort out the rfi mask buffer time stride
     auto rfi_frame_desc = rfi_mask_buf->get_frame_desc<kotekan::GenericNDArray>();
@@ -195,6 +215,10 @@ void rfiBroadcast::main_thread() {
                 // Release all input frames and continue
                 rfi_mask_buf->mark_frame_empty(unique_name, rfi_mask_frame_id);
                 // Pass through the other input buffers as well
+                if (frame_mask_buf->wait_for_full_frame(unique_name, frame_mask_frame_id)
+                    == nullptr)
+                    break;
+                frame_mask_buf->mark_frame_empty(unique_name, frame_mask_frame_id);
                 if (sk_tilde_buf->wait_for_full_frame(unique_name, sktilde_frame_id) == nullptr)
                     break;
                 sk_tilde_buf->mark_frame_empty(unique_name, sktilde_frame_id);
@@ -204,6 +228,7 @@ void rfiBroadcast::main_thread() {
                 sk_bar_buf->mark_frame_empty(unique_name, skbar_frame_id);
 
                 rfi_mask_frame_id++;
+                frame_mask_frame_id++;
                 sktilde_frame_id++;
                 skbar_frame_id++;
 
@@ -240,6 +265,26 @@ void rfiBroadcast::main_thread() {
         };
 
         rfi_mask_buf->mark_frame_empty(unique_name, rfi_mask_frame_id);
+
+        // Wait for the frame mask frame
+        DEBUG("Waiting on empty frame_mask frame.");
+        uint8_t* frame_mask_frame =
+            (uint8_t*)frame_mask_buf->wait_for_full_frame(unique_name, frame_mask_frame_id);
+        if (frame_mask_frame == nullptr)
+            break;
+
+        // Sum the mask for each freq. This one has a much simpler layout
+        for (size_t f = 0; f < num_local_freq; ++f) {
+            uint64_t _accum = 0;
+            // iterate time samples
+            for (size_t t = 0; t < num_subintegrations; ++t) {
+                _accum += frame_mask_frame[t * num_local_freq + f];
+            }
+            // also record into a float
+            payload.frac_frames_dropped[f] += static_cast<float>(_accum);
+        };
+
+        frame_mask_buf->mark_frame_empty(unique_name, frame_mask_frame_id);
 
         // Wait for the sk_tilde frame
         DEBUG("Waiting on empty sk_tilde frame.");
@@ -300,6 +345,7 @@ void rfiBroadcast::main_thread() {
             // Cast the first operand to a float to get rid of a warning about
             // using integer division in a floating point context, even though we
             // require that these values are evenly divisible
+            float subint_divisor = static_cast<float>(frames_per_packet) * num_subintegrations;
             float divisor = static_cast<float>(frames_per_packet) * samples_per_data_set;
             float second_divisor = divisor / rfi_downsampling_factor;
             float third_divisor = second_divisor / rfi_second_downsampling_factor;
@@ -312,6 +358,8 @@ void rfiBroadcast::main_thread() {
                 // the RFI mask convention is actually 1 == good, so the
                 // fraction flagged is 1.0 - what we computed
                 payload.frac_flagged[f] = 1.0 - payload.frac_flagged[f] / divisor;
+                payload.frac_frames_dropped[f] =
+                    1.0 - payload.frac_frames_dropped[f] / subint_divisor;
             }
             for (size_t i = 0; i < num_local_freq * num_elements; ++i) {
                 payload.skbar_avg[i] /= third_divisor;
@@ -338,6 +386,7 @@ void rfiBroadcast::main_thread() {
 
             // Reset payload members used in accumulation to zero
             std::fill(payload.frac_flagged.begin(), payload.frac_flagged.end(), 0.0f);
+            std::fill(payload.frac_frames_dropped.begin(), payload.frac_frames_dropped.end(), 0.0f);
             std::fill(payload.sktilde_avg.begin(), payload.sktilde_avg.end(), 0.0f);
             std::fill(payload.skbar_avg.begin(), payload.skbar_avg.end(), 0.0f);
         }
@@ -345,5 +394,6 @@ void rfiBroadcast::main_thread() {
         sktilde_frame_id++;
         skbar_frame_id++;
         rfi_mask_frame_id++;
+        frame_mask_frame_id++;
     }
 }

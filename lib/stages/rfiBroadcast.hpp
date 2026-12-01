@@ -94,14 +94,17 @@ private:
     Buffer* sk_bar_buf;
     // Buffer containing derived RFI mask
     Buffer* rfi_mask_buf;
+    // Buffer containing the second-stage frame mask
+    Buffer* frame_mask_buf;
 
     // General config parameters
     size_t num_elements;                   // number of elements/feeds
     size_t num_local_freq;                 // number of frequencies per buffer
     size_t num_global_freq;                // total number of frequencies
     size_t samples_per_data_set;           // base number of FPGA time samples
-    size_t rfi_downsampling_factor;        // Downsampling rate to high-cadence SK
-    size_t rfi_second_downsampling_factor; // Additional downsampling factor for low-cadence SK
+    size_t sub_integration_ntime;          // number of time samples per frame mask buffer
+    size_t rfi_downsampling_factor;        // downsampling rate to high-cadence SK
+    size_t rfi_second_downsampling_factor; // additional downsampling factor for low-cadence SK
 
     // The table to reorder from beamformer to cylinder order.
     // reorder[beamformer_idx] = cylinder_idx;
