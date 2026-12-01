@@ -9,7 +9,8 @@ ptxas=${1:-ptxas}
 rc=0
 for cpp in lib/cuda/generated/cuda*.cpp; do
     name=$(basename "$cpp" .cpp)
-    ptx=$(grep 'device[.]build_ptx[(]' "$cpp" | cut -d'"' -f2)
+    # The PTX path passed to device.build_ptx, which clang-format may put on its own line
+    ptx=$(grep -o '"lib/cuda/generated/[^"]*[.]ptx"' "$cpp" | tr -d '"')
     arch=$(grep -o -- '--gpu-name=sm_[0-9]*' "$cpp" | cut -d= -f2)
     # the PTX code is wrapped in C++ raw string tags to be read in to C++.
     # Remove these here to get back PTX code that compiles.
