@@ -14,7 +14,7 @@
 #include "json.hpp" // for json
 
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK, BOOST_REQUIRE
-#include <cmath>                             // for isnan
+#include <cmath>                             // for isfinite, isnan
 #include <cstdint>                           // for uint64_t
 #include <memory>                            // for unique_ptr, make_unique
 #include <stdexcept>                         // for runtime_error
@@ -32,8 +32,9 @@ BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
 static const std::uint64_t lifetime = 64;
 static const std::uint64_t seq0 = 1000;
 
-static json tracking(double ra, double dec) {
-    return {{"tracking_beams", {{{"id", 1}, {"ra_cirs_deg", ra}, {"dec_cirs_deg", dec}}}}};
+static json tracking(double ra, double dec, bool active = true) {
+    return {{"tracking_beams",
+             {{{"id", 1}, {"ra_cirs_deg", ra}, {"dec_cirs_deg", dec}, {"active", active}}}}};
 }
 
 struct harness {
@@ -108,11 +109,18 @@ struct harness {
         configUpdater::instance().reset();
     }
 
+    // Whether the tracking beam's position in the last frame taken was finite
+    bool tracking_on = false;
+
     // Consume the next position and id frames; returns the position frame's sequence number
     std::uint64_t next_position() {
         const int id = pos_frames % pos->num_frames;
-        BOOST_REQUIRE(pos->wait_for_full_frame("test", id) != nullptr);
+        const float* p = (const float*)pos->wait_for_full_frame("test", id);
+        BOOST_REQUIRE(p != nullptr);
         BOOST_REQUIRE(ids->wait_for_full_frame("test", id) != nullptr);
+        BOOST_CHECK(p[0] == 0 && p[1] == 0); // the fixed beam
+        tracking_on = std::isfinite(p[2]) && std::isfinite(p[3]);
+        BOOST_CHECK(tracking_on || (std::isnan(p[2]) && std::isnan(p[3])));
         const std::uint64_t seq = get_chord_metadata(pos.get(), id)->get_fpga_seq_num();
         pos->mark_frame_empty("test", id);
         ids->mark_frame_empty("test", id);
@@ -180,8 +188,32 @@ BOOST_AUTO_TEST_CASE(test_update_pointing) {
     // No record without an update
     for (int i = 0; i < 3; ++i) {
         h.next_position();
+        BOOST_CHECK(h.tracking_on);
         BOOST_CHECK(!h.next_pointing(seq, ra, dec));
     }
+
+    // A beam that is switched off has a NaN position and a NaN record, from the same frame
+    json off = tracking(30, -5, false);
+    BOOST_CHECK(h.stage->update_tracking_beams(off));
+    found = false;
+    std::uint64_t off_seq = 0;
+    for (int i = 0; i < 8 && !found; ++i) {
+        const std::uint64_t pos_seq = h.next_position();
+        if (off_seq == 0 && !h.tracking_on)
+            off_seq = pos_seq;
+        if (h.next_pointing(seq, ra, dec)) {
+            found = true;
+            BOOST_CHECK(std::isnan(ra) && std::isnan(dec));
+        }
+    }
+    BOOST_REQUIRE(found);
+    // The stage may be ahead of this loop: take frames up to the one the record names
+    while (off_seq == 0) {
+        const std::uint64_t pos_seq = h.next_position();
+        if (!h.tracking_on)
+            off_seq = pos_seq;
+    }
+    BOOST_CHECK_EQUAL(off_seq, seq);
 }
 
 BOOST_AUTO_TEST_CASE(test_bad_initial_block) {

@@ -274,6 +274,10 @@ void setBBBeams::main_thread() {
         const size_t b_off = fixed_beams.size();
         for (size_t b = 0; b < tracking.size(); b++) {
             beam_id[b + b_off] = tracking.at(b).id;
+            if (!tracking.at(b).active) {
+                beam_pos[2 * (b + b_off) + 0] = beam_pos[2 * (b + b_off) + 1] = NAN;
+                continue;
+            }
 
             // Get the pointing vector in the grid frame for this beam from its RA and DEC.
             vec3d_t n_grid = tel.vec_cirs_ra_dec_to_grid(tracking.at(b).ra_cirs_deg,
@@ -321,8 +325,9 @@ void setBBBeams::main_thread() {
             for (size_t b = 0; b < b_off; b++)
                 pointing[2 * b + 0] = pointing[2 * b + 1] = NAN;
             for (size_t b = 0; b < tracking.size(); b++) {
-                pointing[2 * (b + b_off) + 0] = tracking.at(b).ra_cirs_deg;
-                pointing[2 * (b + b_off) + 1] = tracking.at(b).dec_cirs_deg;
+                const bool active = tracking.at(b).active;
+                pointing[2 * (b + b_off) + 0] = active ? tracking.at(b).ra_cirs_deg : NAN;
+                pointing[2 * (b + b_off) + 1] = active ? tracking.at(b).dec_cirs_deg : NAN;
             }
             out_pointing_buf->allocate_new_metadata_object(pointing_frame_id);
             const std::shared_ptr<chordMetadata> pointing_meta =

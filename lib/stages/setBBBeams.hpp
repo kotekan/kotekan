@@ -45,6 +45,9 @@
  * update with another number, a missing field or a position that is not finite is logged and
  * ignored, and an invalid initial block stops kotekan.
  *
+ * A tracking beam with `active: false` is switched off: its position is NaN, which calcBBPhase
+ * turns into zero phases, so the beam's voltage is zero.
+ *
  * The output beam position buffer contains the nx and ny components of each beam pointing
  * vector in the GRID frame (ie. direction cosines relative to the telescope). Tracking beams will
  * have time dependent beam positions.
@@ -70,8 +73,8 @@
  *      @buffer_metadata    chordMetadata
  * @buffer out_pointing_buf Optional. The pointings in force: a frame at the first output frame
  *                          and at the first output frame after each update, with that frame's
- *                          `fpga_seq_num`. Per beam, the CIRS RA and Dec in degrees of a tracking
- *                          beam, NaN for a fixed beam.
+ *                          `fpga_seq_num`. Per beam, the CIRS RA and Dec in degrees of an active
+ *                          tracking beam, NaN for a fixed beam or a beam that is off.
  *      @buffer_format      NDArray float32 [num_beams, 2]
  *      @buffer_metadata    chordMetadata
  *

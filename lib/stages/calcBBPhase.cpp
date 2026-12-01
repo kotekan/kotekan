@@ -12,7 +12,7 @@
 #include <algorithm>  // for clamp, min
 #include <array>      // for array
 #include <cassert>    // for assert
-#include <cmath>      // for exp2, isfinite, lrint, sqrt, INFINITY, M_PI
+#include <cmath>      // for exp2, isfinite, isnan, lrint, sqrt, INFINITY, M_PI
 #include <complex>    // for complex, imag, polar, real
 #include <cstddef>    // for ptrdiff_t
 #include <cstdint>    // for int8_t, int32_t
@@ -28,7 +28,8 @@
  *
  * One phase matrix is produced per beam position frame and per bad feed mask frame; frame `k` of
  * each stream covers the same FPGA samples, so the three must have the same lifetime. Phases of
- * bad feeds are zero.
+ * bad feeds are zero. A beam whose position is (NaN, NaN) is off: its phases are zero, and so
+ * is its voltage.
  *
  * With the optional `gains` buffer, each phase is multiplied by the weight 1/conj(g) of its
  * input's complex gain g, in the convention of the N2 files (the calibrated voltage is g E), and
@@ -240,7 +241,8 @@ public:
             for (int beam = 0; beam < bb_num_beams; ++beam) {
                 const float n_x = bb_beam_positions_frame[2 * beam + 0];
                 const float n_y = bb_beam_positions_frame[2 * beam + 1];
-                if (!std::isfinite(n_x) || !std::isfinite(n_y))
+                const bool beam_off = std::isnan(n_x) && std::isnan(n_y);
+                if (!beam_off && (!std::isfinite(n_x) || !std::isfinite(n_y)))
                     FATAL_ERROR("{:s}[{:d}]: beam {:d} has a non-finite position ({:g}, {:g})",
                                 bb_beam_positions_buffer->buffer_name, bb_beam_positions_frame_id,
                                 beam, n_x, n_y);
@@ -330,6 +332,10 @@ public:
                                 // frame. |n| = 1.0
                                 const float n_x = bb_beam_positions_frame[2 * beam + 0];
                                 const float n_y = bb_beam_positions_frame[2 * beam + 1];
+                                if (std::isnan(n_x)) { // the beam is off
+                                    A_frame[idx] = std::complex<std::int8_t>(0, 0);
+                                    continue;
+                                }
                                 const float n_z = sqrt(1 - (pow2(n_x) + pow2(n_y)));
                                 const float deltat =
                                     n_x * dish_x / c0 + n_y * dish_y / c0 + n_z * dish_z / c0;
