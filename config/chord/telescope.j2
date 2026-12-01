@@ -27,6 +27,21 @@
     ("stat", "uint64", num_local_freq ~ ", 2", '"F", "S"', "1, 1", 11041),
 ] -%}
 {% set dtv_sent = dtv_products if dtv_calibration_mode|default(false) else dtv_products|selectattr("0", "in", ["mask", "stat"])|list -%}
+{#- Baseband beams, for pathfinder.j2 (with bb.j2) and recv.j2; import with context:
+    bb_enabled (default false): form the beams on the X-engines, send their power to recv1
+    and write it there.
+    bb_targets: up to 16 [ra_cirs_deg, dec_cirs_deg] the beams track, as CIRS (apparent)
+    coordinates of date, not J2000: precession has moved J2000 positions by ~0.3 deg, more
+    than a beam width. The kernel forms 16 beams; the beams after the targets point at the
+    grid zenith and only fill the kernel.
+    bb_num_times_per_output (default 256, 1.31 ms): FPGA samples per power sample. A multiple
+    of 64 that divides 8192. At 256 the array sends 182 MB/s (16 beams, 7424 channels, uint16)
+    and recv1 writes 15.7 TB a day. -#}
+{% set bb_enabled = bb_enabled|default(false) -%}
+{% set bb_num_beams = 16 -%}
+{% set bb_targets = bb_targets|default([]) -%}
+{% set bb_num_times_per_output = bb_num_times_per_output|default(256) -%}
+{% set bb_power_port = 11045 -%}
 telescope:
     name: CHORDTelescope
     sampling_rate_MHz: 3200.0

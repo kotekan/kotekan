@@ -974,6 +974,12 @@ run_recv_rfi_RFImask:
 {#- Incoherent-beam power for the pulse search on the recv node (incoherent.j2). #}
 {% include "incoherent.j2" %}
 
+{#- Baseband beams on the tracked targets, their power sent to the recv node (bb.j2). #}
+{% from "telescope.j2" import bb_enabled with context %}
+{% if bb_enabled %}
+{% include "bb.j2" %}
+{% endif %}
+
 # Only the "normal" (downsampled) PL mask is sent to the GPU. This expands that mask for
 # the 1 bit correlator kernel. Other stages use the downsampled mask directly.
 run_pl_expand:

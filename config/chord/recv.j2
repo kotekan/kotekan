@@ -36,6 +36,7 @@
 # 8192-sample blocks per half. telescope.j2 holds the shapes and ports for both sides, and
 # dtv_enabled false leaves the DTV buffers and stages out.
 {% from "telescope.j2" import num_local_freq, dtv_enabled, dtv_blocks_per_frame, dtv_sent with context %}
+{% from "telescope.j2" import bb_enabled, bb_num_beams, bb_num_times_per_output, bb_power_port with context %}
 
 ---
 {% include "common.j2" %}
@@ -248,6 +249,46 @@ write_dtv:
         frames_per_file: 448
         record_per_frame_metadata: true
 {% endfor %}
+{% endif %}
+
+{% if bb_enabled %}
+# Baseband beam power from the X-engine halves (bb.j2): frames of
+# 8192 / bb_num_times_per_output time samples, 16 beams and a half's num_local_freq
+# frequencies, 24 per second from each of 16 halves, written as they come with each frame's
+# metadata (FPGA_SEQ_NUM and the frequencies identify the half). The shape and the port must
+# match bb.j2. At bb_num_times_per_output 256 this is 182 MB/s, 15.7 TB a day.
+bb_power_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 2100
+
+bb_power_buffer:
+    kotekan_buffer: ndarray
+    num_frames: 2048
+    value_type: uint16
+    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ bb_num_beams }}, {{ num_local_freq }}]
+    quantity_name: "bb_power"
+    dimnames: ["Tbp", "B", "F"]
+    dimscalings: [{{ bb_num_times_per_output }}, 1, 1]
+    metadata_pool: bb_power_pool
+
+buffer_recv_bb_power:
+    kotekan_stage: bufferRecv
+    use_frame_desc: true
+    buf: bb_power_buffer
+    listen_port: {{ bb_power_port }}
+
+write_bb_power:
+    kotekan_stage: hdf5FileWrite
+    log_level: warn
+    in_buf: bb_power_buffer
+    base_dir: /mnt/cs00/data/bb_power
+    # One acq_<start time> directory per run, so a restart keeps the previous files.
+    acq_dir: true
+    file_name: bb_power
+    prefix_hostname: false
+    # 16 halves send 382 frames a second: 4096 frames are 10.7 s, 1.9 GB at 256.
+    frames_per_file: 4096
+    record_per_frame_metadata: true
 {% endif %}
 
 # Incoherent-beam power from the X-engine halves (incoherent.j2): frames of 32 time samples
