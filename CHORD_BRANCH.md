@@ -17,6 +17,8 @@ Base: `develop` at `b4a01af38` (#1926).
 | #1849 | `jbm/n2-gains` | `8868a27f3` | 2026-11-05 | 2026-11-20 | bufferGains: buffer posted calibration gains; N2Accumulate records them |
 | #1851 | `jbm/async-start` | `944510918` | 2026-11-05 | 2026-11-06 | kotekan: start the pipeline on its own thread, report it in /status |
 | #1903 | `jbm/incoherent-search` | `5510aebd4` | 2026-11-17 | 2026-11-30 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
+| #1938 | `eschnett-claude/baseband-beamformer-shared-memory-bff285` | `05a9542eb` | 2026-12-01 | 2026-12-01 | Baseband beamformer: 32-bit sums, output scaled by a multiplier (`bb_scale`); #1970 is stacked on it |
+| #1970 | `jbm/bb-beams` | `2674fc134` | 2026-12-01 | 2026-12-01 | Tracking beams: gain phases in calcBBPhase, cudaBasebandBeamPower, `pathfinder464` beamformer kernel |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
 
@@ -25,3 +27,4 @@ The PR branches carry the site config they need, so config/chord in `chord` is `
 | Commit | Files | Change |
 |---|---|---|
 | `12f44fcb5` | `CHORD_BRANCH.md`, `AGENTS.md` | This file and the chord workflow notes |
+| `f74eefb93` and the merge of #1970 | `config/chord/{bb,telescope,pathfinder,recv}.j2` | Baseband tracking beams (`bb_enabled`, off by default); site config, not in a PR because it uses #1849's gains buffer |
