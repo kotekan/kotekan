@@ -1,8 +1,10 @@
 #include "singleBeamSearch.hpp"
 
+#include "mathUtil.hpp" // for median_and_noise
+
 #include "json.hpp" // for json
 
-#include <algorithm> // for max, min, nth_element, max_element
+#include <algorithm> // for max, min, min_element, max_element
 #include <cmath>     // for isfinite, sqrt, fabs, rint, ceil, NAN, INFINITY, pow
 #include <cstdio>    // for snprintf
 
@@ -11,33 +13,10 @@ namespace single_beam_search {
 namespace {
 
 constexpr double DELTA_TIME_S = 2.56e-6;
-constexpr double K_DM = 4149.377593360996; // chime_frb_constants.K_DM
-constexpr int64_t LOCATE_FACTOR = 64;
-
-/// Python floor division
-int64_t fdiv(int64_t a, int64_t b) {
-    int64_t q = a / b;
-    if ((a % b != 0) && ((a < 0) != (b < 0)))
-        --q;
-    return q;
-}
 
 /// Dispersion delay of `f` relative to `ref` (MHz), in samples.
 double delay_samples(double dm, double f, double ref) {
-    return K_DM * dm * (std::pow(f, -2.0) - std::pow(ref, -2.0)) / DELTA_TIME_S;
-}
-
-double nanmedian(std::vector<double> v) {
-    v.erase(std::remove_if(v.begin(), v.end(), [](double x) { return !std::isfinite(x); }),
-            v.end());
-    if (v.empty())
-        return NAN;
-    const size_t m = v.size() / 2;
-    std::nth_element(v.begin(), v.begin() + m, v.end());
-    const double hi = v[m];
-    if (v.size() % 2)
-        return hi;
-    return 0.5 * (*std::max_element(v.begin(), v.begin() + m) + hi);
+    return dispersion_delay_s(dm, f, ref) / DELTA_TIME_S;
 }
 
 size_t argmax_freq(const std::vector<double>& freq) {
@@ -128,11 +107,8 @@ int64_t nanargmax(const std::vector<double>& v) {
 
 /// (peak S/N, peak index) with median and MAD noise.
 std::pair<double, int64_t> robust_snr(const std::vector<double>& b) {
-    const double med = nanmedian(b);
-    std::vector<double> dev(b.size());
-    for (size_t i = 0; i < b.size(); ++i)
-        dev[i] = std::fabs(b[i] - med);
-    const double noise = 1.4826 * nanmedian(dev);
+    double med, noise;
+    median_and_noise(b, med, noise);
     const int64_t i = nanargmax(b);
     return {noise > 0 ? (b[i] - med) / noise : 0.0, i};
 }
@@ -153,9 +129,10 @@ std::vector<WidthResult> width_scan(const std::vector<double>& series,
 /// Brightest bin at `dm` on the 64x downsampled copy, as a full-resolution sample (or -1).
 int64_t locate(const Matrix& norm_ds, const std::vector<double>& freq,
                const std::vector<int64_t>& fpga, double dm) {
-    const auto series = band_series(align(norm_ds, freq, fpga, dm, 0, norm_ds.cols, LOCATE_FACTOR));
+    const auto series =
+        band_series(align(norm_ds, freq, fpga, dm, 0, norm_ds.cols, DOWNSAMPLE_FACTOR));
     const int64_t i = nanargmax(series);
-    return i < 0 ? -1 : i * LOCATE_FACTOR + LOCATE_FACTOR / 2;
+    return i < 0 ? -1 : i * DOWNSAMPLE_FACTOR + DOWNSAMPLE_FACTOR / 2;
 }
 
 struct FineDm {
@@ -172,7 +149,7 @@ FineDm fine_dm(const Matrix& norm, const std::vector<double>& freq,
     const double f_hi = *std::max_element(freq.begin(), freq.end());
     const double per_dm = std::fabs(delay_samples(1.0, f_lo, f_hi));
     const double step = std::max({width / 2.0 / per_dm, 2 * half_range / (max_trials - 1), 1e-5});
-    // numpy.arange(dm0 - half_range, dm0 + half_range + step / 2, step)
+    // trial DMs from dm0 - half_range to dm0 + half_range inclusive
     const double start = dm0 - half_range, stop = dm0 + half_range + step / 2;
     const int64_t ndm =
         std::max<int64_t>(static_cast<int64_t>(std::ceil((stop - start) / step)), 0);
@@ -189,8 +166,8 @@ FineDm fine_dm(const Matrix& norm, const std::vector<double>& freq,
     const int64_t r0 = std::max<int64_t>(peak - win - margin, 0);
     const int64_t r1 = std::min<int64_t>(peak + win + margin, n);
     const Matrix region = downsample(norm, f, r0, r1);
-    const int64_t lo = std::max<int64_t>(fdiv(peak - win - r0, f), 0);
-    const int64_t hi = std::min<int64_t>(fdiv(peak + win - r0, f), region.cols);
+    const int64_t lo = std::max<int64_t>(peak - win - r0, 0) / f;
+    const int64_t hi = std::min<int64_t>((peak + win - r0) / f, region.cols);
     const int64_t w = std::max<int64_t>(width / f, 1);
 
     double best_dm = start, best_peak = -INFINITY;
@@ -201,7 +178,7 @@ FineDm fine_dm(const Matrix& norm, const std::vector<double>& freq,
         for (double x : b)
             if (std::isfinite(x))
                 pk = std::max(pk, x);
-        if (pk > best_peak) { // first maximum wins, as numpy.argmax
+        if (pk > best_peak) { // ties keep the first (lowest) DM
             best_peak = pk;
             best_dm = dm;
         }
@@ -284,7 +261,7 @@ Result search(const Matrix& norm, const Matrix& norm_ds, const std::vector<doubl
             return res;
         best = scan[0];
         for (auto& r : scan)
-            if (r.snr > best.snr) // first maximum wins, as Python's max()
+            if (r.snr > best.snr) // ties keep the narrowest width
                 best = r;
         const bool resolved = fd.step <= 1.01 * width / 2.0 / per_dm;
         if (resolved && best.width >= width)

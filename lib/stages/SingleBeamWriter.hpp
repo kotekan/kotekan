@@ -38,7 +38,8 @@
  * log.
  *
  * @par Buffers
- * @buffer in_buf Per-frequency products (see BasebandDedisperser).
+ * @buffer in_beam, in_power, in_norm, in_norm_ds  The dedisperser's four outputs, read
+ *         together (see BasebandDedisperser).
  *         @buffer_metadata SingleBeamMetadata
  *
  * @conf  max_samples   Int. Samples per frequency (as the beamformer's).
@@ -47,13 +48,11 @@
  * @conf  dm_range      Double (default 5). Smallest DM search half-range around the trigger DM.
  * @conf  dm_search_errors Double (default 5). The half-range is at least this many times the
  *                      event's DM error. An event's own `dm_range` (from the REST post) wins.
- * @conf  fft_pad       Bool (default true). As the dedisperser's (recorded in the file).
- * @conf  latitude      Double (default CHIME). Degrees, for `tiedbeam_locations`.
- * @conf  longitude     Double (default CHIME). Degrees east.
  *
  * @par Metrics
  * @metric kotekan_singlebeam_events_written_total  Files written.
  * @metric kotekan_singlebeam_write_seconds         Search + write time of the last event.
+ * @metric kotekan_singlebeam_search_seconds        DM and width search time of the last event.
  */
 class SingleBeamWriter : public kotekan::Stage {
 public:
@@ -65,8 +64,6 @@ public:
 private:
     struct FreqProduct {
         SingleBeamMetadata meta;
-        double taken = 0;                      ///< monotonic seconds the writer took the frame
-        double copied = 0;                     ///< ... and had copied it out
         std::vector<std::complex<float>> beam; ///< [2][ntime]
         std::vector<float> power;              ///< [2][ntime]
         std::vector<float> norm;               ///< [ntime]
@@ -78,24 +75,22 @@ private:
         std::vector<std::shared_ptr<FreqProduct>> freqs;
         int64_t expected = -1; ///< frequencies the end-of-event marker announces
         SingleBeamMetadata marker;
-        double marker_taken = 0; ///< monotonic seconds the writer took the marker
     };
 
     void writer_loop();
     void write_event(EventData& ev);
-    /// Log where the time went for each frequency and for the event
-    void log_timing(const EventData& ev, double t_start, double t_search, double t_done) const;
 
     int64_t _max_samples;
     std::string _out_dir;
     std::string _layout_file;
     double _dm_range;
     double _dm_search_errors;
-    bool _fft_pad;
-    double _latitude;
-    double _longitude;
+    double _sample_s; ///< one sample, from the telescope
 
-    Buffer* in_buf;
+    Buffer* in_beam;
+    Buffer* in_power;
+    Buffer* in_norm;
+    Buffer* in_norm_ds;
 
     std::map<uint64_t, EventData> _events;
 
@@ -106,6 +101,7 @@ private:
 
     kotekan::prometheus::Counter& _written_metric;
     kotekan::prometheus::Gauge& _write_seconds_metric;
+    kotekan::prometheus::Gauge& _search_seconds_metric;
 };
 
 #endif // SINGLE_BEAM_WRITER_HPP

@@ -8,8 +8,8 @@
 
 #include "BasebandMetadata.hpp"  // for BasebandMetadata
 #include "Config.hpp"            // for Config
+#include "NDArray.hpp"           // for GenericNDArray
 #include "Stage.hpp"             // for Stage
-#include "apparentPosition.hpp"  // for RaDec
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
 #include "prometheusMetrics.hpp" // for Counter, Gauge
@@ -18,6 +18,7 @@
 #include "json.hpp" // for json
 
 #include <atomic>             // for atomic
+#include <cmath>              // for NAN
 #include <complex>            // for complex
 #include <condition_variable> // for condition_variable
 #include <cstdint>            // for uint64_t, uint32_t, int64_t
@@ -61,10 +62,11 @@
  *
  * @par Buffers
  * @buffer in_buf  Baseband frames.
- *         @buffer_format Baseband frames (samples_per_data_set x num_elements bytes)
+ *         @buffer_format ndarray int4x2_swapped_withoffset [T=samples_per_data_set]
+ *                        [I=num_elements]
  *         @buffer_metadata BasebandMetadata
- * @buffer out_buf One frequency of a beam per frame: complex64 [2 pol][max_samples].
- *         @buffer_format complex64 (float re, im) [2][max_samples]
+ * @buffer out_buf One frequency of a beam per frame.
+ *         @buffer_format ndarray cfloat32 [P=2][T=max_samples]
  *         @buffer_metadata SingleBeamMetadata
  *
  * @conf  num_elements         Int. Inputs per sample (2048).
@@ -79,9 +81,6 @@
  *                             before skipping its frames.
  * @conf  idle_timeout         Double (default 5). Seconds without frames before an event is
  *                             closed and its incomplete frequencies emitted.
- * @conf  latitude             Double (default CHIME, 49.3207092194). Degrees.
- * @conf  longitude            Double (default CHIME, -119.6236774310). Degrees east.
- * @conf  ut1_minus_utc        Double (default 0). Seconds.
  * @conf  gain_refresh_interval Double (default 600). Seconds between looks for a new gain
  *                             solution; the newest good one is assessed and loaded in the
  *                             background (and at startup), so a live event finds it ready.
@@ -89,11 +88,15 @@
  *                             the date of an old event being replayed.
  *
  * @par REST endpoints
- * @endpoint /<unique_name>/event  POST {"event_id": int, "ra": deg, "dec": deg, "dm": float,
- *           and optionally "beam_no": int, "dm_error": float, "dm_range": float,
- *           "max_seconds": float}: the pointing (J2000), DM, search parameters and window of an
- *           event, before or while its frames arrive. `max_seconds` is rounded to the nearest
- *           1024 samples (as the pipeline's `--max-seconds`) and capped at `max_samples`.
+ * @endpoint /<unique_name>/event  POST {"event_id": int, "ra_cirs": deg, "dec_cirs": deg,
+ *           "dm": float, and optionally "ra": deg, "dec": deg, "beam_no": int,
+ *           "dm_error": float, "dm_range": float, "max_seconds": float}: the pointing, DM,
+ *           search parameters and window of an event, before or while its frames arrive.
+ *           The pointing is in CIRS at the time of the dump; the telescope object's Earth
+ *           orientation parameters take it to the telescope frame, so its EOP table must be
+ *           kept current (`eop_updatable_config`). "ra" and "dec" (J2000) are only recorded in
+ *           the output file. `max_seconds` is rounded to the nearest 1024 samples (as the
+ *           pipeline's `--max-seconds`) and capped at `max_samples`.
  *
  * When an event closes, a marker frame (no data, `end_of_event` = 1, `event_nfreq` = the
  * number of frequencies sent) follows its last frequency on `out_buf`.
@@ -103,6 +106,10 @@
  * @metric kotekan_baseband_beamformer_frames_total            Frames beamformed.
  * @metric kotekan_baseband_beamformer_frames_skipped_total    Frames without a pointing.
  * @metric kotekan_baseband_beamformer_frequencies_total       Frequencies emitted.
+ * @metric kotekan_baseband_beamformer_kernel_seconds          Kernel time of the last event
+ *                                                             closed, over its frequencies.
+ * @metric kotekan_baseband_beamformer_close_seconds           Last event closed: seconds from
+ *                                                             its last frame to closing it.
  */
 class BasebandBeamformer : public kotekan::Stage {
 public:
@@ -115,8 +122,10 @@ public:
 private:
     /// Pointing and DM of an event, as posted.
     struct Pointing {
-        double ra;
-        double dec;
+        double ra_cirs;  ///< degrees
+        double dec_cirs; ///< degrees
+        double ra = NAN; ///< J2000 degrees, if given (recorded, not used)
+        double dec = NAN;
         double dm;
         int64_t beam_no = -1;    ///< L1 beam, if given
         double dm_error = 0;     ///< L1's DM error, if given
@@ -129,12 +138,17 @@ private:
     struct FreqBeam {
         uint64_t event_id;
         uint32_t freq_id;
-        uint64_t time0_fpga; ///< first sample of the kept window
-        double time0_ctime;
-        double time0_ctime_offset;
-        double first_packet_recv_time;
-        double fringestop_ctime;
-        int64_t ntime;
+        uint64_t time0_fpga = 0; ///< first sample of the kept window
+        double time0_ctime = 0;
+        double time0_ctime_offset = 0;
+        /// as the dump's BasebandMetadata
+        uint64_t event_start_fpga = 0;
+        uint64_t event_end_fpga = 0;
+        uint64_t fpga0_ns = 0;
+        int32_t num_elements = 0;
+        double first_packet_recv_time = 0;
+        double fringestop_ctime = 0;
+        int64_t ntime = 0;
         Pointing pointing;
         std::string gain_path;
         /// weights: real and imaginary parts for pol 0 then pol 1, [4][num_elements]
@@ -146,12 +160,7 @@ private:
         std::atomic<int64_t> samples{0};
         std::atomic<int64_t> frames{0};
         std::atomic<bool> emitted{false};
-        /// monotonic seconds: first and last frame taken, last samples in (SingleBeamTiming)
-        double first_frame = 0;
-        std::atomic<double> last_frame{0};
-        double beamformed = 0;
         std::atomic<int64_t> kernel_ns{0}; ///< kernel time, summed over frames
-        std::atomic<int64_t> wait_ns{0};   ///< taken -> kernel start, summed over frames
         /// a marker sent after the event's last frequency: no data, `event_nfreq` set
         bool end_of_event = false;
         int32_t event_nfreq = 0;
@@ -163,12 +172,11 @@ private:
         double first_seen;    ///< monotonic seconds
         double last_seen;     ///< monotonic seconds
         bool skipped = false; ///< no pointing arrived in time
-        bool ready = false;   ///< pointing, gains and apparent position known
+        bool ready = false;   ///< pointing and gains known
         Pointing pointing;
         std::string gain_path;
         /// gains in frame order, [freq][num_elements]
         std::shared_ptr<std::vector<std::complex<float>>> gains;
-        apparent_position::RaDec cirs;
         std::map<uint32_t, std::shared_ptr<FreqBeam>> freqs;
         int inflight = 0; ///< frames handed to the kernel threads and not yet done
         int64_t frames_skipped = 0;
@@ -182,7 +190,6 @@ private:
         int64_t row;                             ///< first frame row used
         int64_t n;                               ///< number of samples
         std::shared_ptr<std::atomic<bool>> done; ///< set when the frame can be released
-        double taken;                            ///< monotonic seconds the frame was taken
     };
 
     // REST
@@ -221,9 +228,8 @@ private:
     uint32_t _num_threads;
     double _event_wait;
     double _idle_timeout;
-    double _latitude;
-    double _longitude;
-    double _ut1_minus_utc;
+    double _sample_s;   ///< one sample, from the telescope
+    uint32_t _num_freq; ///< frequencies in a gain solution, from the telescope
     double _gain_refresh_interval;
     double _gain_preload_time;
 
@@ -274,6 +280,8 @@ private:
     kotekan::prometheus::Counter& _frames_metric;
     kotekan::prometheus::Counter& _skipped_metric;
     kotekan::prometheus::Counter& _freqs_metric;
+    kotekan::prometheus::Gauge& _kernel_seconds_metric;
+    kotekan::prometheus::Gauge& _close_seconds_metric;
 };
 
 #endif // BASEBAND_BEAMFORMER_HPP

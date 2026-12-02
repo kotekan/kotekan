@@ -2,10 +2,10 @@
 @file
 @brief DM and width search on a single beam's per-channel normalised power.
 
-A port of baseband-analysis' `realtime/search.py`: starting from the trigger DM, coarse
-to fine, the channels are lined up at trial DMs (each channel starts at its own
-`time0_fpga`), summed over the band, and searched with sliding boxcars (2.56 us to
-10.5 ms) using a median/MAD noise estimate.
+The same search as the CHIME/FRB baseband pipeline's, so both find the same DM and width:
+from the trigger DM, coarse to fine, the channels are lined up at trial DMs (each channel
+starts at its own `time0_fpga`), summed over the band, and searched with sliding boxcars
+(2.56 us to 10.5 ms) using a median/MAD noise estimate.
 *****************************************/
 #ifndef SINGLE_BEAM_SEARCH_HPP
 #define SINGLE_BEAM_SEARCH_HPP
@@ -15,6 +15,17 @@ to fine, the channels are lined up at trial DMs (each channel starts at its own
 #include <vector>  // for vector
 
 namespace single_beam_search {
+
+/// Dispersion constant, MHz^2 pc^-1 cm^3 s (the CHIME/FRB pipeline's value).
+constexpr double K_DM = 4149.377593360996;
+
+/// Samples per bin of the downsampled power used to locate the burst.
+constexpr int64_t DOWNSAMPLE_FACTOR = 64;
+
+/// Dispersion delay of `freq` relative to `ref` (both MHz), in seconds.
+inline double dispersion_delay_s(double dm, double freq, double ref) {
+    return K_DM * dm * (1.0 / (freq * freq) - 1.0 / (ref * ref));
+}
 
 /// Rows of equal length, row-major.
 struct Matrix {

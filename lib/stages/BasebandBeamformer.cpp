@@ -3,9 +3,10 @@
 #include "BasebandMetadata.hpp"   // for BasebandMetadata
 #include "SingleBeamMetadata.hpp" // for SingleBeamMetadata
 #include "StageFactory.hpp"       // for REGISTER_KOTEKAN_STAGE
-#include "apparentPosition.hpp"   // for cirs_from_j2000, local_earth_rotation_angle
+#include "Telescope.hpp"          // for Telescope, EOP
 #include "kotekanLogging.hpp"     // for INFO, WARN, ERROR, DEBUG, FATAL_ERROR
-#include "visUtil.hpp"            // for frameID, modulo
+#include "mathUtil.hpp"           // for median
+#include "visUtil.hpp"            // for frameID, modulo, monotonic_time
 
 #include "fmt.hpp" // for format
 
@@ -40,16 +41,6 @@ REGISTER_KOTEKAN_STAGE(BasebandBeamformer);
 
 namespace {
 
-constexpr double DELTA_TIME_S = 2.56e-6; // one FPGA sample
-constexpr double FREQ0_MHZ = 800.0;
-constexpr double DFREQ_MHZ = -400.0 / 1024;
-constexpr double DEG = M_PI / 180.0;
-constexpr int NFREQ = 1024;
-
-double monotonic() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
 
 /// Unix time in a daily gain file's name: gain_YYYYmmddTHHMMSS..., or -1.
 double gain_file_time(const std::string& name) {
@@ -61,17 +52,14 @@ double gain_file_time(const std::string& name) {
     return static_cast<double>(timegm(&tm));
 }
 
-/// numpy-style population standard deviation, mean and median of a series.
-void series_stats(std::vector<double> v, double& mean, double& std, double& median) {
+/// Mean and (population) standard deviation of a series.
+void mean_and_std(const std::vector<double>& v, double& mean, double& std) {
     const double n = static_cast<double>(v.size());
     mean = std::accumulate(v.begin(), v.end(), 0.0) / n;
     double ss = 0;
     for (double x : v)
         ss += (x - mean) * (x - mean);
     std = std::sqrt(ss / n);
-    std::sort(v.begin(), v.end());
-    const size_t m = v.size() / 2;
-    median = v.size() % 2 ? v[m] : 0.5 * (v[m - 1] + v[m]);
 }
 
 } // namespace
@@ -88,9 +76,8 @@ BasebandBeamformer::BasebandBeamformer(Config& config, const std::string& unique
     _num_threads(config.get_default<uint32_t>(unique_name, "num_threads", 4)),
     _event_wait(config.get_default<double>(unique_name, "event_wait", 60.0)),
     _idle_timeout(config.get_default<double>(unique_name, "idle_timeout", 5.0)),
-    _latitude(config.get_default<double>(unique_name, "latitude", 49.3207092194)),
-    _longitude(config.get_default<double>(unique_name, "longitude", -119.6236774310)),
-    _ut1_minus_utc(config.get_default<double>(unique_name, "ut1_minus_utc", 0.0)),
+    _sample_s(Telescope::instance().seq_length_nsec() * 1e-9),
+    _num_freq(Telescope::instance().num_freq()),
     _gain_refresh_interval(config.get_default<double>(unique_name, "gain_refresh_interval", 600.0)),
     _gain_preload_time(config.get_default<double>(unique_name, "gain_preload_time", 0.0)),
     in_buf(get_buffer("in_buf")), out_buf(get_buffer("out_buf")),
@@ -99,21 +86,26 @@ BasebandBeamformer::BasebandBeamformer(Config& config, const std::string& unique
     _skipped_metric(Metrics::instance().add_counter(
         "kotekan_baseband_beamformer_frames_skipped_total", unique_name)),
     _freqs_metric(Metrics::instance().add_counter("kotekan_baseband_beamformer_frequencies_total",
-                                                  unique_name)) {
+                                                  unique_name)),
+    _kernel_seconds_metric(
+        Metrics::instance().add_gauge("kotekan_baseband_beamformer_kernel_seconds", unique_name)),
+    _close_seconds_metric(
+        Metrics::instance().add_gauge("kotekan_baseband_beamformer_close_seconds", unique_name)) {
 
     if (_max_samples <= 0)
-        throw std::runtime_error(fmt::format("{:s}: max_samples must be positive", unique_name));
-    const size_t beam_bytes = 2 * _max_samples * 2 * sizeof(float);
-    if (out_buf->frame_size != beam_bytes)
-        throw std::runtime_error(fmt::format("{:s}: out_buf frame_size is {:d}, expected "
-                                             "2 * max_samples * 8 = {:d}",
-                                             unique_name, out_buf->frame_size, beam_bytes));
+        FATAL_ERROR("max_samples must be positive");
+    // CHIME baseband: one byte per sample and input, real part in the high nibble, both offset
+    // by 8; a 0 byte marks a missing sample
+    in_buf->require_frame_desc(
+        kotekan::GenericNDArray::describe(kotekan::int4x2_swapped_withoffset, "baseband",
+                                          {static_cast<std::ptrdiff_t>(_samples_per_frame),
+                                           static_cast<std::ptrdiff_t>(_num_elements)},
+                                          {"T", "I"}, {1, 1}));
+    out_buf->require_frame_desc(SingleBeamMetadata::beam_frame_desc(_max_samples));
     if (_gains_dir.empty() == _gain_file.empty())
-        throw std::runtime_error(
-            fmt::format("{:s}: give exactly one of gains_dir and gain_file", unique_name));
+        FATAL_ERROR("give exactly one of gains_dir and gain_file");
     if (_num_elements % 8 != 0)
-        throw std::runtime_error(
-            fmt::format("{:s}: num_elements must be a multiple of 8", unique_name));
+        FATAL_ERROR("num_elements must be a multiple of 8");
 
     // The feed geometry, in frame order
     const std::string layout_file = config.get<std::string>(unique_name, "layout_file");
@@ -125,9 +117,8 @@ BasebandBeamformer::BasebandBeamformer(Config& config, const std::string& unique
     layout.getDataSet("pol").read(_pol);
     for (size_t n : {_chan_id.size(), _x.size(), _y.size(), _delay.size(), _pol.size()})
         if (n != _num_elements)
-            throw std::runtime_error(
-                fmt::format("{:s}: layout_file {:s} has {:d} inputs, expected {:d}", unique_name,
-                            layout_file, n, _num_elements));
+            FATAL_ERROR("layout_file {:s} has {:d} inputs, expected {:d}", layout_file, n,
+                        _num_elements);
     INFO("Feed layout from {:s}", layout_file);
 
     in_buf->register_consumer(unique_name);
@@ -154,8 +145,10 @@ void BasebandBeamformer::event_callback(connectionInstance& conn, nlohmann::json
     uint64_t event_id;
     try {
         event_id = json.at("event_id").get<uint64_t>();
-        p.ra = json.at("ra").get<double>();
-        p.dec = json.at("dec").get<double>();
+        p.ra_cirs = json.at("ra_cirs").get<double>();
+        p.dec_cirs = json.at("dec_cirs").get<double>();
+        p.ra = json.value("ra", double(NAN));
+        p.dec = json.value("dec", double(NAN));
         p.dm = json.at("dm").get<double>();
         p.beam_no = json.value("beam_no", int64_t(-1));
         p.dm_error = json.value("dm_error", 0.0);
@@ -163,24 +156,23 @@ void BasebandBeamformer::event_callback(connectionInstance& conn, nlohmann::json
         // seconds to the nearest 1024 samples, at least 1024 (the pipeline's --max-seconds)
         const double max_seconds = json.value("max_seconds", 0.0);
         if (max_seconds > 0)
-            p.max_samples =
-                std::max<int64_t>(
-                    static_cast<int64_t>(std::rint(max_seconds / DELTA_TIME_S / 1024)), 1)
-                * 1024;
+            p.max_samples = std::max<int64_t>(
+                                static_cast<int64_t>(std::rint(max_seconds / _sample_s / 1024)), 1)
+                            * 1024;
     } catch (std::exception& e) {
-        conn.send_error(fmt::format("expected event_id, ra, dec and dm: {:s}", e.what()),
+        conn.send_error(fmt::format("expected event_id, ra_cirs, dec_cirs and dm: {:s}", e.what()),
                         HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
-    p.posted = monotonic();
+    p.posted = monotonic_time();
     {
         std::lock_guard<std::mutex> lk(_events_mtx);
         _pointings[event_id] = p;
     }
     _pointing_cv.notify_all();
-    INFO("Event {:d}: pointing RA {:.4f} Dec {:.4f}, DM {:.2f} (error {:.2f}), window {:d} "
-         "samples",
-         event_id, p.ra, p.dec, p.dm, p.dm_error,
+    INFO("Event {:d}: pointing (CIRS) RA {:.4f} Dec {:.4f}, DM {:.2f} (error {:.2f}), window "
+         "{:d} samples",
+         event_id, p.ra_cirs, p.dec_cirs, p.dm, p.dm_error,
          p.max_samples > 0 ? std::min(p.max_samples, _max_samples) : _max_samples);
     conn.send_empty_reply(HTTP_RESPONSE::OK);
 }
@@ -231,10 +223,10 @@ bool BasebandBeamformer::gain_file_is_good(const std::string& h5_name) {
     }
     if (!broker.empty()) {
         // min/max of the real and imaginary parts, per frequency, over all inputs
-        std::vector<std::vector<double>> stats(4, std::vector<double>(NFREQ, 0.0));
+        std::vector<std::vector<double>> stats(4, std::vector<double>(_num_freq, 0.0));
         int zero_freqs = 0;
         std::vector<float> buf(2 * _num_elements);
-        for (int f = 0; f < NFREQ; ++f) {
+        for (uint32_t f = 0; f < _num_freq; ++f) {
             std::fill(buf.begin(), buf.end(), 0.f);
             const std::string bin = fmt::format("{:s}/quick_gains_{:04d}_reordered.bin", broker, f);
             if (FILE* fp = std::fopen(bin.c_str(), "rb")) {
@@ -259,9 +251,9 @@ bool BasebandBeamformer::gain_file_is_good(const std::string& h5_name) {
         }
         good = zero_freqs <= 50;
         for (auto& s : stats) {
-            double mean, std, median;
-            series_stats(s, mean, std, median);
-            if (std > 5 || mean == 0 || median == 0)
+            double mean, std;
+            mean_and_std(s, mean, std);
+            if (std > 5 || mean == 0 || median(s) == 0)
                 good = false;
         }
     }
@@ -304,11 +296,11 @@ BasebandBeamformer::load_gains(const std::string& path) {
     HighFive::File f(path, HighFive::File::ReadOnly);
     std::vector<std::vector<std::complex<float>>> gain;
     f.getDataSet("gain").read(gain);
-    if (gain.size() != NFREQ)
+    if (gain.size() != _num_freq)
         throw std::runtime_error(fmt::format("{:s}: gain has {:d} frequencies", path, gain.size()));
     // reorder each frequency's gains (indexed by chan_id) to the frames' input order
-    auto g = std::make_shared<std::vector<std::complex<float>>>(NFREQ * _num_elements);
-    for (int f_id = 0; f_id < NFREQ; ++f_id)
+    auto g = std::make_shared<std::vector<std::complex<float>>>(_num_freq * _num_elements);
+    for (uint32_t f_id = 0; f_id < _num_freq; ++f_id)
         for (size_t k = 0; k < _num_elements; ++k)
             (*g)[f_id * _num_elements + k] = gain[f_id].at(_chan_id[k]);
     INFO("Gains from {:s}", path);
@@ -329,7 +321,7 @@ bool BasebandBeamformer::prepare_event(Event& event, const BasebandMetadata& met
         std::unique_lock<std::mutex> lk(_events_mtx);
         const auto deadline = std::chrono::steady_clock::now()
                               + std::chrono::duration<double>(
-                                  std::max(0.0, event.first_seen + _event_wait - monotonic()));
+                                  std::max(0.0, event.first_seen + _event_wait - monotonic_time()));
         if (!_pointing_cv.wait_until(lk, deadline, [&] {
                 return stop_thread || _pointings.count(event.event_id) > 0;
             })) {
@@ -341,9 +333,9 @@ bool BasebandBeamformer::prepare_event(Event& event, const BasebandMetadata& met
             return false;
         pointing = _pointings.at(event.event_id);
     }
-    const double t0 = monotonic();
+    const double t0 = monotonic_time();
     const double event_time = meta.time0_ctime;
-    const double restart_time = meta.time0_ctime - meta.time0_fpga * DELTA_TIME_S;
+    const double restart_time = meta.time0_ctime - meta.time0_fpga * _sample_s;
     const std::string path = choose_gain_file(event_time, restart_time);
     if (path.empty()) {
         ERROR("Event {:d}: no good gain solution after the FPGA restart, skipping it",
@@ -351,19 +343,13 @@ bool BasebandBeamformer::prepare_event(Event& event, const BasebandMetadata& met
         return false;
     }
     auto gains = load_gains(path);
-    // The apparent position moves ~0.01 mas a second: once per event is enough
-    const int64_t ndump = static_cast<int64_t>(meta.event_end_fpga - meta.time0_fpga);
-    const double t_fs =
-        meta.time0_ctime + meta.time0_ctime_offset + (ndump - 1) / 2.0 * DELTA_TIME_S;
-    const auto cirs = apparent_position::cirs_from_j2000(pointing.ra, pointing.dec, t_fs);
 
     std::lock_guard<std::mutex> lk(_events_mtx);
     event.pointing = pointing;
     event.gain_path = path;
     event.gains = gains;
-    event.cirs = cirs;
     event.ready = true;
-    INFO("Event {:d}: ready in {:.2f} s (gains {:s})", event.event_id, monotonic() - t0, path);
+    INFO("Event {:d}: ready in {:.2f} s (gains {:s})", event.event_id, monotonic_time() - t0, path);
     return true;
 }
 
@@ -375,6 +361,10 @@ BasebandBeamformer::make_freq_beam(Event& event, const BasebandMetadata& meta) {
     fb->pointing = event.pointing;
     fb->gain_path = event.gain_path;
     fb->first_packet_recv_time = meta.first_packet_recv_time;
+    fb->event_start_fpga = meta.event_start_fpga;
+    fb->event_end_fpga = meta.event_end_fpga;
+    fb->fpga0_ns = meta.fpga0_ns;
+    fb->num_elements = meta.num_elements;
 
     // The central max_samples of the dump, starting on a multiple of 64 samples
     const int64_t ndump =
@@ -385,27 +375,27 @@ BasebandBeamformer::make_freq_beam(Event& event, const BasebandMetadata& meta) {
                                : _max_samples;
     int64_t start = 0, stop = ndump;
     if (window > 0 && window < ndump) {
-        // rint rounds halves to even, as Python's round() in the baseband pipeline does
+        // halves round to even, so the window matches the offline pipeline's
         start = std::min<int64_t>(static_cast<int64_t>(std::rint((ndump - window) / 2.0 / 64)) * 64,
                                   ndump - window);
         stop = start + window;
     }
     fb->time0_fpga = meta.time0_fpga + start;
     fb->ntime = stop - start;
-    fb->time0_ctime = meta.time0_ctime + start * DELTA_TIME_S;
+    fb->time0_ctime = meta.time0_ctime + start * _sample_s;
     fb->time0_ctime_offset = meta.time0_ctime_offset;
     fb->beam.assign(2 * fb->ntime * 2, NAN);
 
     // Fringestop at the dump's midpoint at this frequency (as tied_array does)
     fb->fringestop_ctime =
-        meta.time0_ctime + meta.time0_ctime_offset + (ndump - 1) / 2.0 * DELTA_TIME_S;
-    const double ha = apparent_position::local_earth_rotation_angle(fb->fringestop_ctime,
-                                                                    _longitude, _ut1_minus_utc)
-                      - event.cirs.ra;
-    const double dec = event.cirs.dec, lat = _latitude * DEG;
-    const double cx = -std::cos(dec) * std::sin(ha);
-    const double cy = std::cos(lat) * std::sin(dec) - std::sin(lat) * std::cos(dec) * std::cos(ha);
-    const double freq_hz = (FREQ0_MHZ + DFREQ_MHZ * fb->freq_id) * 1e6;
+        meta.time0_ctime + meta.time0_ctime_offset + (ndump - 1) / 2.0 * _sample_s;
+    // The pointing's east and north direction cosines then, from the Earth orientation
+    const Telescope& tel = Telescope::instance();
+    const EOP eop = tel.get_EOP_at_time_ns(static_cast<int64_t>(fb->fringestop_ctime * 1e9));
+    const vec3d_t n_topo = tel.vec_itrs_to_topo(tel.vec_cirs_to_itrs(
+        tel.vec_cirs_from_ra_dec(event.pointing.ra_cirs, event.pointing.dec_cirs), eop));
+    const double cx = n_topo[0], cy = n_topo[1];
+    const double freq_hz = tel.to_freq_MHz(static_cast<freq_id_t>(fb->freq_id)) * 1e6;
     const std::complex<float>* gains = event.gains->data() + fb->freq_id * _num_elements;
 
     fb->weights.assign(4 * _num_elements, 0.f);
@@ -518,16 +508,12 @@ void BasebandBeamformer::kernel_loop() {
             _jobs.pop_front();
         }
         FreqBeam& fb = *job.beam;
-        const double k0 = monotonic();
+        const double k0 = monotonic_time();
         beamform_rows(in_buf->frames[job.frame_id], job.row, job.n, fb,
                       fb.beam.data() + 2 * job.start);
-        const double k1 = monotonic();
-        fb.kernel_ns += static_cast<int64_t>((k1 - k0) * 1e9);
-        fb.wait_ns += static_cast<int64_t>((k0 - job.taken) * 1e9);
+        fb.kernel_ns += static_cast<int64_t>((monotonic_time() - k0) * 1e9);
         fb.frames += 1;
         const int64_t samples = (fb.samples += job.n);
-        if (samples >= fb.ntime)
-            fb.beamformed = k1;
         {
             std::lock_guard<std::mutex> lk(_events_mtx);
             auto it = _events.find(fb.event_id);
@@ -580,14 +566,21 @@ void BasebandBeamformer::output_loop() {
         auto meta = std::static_pointer_cast<SingleBeamMetadata>(out_buf->get_metadata(out_id));
         meta->event_id = fb->event_id;
         meta->freq_id = fb->freq_id;
+        meta->event_start_fpga = fb->event_start_fpga;
+        meta->event_end_fpga = fb->event_end_fpga;
         meta->time0_fpga = fb->time0_fpga;
         meta->time0_ctime = fb->time0_ctime;
         meta->time0_ctime_offset = fb->time0_ctime_offset;
-        meta->ntime = fb->ntime;
+        meta->frame_fpga_seq = static_cast<int64_t>(fb->time0_fpga);
+        meta->valid_to = fb->ntime;
+        meta->fpga0_ns = fb->fpga0_ns;
+        meta->num_elements = fb->num_elements;
         meta->nsamples_received = fb->samples;
         meta->nframes = fb->frames;
         meta->ra = fb->pointing.ra;
         meta->dec = fb->pointing.dec;
+        meta->ra_cirs = fb->pointing.ra_cirs;
+        meta->dec_cirs = fb->pointing.dec_cirs;
         meta->dm = fb->pointing.dm;
         meta->first_packet_recv_time = fb->first_packet_recv_time;
         meta->fringestop_ctime = fb->fringestop_ctime;
@@ -599,12 +592,7 @@ void BasebandBeamformer::output_loop() {
         meta->end_of_event = fb->end_of_event ? 1 : 0;
         meta->event_nfreq = fb->event_nfreq;
         meta->reserved = 0;
-        meta->timing = SingleBeamTiming{};
-        meta->timing.first_frame = fb->first_frame;
-        meta->timing.last_frame = fb->last_frame;
-        meta->timing.beamformed = fb->beamformed;
-        meta->timing.kernel_s = fb->kernel_ns * 1e-9;
-        meta->timing.wait_s = fb->wait_ns * 1e-9;
+        meta->beam_reserved = 0;
         {
             const std::string cal = fb->gain_path.substr(fb->gain_path.find_last_of('/') + 1);
             std::memset(meta->calibrator, 0, sizeof(meta->calibrator));
@@ -620,7 +608,6 @@ void BasebandBeamformer::output_loop() {
                             fb->ntime * 2 * sizeof(float));
             _freqs_metric.inc();
         }
-        meta->timing.emitted = monotonic();
         out_buf->mark_frame_full(unique_name, out_id++);
         DEBUG("Event {:d} freq {:d}: emitted, {:d} of {:d} samples", fb->event_id, fb->freq_id,
               (int64_t)fb->samples, fb->ntime);
@@ -639,7 +626,7 @@ void BasebandBeamformer::refresher_loop() {
                 : std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
                       .count();
         try {
-            const double t0 = monotonic();
+            const double t0 = monotonic_time();
             const std::string path = choose_gain_file(when, -1.0);
             if (path.empty()) {
                 WARN("No good gain solution found to preload");
@@ -651,7 +638,7 @@ void BasebandBeamformer::refresher_loop() {
                 }
                 if (!cached) {
                     load_gains(path);
-                    INFO("Preloaded gains {:s} in {:.2f} s", path, monotonic() - t0);
+                    INFO("Preloaded gains {:s} in {:.2f} s", path, monotonic_time() - t0);
                 }
             }
         } catch (std::exception& e) {
@@ -673,19 +660,21 @@ void BasebandBeamformer::closer_loop() {
                                   [&] { return _threads_stop; }))
                 return;
         }
-        const double now = monotonic();
+        const double now = monotonic_time();
         std::vector<std::shared_ptr<FreqBeam>> flush;
         {
             std::lock_guard<std::mutex> lk(_events_mtx);
             for (auto it = _events.begin(); it != _events.end();) {
                 Event& ev = *it->second;
                 if (ev.inflight == 0 && now - ev.last_seen > _idle_timeout) {
-                    int64_t incomplete = 0;
-                    for (auto& freq : ev.freqs)
+                    int64_t incomplete = 0, kernel_ns = 0;
+                    for (auto& freq : ev.freqs) {
+                        kernel_ns += freq.second->kernel_ns;
                         if (!freq.second->emitted.exchange(true)) {
                             flush.push_back(freq.second);
                             ++incomplete;
                         }
+                    }
                     _closed[ev.event_id] = now;
                     if (!ev.freqs.empty()) {
                         auto marker = std::make_shared<FreqBeam>();
@@ -693,13 +682,15 @@ void BasebandBeamformer::closer_loop() {
                         marker->pointing = ev.pointing;
                         marker->gain_path = ev.gain_path;
                         marker->end_of_event = true;
-                        marker->beamformed = now;
                         marker->event_nfreq = static_cast<int32_t>(ev.freqs.size());
                         flush.push_back(marker);
                     }
-                    INFO("Event {:d}: closed, {:d} frequencies, {:d} incomplete, {:d} frames "
-                         "skipped",
-                         ev.event_id, ev.freqs.size(), incomplete, ev.frames_skipped);
+                    _kernel_seconds_metric.set(kernel_ns * 1e-9);
+                    _close_seconds_metric.set(now - ev.last_seen);
+                    INFO("Event {:d}: closed {:.2f} s after its last frame, {:d} frequencies, {:d} "
+                         "incomplete, {:d} frames skipped; kernel {:.2f} s over all frequencies",
+                         ev.event_id, now - ev.last_seen, ev.freqs.size(), incomplete,
+                         ev.frames_skipped, kernel_ns * 1e-9);
                     it = _events.erase(it);
                 } else {
                     ++it;
@@ -743,7 +734,6 @@ void BasebandBeamformer::main_thread() {
         const uint8_t* frame = in_buf->wait_for_full_frame(unique_name, frame_id);
         if (frame == nullptr)
             break;
-        const double taken = monotonic();
         const int id = frame_id++;
         auto done = std::make_shared<std::atomic<bool>>(false);
         {
@@ -762,13 +752,13 @@ void BasebandBeamformer::main_thread() {
                 if (!slot) {
                     slot = std::make_shared<Event>();
                     slot->event_id = meta->event_id;
-                    slot->first_seen = monotonic();
+                    slot->first_seen = monotonic_time();
                     // a late frame of an event already closed: don't start it again
                     if (_closed.count(meta->event_id))
                         slot->skipped = true;
                 }
                 ev = slot;
-                ev->last_seen = monotonic();
+                ev->last_seen = monotonic_time();
                 ev->inflight += 1; // held until this frame is handed off or skipped
             }
             if (!ev->ready && !ev->skipped && !prepare_event(*ev, *meta)) {
@@ -786,7 +776,6 @@ void BasebandBeamformer::main_thread() {
                 }
                 if (!fb) {
                     fb = make_freq_beam(*ev, *meta);
-                    fb->first_frame = taken;
                     std::lock_guard<std::mutex> lk(_events_mtx);
                     ev->freqs[meta->freq_id] = fb;
                 }
@@ -795,8 +784,13 @@ void BasebandBeamformer::main_thread() {
                 }
             }
         } catch (std::exception& e) {
-            FATAL_ERROR("Event {:d}: {:s}", meta->event_id, e.what());
-            break;
+            // a bad gain file or layout costs this event's beam, never the raw data
+            if (!ev)
+                FATAL_ERROR("Event {:d}: {:s}", meta->event_id, e.what());
+            ERROR("Event {:d}: {:s}; skipping it", meta->event_id, e.what());
+            std::lock_guard<std::mutex> lk(_events_mtx);
+            ev->skipped = true;
+            skip = true;
         }
 
         // Where this frame's samples go in the kept window
@@ -829,10 +823,9 @@ void BasebandBeamformer::main_thread() {
             continue;
         }
         _frames_metric.inc();
-        fb->last_frame = taken;
         {
             std::lock_guard<std::mutex> lk(_jobs_mtx);
-            _jobs.push_back({id, fb, start, row, n, done, taken});
+            _jobs.push_back({id, fb, start, row, n, done});
         }
         _jobs_cv.notify_one();
     }

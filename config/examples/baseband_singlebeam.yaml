@@ -7,9 +7,12 @@
 # and width and writes singlebeam_<event>.h5 (SingleBeamWriter). The beam path never holds up
 # the raw data: when it falls behind, the Valve drops frames for it only.
 #
-# Each event's pointing and DM are posted to the beamformer before or while its frames arrive:
+# Each event's pointing (CIRS, at the time of the dump) and DM are posted to the beamformer
+# before or while its frames arrive:
 #   curl -X POST localhost:12048/beamformer/event \
-#        -d '{"event_id": 1, "ra": 83.633, "dec": 22.014, "dm": 56.8}'
+#        -d '{"event_id": 1, "ra_cirs": 83.93, "dec_cirs": 22.03, "dm": 56.8}'
+# The telescope turns the pointing into the telescope frame with its Earth orientation
+# parameters, so its EOP table must be kept current: POST it to /earth_rotation_data.
 #
 # Adjust to your system: the paths, the input size (num_elements, samples_per_data_set), the
 # buffer sizes and cpu_affinity.
@@ -24,6 +27,12 @@ cpu_affinity: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 telescope:
     name: CHIMETelescope
     require_gps: false
+    inst_lat: 49.3207092194
+    inst_long: -119.6236774310
+    require_eop: true
+    eop_updatable_config: /earth_rotation_data
+earth_rotation_data:
+    kotekan_update_endpoint: json
 dataset_manager:
     use_dataset_broker: false
 
@@ -40,25 +49,49 @@ beam_metadata_pool:
 
 baseband_bufs:
     metadata_pool: baseband_metadata_pool
-    frame_size: num_elements * samples_per_data_set
+  # one byte per sample and input: 4-bit real (high nibble) and imaginary parts, offset by 8
+    value_type: int4x2_swapped_withoffset
+    extents: [samples_per_data_set, num_elements]
+    dimnames: ["T", "I"]
   # Absorbs disk stalls for the raw data: size it to a few seconds at the incoming rate
     baseband_recv_buffer:
-        kotekan_buffer: standard
+        kotekan_buffer: ndarray
         num_frames: 16384
   # Absorbs beamformer stalls; the Valve drops beam-path frames only when this is full
     beam_in_buffer:
-        kotekan_buffer: standard
+        kotekan_buffer: ndarray
         num_frames: 1024
-beam_out_buffer:
-    kotekan_buffer: standard
+# One frequency of the beam per frame; the dedisperser's four outputs share frame indices, so
+# they need the same num_frames
+beam_bufs:
     metadata_pool: beam_metadata_pool
-    frame_size: 2 * max_samples * 8
     num_frames: 64
-product_buffer:
-    kotekan_buffer: standard
-    metadata_pool: beam_metadata_pool
-    frame_size: 28 * max_samples + 4 * (max_samples / 64)
-    num_frames: 64
+    beam_out_buffer:
+        kotekan_buffer: ndarray
+        value_type: cfloat32
+        extents: [2, max_samples]
+        dimnames: ["P", "T"]
+    product_beam_buffer:
+        kotekan_buffer: ndarray
+        value_type: cfloat32
+        extents: [2, max_samples]
+        dimnames: ["P", "T"]
+    product_power_buffer:
+        kotekan_buffer: ndarray
+        value_type: float32
+        extents: [2, max_samples]
+        dimnames: ["P", "T"]
+    product_norm_buffer:
+        kotekan_buffer: ndarray
+        value_type: float32
+        extents: [max_samples]
+        dimnames: ["T"]
+    product_norm_ds_buffer:
+        kotekan_buffer: ndarray
+        value_type: float32
+        extents: [max_samples / 64]
+        dimnames: ["T"]
+        dimscalings: [64]
 
 baseband_recv:
     kotekan_stage: bufferRecv
@@ -90,10 +123,16 @@ beamformer:
 dedisperser:
     kotekan_stage: BasebandDedisperser
     in_buf: beam_out_buffer
-    out_buf: product_buffer
+    out_beam: product_beam_buffer
+    out_power: product_power_buffer
+    out_norm: product_norm_buffer
+    out_norm_ds: product_norm_ds_buffer
 
 singlebeam_writer:
     kotekan_stage: SingleBeamWriter
-    in_buf: product_buffer
+    in_beam: product_beam_buffer
+    in_power: product_power_buffer
+    in_norm: product_norm_buffer
+    in_norm_ds: product_norm_ds_buffer
     out_dir: /data/singlebeam
     layout_file: /data/beam/layout.h5

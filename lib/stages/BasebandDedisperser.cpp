@@ -2,20 +2,22 @@
 
 #include "SingleBeamMetadata.hpp" // for SingleBeamMetadata
 #include "StageFactory.hpp"       // for REGISTER_KOTEKAN_STAGE
+#include "Telescope.hpp"          // for Telescope
 #include "fftwPlannerLock.hpp"    // for fftw_planner_mutex
 #include "kotekanLogging.hpp"     // for INFO, DEBUG, FATAL_ERROR
-#include "visUtil.hpp"            // for frameID, modulo
+#include "mathUtil.hpp"           // for median_and_noise
+#include "singleBeamSearch.hpp"   // for K_DM, DOWNSAMPLE_FACTOR
+#include "visUtil.hpp"            // for frameID, modulo, monotonic_time
 
 #include "fmt.hpp" // for format
 
-#include <algorithm>  // for nth_element, min, max, fill
+#include <algorithm>  // for min, fill
 #include <chrono>     // for milliseconds, steady_clock
 #include <cmath>      // for isnan, isfinite, fabs, cos, sin, NAN, M_PI
 #include <complex>    // for complex
 #include <cstring>    // for memcpy
 #include <exception>  // for exception
 #include <functional> // for bind
-#include <stdexcept>  // for runtime_error
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -25,49 +27,24 @@ REGISTER_KOTEKAN_STAGE(BasebandDedisperser);
 
 namespace {
 
-double monotonic() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-
-constexpr double DELTA_TIME_US = 2.56;     // one FPGA sample
-constexpr double K_DM = 4149.377593360996; // MHz^2 pc^-1 cm^3 s (chime_frb_constants)
-constexpr double FREQ0_MHZ = 800.0;
-constexpr double DFREQ_MHZ = -400.0 / 1024;
-constexpr int64_t LOCATE_FACTOR = 64;
-
-/// Smallest length >= n whose prime factors are all <= 11 (scipy.fft.next_fast_len, complex).
-int64_t next_fast_len(int64_t n) {
-    for (int64_t m = std::max<int64_t>(n, 1);; ++m) {
-        int64_t r = m;
-        for (int64_t p : {2, 3, 5, 7, 11})
-            while (r % p == 0)
-                r /= p;
-        if (r == 1)
-            return m;
-    }
-}
-
-/// numpy.nanmedian of `v` (destroys the order of `v`); NaN if it has no finite values.
-double nanmedian(std::vector<float>& v) {
-    v.erase(std::remove_if(v.begin(), v.end(), [](float x) { return !std::isfinite(x); }), v.end());
-    if (v.empty())
-        return NAN;
-    const size_t m = v.size() / 2;
-    std::nth_element(v.begin(), v.begin() + m, v.end());
-    const double hi = v[m];
-    if (v.size() % 2)
-        return hi;
-    const double lo = *std::max_element(v.begin(), v.begin() + m);
-    return 0.5 * (lo + hi);
-}
+using single_beam_search::DOWNSAMPLE_FACTOR;
+using single_beam_search::K_DM;
 
 } // namespace
 
 
-size_t BasebandDedisperser::product_frame_size(int64_t max_samples) {
-    return (2 * 2 + 2 + 1) * max_samples * sizeof(float)
-           + (max_samples / LOCATE_FACTOR) * sizeof(float);
+std::shared_ptr<kotekan::GenericNDArray> BasebandDedisperser::power_desc(int64_t max_samples) {
+    return kotekan::GenericNDArray::describe(kotekan::float32, "power", {2, max_samples},
+                                             {"P", "T"}, {1, 1});
+}
+
+std::shared_ptr<kotekan::GenericNDArray> BasebandDedisperser::norm_desc(int64_t max_samples) {
+    return kotekan::GenericNDArray::describe(kotekan::float32, "norm", {max_samples}, {"T"}, {1});
+}
+
+std::shared_ptr<kotekan::GenericNDArray> BasebandDedisperser::norm_ds_desc(int64_t max_samples) {
+    return kotekan::GenericNDArray::describe(
+        kotekan::float32, "norm_ds", {max_samples / DOWNSAMPLE_FACTOR}, {"T"}, {DOWNSAMPLE_FACTOR});
 }
 
 BasebandDedisperser::BasebandDedisperser(Config& config, const std::string& unique_name,
@@ -76,19 +53,26 @@ BasebandDedisperser::BasebandDedisperser(Config& config, const std::string& uniq
           std::bind(&BasebandDedisperser::main_thread, this)),
     _max_samples(config.get<int64_t>(unique_name, "max_samples")),
     _num_threads(config.get_default<uint32_t>(unique_name, "num_threads", 8)),
-    _fft_pad(config.get_default<bool>(unique_name, "fft_pad", true)), in_buf(get_buffer("in_buf")),
-    out_buf(get_buffer("out_buf")) {
-    if (in_buf->frame_size != static_cast<size_t>(2 * _max_samples * 2 * sizeof(float)))
-        throw std::runtime_error(fmt::format("{:s}: in_buf frame_size is {:d}, expected {:d}",
-                                             unique_name, in_buf->frame_size,
-                                             2 * _max_samples * 2 * sizeof(float)));
-    if (out_buf->frame_size != product_frame_size(_max_samples))
-        throw std::runtime_error(fmt::format(
-            "{:s}: out_buf frame_size is {:d}, expected 28 * max_samples + 4 * (max_samples / "
-            "64) = {:d}",
-            unique_name, out_buf->frame_size, product_frame_size(_max_samples)));
+    _sample_us(Telescope::instance().seq_length_nsec() * 1e-3), in_buf(get_buffer("in_buf")),
+    out_beam(get_buffer("out_beam")), out_power(get_buffer("out_power")),
+    out_norm(get_buffer("out_norm")), out_norm_ds(get_buffer("out_norm_ds")),
+    _freqs_metric(kotekan::prometheus::Metrics::instance().add_counter(
+        "kotekan_baseband_dedisperser_frequencies_total", unique_name)),
+    _freq_seconds_metric(kotekan::prometheus::Metrics::instance().add_gauge(
+        "kotekan_baseband_dedisperser_frequency_seconds", unique_name)) {
+    in_buf->require_frame_desc(SingleBeamMetadata::beam_frame_desc(_max_samples));
+    out_beam->require_frame_desc(SingleBeamMetadata::beam_frame_desc(_max_samples));
+    out_power->require_frame_desc(power_desc(_max_samples));
+    out_norm->require_frame_desc(norm_desc(_max_samples));
+    out_norm_ds->require_frame_desc(norm_ds_desc(_max_samples));
+    for (Buffer* b : {out_power, out_norm, out_norm_ds})
+        if (b->num_frames != out_beam->num_frames)
+            FATAL_ERROR("{:s} has {:d} frames, but {:s} has {:d}: the outputs need the same "
+                        "num_frames",
+                        b->buffer_name, b->num_frames, out_beam->buffer_name, out_beam->num_frames);
     in_buf->register_consumer(unique_name);
-    out_buf->register_producer(unique_name);
+    for (Buffer* b : {out_beam, out_power, out_norm, out_norm_ds})
+        b->register_producer(unique_name);
 }
 
 BasebandDedisperser::~BasebandDedisperser() {
@@ -123,23 +107,23 @@ std::pair<fftwf_plan, fftwf_plan> BasebandDedisperser::plans_for(int64_t n) {
 void BasebandDedisperser::process(const Job& job) {
     const int in_id = job.in_id, out_id = job.out_id;
     auto in_meta = std::static_pointer_cast<SingleBeamMetadata>(in_buf->get_metadata(in_id));
-    out_buf->allocate_new_metadata_object(out_id);
-    auto meta = std::static_pointer_cast<SingleBeamMetadata>(out_buf->get_metadata(out_id));
+    for (Buffer* b : {out_beam, out_power, out_norm, out_norm_ds})
+        b->allocate_new_metadata_object(out_id);
+    auto meta = std::static_pointer_cast<SingleBeamMetadata>(out_beam->get_metadata(out_id));
     *meta = *in_meta;
-    meta->timing.dd_taken = job.taken;
-    meta->timing.dd_start = monotonic();
     if (in_meta->end_of_event) {
-        meta->timing.dd_end = meta->timing.dd_start;
+        copy_metadata(out_id);
         return; // marker: nothing to compute
     }
+    const double t0 = monotonic_time();
 
     const int64_t N = _max_samples;
-    const int64_t ntime = std::min<int64_t>(in_meta->ntime, N);
+    const int64_t ntime = std::min<int64_t>(in_meta->valid_to, N);
     const auto* in = reinterpret_cast<const std::complex<float>*>(in_buf->frames[in_id]);
-    auto* beam = reinterpret_cast<std::complex<float>*>(out_buf->frames[out_id]);
-    float* power = reinterpret_cast<float*>(beam + 2 * N);
-    float* norm = power + 2 * N;
-    float* norm_ds = norm + N;
+    auto* beam = reinterpret_cast<std::complex<float>*>(out_beam->frames[out_id]);
+    float* power = reinterpret_cast<float*>(out_power->frames[out_id]);
+    float* norm = reinterpret_cast<float*>(out_norm->frames[out_id]);
+    float* norm_ds = reinterpret_cast<float*>(out_norm_ds->frames[out_id]);
 
     // 1. tail mask: the dump's end is the last sample where both polarisations are present;
     //    everything after it is NaN. Gaps before it (frames lost on the way) stay NaN in the
@@ -161,17 +145,17 @@ void BasebandDedisperser::process(const Job& job) {
 
     // 2. coherent dedispersion of the first `tail` samples, then power
     const double dm = in_meta->dm;
-    const double f0 = FREQ0_MHZ + DFREQ_MHZ * in_meta->freq_id;
+    const double f0 = Telescope::instance().to_freq_MHz(static_cast<freq_id_t>(in_meta->freq_id));
     if (tail > 0 && dm != 0) {
-        const int64_t nfft = _fft_pad ? next_fast_len(tail) : tail;
+        const int64_t nfft = tail;
         auto plans = plans_for(nfft);
         auto* buf = fftwf_alloc_complex(nfft);
         auto* spec = fftwf_alloc_complex(nfft);
-        // the chirp, as baseband_analysis' realtime.postprocess.dedisperse computes it
+        // the coherent dedispersion chirp for this channel
         std::vector<std::complex<float>> chirp(nfft);
         const int64_t npos = (nfft - 1) / 2 + 1;
         for (int64_t k = 0; k < nfft; ++k) {
-            const double f = (k < npos ? k : k - nfft) / (nfft * DELTA_TIME_US); // MHz
+            const double f = (k < npos ? k : k - nfft) / (nfft * _sample_us); // MHz
             const double shift = 2 * M_PI * 1e6 * K_DM * dm * f * f / (f + f0) / (f0 * f0);
             chirp[k] = std::complex<float>(std::cos(shift), std::sin(shift));
         }
@@ -209,12 +193,8 @@ void BasebandDedisperser::process(const Job& job) {
     std::vector<float> s(ntime);
     for (int64_t t = 0; t < ntime; ++t)
         s[t] = power[t] + power[N + t];
-    std::vector<float> work(s);
-    const double med = nanmedian(work);
-    work.resize(ntime);
-    for (int64_t t = 0; t < ntime; ++t)
-        work[t] = std::fabs(s[t] - static_cast<float>(med));
-    const double mad = nanmedian(work) * 1.4826;
+    double med, mad;
+    median_and_noise(s, med, mad);
     int rfi = 1;
     if (std::isfinite(mad) && mad > 0) {
         int64_t beyond = 0;
@@ -222,17 +202,17 @@ void BasebandDedisperser::process(const Job& job) {
             norm[t] = static_cast<float>((s[t] - med) / mad);
             beyond += std::fabs(norm[t]) > 5 ? 1 : 0;
         }
-        // as numpy's nanmean of a boolean array: NaN samples count as not beyond
+        // NaN samples count as not beyond
         rfi = ntime > 0 && static_cast<double>(beyond) / ntime > 0.01 ? 1 : 0;
     }
 
     // 4. 64-sample bin means, NaN-aware
-    const int64_t nds = N / LOCATE_FACTOR;
+    const int64_t nds = N / DOWNSAMPLE_FACTOR;
     std::fill(norm_ds, norm_ds + nds, NAN);
-    for (int64_t b = 0; b < ntime / LOCATE_FACTOR; ++b) {
+    for (int64_t b = 0; b < ntime / DOWNSAMPLE_FACTOR; ++b) {
         double sum = 0;
         int64_t cnt = 0;
-        for (int64_t t = b * LOCATE_FACTOR; t < (b + 1) * LOCATE_FACTOR; ++t)
+        for (int64_t t = b * DOWNSAMPLE_FACTOR; t < (b + 1) * DOWNSAMPLE_FACTOR; ++t)
             if (!std::isnan(norm[t])) {
                 sum += norm[t];
                 ++cnt;
@@ -242,14 +222,23 @@ void BasebandDedisperser::process(const Job& job) {
 
     meta->tail = tail;
     meta->rfi = rfi;
-    meta->timing.dd_end = monotonic();
+    copy_metadata(out_id);
+    _freqs_metric.inc();
+    _freq_seconds_metric.set(monotonic_time() - t0);
+}
+
+void BasebandDedisperser::copy_metadata(int out_id) {
+    auto meta = std::static_pointer_cast<SingleBeamMetadata>(out_beam->get_metadata(out_id));
+    for (Buffer* b : {out_power, out_norm, out_norm_ds})
+        *std::static_pointer_cast<SingleBeamMetadata>(b->get_metadata(out_id)) = *meta;
 }
 
 void BasebandDedisperser::release_done() {
     std::lock_guard<std::mutex> lk(_done_mtx);
     while (!_inflight.empty() && *_inflight.front().done) {
         in_buf->mark_frame_empty(unique_name, _inflight.front().in_id);
-        out_buf->mark_frame_full(unique_name, _inflight.front().out_id);
+        for (Buffer* b : {out_beam, out_power, out_norm, out_norm_ds})
+            b->mark_frame_full(unique_name, _inflight.front().out_id);
         _inflight.pop_front();
         _done_cv.notify_one();
     }
@@ -281,9 +270,9 @@ void BasebandDedisperser::main_thread() {
     for (uint32_t i = 0; i < _num_threads; ++i)
         _workers.emplace_back(&BasebandDedisperser::worker_loop, this);
 
-    frameID in_id(in_buf), out_id(out_buf);
+    frameID in_id(in_buf), out_id(out_beam);
     const size_t max_inflight =
-        static_cast<size_t>(std::min(in_buf->num_frames, out_buf->num_frames));
+        static_cast<size_t>(std::min(in_buf->num_frames, out_beam->num_frames));
     while (!stop_thread) {
         // With every frame in flight, the next one is still held by this stage, and
         // wait_for_full_frame / wait_for_empty_frame would hand it out again: wait for the
@@ -297,10 +286,12 @@ void BasebandDedisperser::main_thread() {
             break;
         if (in_buf->wait_for_full_frame(unique_name, in_id) == nullptr)
             break;
-        const double taken = monotonic();
-        if (out_buf->wait_for_empty_frame(unique_name, out_id) == nullptr)
+        bool stopped = false;
+        for (Buffer* b : {out_beam, out_power, out_norm, out_norm_ds})
+            stopped = stopped || b->wait_for_empty_frame(unique_name, out_id) == nullptr;
+        if (stopped)
             break;
-        Job job{in_id++, out_id++, std::make_shared<std::atomic<bool>>(false), taken};
+        Job job{in_id++, out_id++, std::make_shared<std::atomic<bool>>(false)};
         {
             std::lock_guard<std::mutex> lk(_done_mtx);
             _inflight.push_back(job);
