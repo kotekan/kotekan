@@ -9,10 +9,10 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format
 
-#include <algorithm>  // for clamp, min
+#include <algorithm>  // for clamp, max, min, nth_element
 #include <array>      // for array
 #include <cassert>    // for assert
-#include <cmath>      // for exp2, isfinite, isnan, lrint, sqrt, INFINITY, M_PI
+#include <cmath>      // for exp2, hypot, isfinite, isnan, lrint, sqrt, INFINITY, M_PI
 #include <complex>    // for complex, imag, polar, real
 #include <cstddef>    // for ptrdiff_t
 #include <cstdint>    // for int8_t, int32_t
@@ -31,12 +31,18 @@
  * bad feeds are zero. A beam whose position is (NaN, NaN) is off: its phases are zero, and so
  * is its voltage.
  *
- * With the optional `gains` buffer, each phase is multiplied by the weight 1/conj(g) of its
- * input's complex gain g, in the convention of the N2 files (the calibrated voltage is g E), and
- * the weights of each frequency and polarization are scaled so that the largest is 1. With
- * inputs of equal noise, as the F-engine's digital gains make them, these weights maximize the
- * signal-to-noise ratio of the beam. An input whose gain is 0 or not finite does not contribute.
+ * With the optional `gains` buffer, each phase is multiplied by a weight w from the complex gain
+ * g of its input. The gains have an amplitude and a phase, in the convention of the N2 files: the
+ * calibrated voltage of an input is g E. The weight is 1/conj(g) = g/|g|^2 times a real factor.
+ * It removes the phase of the input and weights the inputs by 1/|g|; with inputs of equal noise,
+ * as the F-engine's digital gains make them, that maximizes the signal-to-noise ratio of the
+ * beam. The factor is the same for all inputs of a frequency and polarization: an input with
+ * the median |g| has |w| = 1/2. No weight is larger than 1, so that a weighted phase fits in
+ * int8: an input with less than half the median |g| has |w| = 1. An input whose gain is 0 or not
+ * finite has weight 0.
+ *
  * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
+ * frame. A log line gives the first FPGA sample of the first phase matrix made from each gains
  * frame.
  *
  * @par Buffers
@@ -49,7 +55,8 @@
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
  * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
  *                           given, they are the `coarse_freq` of the first beam position frame
- *                           (setBBBeams copies them from its metadata source).
+ *                           (setBBBeams copies them from its metadata source). If both are
+ *                           given, they must agree.
  */
 class calcBBPhase : public kotekan::Stage {
     // Telescope setup
@@ -89,13 +96,55 @@ class calcBBPhase : public kotekan::Stage {
     Buffer* const A_buffer;
     Buffer* const S_buffer;
 
-    // The weight of each input from its gain, [F][P][D]; 0 for an input that does not
-    // contribute. Unit weights without the gains buffer.
+    // The weight w of each input, [F][P][D]. All 1 without the gains buffer.
     std::vector<std::complex<float>> gain_weights;
+    // An input with the median |g| of its frequency and polarization has this |w|
+    static constexpr float median_weight = 0.5f;
+
+    /// Set `gain_weights` from `gains`, [F][P][D][C]; the class comment has the definition.
+    /// `min_median` and `max_median` return the range of the median |g| over frequencies and
+    /// polarizations.
+    void set_gain_weights(const float* const gains, float& min_median, float& max_median) {
+        min_median = INFINITY;
+        max_median = 0;
+        std::vector<float> abs_g(num_dishes);
+        std::vector<float> contributing;
+        for (int fp = 0; fp < num_frequencies * num_polarizations; ++fp) {
+            const float* const g = gains + std::ptrdiff_t(2) * fp * num_dishes;
+            // |g| of each input; 0 for an input that does not contribute
+            contributing.clear();
+            for (int d = 0; d < num_dishes; ++d) {
+                const float a = std::hypot(g[2 * d], g[2 * d + 1]);
+                abs_g[d] = std::isfinite(a) ? a : 0;
+                if (abs_g[d] > 0)
+                    contributing.push_back(abs_g[d]);
+            }
+            float median = 0;
+            if (!contributing.empty()) {
+                const auto middle = contributing.begin() + contributing.size() / 2;
+                std::nth_element(contributing.begin(), middle, contributing.end());
+                median = *middle;
+                min_median = std::min(min_median, median);
+                max_median = std::max(max_median, median);
+            }
+            // w = g/|g|^2 * (median_weight * median), with |w| limited to 1. Written as a unit
+            // phasor times |w| so that a very small |g| does not overflow.
+            for (int d = 0; d < num_dishes; ++d) {
+                std::complex<float>& w = gain_weights[std::size_t(fp) * num_dishes + d];
+                if (abs_g[d] == 0) {
+                    w = 0;
+                    continue;
+                }
+                const std::complex<float> phasor(g[2 * d] / abs_g[d], g[2 * d + 1] / abs_g[d]);
+                w = phasor * std::min(1.0f, median_weight * median / abs_g[d]);
+            }
+        }
+    }
 
     /// Take the gains frames produced since the last call, the first one waiting, and set
-    /// `gain_weights` from the newest. Returns false at shutdown.
-    bool update_gain_weights(int& gains_frame_id, bool& have_gains) {
+    /// `gain_weights` from the newest. `seq_num` is the first FPGA sample of the phase matrix
+    /// that will use them. Returns false at shutdown.
+    bool update_gain_weights(int& gains_frame_id, bool& have_gains, const std::uint64_t seq_num) {
         while (true) {
             if (have_gains) {
                 if (gains_buffer->wait_for_full_frame_timeout(unique_name, gains_frame_id, {0, 0})
@@ -110,26 +159,13 @@ class calcBBPhase : public kotekan::Stage {
                 || gains_meta->get_coarse_freq() != frequency_channels)
                 FATAL_ERROR("The frequencies of {:s}[{:d}] are not those of the phases",
                             gains_buffer->buffer_name, gains_frame_id);
-            const float* const gains = static_cast<const float*>(
-                static_cast<const void*>(gains_buffer->frames[gains_frame_id]));
-            // 1/conj(g) = g/|g|^2, scaled by the smallest |g| of each frequency and polarization
-            for (int fp = 0; fp < num_frequencies * num_polarizations; ++fp) {
-                float min_abs = INFINITY;
-                for (int d = 0; d < num_dishes; ++d) {
-                    const int i = fp * num_dishes + d;
-                    const float a = std::abs(std::complex<float>(gains[2 * i], gains[2 * i + 1]));
-                    if (std::isfinite(a) && a > 0)
-                        min_abs = std::min(min_abs, a);
-                }
-                for (int d = 0; d < num_dishes; ++d) {
-                    const int i = fp * num_dishes + d;
-                    const std::complex<float> g(gains[2 * i], gains[2 * i + 1]);
-                    const float a = std::abs(g);
-                    gain_weights[i] = std::isfinite(a) && a > 0 ? g * (min_abs / (a * a))
-                                                                : std::complex<float>(0, 0);
-                }
-            }
-            INFO("Weights from the gains of {:s}[{:d}]", gains_buffer->buffer_name, gains_frame_id);
+            float min_median, max_median;
+            set_gain_weights(static_cast<const float*>(
+                                 static_cast<const void*>(gains_buffer->frames[gains_frame_id])),
+                             min_median, max_median);
+            INFO("Gain weights from {:s}[{:d}] apply from FPGA sample {:d}; the median |g| of a "
+                 "frequency and polarization is {:g} to {:g}",
+                 gains_buffer->buffer_name, gains_frame_id, seq_num, min_median, max_median);
             gains_buffer->mark_frame_empty(unique_name, gains_frame_id);
             gains_frame_id = (gains_frame_id + 1) % gains_buffer->num_frames;
             have_gains = true;
@@ -248,40 +284,6 @@ public:
                                 beam, n_x, n_y);
             }
 
-            if (frame_index == 0) {
-                if (frequency_channels.empty()) {
-                    const std::shared_ptr<const chordMetadata> meta =
-                        get_chord_metadata(bb_beam_positions_buffer, bb_beam_positions_frame_id);
-                    if (!meta->has_coarse_freq())
-                        FATAL_ERROR("frequency_channels is not set, and {:s} has no coarse_freq",
-                                    bb_beam_positions_buffer->buffer_name);
-                    frequency_channels = meta->get_coarse_freq();
-                }
-                if (std::ptrdiff_t(frequency_channels.size()) != num_frequencies)
-                    FATAL_ERROR("There are {:d} frequency channels, but num_frequencies is {:d}",
-                                frequency_channels.size(), num_frequencies);
-                for (int freq = 0; freq < num_frequencies; ++freq) {
-                    const freq_id_t channel = static_cast<freq_id_t>(frequency_channels.at(freq));
-                    frequencies.at(freq) = telescope.to_freq_MHz(channel) * 1.0e+6f;
-                }
-            }
-
-            if (gains_buffer && !update_gain_weights(gains_frame_id, have_gains))
-                return;
-
-            DEBUG("[{:s}/{:d}] Waiting for buffer...", bf_mask_buffer->buffer_name, frame_index);
-            const std::int8_t* const bf_mask_frame =
-                static_cast<const std::int8_t*>(static_cast<const void*>(
-                    bf_mask_buffer->wait_for_full_frame(unique_name, bf_mask_frame_id)));
-            if (!bf_mask_frame)
-                return;
-
-            DEBUG("[{:s}/{:d}] Waiting for buffer...", A_buffer->buffer_name, frame_index);
-            std::complex<std::int8_t>* const A_frame = static_cast<std::complex<std::int8_t>*>(
-                static_cast<void*>(A_buffer->wait_for_empty_frame(unique_name, A_frame_id)));
-            if (!A_frame)
-                return;
-
             // Get timing info from beam positions buffer.
             const auto& bb_beam_positions_meta = get_chord_metadata(
                 bb_beam_positions_buffer->get_metadata(bb_beam_positions_frame_id));
@@ -297,6 +299,42 @@ public:
                             bb_beam_positions_meta->get_time_downsampling_fpga(),
                             bb_phase_lifetime_in_samples);
 
+            if (frame_index == 0) {
+                if (frequency_channels.empty()) {
+                    if (!bb_beam_positions_meta->has_coarse_freq())
+                        FATAL_ERROR("frequency_channels is not set, and {:s} has no coarse_freq",
+                                    bb_beam_positions_buffer->buffer_name);
+                    frequency_channels = bb_beam_positions_meta->get_coarse_freq();
+                } else if (bb_beam_positions_meta->has_coarse_freq()
+                           && bb_beam_positions_meta->get_coarse_freq() != frequency_channels) {
+                    FATAL_ERROR("frequency_channels is not the coarse_freq of {:s}",
+                                bb_beam_positions_buffer->buffer_name);
+                }
+                if (std::ptrdiff_t(frequency_channels.size()) != num_frequencies)
+                    FATAL_ERROR("There are {:d} frequency channels, but num_frequencies is {:d}",
+                                frequency_channels.size(), num_frequencies);
+                for (int freq = 0; freq < num_frequencies; ++freq) {
+                    const freq_id_t channel = static_cast<freq_id_t>(frequency_channels.at(freq));
+                    frequencies.at(freq) = telescope.to_freq_MHz(channel) * 1.0e+6f;
+                }
+            }
+
+            if (gains_buffer && !update_gain_weights(gains_frame_id, have_gains, seq_num))
+                return;
+
+            DEBUG("[{:s}/{:d}] Waiting for buffer...", bf_mask_buffer->buffer_name, frame_index);
+            const std::int8_t* const bf_mask_frame =
+                static_cast<const std::int8_t*>(static_cast<const void*>(
+                    bf_mask_buffer->wait_for_full_frame(unique_name, bf_mask_frame_id)));
+            if (!bf_mask_frame)
+                return;
+
+            DEBUG("[{:s}/{:d}] Waiting for buffer...", A_buffer->buffer_name, frame_index);
+            std::complex<std::int8_t>* const A_frame = static_cast<std::complex<std::int8_t>*>(
+                static_cast<void*>(A_buffer->wait_for_empty_frame(unique_name, A_frame_id)));
+            if (!A_frame)
+                return;
+
             // Set A metadata
             A_buffer->allocate_new_metadata_object(A_frame_id);
             const auto& A_meta = get_chord_metadata(A_buffer->get_metadata(A_frame_id));
@@ -308,51 +346,59 @@ public:
             A_meta->set_freq_upchan_index(freq_upchan_index);
             A_meta->check_frame_desc(A_buffer->get_frame_desc<kotekan::GenericNDArray>());
 
+            // The geometric delay of each element for each beam, [B][E] in seconds
+            std::vector<float> delays(std::size_t(bb_num_beams) * num_elements);
+            std::vector<bool> beam_is_off(bb_num_beams);
+            for (int beam = 0; beam < bb_num_beams; ++beam) {
+                const float c0 = 299792458.0f; // speed of light in vacuum [m/s]
+                // Buffered beam positions are nx & ny cartesian components in GRID frame.
+                // |n| = 1.0
+                const float n_x = bb_beam_positions_frame[2 * beam + 0];
+                const float n_y = bb_beam_positions_frame[2 * beam + 1];
+                beam_is_off[beam] = std::isnan(n_x);
+                const float n_z = std::sqrt(1 - (n_x * n_x + n_y * n_y));
+                for (int element = 0; element < num_elements; ++element) {
+                    // Dish positions are cartesian components in GRID frame in meters.
+                    const float dish_x = feed_pos_m.at(element)[0];
+                    const float dish_y = feed_pos_m.at(element)[1];
+                    const float dish_z = feed_pos_m.at(element)[2];
+                    delays[std::size_t(beam) * num_elements + element] =
+                        n_x * dish_x / c0 + n_y * dish_y / c0 + n_z * dish_z / c0;
+                }
+            }
+
             // Set A
             {
-                const float c0 = 299792458.0f; // speed of light in vacuum [m/s]
                 const std::ptrdiff_t str_dish = 1;
                 const std::ptrdiff_t str_beam = str_dish * num_dishes;
                 const std::ptrdiff_t str_polr = str_beam * bb_num_beams;
                 const std::ptrdiff_t str_freq = str_polr * num_polarizations;
                 for (int freq = 0; freq < num_frequencies; ++freq) {
+                    const float two_pi_f = 2 * float(M_PI) * frequencies.at(freq);
                     for (int polr = 0; polr < num_polarizations; ++polr) {
                         for (int beam = 0; beam < bb_num_beams; ++beam) {
                             for (int dish = 0; dish < num_dishes; ++dish) {
                                 const std::ptrdiff_t idx = str_dish * dish + str_beam * beam
                                                            + str_polr * polr + str_freq * freq;
-                                using std::clamp, std::lrint, std::polar, std::sqrt;
-                                const auto pow2 = [](auto x) { return x * x; };
-                                const int element = dish + polr * num_dishes;
-                                // Dish positions are cartesian components in GRID frame in meters.
-                                const float dish_x = feed_pos_m.at(element)[0];
-                                const float dish_y = feed_pos_m.at(element)[1];
-                                const float dish_z = feed_pos_m.at(element)[2];
-                                // Buffered beam positions are nx & ny cartesian components in GRID
-                                // frame. |n| = 1.0
-                                const float n_x = bb_beam_positions_frame[2 * beam + 0];
-                                const float n_y = bb_beam_positions_frame[2 * beam + 1];
-                                if (std::isnan(n_x)) { // the beam is off
-                                    A_frame[idx] = std::complex<std::int8_t>(0, 0);
-                                    continue;
-                                }
-                                const float n_z = sqrt(1 - (pow2(n_x) + pow2(n_y)));
-                                const float deltat =
-                                    n_x * dish_x / c0 + n_y * dish_y / c0 + n_z * dish_z / c0;
-                                const float f = frequencies.at(freq);
-                                const float phi = 2 * float(M_PI) * f * deltat;
-                                const std::complex<float> A =
-                                    polar(bb_amplitude, phi)
-                                    * gain_weights[std::size_t(freq) * num_elements + element];
-                                const std::complex<std::int8_t> iA(
-                                    clamp(int(lrint(real(A))), -127, +127),
-                                    clamp(int(lrint(imag(A))), -127, +127));
                                 assert(idx >= 0
                                        && idx < std::ptrdiff_t(A_buffer->frame_size
                                                                / sizeof *A_frame));
-                                // Bad feeds do not contribute
-                                A_frame[idx] =
-                                    bf_mask_frame[element] ? iA : std::complex<std::int8_t>(0, 0);
+                                const int element = dish + polr * num_dishes;
+                                // Bad feeds and beams that are off do not contribute
+                                if (beam_is_off[beam] || !bf_mask_frame[element]) {
+                                    A_frame[idx] = std::complex<std::int8_t>(0, 0);
+                                    continue;
+                                }
+                                using std::clamp, std::lrint, std::polar;
+                                const float phi =
+                                    two_pi_f * delays[std::size_t(beam) * num_elements + element];
+                                // |A| is at most bb_amplitude, since no weight is larger than 1
+                                const std::complex<float> A =
+                                    polar(bb_amplitude, phi)
+                                    * gain_weights[std::size_t(freq) * num_elements + element];
+                                A_frame[idx] = std::complex<std::int8_t>(
+                                    clamp(int(lrint(real(A))), -127, +127),
+                                    clamp(int(lrint(imag(A))), -127, +127));
                             }
                         }
                     }
