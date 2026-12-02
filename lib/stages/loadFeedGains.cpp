@@ -2,11 +2,11 @@
 
 #include "Config.hpp" // for Config
 #include "N2Util.hpp"
-#include "Stage.hpp"        // for get_buffer_or_array
-#include "StageFactory.hpp" // for REGISTER_KOTEKAN_STAGE
-#include "Telescope.hpp"    // for Telescope, FREQ_ID_NOT_SET
+#include "Stage.hpp"                    // for get_buffer_or_array
+#include "StageFactory.hpp"             // for REGISTER_KOTEKAN_STAGE
+#include "Telescope.hpp"                // for Telescope, FREQ_ID_NOT_SET
 #include "UpchannelizationSchedule.hpp" // for wait_for_coarse_freq
-#include "buffer.hpp"       // for Buffer
+#include "buffer.hpp"                   // for Buffer
 #include "bufferContainer.hpp"
 #include "chordMetadata.hpp"  // for get_chord_metadata, chordMetadata
 #include "configUpdater.hpp"  // for configUpdater
@@ -61,7 +61,7 @@ loadFeedGains::loadFeedGains(Config& config, const std::string& unique_name,
     metadata_sources = get_buffer_or_array("metadata_source");
     if (metadata_sources.empty())
         FATAL_ERROR("metadata_source must name at least one buffer");
-    for(auto metadata_buf : metadata_sources)
+    for (auto metadata_buf : metadata_sources)
         metadata_buf->register_consumer(unique_name);
     // Initialize the vector holding freq ID
     freq_id.resize(num_local_freq, FREQ_ID_NOT_SET);
