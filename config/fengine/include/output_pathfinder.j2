@@ -443,6 +443,11 @@ write_data:
         in_buf: host_n2_vis_buffer
         file_name: n2_vis
         create_single_file: false # not implemented
+    write_n2_U8_vis:
+        kotekan_stage: hdf5FileWrite
+        in_buf: host_n2_U8_vis_buffer
+        file_name: n2_U8_vis
+        create_single_file: false # not implemented
     write_bb_beam_positions:
         kotekan_stage: hdf5FileWrite
         in_buf: host_bb_beam_positions_buffer

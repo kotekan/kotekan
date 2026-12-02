@@ -55,6 +55,14 @@ PL mask upchannelizer skips the same samples at startup as the voltage
 upchannelizer, so that both outputs begin at input sample
 :math:`(M-1) U_\text{max} / 2` and carry the same ``fpga_seq_num``.
 
+The CHORD pathfinder also correlates the voltages above 1300 MHz upchannelized
+by :math:`U = 8` (``config/fengine/include/n2k_upchan_pathfinder.j2``). For
+this correlator ``cudaPLMaskUpchannelizer`` writes the mask once per fine channel
+(``output_fine_frequencies``), and ``cudaRFIMaskUpchannelizer`` carries the RFI
+mask to the fine channels the same way. ``CountLostPLSamplesScalar`` counts the
+lost samples in the fine-channel mask, which is not downsampled
+(``pl_mask_time_downsampling`` and ``pl_mask_frequency_downsampling`` are 1).
+
 The FRB output mask
 ===================
 
