@@ -44,17 +44,18 @@ __device__ inline std::uint64_t and_downsample_word(std::uint64_t w) {
 // Array layouts (each `uint64` packs 64 consecutive time bits; rows are frequency-major):
 //     uint64 pl_mask_exp  [ringbuf_size_in_64] [num_frequencies_in] [num_elements]   (input)
 //     uint64 pl_mask_exp_U[ringbuf_size_out_64][num_frequencies_out][num_elements]   (output)
-// This kernel reads input frequency channels [Fmin, Fmax) and writes the output channels
-// [0, Fmax-Fmin); the output buffer may over-allocate the frequency axis (num_frequencies_out >=
-// Fmax-Fmin), so the unwritten output channels are left untouched. Since rows are frequency-major,
-// the read/written regions are *contiguous* inner sub-ranges, so the kernel needs only an input base
-// offset and the two per-row strides:
+// This kernel reads input frequency channels [Fmin, Fmax) and writes input channel `f` to the `R`
+// output channels [(f-Fmin)*R, (f-Fmin+1)*R); the output buffer may over-allocate the frequency
+// axis (num_frequencies_out >= (Fmax-Fmin)*R), so the unwritten output channels are left
+// untouched. Since rows are frequency-major, the read region is a *contiguous* inner sub-range, so
+// the kernel needs only an input base offset and the two per-row strides:
 //     n_inner   = (Fmax - Fmin)     * num_elements   (inner positions processed)
 //     in_stride = num_frequencies_in  * num_elements (input per-time_64-row stride)
 //     in_base   = Fmin              * num_elements   (input inner offset)
 //     out_stride= num_frequencies_out * num_elements (output per-time_64-row stride)
-// `s` runs over [0, n_inner): input word `pl_mask_exp[row*in_stride + in_base + s]`, output word
-// `pl_mask_exp_U[row*out_stride + s]`.
+// `s = f' * num_elements + e` runs over [0, n_inner): input word
+// `pl_mask_exp[row*in_stride + in_base + s]`, output words
+// `pl_mask_exp_U[row*out_stride + (f'*R + r)*num_elements + e]` for `r` in [0, R).
 //
 // Each array is addressed bit-wise along time. The time index is split into two
 // parts: the low six bits (time % 64) live within the `uint64` array elements,
@@ -87,6 +88,7 @@ template<int M, int U, int N>
 __global__ void upchannelize_pl_mask(std::uint64_t* __restrict__ const pl_mask_exp_U,
                                      const std::uint64_t* __restrict__ const pl_mask_exp,
                                      const std::ptrdiff_t n_inner,
+                                     const std::ptrdiff_t num_elements, const int R,
                                      const std::ptrdiff_t in_stride,
                                      const std::ptrdiff_t in_base,
                                      const std::ptrdiff_t out_stride,
@@ -104,6 +106,8 @@ __global__ void upchannelize_pl_mask(std::uint64_t* __restrict__ const pl_mask_e
     const std::ptrdiff_t s = std::ptrdiff_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (s >= n_inner)
         return;
+    // Offset of the first of this thread's `R` output channels within an output row
+    const std::ptrdiff_t out_base = (s / num_elements) * R * num_elements + s % num_elements;
 
     // Independent input/output ring geometries (sizes are powers of two).
     const std::ptrdiff_t num_out_words = num_times_64 / U; // output uint64 rows produced
@@ -158,7 +162,8 @@ __global__ void upchannelize_pl_mask(std::uint64_t* __restrict__ const pl_mask_e
             out_word |= outbit << out_bit;
             if (++out_bit == 64) {
                 const std::ptrdiff_t phys = (ringbuf_pos_out_64 + T0 + out_row) & out_mask;
-                pl_mask_exp_U[phys * out_stride + s] = out_word;
+                for (int r = 0; r < R; ++r)
+                    pl_mask_exp_U[phys * out_stride + out_base + r * num_elements] = out_word;
                 out_word = 0;
                 out_bit = 0;
                 ++out_row;
@@ -199,7 +204,7 @@ void launch_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
                                  const std::ptrdiff_t num_elements,
                                  const std::ptrdiff_t num_frequencies_in,
                                  const std::ptrdiff_t num_frequencies_out, const int Fmin,
-                                 const int Fmax, const std::ptrdiff_t num_times_64,
+                                 const int Fmax, const int R, const std::ptrdiff_t num_times_64,
                                  const std::ptrdiff_t ringbuf_size_in_64,
                                  const std::ptrdiff_t ringbuf_pos_in_64, const int bit_offset_in,
                                  const std::ptrdiff_t ringbuf_size_out_64,
@@ -209,7 +214,9 @@ void launch_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
     assert(pl_mask_exp);
     assert(num_elements > 0);
     assert(0 <= Fmin && Fmin <= Fmax && Fmax <= num_frequencies_in);
-    assert(Fmax - Fmin <= num_frequencies_out); // written channels must fit the output buffer
+    assert(R >= 1);
+    // written channels must fit the output buffer
+    assert(std::ptrdiff_t(Fmax - Fmin) * R <= num_frequencies_out);
     assert(num_times_64 > 0 && num_times_64 % U == 0);
     // Both ring buffer sizes must be powers of two.
     assert(ringbuf_size_in_64 > 0 && (ringbuf_size_in_64 & (ringbuf_size_in_64 - 1)) == 0);
@@ -224,8 +231,8 @@ void launch_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
     constexpr int threads_x = 256;
 
     // Read input channels [Fmin, Fmax) (contiguous inner sub-range, frequency-major rows); write the
-    // output channels [0, Fmax-Fmin). The output buffer may over-allocate frequencies, so its row
-    // stride uses num_frequencies_out (>= Fmax-Fmin), not n_inner.
+    // output channels [0, (Fmax-Fmin)*R). The output buffer may over-allocate frequencies, so its
+    // row stride uses num_frequencies_out (>= (Fmax-Fmin)*R).
     const std::ptrdiff_t n_inner = std::ptrdiff_t(Fmax - Fmin) * num_elements;
     const std::ptrdiff_t in_stride = num_frequencies_in * num_elements;
     const std::ptrdiff_t in_base = std::ptrdiff_t(Fmin) * num_elements;
@@ -240,7 +247,8 @@ void launch_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
 
 #define LAUNCH_UPCHAN_PL_MASK(UU)                                                                  \
     upchannelize_pl_mask<M, (UU), N><<<nblocks, nthreads, 0, stream>>>(                            \
-        pl_mask_exp_U, pl_mask_exp, n_inner, in_stride, in_base, out_stride, num_times_64,         \
+        pl_mask_exp_U, pl_mask_exp, n_inner, num_elements, R, in_stride, in_base, out_stride,      \
+        num_times_64,                                                                              \
         ringbuf_size_in_64, ringbuf_pos_in_64, bit_offset_in, ringbuf_size_out_64,                 \
         ringbuf_pos_out_64)
 
@@ -281,7 +289,7 @@ void cpu_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
                               const std::ptrdiff_t num_elements,
                               const std::ptrdiff_t num_frequencies_in,
                               const std::ptrdiff_t num_frequencies_out, const int Fmin,
-                              const int Fmax, const std::ptrdiff_t num_times_64,
+                              const int Fmax, const int R, const std::ptrdiff_t num_times_64,
                               const std::ptrdiff_t ringbuf_size_in_64,
                               const std::ptrdiff_t ringbuf_pos_in_64, const int bit_offset_in,
                               const std::ptrdiff_t ringbuf_size_out_64,
@@ -290,7 +298,8 @@ void cpu_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
     assert(pl_mask_exp);
     assert(num_elements > 0);
     assert(0 <= Fmin && Fmin <= Fmax && Fmax <= num_frequencies_in);
-    assert(Fmax - Fmin <= num_frequencies_out);
+    assert(R >= 1);
+    assert(std::ptrdiff_t(Fmax - Fmin) * R <= num_frequencies_out);
     // Both ring buffer sizes must be powers of two; num_times_64 must be a multiple of U (matches
     // the GPU kernel contract).
     assert(ringbuf_size_in_64 > 0 && (ringbuf_size_in_64 & (ringbuf_size_in_64 - 1)) == 0);
@@ -302,8 +311,8 @@ void cpu_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
 
     constexpr int M = kotekan::upchan_default_num_taps; // PFB taps
 
-    // Read input channels [Fmin, Fmax) (contiguous inner sub-range); write output channels
-    // [0, Fmax-Fmin). The output buffer may over-allocate frequencies, so its row stride uses
+    // Read input channels [Fmin, Fmax) (contiguous inner sub-range); write each to `R` output
+    // channels. The output buffer may over-allocate frequencies, so its row stride uses
     // num_frequencies_out. See the kernel for the layout.
     const std::ptrdiff_t n_inner = std::ptrdiff_t(Fmax - Fmin) * num_elements;
     const std::ptrdiff_t in_stride = num_frequencies_in * num_elements;
@@ -335,7 +344,10 @@ void cpu_upchannelize_pl_mask(std::uint64_t* const pl_mask_exp_U,
                     bit &= in_bit(t, s);
                 out_word |= bit << j;
             }
-            pl_mask_exp_U[phys_out * out_stride + s] = out_word;
+            const std::ptrdiff_t f = s / num_elements;
+            const std::ptrdiff_t e = s % num_elements;
+            for (int r = 0; r < R; ++r)
+                pl_mask_exp_U[phys_out * out_stride + (f * R + r) * num_elements + e] = out_word;
         }
     }
 }

@@ -47,12 +47,13 @@ public:
 
         // Run one test case: invent input [size_in][num_frequencies][num_elements], run GPU + CPU,
         // compare the written output rows. The kernel reads input channels [Fmin, Fmax) and writes
-        // output channels [0, Fmax-Fmin).
+        // each to R output channels, [0, (Fmax-Fmin)*R).
         const auto run_case = [&](const int U, const ptrdiff_t num_frequencies,
                                   const ptrdiff_t num_frequencies_out, const int Fmin,
-                                  const int Fmax, const ptrdiff_t size_in, const ptrdiff_t pos_in,
-                                  const int bit_offset, const ptrdiff_t size_out,
-                                  const ptrdiff_t pos_out, const double ones_prob) {
+                                  const int Fmax, const int R, const ptrdiff_t size_in,
+                                  const ptrdiff_t pos_in, const int bit_offset,
+                                  const ptrdiff_t size_out, const ptrdiff_t pos_out,
+                                  const double ones_prob) {
             // `num_times_64` consumes the whole input ring; the kernel's forward look-ahead then
             // wraps within that ring, and both GPU and CPU wrap identically.
             const ptrdiff_t num_times_64 = size_in;
@@ -62,7 +63,7 @@ public:
                             size_out);
 
             const ptrdiff_t n_inner =
-                ptrdiff_t(Fmax - Fmin) * num_elements; // inner positions written
+                ptrdiff_t(Fmax - Fmin) * R * num_elements; // inner positions written
             const ptrdiff_t out_stride =
                 num_frequencies_out * num_elements; // output per-row stride
             const ptrdiff_t in_count = size_in * num_frequencies * num_elements;
@@ -93,7 +94,7 @@ public:
             CHECK_CUDA_ERROR(cudaMemset(d_out, 0, out_count * sizeof(uint64_t)));
 
             launch_upchannelize_pl_mask(d_out, d_in, num_elements, num_frequencies,
-                                        num_frequencies_out, Fmin, Fmax, num_times_64, size_in,
+                                        num_frequencies_out, Fmin, Fmax, R, num_times_64, size_in,
                                         pos_in, bit_offset, size_out, pos_out, U, /*stream=*/0);
             CHECK_CUDA_ERROR(cudaDeviceSynchronize());
 
@@ -106,8 +107,8 @@ public:
             // CPU reference.
             std::vector<uint64_t> out_cpu(out_count, 0);
             cpu_upchannelize_pl_mask(out_cpu.data(), h_in.data(), num_elements, num_frequencies,
-                                     num_frequencies_out, Fmin, Fmax, num_times_64, size_in, pos_in,
-                                     bit_offset, size_out, pos_out, U);
+                                     num_frequencies_out, Fmin, Fmax, R, num_times_64, size_in,
+                                     pos_in, bit_offset, size_out, pos_out, U);
 
             // Compare the written output rows (s in [0, n_inner)); the over-allocated tail of each
             // row is left zero by both and not compared explicitly.
@@ -117,10 +118,10 @@ public:
                 for (ptrdiff_t s = 0; s < n_inner; ++s) {
                     const ptrdiff_t i = phys * out_stride + s;
                     if (out_gpu[i] != out_cpu[i])
-                        FATAL_ERROR("Mismatch: U={}, nfreq={}, Fmin={}, Fmax={}, size_in={}, "
+                        FATAL_ERROR("Mismatch: U={}, nfreq={}, Fmin={}, Fmax={}, R={}, size_in={}, "
                                     "pos_in={}, bit_offset={}, size_out={}, pos_out={}, "
                                     "density={}, out_row={}, inner={}: gpu={:#018x} cpu={:#018x}",
-                                    U, num_frequencies, Fmin, Fmax, size_in, pos_in, bit_offset,
+                                    U, num_frequencies, Fmin, Fmax, R, size_in, pos_in, bit_offset,
                                     size_out, pos_out, ones_prob, o, s, out_gpu[i], out_cpu[i]);
                 }
             }
@@ -134,11 +135,12 @@ public:
         // preserves full logical coverage (the exhaustive cross-product is covered by an off-line
         // host test against the same CPU reference).
         const int factors[] = {2, 4, 8, 16, 32, 64, 128};
-        // {num_frequencies_in, Fmin, Fmax, num_frequencies_out}
-        const ptrdiff_t ranges[][4] = {
-            {8, 0, 8, 8}, // full range, output not over-allocated
-            {9, 2, 6,
-             16}, // offset interior, non-power-of-2 nfreq_in; over-allocated (writes 4 of 16)
+        // {num_frequencies_in, Fmin, Fmax, num_frequencies_out, R}
+        const ptrdiff_t ranges[][5] = {
+            {8, 0, 8, 8, 1}, // full range, output not over-allocated
+            {9, 2, 6, 16,
+             1}, // offset interior, non-power-of-2 nfreq_in; over-allocated (writes 4 of 16)
+            {9, 2, 6, 13, 3}, // each input channel written to 3 output channels (12 of 13)
         };
         // {size_in, pos_in, size_out, pos_out}
         const ptrdiff_t geoms[][4] = {
@@ -157,8 +159,8 @@ public:
                 for (const auto& g : geoms)
                     for (const int b : bit_offsets)
                         for (const double d : densities)
-                            run_case(U, r[0], r[3], int(r[1]), int(r[2]), g[0], g[1], b, g[2], g[3],
-                                     d);
+                            run_case(U, r[0], r[3], int(r[1]), int(r[2]), int(r[4]), g[0], g[1], b,
+                                     g[2], g[3], d);
         }
 
         INFO("testPLMaskUpchannelizer: all GPU-vs-CPU cases matched.");

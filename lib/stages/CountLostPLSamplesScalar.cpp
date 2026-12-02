@@ -31,7 +31,9 @@ using N2::frameID;
  * elements have the same packet loss).
  *
  * The raw packet loss mask is downsampled by 2 in time, 4 in frequency,
- * and 8 in element (polarization x dish).
+ * and 8 in element (polarization x dish). An expanded mask is not downsampled in
+ * time or frequency; set `pl_mask_time_downsampling` and
+ * `pl_mask_frequency_downsampling` to 1 for it.
  *
  * In memory the PL mask has its time axis split into fast (length 64 bits)
  * and coarse (length samples_per_data_set / 2 / 64 bits) axes.  Each bit in
@@ -60,6 +62,8 @@ using N2::frameID;
  * @conf  num_local_freq        Int.  Number of frequencies.
  * @conf  samples_per_data_set  Int.  Number of samples per frame.
  * @conf  sub_integration_ntime Int.  Time samples to integrate the PL mask over.
+ * @conf  pl_mask_time_downsampling      Int.  Optional, default 2. Time samples per mask bit.
+ * @conf  pl_mask_frequency_downsampling Int.  Optional, default 4. Frequencies per mask bit.
  */
 class CountLostPLSamplesScalar : public kotekan::Stage {
 public:
@@ -81,6 +85,8 @@ private:
     const int64_t _sub_integration_ntime;
     const int64_t _num_integrations;
     const bool _packet_loss_is_scalar;
+    const int64_t _time_downsampling;
+    const int64_t _frequency_downsampling;
 };
 
 REGISTER_KOTEKAN_STAGE(CountLostPLSamplesScalar);
@@ -96,7 +102,10 @@ CountLostPLSamplesScalar::CountLostPLSamplesScalar(Config& config, const std::st
     _samples_per_data_set(config.get<int64_t>(unique_name, "samples_per_data_set")),
     _sub_integration_ntime(config.get<int64_t>(unique_name, "sub_integration_ntime")),
     _num_integrations(div_noremainder(_samples_per_data_set, _sub_integration_ntime)),
-    _packet_loss_is_scalar(config.get<bool>(unique_name, "packet_loss_is_scalar")) {
+    _packet_loss_is_scalar(config.get<bool>(unique_name, "packet_loss_is_scalar")),
+    _time_downsampling(config.get_default<int64_t>(unique_name, "pl_mask_time_downsampling", 2)),
+    _frequency_downsampling(
+        config.get_default<int64_t>(unique_name, "pl_mask_frequency_downsampling", 4)) {
 
     // Grab Buffers
     in_buf = get_buffer("in_buf");
@@ -121,11 +130,16 @@ CountLostPLSamplesScalar::CountLostPLSamplesScalar(Config& config, const std::st
     if (_num_polarizations <= 0) {
         FATAL_ERROR("num_polarizations %d must be positive", _num_polarizations);
     }
-    if (_samples_per_data_set % 128 != 0) {
-        FATAL_ERROR("samples_per_data_set must be a multiple of 128");
+    if (_time_downsampling <= 0 || _frequency_downsampling <= 0) {
+        FATAL_ERROR("pl_mask_time_downsampling {:d} and pl_mask_frequency_downsampling {:d} must "
+                    "be positive",
+                    _time_downsampling, _frequency_downsampling);
     }
-    if (_sub_integration_ntime % 2 != 0) {
-        FATAL_ERROR("sub_integration_ntime must be a multiple of 2");
+    if (_samples_per_data_set % (64 * _time_downsampling) != 0) {
+        FATAL_ERROR("samples_per_data_set must be a multiple of 64 * pl_mask_time_downsampling");
+    }
+    if (_sub_integration_ntime % _time_downsampling != 0) {
+        FATAL_ERROR("sub_integration_ntime must be a multiple of pl_mask_time_downsampling");
     }
     if (_samples_per_data_set % _sub_integration_ntime != 0) {
         FATAL_ERROR("samples_per_data_set must be a multiple of sub_integration_ntime");
@@ -171,7 +185,7 @@ void CountLostPLSamplesScalar::main_thread() {
         uint64_t nsub = _sub_integration_ntime;
         uint64_t nt_int = _num_integrations;
 
-        uint64_t nf_pl = (_num_local_freq + 3) / 4;
+        uint64_t nf_pl = (_num_local_freq + _frequency_downsampling - 1) / _frequency_downsampling;
         uint64_t ne_pl = _num_elements / 8;
 
         // array access strides in raw (downsampled) PL mask
@@ -190,8 +204,9 @@ void CountLostPLSamplesScalar::main_thread() {
             uint64_t ta = t_int * nsub;
             uint64_t tb = (t_int + 1) * nsub; // this is the first time *not included* in the sum.
 
-            uint64_t ta_pl = ta / 2;
-            uint64_t tb_pl = tb / 2 - 1; // this is the last PL time *included* in the sum
+            uint64_t ta_pl = ta / _time_downsampling;
+            // this is the last PL time *included* in the sum
+            uint64_t tb_pl = tb / _time_downsampling - 1;
 
             uint64_t ta_pl_hi = ta_pl / 64;
             uint64_t ta_pl_lo = ta_pl % 64;
@@ -223,7 +238,7 @@ void CountLostPLSamplesScalar::main_thread() {
                     // (values identical for all elements).
 
                     // PL Mask frequency axis index
-                    uint64_t f_pl = f / 4;
+                    uint64_t f_pl = f / _frequency_downsampling;
 
                     // PL mask access index
                     uint64_t pl_idx = f_pl * fstride_pl + t_pl_hi * tstride_pl;
@@ -231,14 +246,14 @@ void CountLostPLSamplesScalar::main_thread() {
                     // PL counts access index
                     uint64_t pl_counts_idx = f + t_int * nf;
 
-                    // pl_mask here is a uint64, covering 128 time samples.
+                    // pl_mask here is a uint64, covering 64 * _time_downsampling time samples.
                     // Want to count bad samples, not good, so first take complement
                     // (~pl_mask[pl_idx]) We might be accumulating over a subset of samples, so &
                     // with the mask. Sum over inner time axis (the whole uint64 value) with
-                    // popcount/bitset::count Multiply by 2 to account for x2 downsampling. Each bit
-                    // covers 2 time samples.
+                    // popcount/bitset::count. Multiply by the time downsampling: each bit covers
+                    // that many time samples.
                     pl_counts[pl_counts_idx] +=
-                        2 * std::bitset<64>((~pl_mask[pl_idx]) & mask).count();
+                        _time_downsampling * std::bitset<64>((~pl_mask[pl_idx]) & mask).count();
                 } // f
             } // t_sub_pl
         } // t_int
@@ -281,7 +296,8 @@ void CountLostPLSamplesScalar::main_thread() {
 
         // Set non-NDArray things.
         meta_out->set_time_downsampling_fpga(
-            div_noremainder(meta_in->get_time_downsampling_fpga(), 128) * _sub_integration_ntime);
+            div_noremainder(meta_in->get_time_downsampling_fpga(), 64 * _time_downsampling)
+            * _sub_integration_ntime);
 
         // test that things are consistent
         meta_out->check_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
