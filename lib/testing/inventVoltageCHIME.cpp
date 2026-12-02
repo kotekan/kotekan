@@ -43,6 +43,11 @@ class inventVoltageCHIME : public kotekan::Stage {
     const int num_polarizations = config.get<int>(unique_name, "num_polarizations");
     const int num_frequencies = config.get<int>(unique_name, "num_frequencies");
     const int num_times = config.get<int>(unique_name, "num_times");
+    // Frames with one frequency are (F, T, E) (CHIME), frames with several frequencies are
+    // (T, F, E) (HIRAX)
+    const int num_frequencies_per_frame =
+        config.get_default<int>(unique_name, "num_frequencies_per_frame", 1);
+    const int num_buffers = num_frequencies / num_frequencies_per_frame;
 
     const std::string input_kind = config.get<std::string>(unique_name, "input_kind");
     const bool reuse_frames = config.get_default<bool>(unique_name, "reuse_frames", false);
@@ -61,9 +66,13 @@ public:
         Stage(config, unique_name, buffer_container, [](const kotekan::Stage& stage) {
             return const_cast<kotekan::Stage&>(stage).main_thread();
         }) {
-        for (int frequency = 0; frequency < num_frequencies; ++frequency) {
+        if (!(num_frequencies_per_frame >= 1
+              && num_buffers * num_frequencies_per_frame == num_frequencies))
+            FATAL_ERROR("num_frequencies_per_frame={:d} must divide num_frequencies={:d}",
+                        num_frequencies_per_frame, num_frequencies);
+        for (int buffer_index = 0; buffer_index < num_buffers; ++buffer_index) {
             std::ostringstream buf;
-            buf << "voltage_" << frequency;
+            buf << "voltage_" << buffer_index;
             const auto name = buf.str();
             Buffer* const buffer = get_buffer(name);
             assert(buffer);
@@ -71,10 +80,16 @@ public:
             buffer->register_producer(unique_name);
 
             // Set metadata
-            buffer->require_frame_desc(
-                kotekan::NDArray<kotekan::int4x2_swapped_withoffset_t, 3>::describe(
-                    "E", {1, num_times, num_polarizations * num_dishes}, {"F", "T", "E"},
-                    {1, 1, 1}));
+            if (num_frequencies_per_frame == 1)
+                buffer->require_frame_desc(
+                    kotekan::NDArray<kotekan::int4x2_swapped_withoffset_t, 3>::describe(
+                        "E", {1, num_times, num_polarizations * num_dishes}, {"F", "T", "E"},
+                        {1, 1, 1}));
+            else
+                buffer->require_frame_desc(
+                    kotekan::NDArray<kotekan::int4x2_swapped_withoffset_t, 3>::describe(
+                        "E", {num_times, num_frequencies_per_frame, num_polarizations * num_dishes},
+                        {"T", "F", "E"}, {1, 1, 1}));
         }
     }
 
@@ -96,8 +111,8 @@ public:
             if (stop_thread)
                 return;
 
-            for (int frequency = 0; frequency < num_frequencies; ++frequency) {
-                const auto buffer = buffers.at(frequency);
+            for (int buffer_index = 0; buffer_index < num_buffers; ++buffer_index) {
+                const auto buffer = buffers.at(buffer_index);
                 const int frame_id = frame_index % buffer->num_frames;
 
                 // Wait for buffer
@@ -108,7 +123,7 @@ public:
                 if (!frame)
                     return;
 
-                if (frequency == 0) {
+                if (buffer_index == 0) {
                     double time1 = current_time();
                     // Skip the first few iterations to avoid the startup overhead
                     if (frame_index > out_frame_first) {
@@ -149,9 +164,11 @@ public:
                 meta->set_time_downsampling_fpga(1);
 
                 // Set frequency information
-                const std::vector<int> coarse_freq{frequency_channels.at(frequency)};
-                const std::vector<int> freq_upchan_factor{1};
-                const std::vector<int> freq_upchan_index{0};
+                const std::vector<int> coarse_freq(
+                    frequency_channels.begin() + buffer_index * num_frequencies_per_frame,
+                    frequency_channels.begin() + (buffer_index + 1) * num_frequencies_per_frame);
+                const std::vector<int> freq_upchan_factor(num_frequencies_per_frame, 1);
+                const std::vector<int> freq_upchan_index(num_frequencies_per_frame, 0);
                 meta->set_coarse_freq(coarse_freq);
                 meta->set_freq_upchan_factor(freq_upchan_factor);
                 meta->set_freq_upchan_index(freq_upchan_index);
@@ -160,24 +177,12 @@ public:
                 DEBUG("[{:s}/{:d}] Filling buffer...", buffer->buffer_name, frame_index);
                 if (!reuse_frames || frame_index < buffer->num_frames) {
                     if (input_kind == "random") {
-                        const std::ptrdiff_t str2 = 1;
-                        const std::ptrdiff_t str1 = str2 * num_dishes * num_polarizations;
-                        const std::ptrdiff_t str0 = str1 * 1;
-                        for (int freq = 0; freq < 1; ++freq) {
-                            for (int time = 0; time < num_times; ++time) {
-                                for (int elem = 0; elem < num_polarizations * num_dishes; ++elem) {
-                                    const int idx2 = elem;
-                                    const int idx1 = time;
-                                    const int idx0 = freq;
-                                    const std::ptrdiff_t idx =
-                                        str2 * idx2 + str1 * idx1 + str0 * idx0;
-                                    assert(idx >= 0 && idx < std::ptrdiff_t(buffer->frame_size));
-                                    const int val0 = int(rng_state % 15) - 7;
-                                    const int val1 = int(rng_state / 16 % 15) - 7;
-                                    frame[idx] = kotekan::int4x2_swapped_withoffset_t(val0, val1);
-                                    rng_state = xorshift32(rng_state);
-                                }
-                            }
+                        for (std::ptrdiff_t idx = 0; idx < std::ptrdiff_t(buffer->frame_size);
+                             ++idx) {
+                            const int val0 = int(rng_state % 15) - 7;
+                            const int val1 = int(rng_state / 16 % 15) - 7;
+                            frame[idx] = kotekan::int4x2_swapped_withoffset_t(val0, val1);
+                            rng_state = xorshift32(rng_state);
                         }
                     } else if (input_kind == "pattern") {
                         std::uint64_t* __restrict__ const ptr =

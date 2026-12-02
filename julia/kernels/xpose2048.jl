@@ -1,4 +1,10 @@
 # CHORD transpose kernel
+#
+# The driver defines `Fin`, the number of frequencies per input frame. Each
+# input frame holds `Fin` consecutive output frequencies. The kernel treats the
+# `D * P * Fin = 2048` elements of an input frame at one time as a single
+# index, the same as CHIME's 2048 elements with `Fin = 1`, and scatters the
+# `D * P` elements within each frequency.
 
 using CUDA
 using CUDASIMDTypes
@@ -50,7 +56,13 @@ const Time = Index{Physics,TimeTag} # time
 
 # Setup
 
-@assert D * P == 2048
+@assert D * P * Fin == 2048
+# The unrolled register loop below runs over dish bits 2 to 6
+@assert D >= 128
+
+# Kernel name, e.g. `xpose2048` for CHIME
+const name = "xpose$(D * P)"
+const Name = "Transpose$(D * P)"
 
 const T16384 = 16384
 const Tin = idiv(T, T16384)
@@ -60,7 +72,7 @@ const Tblocks = 8
 const Tloop = idiv(T16384, T1 * Tblocks)
 
 const W = 16                    # warps
-const B = F * Tblocks           # blocks
+const B = (F ÷ Fin) * Tblocks   # blocks
 
 const num_simd_bits = 32
 const num_threads = 32
@@ -103,7 +115,8 @@ end
 
 ################################################################################
 
-# Here "dish" means "dish or polr". "time" means "time or freq"
+# Here "dish" means "dish, polr, or frequency within an input frame". "time"
+# means "time or input frame"
 
 # Phys     Glob    Reg       |   Reg       Shared   Phys
 #                            |
@@ -135,7 +148,14 @@ end
 
 const layout_Ein_memory = let
     physics_indices = Index{Physics}[
-        IntValue(:intvalue, 1, 4), Cplx(:cplx, 1, C), Dish(:dish, 1, D), Polr(:polr, 1, P), Time(:time, 1, T16384), Freq(:freq, 1, F), Time(:time, T16384, T ÷ T16384)
+        IntValue(:intvalue, 1, 4),
+        Cplx(:cplx, 1, C),
+        Dish(:dish, 1, D),
+        Polr(:polr, 1, P),
+        Freq(:freq, 1, Fin),
+        Time(:time, 1, T16384),
+        Freq(:freq, Fin, F ÷ Fin),
+        Time(:time, T16384, T ÷ T16384),
     ]
     machine_indices = Index{Machine}[SIMD(:simd, 1, 32), Memory(:memory, 1, 2^55)]
     match_indices(physics_indices, machine_indices)
@@ -151,7 +171,13 @@ end
 
 const layout_E_registers = let
     physics_indices = Index{Physics}[
-        IntValue(:intvalue, 1, 4), Cplx(:cplx, 1, C), Dish(:dish, 1, D), Polr(:polr, 1, P), Time(:time, 1, T16384), Freq(:freq, 1, F)
+        IntValue(:intvalue, 1, 4),
+        Cplx(:cplx, 1, C),
+        Dish(:dish, 1, D),
+        Polr(:polr, 1, P),
+        Freq(:freq, 1, Fin),
+        Time(:time, 1, T16384),
+        Freq(:freq, Fin, F ÷ Fin),
     ]
     machine_indices = Index{Machine}[
         SIMD(:simd, 1, 32),
@@ -173,8 +199,9 @@ const layout_E_shared = let
         Time(:time, 1, T1),
         Dish(:dish, 1, D),
         Polr(:polr, 1, P),
+        Freq(:freq, 1, Fin),
         Time(:time, T1, Tloop),
-        Freq(:freq, 1, F),
+        Freq(:freq, Fin, F ÷ Fin),
     ]
     machine_indices = Index{Machine}[
         SIMD(:simd, 1, 32), Shared(:shared, 1, T16384), Loop(:time_loop, T1, Tloop), Block(:block, 1, B)
@@ -190,7 +217,9 @@ end
 
 const layout_scatter_indices_registers = let
     physics_indices = Index{Physics}[IntValue(:intvalue, 1, 32), Dish(:dish, 1, D), Polr(:polr, 1, P)]
-    # This must match the E register mapping when writing to shared memory
+    # This must match the E register mapping when writing to shared memory. With
+    # `Fin > 1` the upper warp bits hold the frequency, and all frequencies use
+    # the same scatter indices.
     machine_indices = Index{Machine}[SIMD(:simd, 1, 32), Thread(:thread, 1, 4), Register(:register, 1, 32), Warp(:warp, 1, 16)]
     match_indices(physics_indices, machine_indices)
 end
@@ -215,7 +244,7 @@ const layout_info_registers = Layout(
     ),
 )
 
-function make_xpose2048_kernel()
+function make_xpose_kernel()
     # Prepare code generator
     emitter = Emitter(kernel_setup)
 
@@ -278,7 +307,7 @@ function make_xpose2048_kernel()
         end
 
         layout_E5 = emitter.environment[:E5]
-        isdish(kv::Pair) = ((k, v) = kv; k isa Dish)
+        isdish(kv::Pair) = ((k, v) = kv; k isa Dish || k isa Polr)
         filter_dishes(l::Layout) = Layout(filter(isdish, l.dict))
         @assert filter_dishes(layout_scatter_indices_registers) ⊆ filter_dishes(layout_E5)
 
@@ -302,7 +331,9 @@ function make_xpose2048_kernel()
                 let
                     addr = $addr
                     time = addr % 8i32
-                    dish = scatter_indices_reg
+                    # The frequency within the input frame is kept
+                    freq = $(Fin == 1 ? 0i32 : :(addr ÷ $(Int32(8 * D * P))))
+                    dish = scatter_indices_reg + $(Int32(D * P)) * freq
                     time + 8i32 * dish
                 end
             end)
@@ -362,26 +393,27 @@ function make_xpose2048_kernel()
     return stmts
 end
 
-println("[Creating xpose2048 kernel...]")
-const xpose2048_stmts = make_xpose2048_kernel()
-println("[Done creating xpose2048 kernel]")
+println("[Creating $name kernel...]")
+const xpose_stmts = make_xpose_kernel()
+println("[Done creating $name kernel]")
 
-@eval function xpose2048_kernel(
+@eval function $(Symbol(name, :_kernel))(
     Tinmin::Int32, Tinmax::Int32, Tmin::Int32, Tmax::Int32, Ein_memory, E_memory, scatter_indices_memory, info_memory
 )
     E_shared = @cuDynamicSharedMem(Int4x8, idiv(shmem_bytes, sizeof(Int8x4)))
-    $xpose2048_stmts
+    $xpose_stmts
     return nothing
 end
+const xpose_kernel = eval(Symbol(name, :_kernel))
 
 function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftest::Bool=false)
     if !compile_only
-        println("CHORD 2048 transpose kernel")
+        println("CHORD $(D * P) transpose kernel")
     end
 
     if output_kernel
-        open("output/xpose2048_$setup.jl", "w") do fh
-            return println(fh, xpose2048_stmts)
+        open("output/$(name)_$setup.jl", "w") do fh
+            return println(fh, xpose_stmts)
         end
     end
 
@@ -396,7 +428,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     shmem_bytes = kernel_setup.shmem_bytes
     @assert num_warps * num_blocks_per_sm ≤ 32 # (???)
     @assert shmem_bytes ≤ 100 * 1024 # NVIDIA A10/A40 have 100 kB shared memory
-    kernel = @cuda launch = false cap = compute_capability ptx = ptx_compat minthreads = (num_threads, num_warps) blocks_per_sm = num_blocks_per_sm xpose2048_kernel(
+    kernel = @cuda launch = false cap = compute_capability ptx = ptx_compat minthreads = (num_threads, num_warps) blocks_per_sm = num_blocks_per_sm xpose_kernel(
         Int32(0),
         Int32(0),
         Int32(0),
@@ -427,7 +459,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
         #
         # That is not quite a proof that the permutation is right. An `Int4x2`
         # takes only 15*15 = 225 distinct values here, far fewer than the
-        # `D * P` = 2048 elements of a single (frequency, time) column, so
+        # `D * P` elements of a single (frequency, time) column, so
         # equal values are common and a misrouted element can happen to carry
         # the value that belongs in its place -- with probability about 1/225.
         # A real permutation bug misroutes a large fraction of the elements at
@@ -483,17 +515,17 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
 
     if run_selftest
         println("Checking results...")
-        # `Ein` is indexed `[dish + D polr, time % T16384, freq, time ÷ T16384]`
-        # and `E` is indexed `[dish + D polr, freq, time]` (see
-        # `layout_Ein_memory` and `layout_E_memory`); the kernel moves `freq`
+        # `Ein` is indexed `[dish + D polr, freq % Fin, time % T16384, freq ÷ Fin,
+        # time ÷ T16384]` and `E` is indexed `[dish + D polr, freq, time]` (see
+        # `layout_Ein_memory` and `layout_E_memory`); the kernel moves `freq ÷ Fin`
         # from above the fast time index to below it. It also scatters the
         # combined `(dish, polr)` index: the element with combined index `i`
         # ends up at `scatter_indices[i]`.
-        Ein = reshape(reinterpret(Int4x2, Ein_memory), D * P, T16384, F, Tin)
+        Ein = reshape(reinterpret(Int4x2, Ein_memory), D * P, Fin, T16384, F ÷ Fin, Tin)
         Eout = reshape(reinterpret(Int4x2, E_memory), D * P, F, T)
         error_count = 0
         for tin in Tinmin:(Tinmax - 1), f in 0:(F - 1), t in 0:(T16384 - 1)
-            src = @view Ein[:, t + 1, f + 1, tin + 1]
+            src = @view Ein[:, f % Fin + 1, t + 1, f ÷ Fin + 1, tin + 1]
             dst = @view Eout[:, f + 1, T16384 * tin + t + 1]
             @inbounds for i in 1:(D * P)
                 if dst[scatter_indices_memory[i] + 1] ≠ src[i]
@@ -511,14 +543,14 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     end
 
     if output_kernel
-        ptx = read("output/xpose2048_$setup.ptx", String)
+        ptx = read("output/$(name)_$setup.ptx", String)
         ptx = replace(ptx, r".extern .func gpu_([^;]*);"s => s".func gpu_\1.noreturn\n{\n\ttrap;\n}")
         ptx = replace(ptx, r".extern .func julia_AssertionError_([^;]*);"s => s".func julia_AssertionError_\1.noreturn\n{\n\ttrap;\n}")
-        open("output/xpose2048_$setup.ptx", "w") do fh
+        open("output/$(name)_$setup.ptx", "w") do fh
             return write(fh, ptx)
         end
-        open("output/xpose2048_$setup.sass", "w") do fh
-            CUDA.code_sass(fh, xpose2048_kernel, Tuple{Int32, Int32, Int32, Int32,
+        open("output/$(name)_$setup.sass", "w") do fh
+            CUDA.code_sass(fh, xpose_kernel, Tuple{Int32, Int32, Int32, Int32,
                                                        CuDeviceVector{Int4x8,1},
                                                        CuDeviceVector{Int4x8,1},
                                                        CuDeviceVector{Int32,1},
@@ -528,13 +560,22 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                            blocks_per_sm=num_blocks_per_sm)
         end
         kernel_symbol = match(r"\s\.globl\s+(\S+)"m, ptx).captures[1]
-        open("output/xpose2048_$setup.yaml", "w") do fh
+        if Fin == 1
+            Ein_indices = "C, E, Tlo16384, F, Thi16384"
+            Ein_shape = "$C, $(D*P), T16384, F, T ÷ T16384"
+            Ein_strides = "1, $C, $(C*D*P), $(C*D*P*T16384), $(C*D*P*T16384*F)"
+        else
+            Ein_indices = "C, E, Flo$Fin, Tlo16384, Fhi$Fin, Thi16384"
+            Ein_shape = "$C, $(D*P), $Fin, $T16384, $(F ÷ Fin), $(T ÷ T16384)"
+            Ein_strides = "1, $C, $(C*D*P), $(C*D*P*Fin), $(C*D*P*Fin*T16384), $(C*D*P*F*T16384)"
+        end
+        open("output/$(name)_$setup.yaml", "w") do fh
             return print(
                 fh,
                 """
         --- !<tag:chord-observatory.ca/x-engine/kernel-description-1.0.0>
         kernel-description:
-          name: "xpose2048"
+          name: "$name"
           description: "transpose kernel"
           design-parameters:
             number-of-complex-components: $C
@@ -566,9 +607,9 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
             - name: "Ein"
               intent: in
               type: Int4
-              indices: [C, E, Tlo16384, F, Thi16384]
-              shape: [$C, $(D*P), T16384, F, T ÷ T16384]
-              strides: [1, $C, $(C*D*P), $(C*D*P*T16384), $(C*D*P*T16384*F)]
+              indices: [$Ein_indices]
+              shape: [$Ein_shape]
+              strides: [$Ein_strides]
             - name: "E"
               intent: out
               type: Int4
@@ -595,7 +636,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
         cxx = Mustache.render(
             cxx,
             Dict(
-                "kernel_name" => "Transpose2048_$setup",
+                "kernel_name" => "$(Name)_$setup",
                 "cuda_arch" => cuda_arch,
                 "kernel_design_parameters" => [
                     Dict("type" => "int", "name" => "cuda_number_of_complex_components", "value" => "$C"),
@@ -658,12 +699,23 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                         "quantity_name" => "E",
                         "kotekan_name" => "input_voltage_name",
                         "type" => "int4x2_swapped_withoffset",
-                        "axes" => [
-                            Dict("label" => "E", "length" => D * P, "dimscalings" => 1),
-                            Dict("label" => "Tlo16384", "length" => T16384, "dimscalings" => 1),
-                            Dict("label" => "F", "length" => F, "dimscalings" => 1),
-                            Dict("label" => "Thi16384", "length" => T ÷ T16384, "dimscalings" => 16384),
-                        ],
+                        "axes" => if Fin == 1
+                            [
+                                Dict("label" => "E", "length" => D * P, "dimscalings" => 1),
+                                Dict("label" => "Tlo16384", "length" => T16384, "dimscalings" => 1),
+                                Dict("label" => "F", "length" => F, "dimscalings" => 1),
+                                Dict("label" => "Thi16384", "length" => T ÷ T16384, "dimscalings" => 16384),
+                            ]
+                        else
+                            # Must match the ring buffer metadata set by `cudaCopyNToRingbuffer`
+                            [
+                                Dict("label" => "E", "length" => D * P, "dimscalings" => 1),
+                                Dict("label" => "Flo$Fin", "length" => Fin, "dimscalings" => 1),
+                                Dict("label" => "Tlo16384", "length" => T16384, "dimscalings" => 1),
+                                Dict("label" => "Fhi$Fin", "length" => F ÷ Fin, "dimscalings" => 1),
+                                Dict("label" => "Thi16384", "length" => T ÷ T16384, "dimscalings" => 16384),
+                            ]
+                        end,
                         "isoutput" => false,
                         "hasbuffer" => true,
                         "hasringbuffer" => true,
@@ -711,7 +763,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                 ],
             ),
         )
-        write("output/xpose2048_$setup.cxx", cxx)
+        write("output/$(name)_$setup.cxx", cxx)
     end
 
     println("Done.")
@@ -720,7 +772,7 @@ end
 
 if CUDA.functional()
     # Output kernel
-    open("output/xpose2048_$setup.ptx", "w") do fh
+    open("output/$(name)_$setup.ptx", "w") do fh
         redirect_stdout(fh) do
             println("R\"===(")
             @device_code_ptx main(; compile_only=true)
