@@ -89,7 +89,8 @@ using N2::frameID;
  with two fields:
  *                                          - threshold     float   The threshold for SK in sigmas.
  *                                          - fraction      float   The fraction of samples that
- must be above the threshold to excise an integration.
+ must be above the threshold to excise an integration. SK entries with too few valid samples
+ (sigma < 0) are never above a threshold.
  *
  *  REST Endpoints
  *
@@ -349,6 +350,10 @@ void RfiFrameMask::main_thread() {
                         int64_t sk_idx = t_rfi * sk_t_stride + f * sk_f_stride;
                         float sk = sktilde[sk_idx + 0];
                         float sigma = sktilde[sk_idx + 2];
+                        // sigma < 0 marks an entry with too few valid samples (rfi_kernels.hpp);
+                        // these samples are lost, not RFI
+                        if (sigma < 0)
+                            continue;
 
                         for (size_t k = 0; k < _threshold.size(); k++) {
                             // thresholds are in "sigmas", so convert to SK scale for comparison.
