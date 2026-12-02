@@ -76,9 +76,8 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
     _freq = config.get_default<double>(unique_name, "freq", 1225.0) * 1e6;
     _sample_rate = config.get_default<double>(unique_name, "sample_bw", 122.88) * 1e6;
     _oversample = _sample_rate > MAX_STANDARD_RATE;
-    _bandwidth = config.get_default<double>(unique_name, "bandwidth",
-                                            std::min(_sample_rate, MAX_BANDWIDTH) / 1e6)
-                 * 1e6;
+    // 0 when not set, in this block or a parent one.
+    const double bandwidth = config.get_default<double>(unique_name, "bandwidth", 0);
     _gain = config.get_default<int>(unique_name, "gain", 30);
     _bias_tee = config.get_default<bool>(unique_name, "bias_tee", false);
     _ref_in_freq = config.get_default<double>(unique_name, "ref_in_freq", 0) * 1e6;
@@ -140,17 +139,19 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
         return;
     }
 
-    if (_sample_rate == 0 || _buffer_size <= 0 || _num_transfers <= 0
+    if (_sample_rate == 0 || bandwidth < 0 || _buffer_size <= 0 || _num_transfers <= 0
         || _num_transfers >= _num_buffers || _timeout_ms <= 0 || _adcstat_timeout_ms <= 0) {
         FATAL_ERROR("bladeRFInput: sample_bw, buffer_size, num_transfers, timeout_ms and "
-                    "adcstat_timeout_ms must be positive, and num_transfers less than "
-                    "num_buffers.");
+                    "adcstat_timeout_ms must be positive, bandwidth not negative, and "
+                    "num_transfers less than num_buffers.");
         return;
     }
     // Forcing the filter open was measured from the filter libbladeRF tunes for 56 MHz.
-    _set_bandwidth = !_oversample || _force_filter_open || config.exists(unique_name, "bandwidth");
-    if (_force_filter_open && !config.exists(unique_name, "bandwidth"))
-        _bandwidth = MAX_BANDWIDTH;
+    _set_bandwidth = !_oversample || _force_filter_open || bandwidth > 0;
+    if (bandwidth > 0)
+        _bandwidth = std::llround(bandwidth * 1e6);
+    else
+        _bandwidth = _force_filter_open ? MAX_BANDWIDTH : std::min(_sample_rate, MAX_BANDWIDTH);
 }
 
 bladeRFInput::~bladeRFInput() {
