@@ -32,7 +32,7 @@
 #pragma pack()
 
 // Maximum number of frequencies in metadata array
-const int CHORD_META_MAX_FREQ = 12288;
+const int CHORD_META_MAX_FREQ = 24576;
 
 // The first entry of coarse_freq in the serialized metadata when the array is unset
 const int CHORD_META_COARSE_FREQ_UNSET = -1;

@@ -61,8 +61,8 @@ def test_incorrect_frame_timing_is_rejected(product, field):
 
 def raw_frame(sequence=557056, downsampling=4, payload=b"abcd"):
     # layout of the chordMetadata.cpp serializer, with the complete metadata tail
-    metadata = bytearray(148888)
-    struct.pack_into("<7i", metadata, 0, 10, 24, 24, 12288, 128, 8, 17)
+    metadata = bytearray(296344)
+    struct.pack_into("<7i", metadata, 0, 10, 24, 24, 24576, 128, 8, 17)
     struct.pack_into("<q", metadata, 32, sequence)
     struct.pack_into("<q", metadata, 40, downsampling)
     return struct.pack("<I", len(metadata)) + metadata + payload
@@ -110,7 +110,7 @@ def test_incompatible_metadata_size_is_rejected(tmp_path, size):
     "data",
     [
         b"x",
-        struct.pack("<I", 148888),
+        struct.pack("<I", 296344),
         raw_frame()[:-10],
         raw_frame()[:-1],
         raw_frame(-1),
