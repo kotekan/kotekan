@@ -68,9 +68,7 @@ if("${USE_BLADERF}" STREQUAL "AUTO")
         set(_ktk_bladerf_reason "auto-detected")
         set(_ktk_bladerf_enabled ON)
         add_definitions(-DWITH_BLADERF)
-        kmsg_ok(
-            "bladeRF found (autodetected): enabling bladeRF producer (disable with -DUSE_BLADERF=OFF)"
-        )
+        kmsg_ok("bladeRF autodetected: enabling bladeRF producer (disable with -DUSE_BLADERF=OFF)")
     else()
         set(_ktk_bladerf_reason "disabled, not found (requires libbladeRF 2.5 or later)")
         kmsg_warn("libbladeRF 2.5 or later not found (default AUTO, continuing without bladeRF).")
@@ -85,8 +83,7 @@ elseif("${USE_BLADERF}" STREQUAL "ON")
     else()
         set(_ktk_bladerf_reason "enabled, not found (requires libbladeRF 2.5 or later)")
         kmsg_warn(
-            "bladeRF requested but libbladeRF 2.5 or later not found; disabling bladeRF support."
-        )
+            "bladeRF requested but libbladeRF 2.5 or later not found; disabling bladeRF support.")
     endif()
 else()
     set(_ktk_bladerf_reason "disabled")
