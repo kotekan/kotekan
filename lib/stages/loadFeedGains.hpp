@@ -36,7 +36,8 @@
  * is updated.
  *
  * @par Buffers
- * @buffer metadata_source Arbitrary list of buffers used to collect metadata. Union must contain _all_ local frequencies.
+ * @buffer metadata_source Arbitrary list of buffers used to collect metadata. Union must contain
+ * _all_ local frequencies.
  *     @buffer_format any
  *     @buffer_shape any
  *     @buffer_metadata chordMetadata
