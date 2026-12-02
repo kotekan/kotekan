@@ -126,8 +126,9 @@ bool bufferGains::receive_gains(nlohmann::json& json) {
     update.initial = fatal_on_error;
 
     std::lock_guard<std::mutex> lock(mtx);
-    // The frequencies are known only once main_thread has read them; before that the update
-    // is checked when it is written.
+    // An update must have gains for every frequency of this instance. main_thread reads those
+    // frequencies from metadata_source. An update that arrives before it has done so is queued
+    // without this check, and main_thread makes the check before it writes the frame.
     if (!update.gain.empty() && !coarse_freq.empty()) {
         if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
             WARN("Ignoring gains update '{:s}': it has no gains for frequency id {:d}",
@@ -185,8 +186,8 @@ void bufferGains::main_thread() {
             pending.reset();
         }
 
-        // An update queued before the frequencies were known is checked here. The initial
-        // block is config, so a bad one is fatal.
+        // The check that receive_gains could not make for an update that arrived before the
+        // frequencies were read. The initial block is config, so a bad one is fatal.
         if (!update.gain.empty()) {
             if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
                 if (update.initial)

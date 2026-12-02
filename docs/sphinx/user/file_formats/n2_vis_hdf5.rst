@@ -187,9 +187,9 @@ Complex datasets use an HDF5 compound type ``{r: float32, i: float32}``;
 h5py reads them natively as ``complex64``.
 
 **Sentinels.**
-Quantities that no upstream stage populated hold sentinel values rather than
-physical ones: ``erms`` = -1 or -FLT_MAX, ``gain`` = -1+0j when no gains
-buffer is wired into the accumulator, ``radiometer_chi2`` = -1, and
+A quantity that no stage has computed holds a fixed value, a sentinel, in
+place of a measurement: ``erms`` = -1 or -FLT_MAX, ``gain`` = -1+0j when the
+accumulator has no gains buffer, ``radiometer_chi2`` = -1, and
 ``eval`` / ``evec`` = 0 when no eigensolver ran.
 Which of these are real in a given acquisition depends on the deployed
 pipeline. ``flags`` is not among them: 1.0 is a good element and 0.0 a bad
@@ -502,11 +502,12 @@ uncompressed.
    * - ``gain``
      - (:math:`N_f`, :math:`N_e`, :math:`N_t`)
      - complex64
-     - Complex calibration gain of each input in force when the integration
-       was written, as posted to the X-engine (bufferGains) and recorded by
-       the accumulator. Recorded only: ``vis`` is not calibrated. Sentinel
-       -1+0j when no gains buffer is wired into the accumulator (the
-       F-engine digital gains are in ``/digital_gains`` instead).
+     - The calibration gain of each input, as posted to the X-engine
+       (bufferGains). With each integration the accumulator records the
+       newest gains it has when it writes the integration. The gains are
+       not applied: ``vis`` is not calibrated. -1+0j when the accumulator
+       has no gains buffer. The F-engine's digital gains are not these;
+       they are in ``/digital_gains``.
    * - ``flags``
      - (:math:`N_f`, :math:`N_e`, :math:`N_t`)
      - float32
