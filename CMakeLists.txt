@@ -85,8 +85,7 @@ elseif("${USE_BLADERF}" STREQUAL "ON")
     else()
         set(_ktk_bladerf_reason "enabled, not found (requires libbladeRF 2.5 or later)")
         kmsg_warn(
-            "bladeRF requested but libbladeRF 2.5 or later not found; disabling bladeRF support."
-        )
+            "bladeRF requested but libbladeRF 2.5 or later not found; disabling bladeRF support.")
     endif()
 else()
     set(_ktk_bladerf_reason "disabled")
