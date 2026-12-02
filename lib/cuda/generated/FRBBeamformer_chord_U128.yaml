@@ -10,6 +10,7 @@ kernel-description:
     beam-layout: [48, 48]
     dish-layout: [24, 24]
     downsampling-factor: 1
+    frequency-downsampling-factor: 1
     number-of-complex-components: 2
     number-of-dishes: 512
     number-of-frequencies: 128
