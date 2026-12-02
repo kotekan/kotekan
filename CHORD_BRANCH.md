@@ -18,8 +18,7 @@ Base: `develop` at `b4a01af38` (#1926).
 | #1851 | `jbm/async-start` | `944510918` | 2026-11-05 | 2026-11-06 | kotekan: start the pipeline on its own thread, report it in /status |
 | #1903 | `jbm/incoherent-search` | `5510aebd4` | 2026-11-17 | 2026-11-30 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
 | #1938 | `eschnett-claude/baseband-beamformer-shared-memory-bff285` | `751d949a0` | 2026-12-01 | 2026-12-02 | Baseband beamformer: 32-bit sums, output scaled by a multiplier (`bb_scale`); #1970 is stacked on it |
-| #1970 | `jbm/bb-beams` | `fbb234ab9` | 2026-12-01 | 2026-12-02 | Tracking beams: gain weights in calcBBPhase, updatable pointings and their record in setBBBeams, cudaBasebandBeamPower |
-| not opened yet | `jbm/pathfinder-464` | `89744c18d` | 2026-12-02 | 2026-12-02 | Pathfinder kernels for 464 frequencies per GPU, with the upchannelization schedule for 150 to 1600 MHz; split out of #1970, stacked on #1938 |
+| #1970 | `jbm/bb-beams` | `9ca422e0f` | 2026-12-01 | 2026-12-02 | Tracking beams: gain weights in calcBBPhase, updatable pointings and their record in setBBBeams, cudaBasebandBeamPower; pathfinder kernels for 464 frequencies, with the upchannelization schedule applied to 150 to 1600 MHz |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
 
