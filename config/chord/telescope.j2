@@ -31,8 +31,9 @@
     bb_enabled (default false): form the beams on the X-engines; recv1 writes the power they
     send while /bb_write_enabled is on (it starts off).
     bb_targets: up to 16 [ra_cirs_deg, dec_cirs_deg] the beams track at start, as CIRS
-    (apparent) coordinates of date, not J2000: precession has moved J2000 positions by ~0.3 deg,
-    more than a beam width. The beams after the targets are off until
+    (apparent) coordinates of date, not J2000: used as they are, J2000 coordinates point 0.06 to
+    0.15 deg off (Tau A 0.065), up to most of a beam width at 1.6 GHz. The beams after the
+    targets are off until
     /updatable_config/bb_tracking_beams switches them on; choco's tracking job sets both
     endpoints from its list of targets, so bb_targets is normally empty.
     bb_num_times_per_output (default 256, 1.31 ms): FPGA samples per power sample. A multiple
