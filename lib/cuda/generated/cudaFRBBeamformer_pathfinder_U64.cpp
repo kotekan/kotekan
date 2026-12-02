@@ -244,7 +244,7 @@ private:
         "C", "dishM", "dishN", "P", "Fbar", "TW",
     };
     static constexpr std::array<std::ptrdiff_t, W_rank> W_lengths = {
-        2, 8, 12, 2, 2048, 4,
+        2, 8, 12, 2, 4096, 4,
     };
     static constexpr std::array<std::ptrdiff_t, W_rank> W_dimscalings = {
         1, 1, 1, 1, 1, 1,
@@ -325,7 +325,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, I_rank> I_lengths = {
         16,
         24,
-        4096,
+        8192,
         1024,
     };
     static constexpr std::array<std::ptrdiff_t, I_rank> I_dimscalings = {

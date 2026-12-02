@@ -143,7 +143,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
     @P0 BRA `(.L_x_5) ;
         IMAD.MOV.U32 R2, RZ, RZ, c[0x0][0x18c] ;
         IADD3 R3, R2.reuse, -c[0x0][0x188], RZ ;
-        ISETP.GE.AND P0, PT, R2.reuse, 0x1001, PT ;
+        ISETP.GE.AND P0, PT, R2.reuse, 0x2001, PT ;
         ISETP.EQ.AND P1, PT, R3, R0, PT ;
         ISETP.GE.AND P0, PT, R2, c[0x0][0x188], !P0 ;
     @P0 BRA P1, `(.L_x_6) ;
@@ -1500,7 +1500,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         IMAD R7, R7, 0x104, RZ ;
         LOP3.LUT R21, R21, 0x188, RZ, 0xc0, !PT ;
         STL [R1+0x44], R23 ;
-        LEA R53, R53, c[0x0][0x188], 0xc ;
+        LEA R53, R53, c[0x0][0x188], 0xd ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/frb.jl:2077
         F2FP.PACK_AB R9, R24, R9 ;
         STL [R1+0x68], R38 ;
@@ -2635,13 +2635,13 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
 ; Location /home/eschnett/src/kotekan/julia/kernels/frb.jl:2077
         IMAD.MOV.U32 R41, RZ, RZ, c[0x0][0x178] ;
 ; Location ./int.jl:88
-        IMAD R8, R5.reuse, 0xc0000, RZ ;
+        IMAD R8, R5.reuse, 0x180000, RZ ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R42, SR_CTAID.X ;
 ; Location ./int.jl:87
         IADD3 R5, R5, 0x1, RZ ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        LEA R41, R41, c[0x0][0x188], 0xc ;
+        LEA R41, R41, c[0x0][0x188], 0xd ;
         IMAD R41, R41, 0xc0, RZ ;
 ; Location ./int.jl:88
         IMAD.SHL.U32 R40, R40, 0x20, RZ ;
@@ -2668,12 +2668,12 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         IADD3.X R34, R37, -0x2aaaaaab, RZ, P2, !PT ;
         SEL R35, R35, R36, P3 ;
         SEL R34, R34, R37, P3 ;
-        SHF.R.S64 R35, R35, 0x1b, R34 ;
+        SHF.R.S64 R35, R35, 0x1c, R34 ;
         LEA.HI R37, P2, R34, R35, RZ, 0x1 ;
-        LEA.HI.X.SX32 R36, R34, RZ, 0x5, P2 ;
+        LEA.HI.X.SX32 R36, R34, RZ, 0x4, P2 ;
 ; Location ./int.jl:88
-        IMAD.WIDE.U32 R34, R37, 0x30000000, RZ ;
-        IMAD R38, R36, 0x30000000, RZ ;
+        IMAD.WIDE.U32 R34, R37, 0x60000000, RZ ;
+        IMAD R38, R36, 0x60000000, RZ ;
 ; Location ./promotion.jl:637
         ISETP.NE.U32.AND P2, PT, R34, R8, PT ;
 ; Location ./int.jl:88
@@ -2684,13 +2684,14 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
 ; Location ./boot.jl:884
         SEL R34, RZ, 0xffffffff, !P2 ;
 ; Location ./int.jl:86
-        IADD3 R37, P2, R34, R37, RZ ;
+        IADD3 R35, P2, R34, R37, RZ ;
         IMAD.X R36, R34, 0x1, R36, P2 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.MOV.U32 R34, RZ, RZ, 0x40000000 ;
-        IMAD.SHL.U32 R36, R36, 0x40000000, RZ ;
-        IMAD.WIDE.U32 R34, R37, R34, c[0x0][0x1f0] ;
-        IADD3 R35, R35, -R37, R36 ;
+        IMAD.MOV.U32 R34, RZ, RZ, -0x80000000 ;
+        IMAD.U32 R36, R36, -0x80000000, RZ ;
+        IMAD R36, R35.reuse, -0x2, R36 ;
+        IMAD.WIDE.U32 R34, R35, R34, c[0x0][0x1f0] ;
+        IMAD.IADD R35, R35, 0x1, R36 ;
         LEA R34, P2, R8, R34, 0x2 ;
         LEA.HI.X R35, R8, R35, R27, 0x2, P2 ;
 ; Location ./int.jl:87
@@ -3366,13 +3367,13 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
 ; Location /home/eschnett/src/kotekan/julia/kernels/frb.jl:2077
         IMAD.MOV.U32 R67, RZ, RZ, c[0x0][0x178] ;
 ; Location ./int.jl:88
-        IMAD R8, R5.reuse, 0xc0000, RZ ;
+        IMAD R8, R5.reuse, 0x180000, RZ ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R66, SR_TID.Y ;
 ; Location ./int.jl:87
         IADD3 R5, R5, 0x1, RZ ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        LEA R67, R67, c[0x0][0x188], 0xc ;
+        LEA R67, R67, c[0x0][0x188], 0xd ;
         S2R R68, SR_TID.X ;
         IMAD R67, R67, 0xc0, RZ ;
 ; Location ./int.jl:88
@@ -3400,12 +3401,12 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         IADD3.X R34, R37, -0x2aaaaaab, RZ, P2, !PT ;
         SEL R35, R35, R36, P4 ;
         SEL R34, R34, R37, P4 ;
-        SHF.R.S64 R35, R35, 0x1b, R34 ;
+        SHF.R.S64 R35, R35, 0x1c, R34 ;
         LEA.HI R37, P2, R34, R35, RZ, 0x1 ;
-        LEA.HI.X.SX32 R36, R34, RZ, 0x5, P2 ;
+        LEA.HI.X.SX32 R36, R34, RZ, 0x4, P2 ;
 ; Location ./int.jl:88
-        IMAD.WIDE.U32 R34, R37, 0x30000000, RZ ;
-        IMAD R38, R36, 0x30000000, RZ ;
+        IMAD.WIDE.U32 R34, R37, 0x60000000, RZ ;
+        IMAD R38, R36, 0x60000000, RZ ;
 ; Location ./promotion.jl:637
         ISETP.NE.U32.AND P2, PT, R34, R8, PT ;
 ; Location ./int.jl:88
@@ -3416,13 +3417,14 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
 ; Location ./boot.jl:884
         SEL R34, RZ, 0xffffffff, !P2 ;
 ; Location ./int.jl:86
-        IADD3 R37, P2, R34, R37, RZ ;
+        IADD3 R35, P2, R34, R37, RZ ;
         IMAD.X R36, R34, 0x1, R36, P2 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.MOV.U32 R34, RZ, RZ, 0x40000000 ;
-        IMAD.SHL.U32 R36, R36, 0x40000000, RZ ;
-        IMAD.WIDE.U32 R34, R37, R34, c[0x0][0x1f0] ;
-        IADD3 R35, R35, -R37, R36 ;
+        IMAD.MOV.U32 R34, RZ, RZ, -0x80000000 ;
+        IMAD.U32 R36, R36, -0x80000000, RZ ;
+        IMAD R36, R35.reuse, -0x2, R36 ;
+        IMAD.WIDE.U32 R34, R35, R34, c[0x0][0x1f0] ;
+        IMAD.IADD R35, R35, 0x1, R36 ;
         LEA R34, P2, R8, R34, 0x2 ;
         LEA.HI.X R35, R8, R35, R27, 0x2, P2 ;
 ; Location ./int.jl:87
@@ -3492,26 +3494,26 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
 ; Location /home/eschnett/src/kotekan/julia/kernels/frb.jl:2077
         BSSY B7, `(.L_x_119) ;
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x18] ;
-        MOV R48, 0x9a90 ;
+        MOV R48, 0x9ab0 ;
         IMAD.MOV.U32 R0, RZ, RZ, c[0x4][0x1c] ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_report_exception) ;
         BSYNC B7 ;
 
 .L_x_119:
-        MOV R48, 0x9ac0 ;
+        MOV R48, 0x9ae0 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
 .L_x_104:
         BSSY B7, `(.L_x_120) ;
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x18] ;
-        MOV R48, 0x9b20 ;
+        MOV R48, 0x9b40 ;
         IMAD.MOV.U32 R0, RZ, RZ, c[0x4][0x1c] ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_report_exception) ;
         BSYNC B7 ;
 
 .L_x_120:
-        MOV R48, 0x9b50 ;
+        MOV R48, 0x9b70 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3526,7 +3528,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0x9c50 ;
+        MOV R48, 0x9c70 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3544,7 +3546,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_121:
-        MOV R48, 0x9c80 ;
+        MOV R48, 0x9ca0 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3559,7 +3561,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0x9d80 ;
+        MOV R48, 0x9da0 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3577,7 +3579,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_122:
-        MOV R48, 0x9db0 ;
+        MOV R48, 0x9dd0 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3592,7 +3594,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0x9eb0 ;
+        MOV R48, 0x9ed0 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3610,7 +3612,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_123:
-        MOV R48, 0x9ee0 ;
+        MOV R48, 0x9f00 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3625,7 +3627,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0x9fe0 ;
+        MOV R48, 0xa000 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3643,7 +3645,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_124:
-        MOV R48, 0xa010 ;
+        MOV R48, 0xa030 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3658,7 +3660,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa110 ;
+        MOV R48, 0xa130 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3676,7 +3678,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_125:
-        MOV R48, 0xa140 ;
+        MOV R48, 0xa160 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3691,7 +3693,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa240 ;
+        MOV R48, 0xa260 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3709,7 +3711,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_126:
-        MOV R48, 0xa270 ;
+        MOV R48, 0xa290 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3724,7 +3726,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa370 ;
+        MOV R48, 0xa390 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3742,7 +3744,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_127:
-        MOV R48, 0xa3a0 ;
+        MOV R48, 0xa3c0 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3757,7 +3759,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa4a0 ;
+        MOV R48, 0xa4c0 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3775,7 +3777,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_128:
-        MOV R48, 0xa4d0 ;
+        MOV R48, 0xa4f0 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3790,7 +3792,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa5d0 ;
+        MOV R48, 0xa5f0 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3808,7 +3810,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_129:
-        MOV R48, 0xa600 ;
+        MOV R48, 0xa620 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3823,7 +3825,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa700 ;
+        MOV R48, 0xa720 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3841,7 +3843,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_130:
-        MOV R48, 0xa730 ;
+        MOV R48, 0xa750 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3856,7 +3858,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa830 ;
+        MOV R48, 0xa850 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3874,7 +3876,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_131:
-        MOV R48, 0xa860 ;
+        MOV R48, 0xa880 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3889,7 +3891,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xa960 ;
+        MOV R48, 0xa980 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3907,7 +3909,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_132:
-        MOV R48, 0xa990 ;
+        MOV R48, 0xa9b0 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3922,7 +3924,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xaa90 ;
+        MOV R48, 0xaab0 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3940,7 +3942,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_133:
-        MOV R48, 0xaac0 ;
+        MOV R48, 0xaae0 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3955,7 +3957,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xabc0 ;
+        MOV R48, 0xabe0 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -3973,7 +3975,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_134:
-        MOV R48, 0xabf0 ;
+        MOV R48, 0xac10 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -3988,7 +3990,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xacf0 ;
+        MOV R48, 0xad10 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -4006,7 +4008,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_135:
-        MOV R48, 0xad20 ;
+        MOV R48, 0xad40 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
@@ -4021,7 +4023,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         S2R R0, SR_TID.Y ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/IB3Zv/src/IndexSpaces.jl:945
         IMAD.MOV.U32 R6, RZ, RZ, c[0x4][0x10] ;
-        MOV R48, 0xae20 ;
+        MOV R48, 0xae40 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.X ;
 ; Location ./int.jl:88
@@ -4039,14 +4041,14 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         BSYNC B7 ;
 
 .L_x_136:
-        MOV R48, 0xae50 ;
+        MOV R48, 0xae70 ;
         CALL.REL.NOINC `($_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE$gpu_signal_exception) ;
         BPT.TRAP 0x1 ;
 
 .L_x_85:
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         IMAD.MOV.U32 R39, RZ, RZ, 0x4 ;
-        MOV R34, 0xaeb0 ;
+        MOV R34, 0xaed0 ;
         IMAD.MOV.U32 R38, RZ, RZ, 0x1f ;
         IMAD.MOV.U32 R37, RZ, RZ, -0x1 ;
         CALL.REL.NOINC `($__internal_0_$__cuda_sm70_shflsync_bfly) ;
@@ -4055,21 +4057,21 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         SEL R22, R36, R22, !P2 ;
         SEL R36, R23, R21, !P2 ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
-        MOV R34, 0xaf00 ;
+        MOV R34, 0xaf20 ;
         CALL.REL.NOINC `($__internal_0_$__cuda_sm70_shflsync_bfly) ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/frb.jl:2077
         SEL R21, R21, R36, !P2 ;
         SEL R23, R36, R23, !P2 ;
         SEL R36, R26, R24, !P2 ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
-        MOV R34, 0xaf50 ;
+        MOV R34, 0xaf70 ;
         CALL.REL.NOINC `($__internal_0_$__cuda_sm70_shflsync_bfly) ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/frb.jl:2077
         SEL R24, R24, R36, !P2 ;
         SEL R26, R36, R26, !P2 ;
         SEL R36, R27, R25, !P2 ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
-        MOV R34, 0xafa0 ;
+        MOV R34, 0xafc0 ;
         CALL.REL.NOINC `($__internal_0_$__cuda_sm70_shflsync_bfly) ;
         LDL R37, [R1+0x80] ;
         LDL R35, [R1+0x40] ;
@@ -4268,7 +4270,7 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         LDS R39, [R39] ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         IMAD.MOV.U32 R41, RZ, RZ, RZ ;
-        MOV R20, 0xb8a0 ;
+        MOV R20, 0xb8c0 ;
         IMAD.MOV.U32 R58, RZ, RZ, 0x1f ;
         IMAD.MOV.U32 R57, RZ, RZ, -0x1 ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/synchronization.jl:17
@@ -4277,77 +4279,77 @@ _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R40, RZ, RZ, R41 ;
-        MOV R20, 0xb8f0 ;
+        MOV R20, 0xb910 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x1 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R42, RZ, RZ, R41 ;
-        MOV R20, 0xb940 ;
+        MOV R20, 0xb960 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x2 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R43, RZ, RZ, R41 ;
-        MOV R20, 0xb990 ;
+        MOV R20, 0xb9b0 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x3 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R44, RZ, RZ, R41 ;
-        MOV R20, 0xb9e0 ;
+        MOV R20, 0xba00 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x4 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R45, RZ, RZ, R41 ;
-        MOV R20, 0xba30 ;
+        MOV R20, 0xba50 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x5 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R46, RZ, RZ, R41 ;
-        MOV R20, 0xba80 ;
+        MOV R20, 0xbaa0 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x6 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R47, RZ, RZ, R41 ;
-        MOV R20, 0xbad0 ;
+        MOV R20, 0xbaf0 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x7 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R48, RZ, RZ, R41 ;
-        MOV R20, 0xbb20 ;
+        MOV R20, 0xbb40 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x8 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R49, RZ, RZ, R41 ;
-        MOV R20, 0xbb70 ;
+        MOV R20, 0xbb90 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0x9 ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R51, RZ, RZ, R41 ;
-        MOV R20, 0xbbc0 ;
+        MOV R20, 0xbbe0 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0xa ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R52, RZ, RZ, R41 ;
-        MOV R20, 0xbc10 ;
+        MOV R20, 0xbc30 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0xb ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R53, RZ, RZ, R41 ;
-        MOV R20, 0xbc60 ;
+        MOV R20, 0xbc80 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0xc ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R54, RZ, RZ, R41 ;
-        MOV R20, 0xbcb0 ;
+        MOV R20, 0xbcd0 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0xd ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R55, RZ, RZ, R41 ;
-        MOV R20, 0xbd00 ;
+        MOV R20, 0xbd20 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0xe ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         LDL R21, [R1+0x38] ;
         IMAD.MOV.U32 R56, RZ, RZ, R41 ;
-        MOV R20, 0xbd50 ;
+        MOV R20, 0xbd70 ;
         IMAD.MOV.U32 R41, RZ, RZ, 0xf ;
         CALL.REL.NOINC `($__internal_1_$__cuda_sm70_shflsync_idx) ;
         IMAD.MOV.U32 R20, RZ, RZ, R41 ;
@@ -4638,8 +4640,8 @@ $_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi
         IMAD.MOV.U32 R4, RZ, RZ, c[0x4][0x30] ;
         IMAD.MOV.U32 R5, RZ, RZ, c[0x4][0x34] ;
         LEPC R8 ;
-        MOV R11, 0xca60 ;
-        MOV R20, 0xc9e0 ;
+        MOV R11, 0xca80 ;
+        MOV R20, 0xca00 ;
         MOV R21, 0x0 ;
         MOV R0, 0x0 ;
         IADD3 R20, P0, P1, -R20, R11, R8 ;
@@ -4659,8 +4661,8 @@ $_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi
         IMAD.MOV.U32 R4, RZ, RZ, c[0x4][0x30] ;
         IMAD.MOV.U32 R5, RZ, RZ, c[0x4][0x34] ;
         LEPC R8 ;
-        MOV R11, 0xcb90 ;
-        MOV R20, 0xcb10 ;
+        MOV R11, 0xcbb0 ;
+        MOV R20, 0xcb30 ;
         MOV R21, 0x0 ;
         MOV R0, 0x0 ;
         IADD3 R20, P0, P1, -R20, R11, R8 ;
@@ -4708,8 +4710,8 @@ $_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi
         IMAD.MOV.U32 R4, RZ, RZ, c[0x4][0x20] ;
         IMAD.MOV.U32 R5, RZ, RZ, c[0x4][0x24] ;
         LEPC R8 ;
-        MOV R11, 0xcde0 ;
-        MOV R20, 0xcd60 ;
+        MOV R11, 0xce00 ;
+        MOV R20, 0xcd80 ;
         MOV R21, 0x0 ;
         MOV R0, 0x0 ;
         IADD3 R20, P0, P1, -R20, R11, R8 ;
@@ -4726,8 +4728,8 @@ $_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi
         IMAD.MOV.U32 R5, RZ, RZ, c[0x4][0x2c] ;
         LDC.64 R2, c[0x4][R2] ;
         LEPC R8 ;
-        MOV R11, 0xcec0 ;
-        MOV R20, 0xce40 ;
+        MOV R11, 0xcee0 ;
+        MOV R20, 0xce60 ;
         MOV R21, 0x0 ;
         MOV R0, 0x0 ;
         IADD3 R20, P0, P1, -R20, R11, R8 ;
@@ -4946,8 +4948,8 @@ $_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi
         IMAD.MOV.U32 R5, RZ, RZ, c[0x4][0x3c] ;
         LDC.64 R2, c[0x4][R2] ;
         LEPC R8 ;
-        MOV R11, 0xd8c0 ;
-        MOV R20, 0xd840 ;
+        MOV R11, 0xd8e0 ;
+        MOV R20, 0xd860 ;
         MOV R21, 0x0 ;
         MOV R0, 0x0 ;
         IADD3 R20, P0, P1, -R20, R11, R8 ;
@@ -4986,8 +4988,6 @@ $_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi
 
 .L_x_151:
         BRA `(.L_x_151);
-        NOP;
-        NOP;
         NOP;
         NOP;
         NOP;

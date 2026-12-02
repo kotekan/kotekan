@@ -45,8 +45,10 @@ done
 # for setup in $setups; do
 #     julia --project=@. --optimize kernels/frb_$setup.jl 2>&1 | tee output/frb_$setup.out
 # done
+# Each generator allocates several GiB on the GPU (6 GiB for the pathfinder), so 8 at a time
+# run out of memory on an A40.
 for setup in $setups; do echo $setup; done |
-    xargs -I'$setup' -n 1 -P 8 bash -c 'julia --project=@. --optimize kernels/frb_$setup.jl 2>&1 | tee output/frb_$setup.out'
+    xargs -I'$setup' -n 1 -P 3 bash -c 'julia --project=@. --optimize kernels/frb_$setup.jl 2>&1 | tee output/frb_$setup.out'
 
 # Check whether kernels were generated
 for setup in $setups; do

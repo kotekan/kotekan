@@ -151,7 +151,7 @@ $L__BB0_7:                              // %L263
 // %bb.10:                              // %L281
 	ld.param.u32 	%r319, [_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE_param_8];
 	setp.lt.s32 	%p24, %r319, %r318;
-	setp.gt.s32 	%p25, %r319, 4096;
+	setp.gt.s32 	%p25, %r319, 8192;
 	or.pred  	%p26, %p24, %p25;
 	@%p26 bra 	$L__BB0_12;
 // %bb.11:                              // %L291
@@ -1838,7 +1838,7 @@ $L__BB0_161:                            // %pass842
 	add.s32 	%r654, %r653, %r234;
 	add.s32 	%r655, %r654, %r233;
 	add.s32 	%r239, %r655, %r236;
-	mul.lo.s32 	%r656, %r314, 786432;
+	mul.lo.s32 	%r656, %r314, 1572864;
 	mad.lo.s32 	%r657, %r318, 192, %r656;
 	and.b32  	%r658, %r5, 24;
 	or.b32  	%r659, %r2, %r658;
@@ -3406,22 +3406,22 @@ $L__BB0_202:                            // %pass18216
 	add.s32 	%r99, %r99, 6;
 	setp.ne.s32 	%p287, %r99, 12;
 	@%p287 bra 	$L__BB0_132;
-// %bb.203:                             // %pass22086
+// %bb.203:                             // %pass22113
                                         //   in Loop: Header=BB0_130 Depth=2
-	mad.lo.s32 	%r1964, %r100, 786432, %r240;
+	mad.lo.s32 	%r1964, %r100, 1572864, %r240;
 	cvt.u64.u32 	%rd246, %r1964;
 	add.s64 	%rd247, %rd246, %rd25;
 	mul.hi.s64 	%rd248, %rd247, 3074457345618258603;
 	shr.u64 	%rd249, %rd248, 63;
-	shr.s64 	%rd250, %rd248, 27;
+	shr.s64 	%rd250, %rd248, 28;
 	add.s64 	%rd251, %rd250, %rd249;
 	setp.lt.s64 	%p288, %rd247, 0;
-	mul.lo.s64 	%rd252, %rd251, 805306368;
+	mul.lo.s64 	%rd252, %rd251, 1610612736;
 	setp.ne.s64 	%p289, %rd252, %rd247;
 	and.pred  	%p290, %p288, %p289;
 	selp.s64 	%rd253, -1, 0, %p290;
 	add.s64 	%rd254, %rd251, %rd253;
-	mul.lo.s64 	%rd255, %rd254, -3221225472;
+	mul.lo.s64 	%rd255, %rd254, -6442450944;
 	add.s64 	%rd256, %rd4, %rd255;
 	shl.b64 	%rd257, %rd247, 2;
 	add.s64 	%rd258, %rd256, %rd257;
@@ -4439,22 +4439,22 @@ $L__BB0_204:                            // %pass26867
 	st.shared.u32 	[%rd23], %r2486;
 	st.shared.u32 	[%rd24], %r2490;
 	bra.uni 	$L__BB0_135;
-$L__BB0_205:                            // %pass35122
+$L__BB0_205:                            // %pass35149
                                         //   in Loop: Header=BB0_134 Depth=2
-	mad.lo.s32 	%r3039, %r100, 786432, %r240;
+	mad.lo.s32 	%r3039, %r100, 1572864, %r240;
 	cvt.u64.u32 	%rd294, %r3039;
 	add.s64 	%rd295, %rd294, %rd25;
 	mul.hi.s64 	%rd296, %rd295, 3074457345618258603;
 	shr.u64 	%rd297, %rd296, 63;
-	shr.s64 	%rd298, %rd296, 27;
+	shr.s64 	%rd298, %rd296, 28;
 	add.s64 	%rd299, %rd298, %rd297;
 	setp.lt.s64 	%p298, %rd295, 0;
-	mul.lo.s64 	%rd300, %rd299, 805306368;
+	mul.lo.s64 	%rd300, %rd299, 1610612736;
 	setp.ne.s64 	%p299, %rd300, %rd295;
 	and.pred  	%p300, %p298, %p299;
 	selp.s64 	%rd301, -1, 0, %p300;
 	add.s64 	%rd302, %rd299, %rd301;
-	mul.lo.s64 	%rd303, %rd302, -3221225472;
+	mul.lo.s64 	%rd303, %rd302, -6442450944;
 	add.s64 	%rd304, %rd4, %rd303;
 	shl.b64 	%rd305, %rd295, 2;
 	add.s64 	%rd306, %rd304, %rd305;
