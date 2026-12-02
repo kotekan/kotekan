@@ -48,7 +48,6 @@ namespace kotekan {
 // clang-format off
 basebandReadoutManager&
 basebandApiManager::basebandReadoutRegistry::operator[](const uint32_t& key) { // clang-format on
-    std::lock_guard<std::mutex> lock(map_lock);
     return readout_map[key];
 }
 
@@ -262,8 +261,13 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
 }
 
 
-basebandReadoutManager& basebandApiManager::register_readout_stage(const uint32_t freq_id) {
-    return readout_registry[freq_id];
+std::vector<basebandReadoutManager*>
+basebandApiManager::register_readout_stage(const std::vector<uint32_t>& freq_ids) {
+    std::vector<basebandReadoutManager*> mgrs;
+    auto registry_lock = readout_registry.lock();
+    for (uint32_t freq_id : freq_ids)
+        mgrs.push_back(&readout_registry[freq_id]);
+    return mgrs;
 }
 
 } // namespace kotekan

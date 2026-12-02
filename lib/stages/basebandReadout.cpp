@@ -101,7 +101,7 @@ void basebandReadout::main_thread() {
     std::unique_ptr<std::thread> lt;
 
     std::vector<basebandReadoutManager*> mgrs;
-    uint32_t freq_ids[_num_freq_per_stream];
+    std::vector<uint32_t> freq_ids(_num_freq_per_stream);
     std::vector<uint32_t> readout_order(_num_freq_per_stream);
     while (!stop_thread) {
 
@@ -128,10 +128,6 @@ void basebandReadout::main_thread() {
                 readout_sent_frame_counter.labels({std::to_string(freq_id)}).inc(0);
                 readout_dropped_frame_counter.labels({std::to_string(freq_id)}).inc(0);
                 readout_in_progress_metric.labels({std::to_string(freq_id)}).set(0);
-
-                basebandReadoutManager* mgr =
-                    &basebandApiManager::instance().register_readout_stage(freq_id);
-                mgrs.push_back(mgr);
             }
             // A dispersed signal arrives at the highest frequency first, and the ring buffer
             // overwrites the earliest data first, so read the frequencies out in that order.
@@ -140,8 +136,10 @@ void basebandReadout::main_thread() {
                              [&](uint32_t a, uint32_t b) {
                                  return tel.to_freq_MHz(freq_ids[a]) > tel.to_freq_MHz(freq_ids[b]);
                              });
-            INFO("Starting request-listening thread for freq_id: {}",
-                 fmt::join(freq_ids, freq_ids + _num_freq_per_stream, ", "));
+            // The readout takes one request from each frequency in turn, so a request must
+            // reach all of them or none: register them together.
+            mgrs = basebandApiManager::instance().register_readout_stage(freq_ids);
+            INFO("Starting request-listening thread for freq_id: {}", fmt::join(freq_ids, ", "));
             lt = std::make_unique<std::thread>(
                 [&] { this->readout_thread(freq_ids, mgrs, readout_order); });
         }
@@ -162,7 +160,7 @@ void basebandReadout::main_thread() {
     }
 }
 
-void basebandReadout::readout_thread(const uint32_t freq_ids[],
+void basebandReadout::readout_thread(const std::vector<uint32_t>& freq_ids,
                                      const std::vector<basebandReadoutManager*>& mgrs,
                                      const std::vector<uint32_t>& readout_order) {
     while (!stop_thread) {
@@ -187,9 +185,17 @@ void basebandReadout::readout_thread(const uint32_t freq_ids[],
 
             readout_in_progress_metric.labels({std::to_string(freq_id)}).set(1);
             const basebandRequest request = dump_status.request;
+            // Cut a request longer than max_dump_samples down to its middle, which is where
+            // the signal at the nominal DM is.
+            int64_t start_fpga = request.start_fpga;
+            int64_t length_fpga = request.length_fpga;
+            if (length_fpga > _max_dump_samples) {
+                if (start_fpga >= 0)
+                    start_fpga += (length_fpga - _max_dump_samples) / 2;
+                length_fpga = _max_dump_samples;
+            }
             auto data =
-                wait_for_data(request.event_id, freq_id, stream_freq_idx, request.start_fpga,
-                              std::min((int64_t)request.length_fpga, _max_dump_samples));
+                wait_for_data(request.event_id, freq_id, stream_freq_idx, start_fpga, length_fpga);
             basebandDumpData::Status status = data.status;
 
             if (status == basebandDumpData::Status::Ok) {
@@ -344,7 +350,7 @@ basebandDumpData basebandReadout::wait_for_data(const uint64_t event_id, const u
         // Check if the trigger is 'prescient'. That is, if any of the requested data has
         // not yet arrived.
         int64_t last_sample_present = frame_fpga_seq + _samples_per_data_set;
-        if (last_sample_present <= trigger_start_fpga + trigger_length_fpga) {
+        if (last_sample_present < trigger_end_fpga) {
             int64_t time_to_wait_seq = trigger_end_fpga - last_sample_present;
             if (!advance_info) {
                 // We only need to print this the first time

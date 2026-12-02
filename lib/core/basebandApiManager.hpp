@@ -17,6 +17,7 @@
 #include <math.h>   // for M_PI
 #include <mutex>    // for mutex
 #include <stdint.h> // for uint32_t, int64_t, uint64_t
+#include <vector>   // for vector
 
 
 namespace kotekan {
@@ -161,12 +162,16 @@ public:
     void handle_request_callback(connectionInstance& conn, nlohmann::json& request);
 
     /**
-     * @brief Register a readout stage for specified frequency
+     * @brief Register the frequencies of a readout stage
      *
-     * @return a shared_ptr to the mutex used to guard access to the baseband
-     * dump currently in progress.
+     * The frequencies are registered together, so a request queues a dump for
+     * all of them or for none.
+     *
+     * @param freq_ids the frequencies the stage reads out
+     * @return the readout manager of each of `freq_ids`, in the same order
      */
-    basebandReadoutManager& register_readout_stage(const uint32_t freq_id);
+    std::vector<basebandReadoutManager*>
+    register_readout_stage(const std::vector<uint32_t>& freq_ids);
 
 private:
     /// Constructor, not used directly
@@ -215,7 +220,7 @@ private:
     class basebandReadoutRegistry {
     public:
         using iterator = std::map<uint32_t, basebandReadoutManager>::iterator;
-        /// Hold the returned lock while iterating with `begin`/`end`, so that
+        /// Hold the returned lock while using `begin`/`end` or `operator[]`, so that
         /// stages registering concurrently cannot modify the map mid-traversal.
         std::unique_lock<std::mutex> lock();
         iterator begin() noexcept;

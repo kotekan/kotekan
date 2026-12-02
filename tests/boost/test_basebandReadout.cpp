@@ -11,7 +11,6 @@
 #include "configUpdater.hpp"         // for configUpdater
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
 #include "metadataFactory.hpp"       // for metadataFactory
-#include "prometheusMetrics.hpp"     // for Metrics
 #include "restClient.hpp"            // for restClient
 #include "restServer.hpp"            // for restServer
 #include "test_utils.hpp"            // for add_test_telescope_config
@@ -27,7 +26,7 @@
 #include <stdint.h>                          // for int64_t, uint8_t, uint32_t
 #include <string>                            // for string, to_string
 #include <thread>                            // for sleep_for
-#include <time.h>                            // for timespec
+#include <time.h>                            // for timespec, clock_gettime
 #include <vector>                            // for vector
 
 using kotekan::basebandApiManager;
@@ -36,7 +35,6 @@ using kotekan::Config;
 using kotekan::configUpdater;
 using kotekan::metadataFactory;
 using kotekan::restServer;
-using kotekan::prometheus::Metrics;
 using json = nlohmann::json;
 
 BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
@@ -72,10 +70,10 @@ static void feed_frame(Buffer& in, int64_t frame_index) {
     in.mark_frame_full("test", frame_id);
 }
 
-// Request a dump of `length` samples arriving at seq `start` at the reference frequency, and
-// return the start and length the API assigned to each frequency.
-static std::map<int, std::pair<int64_t, int64_t>>
-request_dump(uint64_t event_id, int64_t start, int64_t length, double dm, double dm_error) {
+// POST a dump of `length` samples arriving at seq `start` at the reference frequency, and
+// return the reply: the slice the API assigned to each frequency it queued the dump for.
+static json post_dump(uint64_t event_id, int64_t start, int64_t length, double dm,
+                      double dm_error) {
     const timespec ts = Telescope::instance().to_time(start);
     const json request = {
         {"event_id", event_id},
@@ -88,7 +86,18 @@ request_dump(uint64_t event_id, int64_t start, int64_t length, double dm, double
     const auto reply = restClient::instance().make_request_blocking(
         "/baseband", request, "127.0.0.1", restServer::instance().port());
     BOOST_REQUIRE(reply.first);
-    const json slices = json::parse(reply.second);
+    return json::parse(reply.second);
+}
+
+// Request a dump as `post_dump` does, retrying until the stage has registered its
+// frequencies, and return the start and length the API assigned to each frequency.
+static std::map<int, std::pair<int64_t, int64_t>>
+request_dump(uint64_t event_id, int64_t start, int64_t length, double dm, double dm_error) {
+    json slices = post_dump(event_id, start, length, dm, dm_error);
+    for (int i = 0; slices.empty() && i < 500; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        slices = post_dump(event_id, start, length, dm, dm_error);
+    }
     BOOST_REQUIRE_EQUAL(slices.size(), freq_ids.size());
     std::map<int, std::pair<int64_t, int64_t>> dumps;
     for (int freq_id : freq_ids) {
@@ -110,8 +119,11 @@ static void check_dump(Buffer& out, int& out_frame_id, uint64_t event_id, int fr
                        int64_t start, int64_t length) {
     int64_t seq = start;
     while (seq < start + length) {
+        timespec timeout;
+        clock_gettime(CLOCK_REALTIME, &timeout);
+        timeout.tv_sec += 5;
+        BOOST_REQUIRE_EQUAL(out.wait_for_full_frame_timeout("test", out_frame_id, timeout), 0);
         const uint8_t* frame = out.wait_for_full_frame("test", out_frame_id);
-        BOOST_REQUIRE(frame != nullptr);
         auto meta = std::static_pointer_cast<BasebandMetadata>(out.get_metadata(out_frame_id));
         BOOST_REQUIRE_EQUAL(int64_t(meta->freq_id), freq_ids[freq_idx]);
         BOOST_CHECK_EQUAL(meta->event_id, event_id);
@@ -137,6 +149,17 @@ static void check_dump(Buffer& out, int& out_frame_id, uint64_t event_id, int fr
         seq += valid;
     }
 }
+
+// Shuts the test's buffers down when it ends, also on a failed requirement, so the stage's
+// destructor does not wait on them forever.
+struct shutdown_buffers {
+    Buffer& in;
+    Buffer& out;
+    ~shutdown_buffers() {
+        in.send_shutdown_signal();
+        out.send_shutdown_signal();
+    }
+};
 
 BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
     json cfg;
@@ -180,17 +203,14 @@ BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
     bc.add_buffer("dump", &out);
     basebandReadout stage(config, "/baseband", bc);
     stage.start();
+    shutdown_buffers shutdown{in, out};
 
-    // The stage registers its frequencies with the API on its first frame, the last one last.
+    // The stage registers its frequencies with the API on its first frame, so a request
+    // before then queues nothing.
+    BOOST_CHECK(post_dump(0, seq0, 100, 0., 0.).empty());
     int64_t num_fed = 0;
     while (num_fed < 12)
         feed_frame(in, num_fed++);
-    const std::string last_registered =
-        "kotekan_baseband_readout_in_progress{stage_name=\"/baseband\",freq_id=\""
-        + std::to_string(freq_ids.back()) + "\"";
-    while (Metrics::instance().serialize().find(last_registered) == std::string::npos)
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
     // A dispersed event arriving at 400 MHz in frame 10. Each frequency is dumped at its own
     // delay, widened by the DM error: before the reference time above 400 MHz, after it below.
@@ -224,19 +244,22 @@ BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
         feed_frame(in, num_fed++);
     check_dump(out, out_frame_id, 1, 0, dumps[1600].first, dumps[1600].second);
 
-    // An undispersed event, after the input ring has wrapped around.
+    // An undispersed event after the input ring has wrapped around, ending with the last frame
+    // fed: the readout has all of it and does not wait for the next frame.
     while (num_fed < 60)
         feed_frame(in, num_fed++);
-    dumps = request_dump(2, seq0 + 55 * samples_per_frame + 11, 500, 0., 0.);
+    const int64_t start2 = seq0 + 57 * samples_per_frame + 11;
+    const int64_t length2 = seq0 + num_fed * samples_per_frame - start2;
+    dumps = request_dump(2, start2, length2, 0., 0.);
     for (int freq_idx : {3, 2, 1, 0}) {
-        BOOST_CHECK_EQUAL(dumps[freq_ids[freq_idx]].first, seq0 + 55 * samples_per_frame + 11);
-        BOOST_CHECK_EQUAL(dumps[freq_ids[freq_idx]].second, 500);
-        check_dump(out, out_frame_id, 2, freq_idx, dumps[freq_ids[freq_idx]].first,
-                   dumps[freq_ids[freq_idx]].second);
+        BOOST_CHECK_EQUAL(dumps[freq_ids[freq_idx]].first, start2);
+        BOOST_CHECK_EQUAL(dumps[freq_ids[freq_idx]].second, length2);
+        check_dump(out, out_frame_id, 2, freq_idx, start2, length2);
     }
 
-    in.send_shutdown_signal();
-    out.send_shutdown_signal();
-    stage.stop();
-    stage.join();
+    // A request longer than max_dump_samples is cut down to its middle.
+    const int64_t start3 = seq0 + 45 * samples_per_frame;
+    dumps = request_dump(3, start3, 1400, 0., 0.);
+    for (int freq_idx : {3, 2, 1, 0})
+        check_dump(out, out_frame_id, 3, freq_idx, start3 + 200, 1000);
 }

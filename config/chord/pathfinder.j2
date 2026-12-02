@@ -34,17 +34,17 @@
 # Baseband ring buffer depth (host_voltage_buffer_<n>): 1650 frames of ~42 ms hold ~69 s of data.
 {% set baseband_buffer_depth = baseband_buffer_depth | default(1650) %}
 {% set baseband_buffer_margin = 16 %}
-# Longest dump of one frequency (768 ms); a longer one is cut off at its end. The requested
+# Longest dump of one frequency (1.5 s); a longer one is cut down to its middle. The requested
 # duration grows with the DM error, by 0.32 s per pc cm^-3 at 150 MHz.
-{% set baseband_max_dump_samples = 150000 %}
+{% set baseband_max_dump_samples = 292969 %}
 # Time samples per dump frame (~21 ms, 512 KiB); a frame holds one frequency.
 # Must match recv_baseband.j2.
 {% set baseband_samples_per_frame = samples_per_data_set // 2 %}
-# Dump frames buffered per half: two dumps of the longest length at every frequency (1.55 s,
-# 16.8 GiB of ordinary memory), so the readout can copy back-to-back dumps out of the ring
-# while the sends drain the earlier ones.
+# Dump frames buffered per half: 2 s at every frequency (21.8 GiB of ordinary memory), so the
+# readout can copy a dump out of the ring while the sends drain the earlier ones.
+{% set baseband_output_buffer_samples = 390625 %}
 {% set baseband_output_buffer_depth =
-    2 * num_local_freq * ((baseband_max_dump_samples - 1) // baseband_samples_per_frame + 1) %}
+    num_local_freq * ((baseband_output_buffer_samples - 1) // baseband_samples_per_frame + 1) %}
 
 # CUDA stream assignment. Every cudaProcess on a GPU takes its default streams by command
 # role, so with a shared base all their copy-ins land on one stream, all their copy-outs on
@@ -709,7 +709,6 @@ transpose_voltage_{{ 2 * n.id + loop.index0 }}:
 # after the other, highest frequency first, into its own output buffer. A frame that finds
 # the output buffer full is dropped and ends that frequency's dump.
 baseband:
-    log_level: info
     max_dump_samples: {{ baseband_max_dump_samples }}
     num_frames_buffer: {{ baseband_buffer_depth - baseband_buffer_margin }}
 {% for n in numa_halves %}
@@ -1216,14 +1215,12 @@ buffer_send_bad_feed_mask{{ n.sfx }}:
 {% for n in numa_halves %}
 buffer_send_baseband{{ n.sfx }}:
     kotekan_stage: bufferSend
-    log_level: info
     cpu_affinity: {{ n.other_cpus }}
     use_frame_desc: true
     buf: baseband_output_buffer{{ n.sfx }}
     server_ip: 10.222.0.51
     server_port: 11043
     reconnect_time: 10
-    send_timeout: 600
     drop_frames: false
 {% endfor %}
 
