@@ -86,7 +86,7 @@ private:
     static constexpr int cuda_number_of_beams = 16;
     static constexpr int cuda_number_of_complex_components = 2;
     static constexpr int cuda_number_of_dishes = 64;
-    static constexpr int cuda_number_of_frequencies = 384;
+    static constexpr int cuda_number_of_frequencies = 464;
     static constexpr int cuda_number_of_polarizations = 2;
     static constexpr int cuda_number_of_timesamples = 32768;
     static constexpr int cuda_granularity_number_of_timesamples = 8192;
@@ -99,7 +99,7 @@ private:
     // Kernel call parameters:
     static constexpr int threads_x = 32;
     static constexpr int threads_y = 4;
-    static constexpr int blocks = 384;
+    static constexpr int blocks = 464;
     static constexpr int shmem_bytes = 9472;
 
     // Kernel name:
@@ -133,7 +133,7 @@ private:
         "C", "D", "B", "P", "F", "Tbb",
     };
     static constexpr std::array<std::ptrdiff_t, A_rank> A_lengths = {
-        2, 64, 16, 2, 384, 4,
+        2, 64, 16, 2, 464, 4,
     };
     static constexpr std::array<std::ptrdiff_t, A_rank> A_dimscalings = {
         1, 1, 1, 1, 1, 1,
@@ -171,7 +171,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, E_rank> E_lengths = {
         64,
         2,
-        384,
+        464,
         32768,
     };
     static constexpr std::array<std::ptrdiff_t, E_rank> E_dimscalings = {
@@ -210,7 +210,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, s_rank> s_lengths = {
         16,
         2,
-        384,
+        464,
     };
     static constexpr std::array<std::ptrdiff_t, s_rank> s_dimscalings = {
         1,
@@ -247,7 +247,7 @@ private:
         "T", "P", "F", "B", "Thi",
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_lengths = {
-        8192, 2, 384, 16, 1,
+        8192, 2, 464, 16, 1,
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_dimscalings = {
         1, 1, 1, 1, 8192,
@@ -282,7 +282,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, info_rank> info_lengths = {
         32,
         4,
-        384,
+        464,
     };
     static constexpr std::array<std::ptrdiff_t, info_rank> info_dimscalings = {
         1,
@@ -316,7 +316,7 @@ private:
         "block",
     };
     static constexpr std::array<std::ptrdiff_t, log_rank> log_lengths = {
-        384,
+        464,
     };
     static constexpr std::array<std::ptrdiff_t, log_rank> log_dimscalings = {
         1,

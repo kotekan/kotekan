@@ -75,8 +75,8 @@ kernel-description:
       intent: out
       type: Float16
       indices: [beamP, beamQ, Fbar, Tbar]
-      shape: [16, 24, 4096, 1024]
-      strides: [1, 16, 384, 1572864]
+      shape: [16, 24, 8192, 1024]
+      strides: [1, 16, 384, 3145728]
     - name: "info"
       intent: out
       type: Int32

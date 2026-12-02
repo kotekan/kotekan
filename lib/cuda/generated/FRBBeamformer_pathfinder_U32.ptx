@@ -20,18 +20,18 @@ R"===(
 	.param .b64 vprintf_param_1
 )
 ;
-.func gpu_signal_exception
+.func gpu_report_exception
 (
-	.param .align 8 .b8 gpu_signal_exception_param_0[16]
+	.param .align 8 .b8 gpu_report_exception_param_0[16],
+	.param .b64 gpu_report_exception_param_1
 )
 .noreturn
 {
 	trap;
 }
-.func gpu_report_exception
+.func gpu_signal_exception
 (
-	.param .align 8 .b8 gpu_report_exception_param_0[16],
-	.param .b64 gpu_report_exception_param_1
+	.param .align 8 .b8 gpu_signal_exception_param_0[16]
 )
 .noreturn
 {
@@ -152,7 +152,7 @@ $L__BB0_7:                              // %L263
 // %bb.10:                              // %L281
 	ld.param.u32 	%r314, [_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE_param_8];
 	setp.ge.s32 	%p24, %r314, %r313;
-	setp.lt.s32 	%p25, %r314, 4097;
+	setp.lt.s32 	%p25, %r314, 8193;
 	and.pred  	%p26, %p24, %p25;
 	sub.s32 	%r321, %r314, %r313;
 	setp.eq.s32 	%p27, %r321, %r7;
@@ -1858,7 +1858,7 @@ $L__BB0_159:                            // %pass842
 	add.s32 	%r649, %r648, %r229;
 	add.s32 	%r650, %r649, %r228;
 	add.s32 	%r234, %r650, %r231;
-	mul.lo.s32 	%r651, %r309, 786432;
+	mul.lo.s32 	%r651, %r309, 1572864;
 	mad.lo.s32 	%r652, %r313, 192, %r651;
 	and.b32  	%r653, %r4, 7;
 	cvt.s64.s32 	%rd25, %r652;
@@ -1919,7 +1919,7 @@ $L__BB0_159:                            // %pass842
 	selp.b32 	%r237, 1145324612, -286331154, %p254;
 	add.s32 	%r662, %r5, %r660;
 	add.s32 	%r238, %r662, %r653;
-	add.s32 	%r239, %r238, 786432;
+	add.s32 	%r239, %r238, 1572864;
 	cvt.u16.u32 	%rs9, %r214;
 	mov.b32 	%r97, 0;
 	mov.u16 	%rs3, 0;
@@ -2406,7 +2406,7 @@ $L__BB0_194:                            // %pass6390
 $L__BB0_128:                            // %L10717
                                         //   in Loop: Header=BB0_160 Depth=1
 	bar.sync 	0;
-	mul.lo.s32 	%r852, %r98, 786432;
+	mul.lo.s32 	%r852, %r98, 1572864;
 	add.s32 	%r118, %r238, %r852;
 	add.s32 	%r3078, %r239, %r852;
 	mov.b32 	%r851, 0;
@@ -3434,15 +3434,15 @@ $L__BB0_131:                            // %pass18088
 	add.s64 	%rd260, %rd259, %rd25;
 	mul.hi.s64 	%rd261, %rd260, 3074457345618258603;
 	shr.u64 	%rd262, %rd261, 63;
-	shr.s64 	%rd263, %rd261, 27;
+	shr.s64 	%rd263, %rd261, 28;
 	add.s64 	%rd264, %rd263, %rd262;
 	setp.lt.s64 	%p288, %rd260, 0;
-	mul.lo.s64 	%rd265, %rd264, 805306368;
+	mul.lo.s64 	%rd265, %rd264, 1610612736;
 	setp.ne.s64 	%p289, %rd265, %rd260;
 	and.pred  	%p290, %p288, %p289;
 	selp.s64 	%rd266, -1, 0, %p290;
 	add.s64 	%rd267, %rd264, %rd266;
-	mul.lo.s64 	%rd268, %rd267, -3221225472;
+	mul.lo.s64 	%rd268, %rd267, -6442450944;
 	add.s64 	%rd269, %rd4, %rd268;
 	shl.b64 	%rd270, %rd260, 2;
 	add.s64 	%rd271, %rd269, %rd270;
@@ -3450,10 +3450,10 @@ $L__BB0_131:                            // %pass18088
 	add.s32 	%r98, %r98, 1;
 	bar.sync 	0;
 	add.s32 	%r120, %r120, 6;
-	add.s32 	%r118, %r118, 786432;
+	add.s32 	%r118, %r118, 1572864;
 	add.s16 	%rs4, %rs4, 6;
 	setp.eq.s32 	%p291, %r120, 24;
-	add.s32 	%r3078, %r3082, 786432;
+	add.s32 	%r3078, %r3082, 1572864;
 	@%p291 bra 	$L__BB0_132;
 	bra.uni 	$L__BB0_129;
 $L__BB0_132:                            // %L26059.preheader
@@ -3882,15 +3882,15 @@ $L__BB0_134:                            // %L35730
 	add.s64 	%rd308, %rd307, %rd25;
 	mul.hi.s64 	%rd309, %rd308, 3074457345618258603;
 	shr.u64 	%rd310, %rd309, 63;
-	shr.s64 	%rd311, %rd309, 27;
+	shr.s64 	%rd311, %rd309, 28;
 	add.s64 	%rd312, %rd311, %rd310;
 	setp.lt.s64 	%p297, %rd308, 0;
-	mul.lo.s64 	%rd313, %rd312, 805306368;
+	mul.lo.s64 	%rd313, %rd312, 1610612736;
 	setp.ne.s64 	%p298, %rd313, %rd308;
 	and.pred  	%p299, %p297, %p298;
 	selp.s64 	%rd314, -1, 0, %p299;
 	add.s64 	%rd315, %rd312, %rd314;
-	mul.lo.s64 	%rd316, %rd315, -3221225472;
+	mul.lo.s64 	%rd316, %rd315, -6442450944;
 	add.s64 	%rd317, %rd4, %rd316;
 	shl.b64 	%rd318, %rd308, 2;
 	add.s64 	%rd319, %rd317, %rd318;
@@ -3898,7 +3898,7 @@ $L__BB0_134:                            // %L35730
 	add.s32 	%r98, %r98, 1;
 	bar.sync 	0;
 	add.s32 	%r3084, %r3084, 6;
-	add.s32 	%r3082, %r3082, 786432;
+	add.s32 	%r3082, %r3082, 1572864;
 	add.s16 	%rs201, %rs201, 6;
 	setp.ne.s32 	%p300, %r3084, 24;
 	@%p300 bra 	$L__BB0_133;

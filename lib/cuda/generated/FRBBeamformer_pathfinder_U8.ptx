@@ -20,14 +20,6 @@ R"===(
 	.param .b64 vprintf_param_1
 )
 ;
-.func gpu_signal_exception
-(
-	.param .align 8 .b8 gpu_signal_exception_param_0[16]
-)
-.noreturn
-{
-	trap;
-}
 .func gpu_report_exception
 (
 	.param .align 8 .b8 gpu_report_exception_param_0[16],
@@ -37,11 +29,19 @@ R"===(
 {
 	trap;
 }
+.func gpu_signal_exception
+(
+	.param .align 8 .b8 gpu_signal_exception_param_0[16]
+)
+.noreturn
+{
+	trap;
+}
 .extern .shared .align 32 .b8 shmem[];
 .global .align 1 .b8 __unnamed_1[40] = {116, 104, 114, 101, 97, 100, 61, 37, 100, 32, 119, 97, 114, 112, 61, 37, 100, 32, 98, 108, 111, 99, 107, 61, 37, 100, 32, 83, 109, 61, 37, 100, 32, 83, 110, 61, 37, 100, 10, 0};
 .global .align 1 .b8 exception4762[6] = {101, 114, 114, 111, 114, 0};
 .global .align 1 .b8 exception4802[11] = {116, 121, 112, 101, 32, 101, 114, 114, 111, 114, 0};
-.global .align 1 .b8 exception1[10] = {101, 120, 99, 101, 112, 116, 105, 111, 110, 0};
+.global .align 1 .b8 exception14815[10] = {101, 120, 99, 101, 112, 116, 105, 111, 110, 0};
                                         // @_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE
 .visible .entry _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE(
 	.param .align 8 .b8 _Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE_param_0[16],
@@ -154,7 +154,7 @@ $L__BB0_7:                              // %L263
 // %bb.10:                              // %L281
 	ld.param.u32 	%r320, [_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE_param_8];
 	setp.ge.s32 	%p24, %r320, %r319;
-	setp.lt.s32 	%p25, %r320, 4097;
+	setp.lt.s32 	%p25, %r320, 8193;
 	and.pred  	%p26, %p24, %p25;
 	sub.s32 	%r328, %r320, %r319;
 	setp.eq.s32 	%p27, %r328, %r7;
@@ -1845,7 +1845,7 @@ $L__BB0_160:                            // %pass842
 	add.s32 	%r651, %r650, %r236;
 	add.s32 	%r652, %r651, %r235;
 	add.s32 	%r241, %r652, %r238;
-	mul.lo.s32 	%r653, %r315, 786432;
+	mul.lo.s32 	%r653, %r315, 1572864;
 	mad.lo.s32 	%r654, %r319, 192, %r653;
 	shl.b32 	%r655, %r207, 3;
 	and.b32  	%r656, %r3, 7;
@@ -3448,23 +3448,23 @@ $L__BB0_201:                            // %pass18092
 	add.s32 	%r97, %r97, 6;
 	setp.ne.s32 	%p288, %r97, 24;
 	@%p288 bra 	$L__BB0_131;
-// %bb.202:                             // %pass21962
+// %bb.202:                             // %pass21989
                                         //   in Loop: Header=BB0_129 Depth=2
-	mul.lo.s32 	%r1934, %r98, 786432;
+	mul.lo.s32 	%r1934, %r98, 1572864;
 	or.b32  	%r1935, %r242, %r1934;
 	cvt.u64.u32 	%rd253, %r1935;
 	add.s64 	%rd254, %rd253, %rd25;
 	mul.hi.s64 	%rd255, %rd254, 3074457345618258603;
 	shr.u64 	%rd256, %rd255, 63;
-	shr.s64 	%rd257, %rd255, 27;
+	shr.s64 	%rd257, %rd255, 28;
 	add.s64 	%rd258, %rd257, %rd256;
 	setp.lt.s64 	%p289, %rd254, 0;
-	mul.lo.s64 	%rd259, %rd258, 805306368;
+	mul.lo.s64 	%rd259, %rd258, 1610612736;
 	setp.ne.s64 	%p290, %rd259, %rd254;
 	and.pred  	%p291, %p289, %p290;
 	selp.s64 	%rd260, -1, 0, %p291;
 	add.s64 	%rd261, %rd258, %rd260;
-	mul.lo.s64 	%rd262, %rd261, -3221225472;
+	mul.lo.s64 	%rd262, %rd261, -6442450944;
 	add.s64 	%rd263, %rd4, %rd262;
 	shl.b64 	%rd264, %rd254, 2;
 	add.s64 	%rd265, %rd263, %rd264;
@@ -4482,23 +4482,23 @@ $L__BB0_203:                            // %pass26743
 	st.shared.u32 	[%rd23], %r2457;
 	st.shared.u32 	[%rd24], %r2461;
 	bra.uni 	$L__BB0_134;
-$L__BB0_204:                            // %pass34998
+$L__BB0_204:                            // %pass35025
                                         //   in Loop: Header=BB0_133 Depth=2
-	mul.lo.s32 	%r3004, %r98, 786432;
+	mul.lo.s32 	%r3004, %r98, 1572864;
 	or.b32  	%r3005, %r242, %r3004;
 	cvt.u64.u32 	%rd301, %r3005;
 	add.s64 	%rd302, %rd301, %rd25;
 	mul.hi.s64 	%rd303, %rd302, 3074457345618258603;
 	shr.u64 	%rd304, %rd303, 63;
-	shr.s64 	%rd305, %rd303, 27;
+	shr.s64 	%rd305, %rd303, 28;
 	add.s64 	%rd306, %rd305, %rd304;
 	setp.lt.s64 	%p299, %rd302, 0;
-	mul.lo.s64 	%rd307, %rd306, 805306368;
+	mul.lo.s64 	%rd307, %rd306, 1610612736;
 	setp.ne.s64 	%p300, %rd307, %rd302;
 	and.pred  	%p301, %p299, %p300;
 	selp.s64 	%rd308, -1, 0, %p301;
 	add.s64 	%rd309, %rd306, %rd308;
-	mul.lo.s64 	%rd310, %rd309, -3221225472;
+	mul.lo.s64 	%rd310, %rd309, -6442450944;
 	add.s64 	%rd311, %rd4, %rd310;
 	shl.b64 	%rd312, %rd302, 2;
 	add.s64 	%rd313, %rd311, %rd312;
@@ -5188,7 +5188,7 @@ $L__BB0_11:                             // %pass262
 	exit;
 	// end inline asm
 $L__BB0_1:                              // %L9
-	mov.u64 	%rd55, exception1;
+	mov.u64 	%rd55, exception14815;
 	cvta.global.u64 	%rd56, %rd55;
 	{ // callseq 50, 0
 	.reg .b32 temp_param_reg;

@@ -152,7 +152,7 @@ $L__BB0_7:                              // %L263
 // %bb.10:                              // %L281
 	ld.param.u32 	%r310, [_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE_param_8];
 	setp.ge.s32 	%p24, %r310, %r309;
-	setp.lt.s32 	%p25, %r310, 4097;
+	setp.lt.s32 	%p25, %r310, 8193;
 	and.pred  	%p26, %p24, %p25;
 	sub.s32 	%r318, %r310, %r309;
 	setp.eq.s32 	%p27, %r318, %r6;
@@ -1679,7 +1679,7 @@ $L__BB0_159:                            // %pass842
 	setp.eq.s32 	%p244, %r192, 3;
 	shl.b32 	%r575, %r192, 3;
 	selp.b32 	%r576, 0, %r575, %p244;
-	and.b32  	%r577, %r1, 2047;
+	and.b32  	%r577, %r1, 4095;
 	mul.lo.s32 	%r578, %r577, 192;
 	add.s32 	%r579, %r578, %r568;
 	or.b32  	%r580, %r579, %r573;
@@ -1858,11 +1858,11 @@ $L__BB0_159:                            // %pass842
 	add.s32 	%r645, %r644, %r226;
 	add.s32 	%r646, %r645, %r225;
 	add.s32 	%r231, %r646, %r228;
-	mul.lo.s32 	%r647, %r305, 786432;
+	mul.lo.s32 	%r647, %r305, 1572864;
 	mad.lo.s32 	%r648, %r309, 192, %r647;
 	shl.b32 	%r649, %r197, 3;
 	and.b32  	%r650, %r4, 7;
-	and.b32  	%r651, %r1, 4095;
+	and.b32  	%r651, %r1, 8191;
 	mul.lo.s32 	%r652, %r651, 192;
 	or.b32  	%r653, %r652, %r650;
 	add.s32 	%r232, %r653, %r649;
@@ -2433,7 +2433,7 @@ $L__BB0_194:                            // %pass6390
 $L__BB0_128:                            // %L10717
                                         //   in Loop: Header=BB0_160 Depth=1
 	bar.sync 	0;
-	mul.lo.s32 	%r113, %r96, 786432;
+	mul.lo.s32 	%r113, %r96, 1572864;
 	add.s32 	%r114, %r236, %r113;
 	mov.b32 	%r860, 0;
 	mov.u16 	%rs4, %rs3;
@@ -2444,11 +2444,11 @@ $L__BB0_129:                            // %L10734
                                         // =>  This Inner Loop Header: Depth=2
 	setp.eq.s32 	%p281, %r115, 0;
 	selp.b32 	%r1253, %r97, 0, %p281;
-	setp.eq.s32 	%p282, %r115, 1572864;
+	setp.eq.s32 	%p282, %r115, 3145728;
 	selp.b32 	%r1254, %r101, %r1253, %p282;
-	setp.eq.s32 	%p283, %r115, 3145728;
+	setp.eq.s32 	%p283, %r115, 6291456;
 	selp.b32 	%r1255, %r105, %r1254, %p283;
-	setp.eq.s32 	%p284, %r115, 4718592;
+	setp.eq.s32 	%p284, %r115, 9437184;
 	selp.b32 	%r865, %r109, %r1255, %p284;
 	selp.b32 	%r1256, %r98, 0, %p281;
 	selp.b32 	%r1257, %r102, %r1256, %p282;
@@ -3255,15 +3255,15 @@ $L__BB0_131:                            // %pass18088
 	add.s64 	%rd257, %rd256, %rd25;
 	mul.hi.s64 	%rd258, %rd257, 3074457345618258603;
 	shr.u64 	%rd259, %rd258, 63;
-	shr.s64 	%rd260, %rd258, 27;
+	shr.s64 	%rd260, %rd258, 28;
 	add.s64 	%rd261, %rd260, %rd259;
 	setp.lt.s64 	%p288, %rd257, 0;
-	mul.lo.s64 	%rd262, %rd261, 805306368;
+	mul.lo.s64 	%rd262, %rd261, 1610612736;
 	setp.ne.s64 	%p289, %rd262, %rd257;
 	and.pred  	%p290, %p288, %p289;
 	selp.s64 	%rd263, -1, 0, %p290;
 	add.s64 	%rd264, %rd261, %rd263;
-	mul.lo.s64 	%rd265, %rd264, -3221225472;
+	mul.lo.s64 	%rd265, %rd264, -6442450944;
 	add.s64 	%rd266, %rd4, %rd265;
 	shl.b64 	%rd267, %rd257, 2;
 	add.s64 	%rd268, %rd266, %rd267;
@@ -3474,20 +3474,20 @@ $L__BB0_131:                            // %pass18088
 	// begin inline asm
 	fma.rn.f16x2 %r1915, %r1916, %r1911, %r1832;
 	// end inline asm
-	add.s32 	%r1933, %r1929, 786432;
+	add.s32 	%r1933, %r1929, 1572864;
 	cvt.u64.u32 	%rd278, %r1933;
 	add.s64 	%rd279, %rd278, %rd25;
 	mul.hi.s64 	%rd280, %rd279, 3074457345618258603;
 	shr.u64 	%rd281, %rd280, 63;
-	shr.s64 	%rd282, %rd280, 27;
+	shr.s64 	%rd282, %rd280, 28;
 	add.s64 	%rd283, %rd282, %rd281;
 	setp.lt.s64 	%p291, %rd279, 0;
-	mul.lo.s64 	%rd284, %rd283, 805306368;
+	mul.lo.s64 	%rd284, %rd283, 1610612736;
 	setp.ne.s64 	%p292, %rd284, %rd279;
 	and.pred  	%p293, %p291, %p292;
 	selp.s64 	%rd285, -1, 0, %p293;
 	add.s64 	%rd286, %rd283, %rd285;
-	mul.lo.s64 	%rd287, %rd286, -3221225472;
+	mul.lo.s64 	%rd287, %rd286, -6442450944;
 	add.s64 	%rd288, %rd4, %rd287;
 	cvt.u64.u32 	%rd49, %r232;
 	cvt.u64.u32 	%rd289, %r1928;
@@ -3495,13 +3495,13 @@ $L__BB0_131:                            // %pass18088
 	add.s64 	%rd291, %rd290, %rd25;
 	shl.b64 	%rd292, %rd291, 2;
 	add.s64 	%rd293, %rd288, %rd292;
-	st.global.u32 	[%rd293+3145728], %r1915;
+	st.global.u32 	[%rd293+6291456], %r1915;
 	add.s32 	%r96, %r96, 2;
 	bar.sync 	0;
 	add.s32 	%r117, %r117, 6;
-	add.s32 	%r115, %r115, 1572864;
+	add.s32 	%r115, %r115, 3145728;
 	add.s16 	%rs4, %rs4, 6;
-	setp.eq.s32 	%p294, %r115, 6291456;
+	setp.eq.s32 	%p294, %r115, 12582912;
 	@%p294 bra 	$L__BB0_132;
 	bra.uni 	$L__BB0_129;
 $L__BB0_132:                            // %L26300.preheader
@@ -3728,15 +3728,15 @@ $L__BB0_134:                            // %L35971
 	add.s64 	%rd321, %rd320, %rd25;
 	mul.hi.s64 	%rd322, %rd321, 3074457345618258603;
 	shr.u64 	%rd323, %rd322, 63;
-	shr.s64 	%rd324, %rd322, 27;
+	shr.s64 	%rd324, %rd322, 28;
 	add.s64 	%rd325, %rd324, %rd323;
 	setp.lt.s64 	%p300, %rd321, 0;
-	mul.lo.s64 	%rd326, %rd325, 805306368;
+	mul.lo.s64 	%rd326, %rd325, 1610612736;
 	setp.ne.s64 	%p301, %rd326, %rd321;
 	and.pred  	%p302, %p300, %p301;
 	selp.s64 	%rd327, -1, 0, %p302;
 	add.s64 	%rd328, %rd325, %rd327;
-	mul.lo.s64 	%rd329, %rd328, -3221225472;
+	mul.lo.s64 	%rd329, %rd328, -6442450944;
 	add.s64 	%rd330, %rd4, %rd329;
 	shl.b64 	%rd331, %rd321, 2;
 	add.s64 	%rd332, %rd330, %rd331;
@@ -3947,32 +3947,32 @@ $L__BB0_134:                            // %L35971
 	// begin inline asm
 	fma.rn.f16x2 %r2991, %r1916, %r2987, %r2908;
 	// end inline asm
-	add.s32 	%r3003, %r2999, 786432;
+	add.s32 	%r3003, %r2999, 1572864;
 	cvt.u64.u32 	%rd342, %r3003;
 	add.s64 	%rd343, %rd342, %rd25;
 	mul.hi.s64 	%rd344, %rd343, 3074457345618258603;
 	shr.u64 	%rd345, %rd344, 63;
-	shr.s64 	%rd346, %rd344, 27;
+	shr.s64 	%rd346, %rd344, 28;
 	add.s64 	%rd347, %rd346, %rd345;
 	setp.lt.s64 	%p303, %rd343, 0;
-	mul.lo.s64 	%rd348, %rd347, 805306368;
+	mul.lo.s64 	%rd348, %rd347, 1610612736;
 	setp.ne.s64 	%p304, %rd348, %rd343;
 	and.pred  	%p305, %p303, %p304;
 	selp.s64 	%rd349, -1, 0, %p305;
 	add.s64 	%rd350, %rd347, %rd349;
-	mul.lo.s64 	%rd351, %rd350, -3221225472;
+	mul.lo.s64 	%rd351, %rd350, -6442450944;
 	add.s64 	%rd352, %rd4, %rd351;
 	cvt.u64.u32 	%rd353, %r2998;
 	add.s64 	%rd354, %rd49, %rd353;
 	add.s64 	%rd355, %rd354, %rd25;
 	shl.b64 	%rd356, %rd355, 2;
 	add.s64 	%rd357, %rd352, %rd356;
-	st.global.u32 	[%rd357+3145728], %r2991;
+	st.global.u32 	[%rd357+6291456], %r2991;
 	add.s32 	%r96, %r96, 2;
 	bar.sync 	0;
-	add.s32 	%r3060, %r3060, 1572864;
+	add.s32 	%r3060, %r3060, 3145728;
 	add.s16 	%rs245, %rs245, 6;
-	setp.ne.s32 	%p306, %r3060, 6291456;
+	setp.ne.s32 	%p306, %r3060, 12582912;
 	@%p306 bra 	$L__BB0_133;
 	bra.uni 	$L__BB0_135;
 $L__BB0_133:                            // %L26300
@@ -3980,11 +3980,11 @@ $L__BB0_133:                            // %L26300
                                         // =>  This Inner Loop Header: Depth=2
 	setp.eq.s32 	%p295, %r3060, 0;
 	selp.b32 	%r2463, %r97, 0, %p295;
-	setp.eq.s32 	%p296, %r3060, 1572864;
+	setp.eq.s32 	%p296, %r3060, 3145728;
 	selp.b32 	%r2464, %r101, %r2463, %p296;
-	setp.eq.s32 	%p297, %r3060, 3145728;
+	setp.eq.s32 	%p297, %r3060, 6291456;
 	selp.b32 	%r2465, %r105, %r2464, %p297;
-	setp.eq.s32 	%p298, %r3060, 4718592;
+	setp.eq.s32 	%p298, %r3060, 9437184;
 	selp.b32 	%r2466, %r109, %r2465, %p298;
 	selp.b32 	%r2467, %r98, 0, %p295;
 	selp.b32 	%r2468, %r102, %r2467, %p296;
