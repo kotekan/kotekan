@@ -1,13 +1,15 @@
-// Standalone test for the baseband beam power GPU kernel: runs the GPU launcher and the CPU
-// reference on the same made-up data and compares them exactly, and checks a few values by hand.
-// This tests the kernel only, not the kotekan ring-buffer / pipeline integration. Modeled on
-// testPLMaskBasebandBeamformer.
+// Tests for the baseband beam power. testBasebandBeamPower is standalone: it runs the GPU
+// launcher and the CPU reference on the same made-up data and compares them exactly, and checks a
+// few values by hand. It is modeled on testPLMaskBasebandBeamformer. checkBasebandBeamPower
+// checks the output of the cudaBasebandBeamPower command in a pipeline.
 
 #include "Config.hpp"                // for Config
 #include "DataType.hpp"              // for int4x2_swapped_withoffset_t
 #include "Stage.hpp"                 // for Stage
 #include "StageFactory.hpp"          // for REGISTER_KOTEKAN_STAGE
+#include "buffer.hpp"                // for Buffer
 #include "bufferContainer.hpp"       // for bufferContainer
+#include "chordMetadata.hpp"         // for chordMetadata, get_chord_metadata
 #include "cudaBasebandBeamPower.hpp" // for launch_bb_power, cpu_bb_power
 #include "cudaUtils.hpp"             // for CHECK_CUDA_ERROR
 #include "cuda_runtime.h"            // for cudaMalloc, cudaMemcpy, ...
@@ -17,6 +19,7 @@
 #include <cstddef>    // for ptrdiff_t
 #include <cstdint>    // for uint8_t, uint16_t, uint64_t
 #include <functional> // for function
+#include <memory>     // for shared_ptr
 #include <random>     // for mt19937_64, uniform_int_distribution
 #include <string>     // for string
 #include <vector>     // for vector
@@ -137,6 +140,33 @@ public:
             if (none[0] != 0 || none[1] != 0)
                 FATAL_ERROR("No valid samples: expected 0 and 0, got {} and {}", none[0], none[1]);
         }
+        // Partly valid bins, by hand: three bins, where the first `count` samples of a
+        // polarization are valid and have power `power`, and every other sample has power 128.
+        {
+            const ptrdiff_t num_times = 192;
+            const std::uint8_t thirteen = sample(3, 2).val;
+            // {bin, polarization, count, sample}
+            const struct {
+                ptrdiff_t bin, polr;
+                int count;
+                std::uint8_t value;
+            } valid[] = {
+                {0, 0, 3, one},  {0, 1, 4, zero},      // 512 * 3 / 7 = 219.4
+                {1, 0, 5, one},  {1, 1, 2, zero},      // 512 * 5 / 7 = 365.7
+                {2, 0, 48, one}, {2, 1, 16, thirteen}, // 512 * (48 + 16 * 13) / 64 = 2048
+            };
+            std::vector<std::uint8_t> J(2 * num_times, most);
+            std::vector<std::uint64_t> mask(3 * 2);
+            for (const auto& v : valid) {
+                mask[v.bin * 2 + v.polr] = (std::uint64_t(1) << v.count) - 1;
+                for (int t = 0; t < v.count; ++t)
+                    J[v.polr * num_times + v.bin * 64 + t] = v.value;
+            }
+            const std::vector<std::uint16_t> out = compare(J, mask, 1, 1, num_times, 64, 3, 0);
+            if (out[0] != 219 || out[1] != 366 || out[2] != 2048)
+                FATAL_ERROR("Partly valid bins: expected 219, 366 and 2048, got {}, {} and {}",
+                            out[0], out[1], out[2]);
+        }
 
         INFO("testBasebandBeamPower: all GPU-vs-CPU cases matched.");
         TEST_PASSED();
@@ -144,3 +174,120 @@ public:
 };
 
 REGISTER_KOTEKAN_STAGE(testBasebandBeamPower);
+
+/**
+ * @class checkBasebandBeamPower
+ * @brief Compare the output of cudaBasebandBeamPower in a pipeline with the CPU reference.
+ *
+ * Frame `k` of the beams, of their PL mask and of the power must begin at the same FPGA sample.
+ * The power must be what `cpu_bb_power` makes of the beams and the mask, and have the time axis
+ * and the frequencies that its metadata claims. The test passes after `num_frames_to_test`
+ * frames, if they held a lost sample and a power that is neither 0 nor saturated.
+ *
+ * @par Buffers
+ * @buffer bb_beams    The beams, [Thi=1][B][F][P][T], int4+4
+ * @buffer bb_pl_mask  The PL mask of the beams, [Thi64][F][P][Tlo64], uint1; `num_times` samples
+ *                     per frame
+ * @buffer bb_power    The power, [Tbp][B][F], uint16
+ *
+ * @conf num_times             Int. Time samples per frame.
+ * @conf num_times_per_output  Int. Time samples per output bin.
+ * @conf num_frequencies       Int. Number of frequencies.
+ * @conf bb_num_beams          Int. Number of beams.
+ * @conf num_frames_to_test    Int. Frames to compare.
+ */
+class checkBasebandBeamPower : public kotekan::Stage {
+    const std::ptrdiff_t num_times = config.get<int>(unique_name, "num_times");
+    const std::ptrdiff_t num_times_per_output =
+        config.get<int>(unique_name, "num_times_per_output");
+    const std::ptrdiff_t num_frequencies = config.get<int>(unique_name, "num_frequencies");
+    const std::ptrdiff_t num_beams = config.get<int>(unique_name, "bb_num_beams");
+    const int num_frames_to_test = config.get<int>(unique_name, "num_frames_to_test");
+
+    Buffer* const beams_buffer;
+    Buffer* const mask_buffer;
+    Buffer* const power_buffer;
+
+public:
+    checkBasebandBeamPower(Config& config, const std::string& unique_name,
+                           bufferContainer& buffer_container) :
+        Stage(config, unique_name, buffer_container,
+              [](const kotekan::Stage& stage) {
+                  return const_cast<kotekan::Stage&>(stage).main_thread();
+              }),
+        beams_buffer(get_buffer("bb_beams")), mask_buffer(get_buffer("bb_pl_mask")),
+        power_buffer(get_buffer("bb_power")) {
+        const std::ptrdiff_t num_outputs = num_times / num_times_per_output;
+        if (std::ptrdiff_t(beams_buffer->frame_size) != num_beams * num_frequencies * 2 * num_times
+            || std::ptrdiff_t(mask_buffer->frame_size) != num_times / 64 * num_frequencies * 2 * 8
+            || std::ptrdiff_t(power_buffer->frame_size)
+                   != num_outputs * num_beams * num_frequencies * 2)
+            FATAL_ERROR("The frame sizes of the buffers are not those of the configured shape");
+        beams_buffer->register_consumer(unique_name);
+        mask_buffer->register_consumer(unique_name);
+        power_buffer->register_consumer(unique_name);
+    }
+
+    virtual ~checkBasebandBeamPower() {}
+
+    void main_thread() override {
+        const std::ptrdiff_t num_rows = num_times / 64;
+        const std::ptrdiff_t num_outputs = num_times / num_times_per_output;
+        std::vector<std::uint16_t> want(num_outputs * num_beams * num_frequencies);
+        bool any_lost = false, any_power = false;
+
+        for (int frame = 0; frame < num_frames_to_test; ++frame) {
+            const int beams_id = frame % beams_buffer->num_frames;
+            const int mask_id = frame % mask_buffer->num_frames;
+            const int power_id = frame % power_buffer->num_frames;
+            const std::uint8_t* const J = beams_buffer->wait_for_full_frame(unique_name, beams_id);
+            const std::uint64_t* const mask = reinterpret_cast<const std::uint64_t*>(
+                mask_buffer->wait_for_full_frame(unique_name, mask_id));
+            const std::uint16_t* const power = reinterpret_cast<const std::uint16_t*>(
+                power_buffer->wait_for_full_frame(unique_name, power_id));
+            if (!J || !mask || !power)
+                return;
+
+            const std::shared_ptr<const chordMetadata> beams_meta =
+                get_chord_metadata(beams_buffer, beams_id);
+            const std::shared_ptr<const chordMetadata> mask_meta =
+                get_chord_metadata(mask_buffer, mask_id);
+            const std::shared_ptr<const chordMetadata> power_meta =
+                get_chord_metadata(power_buffer, power_id);
+            if (mask_meta->get_fpga_seq_num() != beams_meta->get_fpga_seq_num()
+                || power_meta->get_fpga_seq_num() != beams_meta->get_fpga_seq_num())
+                FATAL_ERROR("Frame {}: the beams begin at FPGA sample {}, the PL mask at {} and "
+                            "the power at {}",
+                            frame, beams_meta->get_fpga_seq_num(), mask_meta->get_fpga_seq_num(),
+                            power_meta->get_fpga_seq_num());
+            if (std::ptrdiff_t(power_meta->get_time_downsampling_fpga()) != num_times_per_output
+                || power_meta->get_coarse_freq() != beams_meta->get_coarse_freq())
+                FATAL_ERROR("Frame {}: the power has {} FPGA samples per bin, expected {}, or not "
+                            "the frequencies of the beams",
+                            frame, power_meta->get_time_downsampling_fpga(), num_times_per_output);
+            power_meta->check_frame_desc(power_buffer->get_frame_desc<kotekan::GenericNDArray>());
+
+            cpu_bb_power(want.data(), J, mask, num_beams, num_frequencies, num_times,
+                         num_times_per_output, num_rows, 0);
+            for (std::size_t i = 0; i < want.size(); ++i) {
+                if (power[i] != want[i])
+                    FATAL_ERROR("Frame {}, index {}: the power is {}, expected {}", frame, i,
+                                power[i], want[i]);
+                any_power = any_power || (power[i] != 0 && power[i] != 65535);
+            }
+            for (std::ptrdiff_t i = 0; i < num_rows * num_frequencies * 2; ++i)
+                any_lost = any_lost || mask[i] != ~std::uint64_t(0);
+
+            beams_buffer->mark_frame_empty(unique_name, beams_id);
+            mask_buffer->mark_frame_empty(unique_name, mask_id);
+            power_buffer->mark_frame_empty(unique_name, power_id);
+        }
+
+        if (!any_lost || !any_power)
+            FATAL_ERROR("The frames held {:s}", !any_lost ? "no lost sample" : "no power");
+        INFO("checkBasebandBeamPower: {:d} frames matched the CPU reference.", num_frames_to_test);
+        TEST_PASSED();
+    }
+};
+
+REGISTER_KOTEKAN_STAGE(checkBasebandBeamPower);

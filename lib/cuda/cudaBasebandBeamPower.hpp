@@ -1,9 +1,10 @@
 // Power of the baseband beams, averaged in time.
 //
-// For each beam, frequency and output time bin, the mean over the bin's valid samples of
-// |J_X|^2 + |J_Y|^2, where a sample (time, frequency, polarization) is valid if its bit in the
-// baseband beamformer PL mask is set. The output is uint16, 256 times that mean (the largest
-// value, 2 * 128, saturates at 65535), and 0 where no sample of the bin is valid.
+// For each beam, frequency and output time bin: 512 times the mean of |J|^2 over the bin's valid
+// samples of both polarizations, where a sample (time, frequency, polarization) is valid if its
+// bit in the baseband beamformer PL mask is set. With the same valid samples in X and Y that is
+// 256 times the mean of |J_X|^2 + |J_Y|^2. The output is uint16, rounded to nearest, 65535 for
+// larger values, and 0 where no sample of the bin is valid.
 
 #ifndef CUDA_BASEBAND_BEAM_POWER_HPP
 #define CUDA_BASEBAND_BEAM_POWER_HPP

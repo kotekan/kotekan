@@ -29,9 +29,16 @@ using kotekan::div_noremainder;
  * @class cudaBasebandBeamPower
  * @brief cudaCommand for the power of the baseband beams, averaged in time.
  *
- * For each beam, frequency and output time bin: the mean of |J_X|^2 + |J_Y|^2 over the bin's
- * samples that the baseband beamformer PL mask marks valid, as uint16, 256 times that mean. A bin
- * without a valid sample is 0. The largest possible value, 2 * 128, saturates at 65535.
+ * For each beam, frequency and output time bin: 512 times the mean of |J|^2 over the bin's
+ * samples of both polarizations that the baseband beamformer PL mask marks valid, as uint16. If
+ * X and Y have the same valid samples, that is 256 times the mean of |J_X|^2 + |J_Y|^2. If they
+ * do not, the polarization with more valid samples has more weight. The value is 0 for a bin
+ * without a valid sample, as it is for a beam that is off. Values above 65535 (a mean |J|^2 of
+ * 128 or more) saturate there.
+ *
+ * The power is that of the beamformer's int4 output. It is too low where the beam voltage
+ * reaches the int4 range, so `bb_gain` must leave room for the brightest source. Clipped samples
+ * are not counted.
  *
  * The beams are read from the baseband beamformer's per-frame output, and one frame of the PL mask
  * ring buffer is claimed with each frame of beams; the two must start at the same FPGA sample.
@@ -81,6 +88,10 @@ public:
     void finalize_frame() override;
 
 private:
+    /// Stops kotekan unless `value` is a multiple of 64 that divides num_times into at most
+    /// bb_power_max_num_outputs bins; returns `value`
+    int check_num_times_per_output(int value);
+
     // Parameters
     const int buffer_depth;
     const int num_times;
@@ -105,7 +116,8 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
     // Parameters
     buffer_depth(config.get<int>(unique_name, "buffer_depth")),
     num_times(config.get<int>(unique_name, "num_times")),
-    num_times_per_output(config.get<int>(unique_name, "num_times_per_output")),
+    num_times_per_output(
+        check_num_times_per_output(config.get<int>(unique_name, "num_times_per_output"))),
     num_frequencies(config.get<int>(unique_name, "num_frequencies")),
     bb_num_beams(config.get<int>(unique_name, "bb_num_beams")),
     // Buffers
@@ -125,13 +137,6 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
              std::array<std::ptrdiff_t, 3>{num_times_per_output, 1, 1}, *this)
 //
 {
-    if (num_times_per_output % 64 != 0)
-        FATAL_ERROR("num_times_per_output is {:d}, but must be a multiple of 64",
-                    num_times_per_output);
-    if (num_times / num_times_per_output > bb_power_max_num_outputs)
-        FATAL_ERROR("num_times / num_times_per_output is {:d}, but must be at most {:d}",
-                    num_times / num_times_per_output, bb_power_max_num_outputs);
-
     bb_beams.register_consumer();
     bb_pl_mask.register_consumer();
     bb_power.register_producer();
@@ -140,6 +145,19 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
 }
 
 cudaBasebandBeamPower::~cudaBasebandBeamPower() {}
+
+int cudaBasebandBeamPower::check_num_times_per_output(const int value) {
+    if (value <= 0 || value % 64 != 0)
+        FATAL_ERROR("num_times_per_output is {:d}, but must be a positive multiple of 64", value);
+    if (num_times <= 0 || num_times % value != 0)
+        FATAL_ERROR("num_times is {:d}, but must be a positive multiple of num_times_per_output "
+                    "({:d})",
+                    num_times, value);
+    if (num_times / value > bb_power_max_num_outputs)
+        FATAL_ERROR("num_times / num_times_per_output is {:d}, but must be at most {:d}",
+                    num_times / value, bb_power_max_num_outputs);
+    return value;
+}
 
 int cudaBasebandBeamPower::wait_on_precondition() {
     // One frame of the PL mask per frame of beams
