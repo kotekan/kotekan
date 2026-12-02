@@ -767,8 +767,12 @@ void N2Accumulate::main_thread() {
                 // set skipped frame metrics and reset counter
                 for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
                     auto fid = std::to_string(frame_coarse_freq.at(f));
-                    skipped_input_frames.labels({fid, "rfi"})
-                        .set(_vis_input_frames_skipped_rfi.at(f));
+                    // _vis_samples_in_out_frame increases by 2, whereas input_frames_skipped
+                    // is only increased by 1 for each flagged even-odd pair
+                    float frac_skipped = 2.0
+                                         * static_cast<float>(_vis_input_frames_skipped_rfi.at(f))
+                                         / _vis_samples_in_out_frame;
+                    skipped_input_frames.labels({fid, "rfi"}).set(frac_skipped);
                 }
                 output_and_reset(in_frame_id, in_rfiframemask_frame_id, out_frame_id);
 
