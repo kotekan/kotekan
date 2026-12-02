@@ -66,8 +66,8 @@ telescope:
 
     sampling_rate_MHz: adc_frequency / 1.0e+6
     fft_length: num_samples_per_frame
-    min_science_freq_MHz: 768 * adc_frequency / num_samples_per_frame / 1.0e+6
-    max_science_freq_MHz: 8191 * adc_frequency / num_samples_per_frame / 1.0e+6
+    min_science_freq_MHz: 1536 * adc_frequency / num_samples_per_frame / 1.0e+6
+    max_science_freq_MHz: 7679 * adc_frequency / num_samples_per_frame / 1.0e+6
 
 ################################################################################
 
@@ -85,17 +85,14 @@ num_samples_per_frame: 16384
 frequency_pool_rank: 0
 frequency_pool_size: 16
 
-num_frequencies: 464       # 7424 of the 8192 frequencies (150 to 1600 MHz) / 16 gpus
+num_frequencies: 384       # 8192 frequencies / 16 gpus * 75% coverage
 # The frequency channels we keep.
 #     A channel's frequency is   freq = channel * adc_frequency / num_samples_per_frame
 #     Note that   channel = freq = 0   is the DC channel.
-#     Channel 768 has 150 MHz for CHORD, channel 8191 has 1599.8 MHz.
+#     Channel 1536 has 300 MHz for CHORD, channel 7680 has 1500 MHz.
 #     There are 5.12 channels per MHz, with a channel width of 195312.5 Hz.
 # (These particular channels were chosen with a fixed step size between these channel boundaries.)
 frequency_channels: [
-    768, 784, 800, 816, 832, 848, 864, 880, 896, 912, 928, 944, 960, 976, 992, 1008,
-    1024, 1040, 1056, 1072, 1088, 1104, 1120, 1136, 1152, 1168, 1184, 1200, 1216, 1232, 1248, 1264,
-    1280, 1296, 1312, 1328, 1344, 1360, 1376, 1392, 1408, 1424, 1440, 1456, 1472, 1488, 1504, 1520,
     1536, 1552, 1568, 1584, 1600, 1616, 1632, 1648, 1664, 1680, 1696, 1712, 1728, 1744, 1760, 1776,
     1792, 1808, 1824, 1840, 1856, 1872, 1888, 1904, 1920, 1936, 1952, 1968, 1984, 2000, 2016, 2032,
     2048, 2064, 2080, 2096, 2112, 2128, 2144, 2160, 2176, 2192, 2208, 2224, 2240, 2256, 2272, 2288,
@@ -120,8 +117,6 @@ frequency_channels: [
     6912, 6928, 6944, 6960, 6976, 6992, 7008, 7024, 7040, 7056, 7072, 7088, 7104, 7120, 7136, 7152,
     7168, 7184, 7200, 7216, 7232, 7248, 7264, 7280, 7296, 7312, 7328, 7344, 7360, 7376, 7392, 7408,
     7424, 7440, 7456, 7472, 7488, 7504, 7520, 7536, 7552, 7568, 7584, 7600, 7616, 7632, 7648, 7664,
-    7680, 7696, 7712, 7728, 7744, 7760, 7776, 7792, 7808, 7824, 7840, 7856, 7872, 7888, 7904, 7920,
-    7936, 7952, 7968, 7984, 8000, 8016, 8032, 8048, 8064, 8080, 8096, 8112, 8128, 8144, 8160, 8176,
 ]
 
 ################################################################################

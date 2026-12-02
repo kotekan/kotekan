@@ -19,7 +19,7 @@ const P = 2
 const D = 64
 
 # Number of coarse frequencies per GPU
-const F = 464
+const F = 384
 
 # Number of time samples per frame processed by the GPU, times the Kotekan buffer depth
 const T = 4 * 8192
