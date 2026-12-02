@@ -129,7 +129,7 @@ private:
     // permute index i to round-robin beams between roundrobin_n_nodes
     // roundrobin_index(i) gives you the index where you should place
     // the output in grid_beams[].
-    uint32_t roundrobin_index(uint32_t i);
+    uint32_t roundrobin_index(uint32_t i) const;
 };
 
 REGISTER_KOTEKAN_STAGE(setFRBBeams);
@@ -204,7 +204,7 @@ setFRBBeams::~setFRBBeams() {
     rest_server.remove_get_callback(unique_name + "/beams");
 }
 
-uint32_t setFRBBeams::roundrobin_index(uint32_t i) {
+uint32_t setFRBBeams::roundrobin_index(uint32_t i) const {
     if (roundrobin_n_nodes == 0)
         return i;
     // We want to put the beams that are going to be sent to one node
@@ -215,6 +215,7 @@ uint32_t setFRBBeams::roundrobin_index(uint32_t i) {
     // 1 4 7   <- node 1
     // 2 5
     // <---> n_per_node
+
     // round up
     const uint32_t n_per_node = (num_beams + roundrobin_n_nodes - 1) / roundrobin_n_nodes;
     const uint32_t i_node = i % roundrobin_n_nodes;
@@ -293,6 +294,7 @@ std::vector<FRBBeam> setFRBBeams::build_seth_beams() const {
         uint32_t rr_b = roundrobin_index(b);
         grid_beams.at(rr_b) = {.id = b, .x_dir_grid = sin(x), .y_dir_grid = sin(y)};
     }
+    return grid_beams;
 }
 
 void setFRBBeams::main_thread() {
