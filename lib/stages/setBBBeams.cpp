@@ -12,6 +12,7 @@
 #include "restServer.hpp"      // for restServer, connectionInstance
 
 #include <cmath>      // for isfinite, fabs, NAN
+#include <cstring>    // for memcmp, memcpy
 #include <exception>  // for exception
 #include <functional> // for bind, placeholders
 #include <mutex>      // for lock_guard
@@ -36,6 +37,7 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
     fixed_mode(config.get<std::string>(unique_name, "fixed_mode")),
     num_beams(config.get<uint32_t>(unique_name, "num_beams")),
     time_downsampling_fpga(config.get<uint64_t>(unique_name, "time_downsampling_fpga")),
+    pointing_record_period(config.get_default<uint64_t>(unique_name, "pointing_record_period", 0)),
     fixed_beam_table(config.get_default<std::vector<FixedBBBeam>>(unique_name, "fixed_beams", {})),
     tracking_beam_table(
         config.get_default<std::vector<TrackingBBBeam>>(unique_name, "tracking_beams", {})),
@@ -78,7 +80,6 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
         kotekan::configUpdater::instance().subscribe(
             config.get<std::string>(unique_name, "updatable_config/tracking_beams"),
             std::bind(&setBBBeams::update_tracking_beams, this, std::placeholders::_1));
-    initialised = true;
 
     if (fixed_mode == "manual" && fixed_beams.empty() && tracking_beams.empty())
         FATAL_ERROR("manual mode, but `fixed_beams` and `tracking_beams` are empty");
@@ -97,7 +98,7 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
         "bb_beam_ids", {static_cast<ptrdiff_t>(num_beams)}, {"B"}, {1}));
     if (out_pointing_buf != nullptr)
         out_pointing_buf->require_frame_desc(kotekan::NDArray<float, 2>::describe(
-            "bb_pointing", {static_cast<ptrdiff_t>(num_beams), 2}, {"B", "RA/Dec"}, {1, 1}));
+            "bb_pointing", {static_cast<ptrdiff_t>(num_beams), 3}, {"B", "RA/Dec/on"}, {1, 1}));
 }
 
 setBBBeams::~setBBBeams() {
@@ -116,27 +117,27 @@ void setBBBeams::send_beams(connectionInstance& conn) {
 }
 
 bool setBBBeams::update_tracking_beams(nlohmann::json& json) {
-    // Returning false from a configUpdater callback stops kotekan, so it is reserved for an
-    // invalid initial block; an invalid update is logged and ignored.
+    // Returning false rejects the update: configUpdater then stops kotekan
     std::vector<TrackingBBBeam> beams;
     try {
         beams = json.at("tracking_beams").get<std::vector<TrackingBBBeam>>();
     } catch (std::exception& e) {
-        WARN("Ignoring tracking beams update: {:s}", e.what());
-        return initialised;
+        WARN("Rejecting tracking beams update: {:s}", e.what());
+        return false;
     }
     for (const TrackingBBBeam& b : beams)
         if (!std::isfinite(b.ra_cirs_deg) || !std::isfinite(b.dec_cirs_deg)
             || std::fabs(b.dec_cirs_deg) > 90) {
-            WARN("Ignoring tracking beams update: beam {:d} is at RA {:g}, Dec {:g}", b.id,
+            WARN("Rejecting tracking beams update: beam {:d} is at RA {:g}, Dec {:g}", b.id,
                  b.ra_cirs_deg, b.dec_cirs_deg);
-            return initialised;
+            return false;
         }
     std::lock_guard<std::mutex> lock(tracking_mtx);
-    if (initialised && beams.size() != tracking_beams.size()) {
-        WARN("Ignoring tracking beams update: {:d} beams, but there are {:d}", beams.size(),
+    // The initial block sets the number of tracking beams
+    if (tracking_version > 0 && beams.size() != tracking_beams.size()) {
+        WARN("Rejecting tracking beams update: {:d} beams, but there are {:d}", beams.size(),
              tracking_beams.size());
-        return true;
+        return false;
     }
     tracking_beams = std::move(beams);
     ++tracking_version;
@@ -191,10 +192,13 @@ void setBBBeams::main_thread() {
 
     frameID metadata_source_frame_id(metadata_source);
     frameID pos_frame_id(out_pos_buf);
-    // Only used when out_pointing_buf is wired
+    // The record for out_pointing_buf: the one in force, the output frame it applies from, and
+    // whether it still has to be written
     int pointing_frame_id = 0;
-    uint64_t pointing_version = 0;
-    bool pointing_written = false;
+    std::vector<float> record;
+    uint64_t record_seq_num = 0;
+    uint64_t record_frame = 0;
+    bool record_pending = false;
     frameID id_frame_id(out_id_buf);
 
     if (stop_thread)
@@ -253,12 +257,12 @@ void setBBBeams::main_thread() {
 
         // The tracking beams in force for this frame
         std::vector<TrackingBBBeam> tracking;
-        uint64_t version;
         {
             std::lock_guard<std::mutex> lock(tracking_mtx);
             tracking = tracking_beams;
-            version = tracking_version;
         }
+        // [B][RA/Dec/on]
+        std::vector<float> pointing(3 * size_t(num_beams));
 
         DEBUG("Writing {:d} beams to {:s} and {:s}", fixed_beams.size() + tracking.size(),
               out_pos_buf->buffer_name, out_id_buf->buffer_name);
@@ -268,23 +272,26 @@ void setBBBeams::main_thread() {
             beam_id[b] = fixed_beams.at(b).id;
             beam_pos[2 * b + 0] = fixed_beams.at(b).x_dir_grid;
             beam_pos[2 * b + 1] = fixed_beams.at(b).y_dir_grid;
+            pointing[3 * b + 0] = pointing[3 * b + 1] = NAN;
+            pointing[3 * b + 2] = 1;
         }
 
         // Write the tracking beams
         const size_t b_off = fixed_beams.size();
         for (size_t b = 0; b < tracking.size(); b++) {
             beam_id[b + b_off] = tracking.at(b).id;
-            if (!tracking.at(b).active) {
-                beam_pos[2 * (b + b_off) + 0] = beam_pos[2 * (b + b_off) + 1] = NAN;
-                continue;
-            }
 
             // Get the pointing vector in the grid frame for this beam from its RA and DEC.
             vec3d_t n_grid = tel.vec_cirs_ra_dec_to_grid(tracking.at(b).ra_cirs_deg,
                                                          tracking.at(b).dec_cirs_deg, eop);
+            // The position has no z component, so a target below the horizon cannot be given
+            const bool on = tracking.at(b).active && n_grid[2] > 0;
             // Set the beam position
-            beam_pos[2 * (b + b_off) + 0] = n_grid[0];
-            beam_pos[2 * (b + b_off) + 1] = n_grid[1];
+            beam_pos[2 * (b + b_off) + 0] = on ? n_grid[0] : NAN;
+            beam_pos[2 * (b + b_off) + 1] = on ? n_grid[1] : NAN;
+            pointing[3 * (b + b_off) + 0] = tracking.at(b).ra_cirs_deg;
+            pointing[3 * (b + b_off) + 1] = tracking.at(b).dec_cirs_deg;
+            pointing[3 * (b + b_off) + 2] = on;
         }
 
         // Set pos metadata
@@ -316,29 +323,37 @@ void setBBBeams::main_thread() {
         // Check consistency just in case
         id_meta->check_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());
 
-        // Record the pointings from the first frame they apply to
-        if (out_pointing_buf != nullptr && (!pointing_written || version != pointing_version)) {
-            float* pointing =
-                (float*)out_pointing_buf->wait_for_empty_frame(unique_name, pointing_frame_id);
-            if (pointing == nullptr)
-                break;
-            for (size_t b = 0; b < b_off; b++)
-                pointing[2 * b + 0] = pointing[2 * b + 1] = NAN;
-            for (size_t b = 0; b < tracking.size(); b++) {
-                const bool active = tracking.at(b).active;
-                pointing[2 * (b + b_off) + 0] = active ? tracking.at(b).ra_cirs_deg : NAN;
-                pointing[2 * (b + b_off) + 1] = active ? tracking.at(b).dec_cirs_deg : NAN;
+        // Record the pointings from the first frame they apply to. The values are compared as
+        // bytes, since NaN is not equal to itself.
+        if (out_pointing_buf != nullptr) {
+            const size_t record_size = pointing.size() * sizeof(float);
+            const bool changed = record.size() != pointing.size()
+                                 || std::memcmp(record.data(), pointing.data(), record_size) != 0;
+            const bool repeat = !record_pending && pointing_record_period != 0
+                                && num_frames - record_frame >= pointing_record_period;
+            if (changed || repeat) {
+                record = pointing;
+                record_seq_num = seq_num;
+                record_frame = num_frames;
+                record_pending = true;
             }
-            out_pointing_buf->allocate_new_metadata_object(pointing_frame_id);
-            const std::shared_ptr<chordMetadata> pointing_meta =
-                get_chord_metadata(out_pointing_buf, pointing_frame_id);
-            pointing_meta->set_from_frame_desc(
-                out_pointing_buf->get_frame_desc<kotekan::GenericNDArray>());
-            pointing_meta->set_fpga_seq_num(seq_num);
-            out_pointing_buf->mark_frame_full(unique_name, pointing_frame_id);
-            pointing_frame_id = (pointing_frame_id + 1) % out_pointing_buf->num_frames;
-            pointing_version = version;
-            pointing_written = true;
+            // A full buffer must not hold up the positions: the record waits for a later frame
+            if (record_pending && out_pointing_buf->is_frame_empty(pointing_frame_id)) {
+                uint8_t* frame =
+                    out_pointing_buf->wait_for_empty_frame(unique_name, pointing_frame_id);
+                if (frame == nullptr)
+                    break;
+                std::memcpy(frame, record.data(), record_size);
+                out_pointing_buf->allocate_new_metadata_object(pointing_frame_id);
+                const std::shared_ptr<chordMetadata> pointing_meta =
+                    get_chord_metadata(out_pointing_buf, pointing_frame_id);
+                pointing_meta->set_from_frame_desc(
+                    out_pointing_buf->get_frame_desc<kotekan::GenericNDArray>());
+                pointing_meta->set_fpga_seq_num(record_seq_num);
+                out_pointing_buf->mark_frame_full(unique_name, pointing_frame_id);
+                pointing_frame_id = (pointing_frame_id + 1) % out_pointing_buf->num_frames;
+                record_pending = false;
+            }
         }
 
         // Increment frames so next loop gets a new seq_num

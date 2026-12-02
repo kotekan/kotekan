@@ -76,7 +76,7 @@ private:
     // Kernel design parameters:
     static constexpr int cuda_number_of_complex_components = 2;
     static constexpr int cuda_number_of_dishes = 64;
-    static constexpr int cuda_number_of_frequencies = 464;
+    static constexpr int cuda_number_of_frequencies = 384;
     static constexpr int cuda_number_of_polarizations = 2;
     static constexpr int cuda_number_of_taps = 4;
     static constexpr int cuda_max_number_of_timesamples = 32768;
@@ -99,7 +99,7 @@ private:
     // Kernel call parameters:
     static constexpr int threads_x = 32;
     static constexpr int threads_y = 2;
-    static constexpr int max_blocks = 464;
+    static constexpr int max_blocks = 384;
     static constexpr int shmem_bytes = 49664;
 
     // Kernel name:
@@ -196,7 +196,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, E_rank> E_lengths = {
         64,
         2,
-        464,
+        384,
         32768,
     };
     static constexpr std::array<std::ptrdiff_t, E_rank> E_dimscalings = {
@@ -278,7 +278,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, info_rank> info_lengths = {
         32,
         2,
-        464,
+        384,
     };
     static constexpr std::array<std::ptrdiff_t, info_rank> info_dimscalings = {
         1,

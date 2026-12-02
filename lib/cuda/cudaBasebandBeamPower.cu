@@ -21,8 +21,8 @@ __device__ inline std::uint32_t sample_power(const std::uint8_t b) {
     return std::uint32_t(re * re + im * im);
 }
 
-// 256 times the mean of `sum` over `count` samples of one polarization, times 2 for the two
-// polarizations; 0 for no samples
+// 512 times the mean of `sum` over `count` samples, rounded to nearest and saturating; 0 for no
+// samples
 __host__ __device__ inline std::uint16_t scaled_mean(const std::uint64_t sum,
                                                      const std::uint64_t count) {
     if (count == 0)
