@@ -73,14 +73,22 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
 
     _serial = config.get_default<std::string>(unique_name, "serial", "");
     _fpga_image = config.get_default<std::string>(unique_name, "fpga_image", "");
-    _freq = config.get_default<double>(unique_name, "freq", 1225.0) * 1e6;
-    _sample_rate = config.get_default<double>(unique_name, "sample_bw", 122.88) * 1e6;
+    const double freq = config.get_default<double>(unique_name, "freq", 1225.0);
+    const double sample_bw = config.get_default<double>(unique_name, "sample_bw", 122.88);
+    const double ref_in_freq = config.get_default<double>(unique_name, "ref_in_freq", 0);
+    if (!(freq > 0) || !(sample_bw > 0) || ref_in_freq < 0) {
+        FATAL_ERROR("bladeRFInput: freq and sample_bw must be positive, and ref_in_freq not "
+                    "negative.");
+        return;
+    }
+    _freq = std::llround(freq * 1e6);
+    _sample_rate = std::llround(sample_bw * 1e6);
     _oversample = _sample_rate > MAX_STANDARD_RATE;
     // 0 when not set, in this block or a parent one.
     const double bandwidth = config.get_default<double>(unique_name, "bandwidth", 0);
     _gain = config.get_default<int>(unique_name, "gain", 30);
     _bias_tee = config.get_default<bool>(unique_name, "bias_tee", false);
-    _ref_in_freq = config.get_default<double>(unique_name, "ref_in_freq", 0) * 1e6;
+    _ref_in_freq = std::llround(ref_in_freq * 1e6);
     _num_buffers = config.get_default<int>(unique_name, "num_buffers", 64);
     _buffer_size = config.get_default<int>(unique_name, "buffer_size", 32768);
     _num_transfers = config.get_default<int>(unique_name, "num_transfers", 32);
@@ -109,7 +117,7 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
     _force_filter_open = config.get_default<bool>(unique_name, "force_filter_open", false);
     _data_port_delay = config.get_default<int>(unique_name, "data_port_delay", -1);
     _max_stream_restarts = config.get_default<int>(unique_name, "max_stream_restarts", 3);
-    if (_data_port_delay > 0xff) {
+    if (_data_port_delay < -1 || _data_port_delay > 0xff) {
         FATAL_ERROR("bladeRFInput: data_port_delay must be -1 or a register value 0-255, not {:d}",
                     _data_port_delay);
         return;
@@ -478,12 +486,12 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
     const bool has_freq = json_request.contains("freq");
     const bool has_gain = json_request.contains("gain");
     const bool has_bias_tee = json_request.contains("bias_tee");
-    uint64_t freq = 0;
+    double freq_mhz = 0;
     int gain = 0;
     bool bias_tee = false;
     try {
         if (has_freq)
-            freq = json_request["freq"].get<double>() * 1e6;
+            freq_mhz = json_request["freq"].get<double>();
         if (has_gain)
             gain = json_request["gain"].get<int>();
         if (has_bias_tee)
@@ -493,6 +501,11 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
                         kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
+    if (has_freq && !(freq_mhz > 0)) {
+        conn.send_error("freq must be positive.", kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    const uint64_t freq = std::llround(freq_mhz * 1e6);
     if (!has_freq && !has_gain && !has_bias_tee) {
         conn.send_error("Expected one or more of freq, gain and bias_tee.",
                         kotekan::HTTP_RESPONSE::BAD_REQUEST);
