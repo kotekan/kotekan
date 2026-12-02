@@ -1308,7 +1308,7 @@ numa_{{ numa }}:
                            0.89386546, 0.95477358, 0.98662733, 0.99942558,
                            0.99988676, 0.98905127, 0.95874124, 0.90094667,
                            0.81113021, 0.6999944, 0.59367968, 0.52614263] %}
-        upchan_gain: [{% for i in range(16) %}{{ 1.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
+        upchan_gain: [{% for i in range(16) %}{{ 4.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
         upchan_gain_buffer: host_upchan_U16_gain_buffer{{ numa_sfx }}
         # The frequencies of this domain (in GPU buffer order) are taken from
         # the metadata of the first frame of each of these buffers.
