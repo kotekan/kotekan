@@ -290,16 +290,17 @@ write_bb_power:
     frames_per_file: 4096
     record_per_frame_metadata: true
 
-# Where the beams pointed: one record from each half at start and after each re-pointing,
-# [16, 2] CIRS RA and Dec in degrees, with the FPGA_SEQ_NUM it applies from. One file per
-# 16 records, i.e. per start or re-pointing of the array.
+# Where the beams pointed: one record from each half at start, after each change and every
+# 10 min. A record is [16, 3]: CIRS RA and Dec in degrees, and 1 if the beam is on, 0 if it is
+# switched off or its target is below the horizon; it has the FPGA_SEQ_NUM it applies from.
+# One file per 16 records, i.e. per record of the array.
 bb_pointing_buffer:
     kotekan_buffer: ndarray
     num_frames: 64
     value_type: float32
-    extents: [{{ bb_num_beams }}, 2]
+    extents: [{{ bb_num_beams }}, 3]
     quantity_name: "bb_pointing"
-    dimnames: ["B", "RA/Dec"]
+    dimnames: ["B", "RA/Dec/on"]
     dimscalings: [1, 1]
     metadata_pool: bb_power_pool
 

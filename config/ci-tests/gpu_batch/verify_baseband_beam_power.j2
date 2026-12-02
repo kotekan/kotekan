@@ -29,7 +29,7 @@ num_polarizations: 2
 num_dishes: 64
 num_dishes_x: 8
 num_dishes_y: 12
-num_frequencies: 384
+num_frequencies: 464
 num_times: 8192
 frame_arrival_period: num_times * 5.12e-6
 
@@ -45,7 +45,7 @@ bf_mask_lifetime_in_samples: bb_phase_lifetime_in_samples
 box_begin: num_times + 1024 + 48
 box_end: num_times + 2048 + 80
 
-frequency_channels: [{% for f in range(384) %}{{ 1536 + 16 * f }}{{ ", " if not loop.last }}{% endfor %}]
+frequency_channels: [{% for f in range(464) %}{{ 768 + 16 * f }}{{ ", " if not loop.last }}{% endfor %}]
 
 telescope:
     name: CHORDTelescope
@@ -68,8 +68,8 @@ telescope:
 {% endfor %}
     sampling_rate_MHz: 3200.0
     fft_length: 16384
-    min_science_freq_MHz: 300.0
-    max_science_freq_MHz: 1500.0
+    min_science_freq_MHz: 150.0
+    max_science_freq_MHz: 1599.8046875
 
 main_pool:
     kotekan_metadata_pool: chordMetadata

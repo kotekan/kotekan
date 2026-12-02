@@ -7,16 +7,19 @@
   int4 beams from the voltage ring, cudaPLMaskBasebandBeamformer marks their lost samples and
   cudaBasebandBeamPower averages |J_X|^2 + |J_Y|^2 over bb_num_times_per_output samples.
   bufferSend sends frames of [samples_per_data_set / bb_num_times_per_output, 16, num_local_freq]
-  uint16, and a record of the pointings ([16, 2] CIRS RA and Dec) at start and after each
-  re-pointing, stamped with the first FPGA sample it applies to. The beams are tracking beams
-  0 to 15, pointed and switched on and off by /updatable_config/bb_tracking_beams
-  (pathfinder.j2); the power is sent only while /bb_write_enabled is on.
+  uint16, and a record of the pointings ([16, 3]: CIRS RA, Dec, and 1 if the beam is on) at
+  start, after each change and every 10 min, stamped with the first FPGA sample it applies to.
+  A beam is off if it is switched off or its target is below the horizon. The beams are
+  tracking beams 0 to 15, pointed and switched on and off by
+  /updatable_config/bb_tracking_beams (pathfinder.j2). kotekan stops on an update it rejects,
+  e.g. one without all 16 beams. The power is sent only while /bb_write_enabled is on.
 -#}
 {% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port with context %}
 # One phase matrix per bad feed mask frame
 bb_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
-# J = bb_gain · Σ_d w_d exp(iφ_d) E_d, with the largest gain weight w_d 1. 1/sqrt(num_dishes)
-# keeps the noise of the int4 beams at that of one input.
+# J = bb_gain · Σ_d w_d exp(iφ_d) E_d. An input with the median gain has |w_d| = 1/2, so
+# with 64 dishes the noise of the int4 beams is about half that of one input. That leaves room
+# for a bright source: cudaBasebandBeamPower reads too low once the beams reach the int4 range.
 bb_gain: 1 / 8
 
 {% for n in numa_halves %}
@@ -93,9 +96,9 @@ host_bb_pointing_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
     num_frames: 4
     value_type: float32
-    extents: [{{ bb_num_beams }}, 2]
+    extents: [{{ bb_num_beams }}, 3]
     quantity_name: "bb_pointing"
-    dimnames: ["B", "RA/Dec"]
+    dimnames: ["B", "RA/Dec/on"]
     dimscalings: [1, 1]
     metadata_pool: main_pool
 {%- if n.id %}
@@ -127,6 +130,8 @@ set_bb_beams:
         out_pos_buf: host_bb_beam_positions_buffer{{ n.sfx }}
         out_id_buf: host_bb_beam_ids_buffer{{ n.sfx }}
         out_pointing_buf: host_bb_pointing_buffer{{ n.sfx }}
+        # Every 10 min, for a recv node that was down when a pointing changed
+        pointing_record_period: 14305
         fixed_mode: manual
         time_downsampling_fpga: bb_phase_lifetime_in_samples
         num_beams: {{ bb_num_beams }}
@@ -259,7 +264,8 @@ send_bb_power:
         drop_frames: true
 {% endfor %}
 
-# The pointing records are a frame at start and one per re-pointing, from both halves
+# The pointing records are a frame at start, one per change and one every 10 min, from both
+# halves
 send_bb_pointing:
 {% for n in numa_halves %}
     pointing_{{ n.id }}:
