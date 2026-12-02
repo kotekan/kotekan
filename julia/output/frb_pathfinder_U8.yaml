@@ -13,7 +13,7 @@ kernel-description:
     frequency-downsampling-factor: 1
     number-of-complex-components: 2
     number-of-dishes: 64
-    number-of-frequencies: 512
+    number-of-frequencies: 768
     number-of-polarizations: 2
     number-of-timesamples: 4096
     input-gain: 0.051031036307982884
@@ -25,7 +25,7 @@ kernel-description:
     blocks_per_sm: 4
   call-parameters:
     threads: [32, 6]
-    blocks: [512]
+    blocks: [768]
     shmem_bytes: 13920
   kernel-symbol: "_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE"
   kernel-arguments:
@@ -69,8 +69,8 @@ kernel-description:
       intent: in
       type: Int4
       indices: [C, D, P, Fbar, Tbar]
-      shape: [2, 64, 2, 512, 4096]
-      strides: [1, 2, 128, 256, 131072]
+      shape: [2, 64, 2, 768, 4096]
+      strides: [1, 2, 128, 256, 196608]
     - name: "I"
       intent: out
       type: Float16
@@ -81,6 +81,6 @@ kernel-description:
       intent: out
       type: Int32
       indices: [thread, warp, block]
-      shapes: [32, 6, 512]
+      shapes: [32, 6, 768]
       strides: [1, 32, 192]
 ...
