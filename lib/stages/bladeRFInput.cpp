@@ -567,6 +567,10 @@ void bladeRFInput::stream() {
     uint64_t to_discard = _startup_discard;
     bool any_samples = false;
     int consecutive_errors = 0;
+    // A restart leaves a gap as long as the failed reads and the discard after them took, so
+    // the gap allowed after one grows by the time since the last good read.
+    bool restarted = false;
+    auto last_read = std::chrono::steady_clock::now();
 
     // RX is enabled only now, right before the first read. With seconds between the two the
     // stream sometimes never starts: 3 of 8 sessions with 3 s, none of 10 without, on the
@@ -602,6 +606,7 @@ void bladeRFInput::stream() {
                  bladerf_strerror(status), consecutive_errors, _max_stream_restarts);
             restart_metric.inc();
             to_discard = _startup_discard;
+            restarted = true;
             continue;
         }
         consecutive_errors = 0;
@@ -636,7 +641,13 @@ void bladeRFInput::stream() {
                 skip = back;
             } else {
                 const uint64_t gap = meta.timestamp - next_timestamp;
-                if (gap > _max_gap_fill) {
+                uint64_t max_gap = _max_gap_fill;
+                if (restarted)
+                    max_gap +=
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - last_read)
+                            .count()
+                        * _sample_rate;
+                if (gap > max_gap) {
                     FATAL_ERROR(
                         "The bladeRF dropped {:d} samples at once, more than max_gap_fill_ms "
                         "allows.",
@@ -656,8 +667,10 @@ void bladeRFInput::stream() {
             return;
         next_timestamp = meta.timestamp + meta.actual_count;
         after_gap = gap_now;
+        restarted = false;
 
         const auto now = std::chrono::steady_clock::now();
+        last_read = now;
         if (n_dropped > reported_dropped && now >= next_drop_report) {
             WARN("The bladeRF dropped {:d} samples ({:d} in total, in {:d} gaps), usually because "
                  "USB or this stage fell behind; they are zeros in the stream.",

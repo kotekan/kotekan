@@ -116,7 +116,9 @@
  *         1 while the VCTCXO is locked to the reference; only with @c ref_in_freq.
  *
  * A failed read restarts the stream, as libbladeRF intends, up to @c max_stream_restarts
- * times in a row. The bladeRF sometimes fails to start streaming at all, and then only
+ * times in a row. The samples lost meanwhile are zeros in the stream, as for a dropout, and
+ * the gap allowed after a restart is @c max_gap_fill_ms plus the time the restart took.
+ * The bladeRF sometimes fails to start streaming at all, and then only
  * re-opening it recovers, so the stage stops kotekan if no sample arrives after startup.
  * That failure followed a delay between enabling RX and the first read, so the stage enables
  * RX immediately before reading.
