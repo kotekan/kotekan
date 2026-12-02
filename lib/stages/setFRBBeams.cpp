@@ -148,12 +148,12 @@ setFRBBeams::setFRBBeams(Config& config, const std::string& unique_name,
     x_max(config.get_default<double>(unique_name, "x_max", 0.0)),
     y_min(config.get_default<double>(unique_name, "y_min", 0.0)),
     y_max(config.get_default<double>(unique_name, "y_max", 0.0)),
-    // seth's placement algorithm: will need (~10) spline terms also - don't currently have code for this
+    // seth's placement algorithm: will need (~10) spline terms also - don't currently have code for
+    // this
     radius_max(config.get_default<double>(unique_name, "r_max", 0.0)),
     angle_step(config.get_default<double>(unique_name, "angle_step", 0.0)),
     // turn on round-robin mode and specify how many pirate nodes we expect
-    roundrobin_n_nodes(config.get_default<uint32_t>(
-        unique_name, "roundrobin_n_nodes", 0)) {
+    roundrobin_n_nodes(config.get_default<uint32_t>(unique_name, "roundrobin_n_nodes", 0)) {
 
     if (time_downsampling_fpga == 0)
         FATAL_ERROR("time_downsampling_fpga must be positive");
@@ -286,12 +286,12 @@ std::vector<FRBBeam> setFRBBeams::build_seth_beams() const {
     std::vector<FRBBeam> grid_beams(num_beams);
     for (uint32_t b = 0; b < num_beams; b++) {
         // hack - sqrt placement rather than Seth's spline-based approach
-        float radius = sqrt((float)i / (float)(num_beams-1)) * r_max * deg2rad;
+        float radius = sqrt((float)i / (float)(num_beams - 1)) * r_max * deg2rad;
         float angle = b * angle_step * deg2rad;
         float x = radius * cos(angle);
         float y = radius * sin(angle);
         uint32_t rr_b = roundrobin_index(b);
-        grid_beams.at(rr_b) = {.id=b, .x_dir_grid=sin(x), .y_dir_grid=sin(y)};
+        grid_beams.at(rr_b) = {.id = b, .x_dir_grid = sin(x), .y_dir_grid = sin(y)};
     }
 }
 
