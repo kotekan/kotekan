@@ -41,7 +41,8 @@ using kotekan::round_down;
  * sample depends on `M*U` consecutive input samples (M = PFB taps, U = upchannelization
  * factor), so an output sample is valid only if all of them are valid -- a logical AND that also
  * downsamples the time axis by `U`. Only input frequency channels [Fmin, Fmax) are processed; the
- * result is written to the output's channels [0, Fmax-Fmin).
+ * result is written to the output's channels [0, Fmax-Fmin), or, with `output_fine_frequencies`,
+ * each coarse channel's mask to its `U` fine channels [0, (Fmax-Fmin)*U).
  *
  * @par GPU Memory
  * @gpu_mem Input expanded PL mask
@@ -66,7 +67,8 @@ using kotekan::round_down;
  * @conf  num_times                            Int.  Number of time samples per frame (input cadence).
  * @conf  num_frequencies                      Int.  Number of (input) frequencies on this node.
  * @conf  num_frequencies_out                  Int.  Output frequency count (total available; the
- *                                                   buffer may over-allocate, only Fmax-Fmin used).
+ *                                                   buffer may over-allocate, only Fmax-Fmin, or
+ *                                                   (Fmax-Fmin)*U, used).
  * @conf  num_polarizations                    Int.  Number of polarizations (2).
  * @conf  num_dishes                           Int.  Number of dishes.
  * @conf  upchannelization_factor              Int.  Time downsampling factor U (power of two).
@@ -79,6 +81,9 @@ using kotekan::round_down;
  *                                                   of this many FPGA samples.
  * @conf  Fmin                                 Int.  First input coarse channel to process.
  * @conf  Fmax                                 Int.  One past the last input coarse channel.
+ * @conf  output_fine_frequencies              Bool. Optional, default false. Write the mask
+ *                                                   once per fine channel, as a consumer of the
+ *                                                   upchannelized voltages needs it.
  * @conf  expanded_pl_mask_name                String.  Base name for the input pl_mask buffers.
  * @conf  upchannelized_expanded_pl_mask_name  String.  Base name for the output pl_mask buffers.
  */
@@ -119,6 +124,8 @@ private:
     // [0, Fmax-Fmin).
     const int Fmin;
     const int Fmax;
+    // Number of output channels per input channel: 1, or U with `output_fine_frequencies`
+    const int num_output_frequencies_per_input;
     const bool poison_buffers;
 
     // Kotekan buffer names
@@ -154,13 +161,17 @@ cudaPLMaskUpchannelizer::cudaPLMaskUpchannelizer(kotekan::Config& config,
     T_skip(T_offset - (cuda_number_of_taps - 1) * std::ptrdiff_t(upchannelization_factor) / 2),
     skip_rows(T_skip / 64), bit_offset(int(T_skip % 64)),
     Fmin(config.get<int>(unique_name, "Fmin")), Fmax(config.get<int>(unique_name, "Fmax")),
+    num_output_frequencies_per_input(
+        config.get_default<bool>(unique_name, "output_fine_frequencies", false)
+            ? upchannelization_factor
+            : 1),
     poison_buffers(config.get_default<bool>(unique_name, "poison_buffers", false)),
     // Buffer names
     expanded_pl_mask_name(config.get<std::string>(unique_name, "expanded_pl_mask_name")),
     upchannelized_expanded_pl_mask_name(
         config.get<std::string>(unique_name, "upchannelized_expanded_pl_mask_name")),
     // Buffers. The output keeps the same elements; its frequency dimension is the (possibly
-    // over-allocated) num_frequencies_out, of which only [0, Fmax-Fmin) is written.
+    // over-allocated) num_frequencies_out, of which only [0, (Fmax-Fmin)*R) is written.
     pl_expanded_mask(expanded_pl_mask_name, "pl_mask_exp",
                      std::array<std::ptrdiff_t, 5>{buffer_depth * div_noremainder(num_times, 64),
                                                    num_frequencies, num_polarizations,
@@ -188,9 +199,10 @@ cudaPLMaskUpchannelizer::cudaPLMaskUpchannelizer(kotekan::Config& config,
         FATAL_ERROR("Invalid channel range: require 0 <= Fmin ({:d}) <= Fmax ({:d}) <= "
                     "num_frequencies ({:d})",
                     Fmin, Fmax, num_frequencies);
-    if (Fmax - Fmin > num_frequencies_out)
-        FATAL_ERROR("Output buffer too small: Fmax-Fmin ({:d}) > num_frequencies_out ({:d})",
-                    Fmax - Fmin, num_frequencies_out);
+    if ((Fmax - Fmin) * num_output_frequencies_per_input > num_frequencies_out)
+        FATAL_ERROR("Output buffer too small: (Fmax-Fmin)*R ({:d}*{:d}) > num_frequencies_out "
+                    "({:d})",
+                    Fmax - Fmin, num_output_frequencies_per_input, num_frequencies_out);
 
     // The kernel wraps ring indices with a power-of-two bitmask, so both ring sizes (the slowest,
     // "Thi64" dimension) must be powers of two.
@@ -266,8 +278,8 @@ cudaEvent_t cudaPLMaskUpchannelizer::execute(cudaPipelineState& /*pipestate*/,
         did_set_metadata = true;
         pl_upchannelized_expanded_mask.set_metadata(pl_expanded_mask.get_metadata());
         // The upchannelizer downsamples the time axis by `upchannelization_factor`, and output
-        // frequency `f` is input frequency `Fmin + f` (all other metadata is copied by
-        // set_metadata above).
+        // frequencies `R*f` to `R*f+R-1` are input frequency `Fmin + f` (all other metadata is
+        // copied by set_metadata above).
         const auto& in_meta = pl_expanded_mask.get_metadata();
         const auto& out_meta = pl_upchannelized_expanded_mask.get_metadata();
         out_meta->set_time_downsampling_fpga(in_meta->get_time_downsampling_fpga()
@@ -283,12 +295,18 @@ cudaEvent_t cudaPLMaskUpchannelizer::execute(cudaPipelineState& /*pipestate*/,
                         "upchannelization indices",
                         num_frequencies, in_coarse_freq.size(), in_freq_upchan_factor.size(),
                         in_freq_upchan_index.size());
-        out_meta->set_coarse_freq(
-            std::vector<int>(in_coarse_freq.begin() + Fmin, in_coarse_freq.begin() + Fmax));
-        out_meta->set_freq_upchan_factor(std::vector<int>(in_freq_upchan_factor.begin() + Fmin,
-                                                          in_freq_upchan_factor.begin() + Fmax));
-        out_meta->set_freq_upchan_index(std::vector<int>(in_freq_upchan_index.begin() + Fmin,
-                                                         in_freq_upchan_index.begin() + Fmax));
+        const int R = num_output_frequencies_per_input;
+        std::vector<int> out_coarse_freq, out_freq_upchan_factor, out_freq_upchan_index;
+        for (int f = Fmin; f < Fmax; ++f) {
+            for (int r = 0; r < R; ++r) {
+                out_coarse_freq.push_back(in_coarse_freq.at(f));
+                out_freq_upchan_factor.push_back(in_freq_upchan_factor.at(f) * R);
+                out_freq_upchan_index.push_back(in_freq_upchan_index.at(f) * R + r);
+            }
+        }
+        out_meta->set_coarse_freq(out_coarse_freq);
+        out_meta->set_freq_upchan_factor(out_freq_upchan_factor);
+        out_meta->set_freq_upchan_index(out_freq_upchan_index);
         // Output bit `tbar` covers input samples [T_skip + U * tbar, T_skip + U * tbar + M * U).
         // Timestamps point to the beginning of a sample, so the output sample centred on this
         // window begins at input sample `T_offset + U * tbar`, as for the voltage upchannelizers.
@@ -320,9 +338,10 @@ cudaEvent_t cudaPLMaskUpchannelizer::execute(cudaPipelineState& /*pipestate*/,
 
     launch_upchannelize_pl_mask(reinterpret_cast<std::uint64_t*>(out_memory),
                                 reinterpret_cast<const std::uint64_t*>(in_memory), num_elements,
-                                num_frequencies, num_frequencies_out, Fmin, Fmax, num_times_64,
-                                size_in, pos_in, bit_offset, size_out, pos_out,
-                                upchannelization_factor, device.getStream(cuda_stream_id));
+                                num_frequencies, num_frequencies_out, Fmin, Fmax,
+                                num_output_frequencies_per_input, num_times_64, size_in, pos_in,
+                                bit_offset, size_out, pos_out, upchannelization_factor,
+                                device.getStream(cuda_stream_id));
 
     return record_end_event();
 }
