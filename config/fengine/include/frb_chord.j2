@@ -182,23 +182,25 @@ run_frb1_U1:
           Fbar_out_min: upchan_U1_min_output_channel
           Fbar_out_max: upchan_U1_max_output_channel
 
-{% for U in [2, 4, 8, 16, 32, 64] %}
+# The FRB1 beamformer of the band U reads the upchannelizer Uup and sums Uup / U of its fine
+# channels (see `upchan_chord.j2`)
+{% for U, Uup in [(2, 16), (4, 32), (8, 64), (16, 64), (32, 64), (64, 64)] %}
 run_frb1_U{{ U }}:
     gpu_0:
         kotekan_stage: cudaProcess
         gpu_id: 0
         in_buffers:
-            host_upchan_U{{ U }}_voltage_ringbuffer: host_upchan_U{{ U }}_voltage_ringbuffer
+            host_upchan_U{{ Uup }}_voltage_ringbuffer: host_upchan_U{{ Uup }}_voltage_ringbuffer
             host_frb1_U{{ U }}_phase_ringbuffer: host_frb1_U{{ U }}_phase_ringbuffer
         out_buffers:
             host_frb1_beams_ringbuffer: host_frb1_beams_ringbuffer
         commands:
-        - name: cudaFRBBeamformer_chord_U{{ U }}
-          voltage_name: upchan_U{{ U }}_voltage
+        - name: cudaFRBBeamformer_chord_U{{ Uup }}{% if Uup > U %}_Fds{{ Uup // U }}{% endif %}
+          voltage_name: upchan_U{{ Uup }}_voltage
           frb_phase_name: frb1_U{{ U }}_phase
           frb_beamgrid_name: frb1_beams
-          Fbar_in_min: 0
-          Fbar_in_max: upchan_U{{ U }}_max_output_channel - upchan_U{{ U }}_min_output_channel
+          Fbar_in_min: (upchan_U{{ U }}_min_channel - upchannelizer_U{{ Uup }}_min_channel) * {{ Uup }}
+          Fbar_in_max: (upchan_U{{ U }}_max_channel - upchannelizer_U{{ Uup }}_min_channel) * {{ Uup }}
           Fbar_out_min: upchan_U{{ U }}_min_output_channel
           Fbar_out_max: upchan_U{{ U }}_max_output_channel
 {% endfor %}
@@ -226,24 +228,25 @@ run_frb1_pl_U1:
           num_output_frequencies: upchan_all_max_num_output_channels
           num_output_times: buffer_depth * frb_num_output_times
 
-{% for U in [2, 4, 8, 16, 32, 64] %}
+{% for U, Uup in [(2, 16), (4, 32), (8, 64), (16, 64), (32, 64), (64, 64)] %}
 run_frb1_pl_U{{ U }}:
     gpu_0:
         kotekan_stage: cudaProcess
         gpu_id: 0
         in_buffers:
-            host_upchan_U{{ U }}_expanded_pl_mask_ringbuffer: host_upchan_U{{ U }}_expanded_pl_mask_ringbuffer
+            host_upchan_U{{ Uup }}_expanded_pl_mask_ringbuffer: host_upchan_U{{ Uup }}_expanded_pl_mask_ringbuffer
         out_buffers:
             host_frb1_pl_mask_ringbuffer: host_frb1_pl_mask_ringbuffer
         commands:
         - name: cudaPLMaskFRB1
-          pl_mask_name: upchan_U{{ U }}_expanded_pl_mask
+          pl_mask_name: upchan_U{{ Uup }}_expanded_pl_mask
           frb1_pl_mask_name: frb1_pl_mask
-          num_frequencies: upchan_U{{ U }}_max_num_channels
-          upchannelization_factor: {{ U }}
-          downsampling_factor: frb_downsampling_factor / {{ U }}
-          Fmin: 0
-          Fmax: upchan_U{{ U }}_max_channel - upchan_U{{ U }}_min_channel
+          num_frequencies: upchannelizer_U{{ Uup }}_max_num_channels
+          upchannelization_factor: {{ Uup }}
+          frequency_downsampling_factor: {{ Uup // U }}
+          downsampling_factor: frb_downsampling_factor / {{ Uup }}
+          Fmin: upchan_U{{ U }}_min_channel - upchannelizer_U{{ Uup }}_min_channel
+          Fmax: upchan_U{{ U }}_max_channel - upchannelizer_U{{ Uup }}_min_channel
           Fbar_out_min: upchan_U{{ U }}_min_output_channel
           Fbar_out_max: upchan_U{{ U }}_max_output_channel
           num_output_frequencies: upchan_all_max_num_output_channels
@@ -287,6 +290,7 @@ run_calc_frb2_weights:
         - name: cudaSyncInput
         - name: cudaCalcFRB2Weights
           frb2_num_frequencies: upchan_all_max_output_channel - upchan_all_min_output_channel
+          upchannelization_schedule_name: /frb_output_schedule
           frb2_beam_positions_name: frb2_beam_positions
           frb2_weights_name: frb2_weights
           metadata_source: host_voltage_buffer

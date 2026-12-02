@@ -32,6 +32,7 @@ tests='
     chimefrb:chimefrb_chime_U16_K4
     chimefrb:chimefrb_chime_U16_K8
     frb:frb_selftest
+    frb:frb_selftest_Fds8
     bb:bb_selftest
 '
 

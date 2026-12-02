@@ -111,21 +111,21 @@ host_frb_pl_mask_buffer:
     dimscalings: [frb_downsampling_factor, 1]
     metadata_pool: main_pool
 
-{% for U in [2, 4, 8, 16, 32, 64] %}
+{% for U in [16, 32, 64] %}
 host_upchan_U{{ U }}_expanded_pl_mask_buffer:
     kotekan_buffer: standard
     num_frames: buffer_depth
-    frame_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U{{ U }}_max_num_channels * (num_times / 64 / {{ U }})
+    frame_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchannelizer_U{{ U }}_max_num_channels * (num_times / 64 / {{ U }})
     metadata_pool: main_pool
 {% endfor %}
 
-{% for U in [2, 4, 8, 16, 32, 64] %}
+{% for U in [16, 32, 64] %}
 host_upchan_U{{ U }}_voltage_buffer:
     kotekan_buffer: ndarray
     num_frames: buffer_depth
-    # frame_size: num_dishes * num_polarizations * (upchan_U{{ U }}_max_num_channels * {{ U }}) * (num_times / {{ U }})
+    # frame_size: num_dishes * num_polarizations * (upchannelizer_U{{ U }}_max_num_channels * {{ U }}) * (num_times / {{ U }})
     value_type: int4x2_swapped_withoffset
-    extents: [num_times / {{ U }}, upchan_U{{ U }}_max_num_channels * {{ U }}, num_polarizations, num_dishes]
+    extents: [num_times / {{ U }}, upchannelizer_U{{ U }}_max_num_channels * {{ U }}, num_polarizations, num_dishes]
     quantity_name: "Ebar"
     dimnames: ["Tbar", "Fbar", "P", "D"]
     dimscalings: [{{ U }}, 1, 1, 1]
@@ -248,54 +248,6 @@ run_recv_rfi_SKbarbartilde:
           ring_buffer_size: buffer_depth * output_size
           out_buf: host_rfi_SKbartilde_buffer
 
-run_recv_upchan_U2_expanded_pl_mask:
-    gpu_0:
-        kotekan_stage: cudaProcess
-        gpu_id: 0
-        in_buffers:
-            host_upchan_U2_expanded_pl_mask_ringbuffer: host_upchan_U2_expanded_pl_mask_ringbuffer
-        out_buffers:
-            host_upchan_U2_expanded_pl_mask_buffer: host_upchan_U2_expanded_pl_mask_buffer
-        commands:
-        - name: cudaCopyFromRingbuffer
-          host_signal: host_upchan_U2_expanded_pl_mask_ringbuffer
-          gpu_mem_input: upchan_U2_expanded_pl_mask_buffer
-          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U2_max_num_channels * (num_times / 64 / 2)
-          ring_buffer_size: buffer_depth * output_size
-          out_buf: host_upchan_U2_expanded_pl_mask_buffer
-
-run_recv_upchan_U4_expanded_pl_mask:
-    gpu_0:
-        kotekan_stage: cudaProcess
-        gpu_id: 0
-        in_buffers:
-            host_upchan_U4_expanded_pl_mask_ringbuffer: host_upchan_U4_expanded_pl_mask_ringbuffer
-        out_buffers:
-            host_upchan_U4_expanded_pl_mask_buffer: host_upchan_U4_expanded_pl_mask_buffer
-        commands:
-        - name: cudaCopyFromRingbuffer
-          host_signal: host_upchan_U4_expanded_pl_mask_ringbuffer
-          gpu_mem_input: upchan_U4_expanded_pl_mask_buffer
-          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U4_max_num_channels * (num_times / 64 / 4)
-          ring_buffer_size: buffer_depth * output_size
-          out_buf: host_upchan_U4_expanded_pl_mask_buffer
-
-run_recv_upchan_U8_expanded_pl_mask:
-    gpu_0:
-        kotekan_stage: cudaProcess
-        gpu_id: 0
-        in_buffers:
-            host_upchan_U8_expanded_pl_mask_ringbuffer: host_upchan_U8_expanded_pl_mask_ringbuffer
-        out_buffers:
-            host_upchan_U8_expanded_pl_mask_buffer: host_upchan_U8_expanded_pl_mask_buffer
-        commands:
-        - name: cudaCopyFromRingbuffer
-          host_signal: host_upchan_U8_expanded_pl_mask_ringbuffer
-          gpu_mem_input: upchan_U8_expanded_pl_mask_buffer
-          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U8_max_num_channels * (num_times / 64 / 8)
-          ring_buffer_size: buffer_depth * output_size
-          out_buf: host_upchan_U8_expanded_pl_mask_buffer
-
 run_recv_upchan_U16_expanded_pl_mask:
     gpu_0:
         kotekan_stage: cudaProcess
@@ -308,7 +260,7 @@ run_recv_upchan_U16_expanded_pl_mask:
         - name: cudaCopyFromRingbuffer
           host_signal: host_upchan_U16_expanded_pl_mask_ringbuffer
           gpu_mem_input: upchan_U16_expanded_pl_mask_buffer
-          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U16_max_num_channels * (num_times / 64 / 16)
+          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchannelizer_U16_max_num_channels * (num_times / 64 / 16)
           ring_buffer_size: buffer_depth * output_size
           out_buf: host_upchan_U16_expanded_pl_mask_buffer
 
@@ -324,7 +276,7 @@ run_recv_upchan_U32_expanded_pl_mask:
         - name: cudaCopyFromRingbuffer
           host_signal: host_upchan_U32_expanded_pl_mask_ringbuffer
           gpu_mem_input: upchan_U32_expanded_pl_mask_buffer
-          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U32_max_num_channels * (num_times / 64 / 32)
+          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchannelizer_U32_max_num_channels * (num_times / 64 / 32)
           ring_buffer_size: buffer_depth * output_size
           out_buf: host_upchan_U32_expanded_pl_mask_buffer
 
@@ -340,57 +292,9 @@ run_recv_upchan_U64_expanded_pl_mask:
         - name: cudaCopyFromRingbuffer
           host_signal: host_upchan_U64_expanded_pl_mask_ringbuffer
           gpu_mem_input: upchan_U64_expanded_pl_mask_buffer
-          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U64_max_num_channels * (num_times / 64 / 64)
+          output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * upchannelizer_U64_max_num_channels * (num_times / 64 / 64)
           ring_buffer_size: buffer_depth * output_size
           out_buf: host_upchan_U64_expanded_pl_mask_buffer
-
-run_recv_upchan_U2_voltage:
-    gpu_0:
-        kotekan_stage: cudaProcess
-        gpu_id: 0
-        in_buffers:
-            host_upchan_U2_voltage_ringbuffer: host_upchan_U2_voltage_ringbuffer
-        out_buffers:
-            host_upchan_U2_voltage_buffer: host_upchan_U2_voltage_buffer
-        commands:
-        - name: cudaCopyFromRingbuffer
-          host_signal: host_upchan_U2_voltage_ringbuffer
-          gpu_mem_input: upchan_U2_voltage_buffer
-          output_size: num_dishes * num_polarizations * (upchan_U2_max_num_channels * 2) * (num_times / 2)
-          ring_buffer_size: buffer_depth * output_size
-          out_buf: host_upchan_U2_voltage_buffer
-
-run_recv_upchan_U4_voltage:
-    gpu_0:
-        kotekan_stage: cudaProcess
-        gpu_id: 0
-        in_buffers:
-            host_upchan_U4_voltage_ringbuffer: host_upchan_U4_voltage_ringbuffer
-        out_buffers:
-            host_upchan_U4_voltage_buffer: host_upchan_U4_voltage_buffer
-        commands:
-        - name: cudaCopyFromRingbuffer
-          host_signal: host_upchan_U4_voltage_ringbuffer
-          gpu_mem_input: upchan_U4_voltage_buffer
-          output_size: num_dishes * num_polarizations * (upchan_U4_max_num_channels * 4) * (num_times / 4)
-          ring_buffer_size: buffer_depth * output_size
-          out_buf: host_upchan_U4_voltage_buffer
-
-run_recv_upchan_U8_voltage:
-    gpu_0:
-        kotekan_stage: cudaProcess
-        gpu_id: 0
-        in_buffers:
-            host_upchan_U8_voltage_ringbuffer: host_upchan_U8_voltage_ringbuffer
-        out_buffers:
-            host_upchan_U8_voltage_buffer: host_upchan_U8_voltage_buffer
-        commands:
-        - name: cudaCopyFromRingbuffer
-          host_signal: host_upchan_U8_voltage_ringbuffer
-          gpu_mem_input: upchan_U8_voltage_buffer
-          output_size: num_dishes * num_polarizations * (upchan_U8_max_num_channels * 8) * (num_times / 8)
-          ring_buffer_size: buffer_depth * output_size
-          out_buf: host_upchan_U8_voltage_buffer
 
 run_recv_upchan_U16_voltage:
     gpu_0:
@@ -404,7 +308,7 @@ run_recv_upchan_U16_voltage:
         - name: cudaCopyFromRingbuffer
           host_signal: host_upchan_U16_voltage_ringbuffer
           gpu_mem_input: upchan_U16_voltage_buffer
-          output_size: num_dishes * num_polarizations * (upchan_U16_max_num_channels * 16) * (num_times / 16)
+          output_size: num_dishes * num_polarizations * (upchannelizer_U16_max_num_channels * 16) * (num_times / 16)
           ring_buffer_size: buffer_depth * output_size
           out_buf: host_upchan_U16_voltage_buffer
 
@@ -420,7 +324,7 @@ run_recv_upchan_U32_voltage:
         - name: cudaCopyFromRingbuffer
           host_signal: host_upchan_U32_voltage_ringbuffer
           gpu_mem_input: upchan_U32_voltage_buffer
-          output_size: num_dishes * num_polarizations * (upchan_U32_max_num_channels * 32) * (num_times / 32)
+          output_size: num_dishes * num_polarizations * (upchannelizer_U32_max_num_channels * 32) * (num_times / 32)
           ring_buffer_size: buffer_depth * output_size
           out_buf: host_upchan_U32_voltage_buffer
 
@@ -436,7 +340,7 @@ run_recv_upchan_U64_voltage:
         - name: cudaCopyFromRingbuffer
           host_signal: host_upchan_U64_voltage_ringbuffer
           gpu_mem_input: upchan_U64_voltage_buffer
-          output_size: num_dishes * num_polarizations * (upchan_U64_max_num_channels * 64) * (num_times / 64)
+          output_size: num_dishes * num_polarizations * (upchannelizer_U64_max_num_channels * 64) * (num_times / 64)
           ring_buffer_size: buffer_depth * output_size
           out_buf: host_upchan_U64_voltage_buffer
 
@@ -581,21 +485,6 @@ write_data:
         kotekan_stage: hdf5FileWrite
         in_buf: host_bb_pl_mask_buffer
         file_name: bb_pl_mask
-    write_upchan_U2_gain:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U2_gain_buffer
-        file_name: upchan_U2_gain
-        create_single_file: false  # not time-major
-    write_upchan_U4_gain:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U4_gain_buffer
-        file_name: upchan_U4_gain
-        create_single_file: false  # not time-major
-    write_upchan_U8_gain:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U8_gain_buffer
-        file_name: upchan_U8_gain
-        create_single_file: false  # not time-major
     write_upchan_U16_gain:
         kotekan_stage: hdf5FileWrite
         in_buf: host_upchan_U16_gain_buffer
@@ -611,18 +500,6 @@ write_data:
         in_buf: host_upchan_U64_gain_buffer
         file_name: upchan_U64_gain
         create_single_file: false  # not time-major
-    write_upchan_U2_expanded_pl_mask:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U2_expanded_pl_mask_buffer
-        file_name: upchan_U2_expanded_pl_mask
-    write_upchan_U4_expanded_pl_mask:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U4_expanded_pl_mask_buffer
-        file_name: upchan_U4_expanded_pl_mask
-    write_upchan_U8_expanded_pl_mask:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U8_expanded_pl_mask_buffer
-        file_name: upchan_U8_expanded_pl_mask
     write_upchan_U16_expanded_pl_mask:
         kotekan_stage: hdf5FileWrite
         in_buf: host_upchan_U16_expanded_pl_mask_buffer
@@ -635,18 +512,6 @@ write_data:
         kotekan_stage: hdf5FileWrite
         in_buf: host_upchan_U64_expanded_pl_mask_buffer
         file_name: upchan_U64_expanded_pl_mask
-    write_upchan_U2_voltage:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U2_voltage_buffer
-        file_name: upchan_U2_voltage
-    write_upchan_U4_voltage:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U4_voltage_buffer
-        file_name: upchan_U4_voltage
-    write_upchan_U8_voltage:
-        kotekan_stage: hdf5FileWrite
-        in_buf: host_upchan_U8_voltage_buffer
-        file_name: upchan_U8_voltage
     write_upchan_U16_voltage:
         kotekan_stage: hdf5FileWrite
         in_buf: host_upchan_U16_voltage_buffer
