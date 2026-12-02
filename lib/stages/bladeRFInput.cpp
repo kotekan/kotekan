@@ -345,8 +345,12 @@ bool bladeRFInput::configure_device() {
         FATAL_ERROR("bladerf_set_bias_tee() failed: {:s}", bladerf_strerror(status));
         return false;
     }
-    INFO("Tuned to {:d} Hz, gain mode {:s}, gain {:d} dB, bias tee {:s}", _freq, _gain_mode_name,
-         _gain, _bias_tee ? "on" : "off");
+    if (_gain_mode == BLADERF_GAIN_MGC)
+        INFO("Tuned to {:d} Hz, gain {:d} dB, bias tee {:s}", _freq, _gain,
+             _bias_tee ? "on" : "off");
+    else
+        INFO("Tuned to {:d} Hz, gain mode {:s}, bias tee {:s}", _freq, _gain_mode_name,
+             _bias_tee ? "on" : "off");
 
     // The RX mux is an FPGA register that survives closing and re-opening the device.
     status = bladerf_set_rx_mux(dev, BLADERF_RX_MUX_BASEBAND);
@@ -499,11 +503,12 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
     }
 
     int status = 0;
-    std::string failed;
+    std::string failed, applied;
     if (has_freq) {
         status = bladerf_set_frequency(dev, RX_CH, freq);
         if (status == 0) {
             _freq = freq;
+            applied += " freq";
             INFO("Retuned to {:d} Hz", _freq);
         } else {
             failed = "freq";
@@ -513,6 +518,7 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
         status = bladerf_set_gain(dev, RX_CH, gain);
         if (status == 0) {
             _gain = gain;
+            applied += " gain";
             INFO("Gain set to {:d} dB", _gain);
         } else {
             failed = "gain";
@@ -528,7 +534,9 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
         }
     }
     if (status != 0) {
-        conn.send_error(fmt::format("Setting {:s} failed: {:s}", failed, bladerf_strerror(status)),
+        conn.send_error(fmt::format("Setting {:s} failed: {:s}.{:s}", failed,
+                                    bladerf_strerror(status),
+                                    applied.empty() ? "" : " Already applied:" + applied),
                         kotekan::HTTP_RESPONSE::INTERNAL_ERROR);
         return;
     }
@@ -586,9 +594,8 @@ void bladeRFInput::stream() {
     bool restarted = false;
     auto last_read = std::chrono::steady_clock::now();
 
-    // RX is enabled only now, right before the first read. With seconds between the two the
-    // stream sometimes never starts: 3 of 8 sessions with 3 s, none of 10 without, on the
-    // first unit with FX3 2.6.0.
+    // RX is enabled only now, right before the first read: with seconds between the two the
+    // stream sometimes never starts.
     int status = bladerf_enable_module(dev, RX_CH, true);
     if (status != 0) {
         FATAL_ERROR("bladerf_enable_module() failed: {:s}", bladerf_strerror(status));
@@ -694,16 +701,19 @@ void bladeRFInput::stream() {
         }
         if (pll_metric != nullptr && now >= next_pll_check) {
             bool locked = false;
-            bladerf_get_pll_lock_state(dev, &locked);
-            pll_metric->set(locked ? 1 : 0);
-            if (locked != pll_locked) {
-                if (locked)
-                    INFO("The VCTCXO is locked to the reference again.");
-                else
-                    ERROR("The VCTCXO lost lock to the {:.3f} MHz reference; the sample clock is "
-                          "free running.",
-                          _ref_in_freq / 1e6);
-                pll_locked = locked;
+            // A failed read says nothing about the lock.
+            if (bladerf_get_pll_lock_state(dev, &locked) == 0) {
+                pll_metric->set(locked ? 1 : 0);
+                if (locked != pll_locked) {
+                    if (locked)
+                        INFO("The VCTCXO is locked to the reference again.");
+                    else
+                        ERROR(
+                            "The VCTCXO lost lock to the {:.3f} MHz reference; the sample clock is "
+                            "free running.",
+                            _ref_in_freq / 1e6);
+                    pll_locked = locked;
+                }
             }
             next_pll_check = now + std::chrono::seconds(1);
         }
