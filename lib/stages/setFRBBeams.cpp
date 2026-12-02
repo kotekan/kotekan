@@ -286,7 +286,7 @@ std::vector<FRBBeam> setFRBBeams::build_seth_beams() const {
     std::vector<FRBBeam> grid_beams(num_beams);
     for (uint32_t b = 0; b < num_beams; b++) {
         // hack - sqrt placement rather than Seth's spline-based approach
-        float radius = sqrt((float)i / (float)(num_beams - 1)) * r_max * deg2rad;
+        float radius = sqrt((float)b / (float)(num_beams - 1)) * r_max * deg2rad;
         float angle = b * angle_step * deg2rad;
         float x = radius * cos(angle);
         float y = radius * sin(angle);
