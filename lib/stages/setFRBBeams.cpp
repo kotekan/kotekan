@@ -150,7 +150,7 @@ setFRBBeams::setFRBBeams(Config& config, const std::string& unique_name,
     y_max(config.get_default<double>(unique_name, "y_max", 0.0)),
     // seth's placement algorithm: will need (~10) spline terms also - don't currently have code for
     // this
-    radius_max(config.get_default<double>(unique_name, "r_max", 0.0)),
+    r_max(config.get_default<double>(unique_name, "r_max", 0.0)),
     angle_step(config.get_default<double>(unique_name, "angle_step", 0.0)),
     // turn on round-robin mode and specify how many pirate nodes we expect
     roundrobin_n_nodes(config.get_default<uint32_t>(unique_name, "roundrobin_n_nodes", 0)) {
