@@ -63,6 +63,7 @@ add_library(
     restInspectFrame.cpp
     frbNetworkSend.cpp
     pulsarNetworkProcess.cpp
+    $<$<BOOL:${CUDAToolkit_FOUND}>:pirateFrbSend.cpp>
     bufferMerge.cpp
     bufferCopy.cpp
     bufferSwitch.cpp
@@ -125,6 +126,7 @@ add_library(
     $<$<BOOL:${Julia_FOUND}>:juliaHelloWorld.cpp>)
 
 target_include_directories(kotekan_stages PRIVATE .)
+target_include_directories(kotekan_stages PRIVATE libpirate)
 
 if(LIBAIRSPY_FOUND)
     target_sources(kotekan_stages PRIVATE airspyInput.cpp)
