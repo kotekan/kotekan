@@ -41,12 +41,14 @@
  * objects, each with the RA & DEC of the target location in CIRS. With
  * `updatable_config/tracking_beams`, they come instead from that updatable config block, whose
  * `tracking_beams` entry is the same list: a POST to it re-points the tracking beams from the next
- * output frame. The number of tracking beams is that of the initial block and does not change; an
- * update with another number, a missing field or a position that is not finite is logged and
- * ignored, and an invalid initial block stops kotekan.
+ * output frame. The number of tracking beams is that of the initial block and does not change.
+ * An update with another number, a missing field or a position that is not finite is rejected,
+ * which stops kotekan, as it does for every updatable config block. `out_pointing_buf` records
+ * which beam pointed where from which FPGA sample.
  *
- * A tracking beam with `active: false` is switched off: its position is NaN, which calcBBPhase
- * turns into zero phases, so the beam's voltage is zero.
+ * A tracking beam is on if it has `active: true` (the default) and its target is above the
+ * horizon of the GRID frame. A beam that is off has the position (NaN, NaN). calcBBPhase turns
+ * that into zero phases, so the beam's voltage is zero.
  *
  * The output beam position buffer contains the nx and ny components of each beam pointing
  * vector in the GRID frame (ie. direction cosines relative to the telescope). Tracking beams will
@@ -71,11 +73,17 @@
  * @buffer out_id_buf       Output beam IDs in the GRID frame.
  *      @buffer_format      NDArray uint64 [num_beams]
  *      @buffer_metadata    chordMetadata
- * @buffer out_pointing_buf Optional. The pointings in force: a frame at the first output frame
- *                          and at the first output frame after each update, with that frame's
- *                          `fpga_seq_num`. Per beam, the CIRS RA and Dec in degrees of an active
- *                          tracking beam, NaN for a fixed beam or a beam that is off.
- *      @buffer_format      NDArray float32 [num_beams, 2]
+ * @buffer out_pointing_buf Optional. The record of which beam pointed where, and when. A
+ *                          frame is written for the first output frame, and for each output
+ *                          frame from which a pointing changes or a beam goes on or off. It has
+ *                          the `fpga_seq_num` of that output frame. With
+ *                          `pointing_record_period`, the record in force is also repeated.
+ *                          Each beam has three values. The first two are the CIRS RA and Dec of
+ *                          a tracking beam in degrees, also while the beam is off. They are NaN
+ *                          for a fixed beam. The third is 1 if the beam is on and 0 if it is
+ *                          off. If the buffer has no empty frame, the record waits for one and
+ *                          the positions are not delayed.
+ *      @buffer_format      NDArray float32 [num_beams, 3]
  *      @buffer_metadata    chordMetadata
  *
  * @conf fixed_mode         string. Mode to generate fixed beams.
@@ -99,6 +107,9 @@
  * @conf tracking_beams     List of TrackingBBBeam.  The tracking beams to produce.
  * @conf updatable_config/tracking_beams  String, optional. Path of an updatable config block
  *                          holding `tracking_beams`, in place of the config parameter.
+ * @conf pointing_record_period  uint64, default 0. If not 0, `out_pointing_buf` also gets a
+ *                          frame every this many output frames, so that a consumer that
+ *                          missed a record gets the pointings again.
  *
  */
 class setBBBeams : public kotekan::Stage {
@@ -125,6 +136,7 @@ private:
     const std::string fixed_mode;
     const uint32_t num_beams;
     const uint64_t time_downsampling_fpga;
+    const uint64_t pointing_record_period;
     const std::vector<Beams::FixedBBBeam> fixed_beam_table;
     const std::vector<Beams::TrackingBBBeam> tracking_beam_table;
     const uint32_t num_x;
@@ -134,12 +146,11 @@ private:
     const double y_min;
     const double y_max;
     std::vector<Beams::FixedBBBeam> fixed_beams;
-    /// Guarded by tracking_mtx, with tracking_version, which counts the updates
+    /// Guarded by tracking_mtx, with tracking_version, which counts the updates and is 0 until
+    /// the initial block has arrived
     std::vector<Beams::TrackingBBBeam> tracking_beams;
     uint64_t tracking_version = 0;
     std::mutex tracking_mtx;
-    /// False while the constructor's subscribe() delivers the initial block
-    bool initialised = false;
 };
 
 #endif // SET_BB_BEAMS_HPP
