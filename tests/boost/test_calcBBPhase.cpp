@@ -72,11 +72,15 @@ struct harness {
     bufferContainer bc;
     std::unique_ptr<kotekan::Stage> stage;
 
+    // The phase of an input is -2π ν n·r / c in the first Nyquist zone, +2π ν n·r / c in the second
+    const double phase_sign;
+
     // `frequency_channels` is given to the stage if not empty. Without `start`, the test calls
     // the stage's main_thread itself.
     explicit harness(bool with_gains, const std::vector<int>& frequency_channels = {},
-                     bool start = true) :
-        pool(metadataPool::create(32, sizeof(chordMetadata), "pool", "chordMetadata")) {
+                     bool start = true, int nyquist_zone = 1) :
+        pool(metadataPool::create(32, sizeof(chordMetadata), "pool", "chordMetadata")),
+        phase_sign(nyquist_zone == 1 ? -1 : +1) {
         chordMetadata metadata; // register the metadata type from the static library
         json cfg = {{"cpu_affinity", {0}},
                     {"log_level", "WARN"},
@@ -91,6 +95,10 @@ struct harness {
         add_test_telescope_config(cfg);
         for (const char* key : {"telescope", "/telescope"}) {
             cfg[key]["num_dishes"] = num_dishes;
+            cfg[key]["nyquist_zone"] = nyquist_zone;
+            // A zone is 1600 MHz wide
+            cfg[key]["min_science_freq_MHz"] = 1600.0 * (nyquist_zone - 1) + 300;
+            cfg[key]["max_science_freq_MHz"] = 1600.0 * (nyquist_zone - 1) + 1500;
             cfg[key]["dish_inputs"] = json::array();
             for (int d = 0; d < num_dishes; ++d)
                 cfg[key]["dish_inputs"].push_back({{"dish_idx", d},
@@ -233,7 +241,8 @@ struct harness {
                                              / 299792458.0;
                         const double freq_hz =
                             telescope.to_freq_MHz(static_cast<freq_id_t>(coarse_freq.at(f))) * 1e6;
-                        std::complex<double> entry = std::polar(1.0, 2 * M_PI * freq_hz * delay);
+                        std::complex<double> entry =
+                            std::polar(1.0, phase_sign * 2 * M_PI * freq_hz * delay);
                         if (table >= 0)
                             entry *= std::polar(weight_abs[table][e], gain_angle(f, e));
                         if (e == bad || (beam == 1 && !second_beam_on))
@@ -261,6 +270,13 @@ BOOST_AUTO_TEST_CASE(test_without_gains) {
     h.put_position(1, false);
     h.put_mask(1, -1);
     h.check_phase(1, -1, -1, false);
+}
+
+BOOST_AUTO_TEST_CASE(test_second_nyquist_zone) {
+    harness h(false, {}, true, 2);
+    h.put_position(0);
+    h.put_mask(0, -1);
+    h.check_phase(0, -1, -1);
 }
 
 BOOST_AUTO_TEST_CASE(test_gain_weights) {
