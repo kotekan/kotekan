@@ -18,7 +18,8 @@ Base: `develop` at `b4a01af38` (#1926).
 | #1851 | `jbm/async-start` | `944510918` | 2026-11-05 | 2026-11-06 | kotekan: start the pipeline on its own thread, report it in /status |
 | #1903 | `jbm/incoherent-search` | `5510aebd4` | 2026-11-17 | 2026-11-30 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
 | #1938 | `eschnett-claude/baseband-beamformer-shared-memory-bff285` | `751d949a0` | 2026-12-01 | 2026-12-02 | Baseband beamformer: 32-bit sums, output scaled by a multiplier (`bb_scale`); merged into `develop` as `c6d1653ca` |
-| #1970 | `jbm/bb-beams` | `9ca422e0f` | 2026-12-01 | 2026-12-02 | Tracking beams: gain weights in calcBBPhase, updatable pointings and their record in setBBBeams, cudaBasebandBeamPower; pathfinder kernels for 464 frequencies, with the upchannelization schedule applied to 150 to 1600 MHz |
+| #1970 | `jbm/bb-beams` | `53fe45f39` | 2026-12-01 | 2026-12-03 | Tracking beams: gain weights in calcBBPhase, updatable pointings and their record in setBBBeams, cudaBasebandBeamPower. The head's code, without its merge of `develop` `2522bf86a`: `53fe45f39` is cherry-picked as `91cfa548e` |
+| #1979 | `jbm/pathfinder-464` | `89744c18d` | 2026-12-01 | 2026-12-02 | Pathfinder kernels for 464 frequencies, with the upchannelization schedule applied to 150 to 1600 MHz. Not #1979's head: `chord` keeps our regeneration until #1979 merges into `develop` |
 | #1983 | `jbm/n2accumulate-skipped-fraction` | `4fbf08f64` | 2026-12-03 | 2026-12-03 | N2Accumulate: report skipped_frames as a fraction (ports #1982 from `chime/upgrade`) |
 | #1984 | `jbm/eigen-baseline-mask` | `dda4452cd` | 2026-12-03 | 2026-12-03 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
