@@ -1119,6 +1119,8 @@ eigencalc{{ n.sfx }}:
     out_buf: n2_eigen_buffer{{ n.sfx }}
     # Mask the elements bufferBadInputs flags as bad, on top of the subset itself.
     mask_flagged_inputs: true
+    # Mask the baselines shorter than this, in metres: they carry cross-talk and diffuse emission.
+    min_baseline_m: 15.0
     # Convergence config
     tol_eval: 0.0001
     tol_evec: 0.001
