@@ -150,6 +150,30 @@ static void check_dump(Buffer& out, int& out_frame_id, uint64_t event_id, int fr
     }
 }
 
+// Wait until the dump of every frequency of an event has ended in an error, and check the
+// reason it gives.
+static void check_error(uint64_t event_id, const std::string& reason) {
+    json status;
+    for (int i = 0; i < 500; ++i) {
+        const auto reply = restClient::instance().make_request_blocking(
+            "/baseband?event_id=" + std::to_string(event_id), {}, "127.0.0.1",
+            restServer::instance().port());
+        BOOST_REQUIRE(reply.first);
+        status = json::parse(reply.second);
+        bool ended = true;
+        for (const json& dump : status)
+            ended &= dump.at("status") == "error";
+        if (ended)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    BOOST_REQUIRE_EQUAL(status.size(), freq_ids.size());
+    for (const json& dump : status) {
+        BOOST_CHECK_EQUAL(dump.at("status").get<std::string>(), "error");
+        BOOST_CHECK_EQUAL(dump.value("reason", ""), reason);
+    }
+}
+
 // Shuts the test's buffers down when it ends, also on a failed requirement, so the stage's
 // destructor does not wait on them forever.
 struct shutdown_buffers {
@@ -262,4 +286,18 @@ BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
     dumps = request_dump(3, start3, 1400, 0., 0.);
     for (int freq_idx : {3, 2, 1, 0})
         check_dump(out, out_frame_id, 3, freq_idx, start3 + 200, 1000);
+
+    // A request further ahead of the newest frame than the ring is long (32 frames) ends in an
+    // error, and the readout goes on to the requests after it.
+    request_dump(4, seq0 + (num_fed + 40) * samples_per_frame, 100, 0., 0.);
+    check_error(4, "Requested data is further ahead than the buffer is long.");
+
+    // The dumps of event 5 fill the output buffer (4 frequencies of 16 frames), so event 6
+    // finds no room and ends in an error. Event 5 is intact.
+    const int64_t start5 = seq0 + 50 * samples_per_frame;
+    request_dump(5, start5, 1000, 0., 0.);
+    request_dump(6, start5, 100, 0., 0.);
+    check_error(6, "No free space in the baseband buffer");
+    for (int freq_idx : {3, 2, 1, 0})
+        check_dump(out, out_frame_id, 5, freq_idx, start5, 1000);
 }

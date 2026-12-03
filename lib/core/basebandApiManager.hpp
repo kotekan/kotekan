@@ -126,7 +126,8 @@ public:
      *
      * The request MUST be a JSON dictionary, with the following elements:
      *   - event_id : int
-     *     Unique identifier of the event
+     *     Unique identifier of the event. `BasebandWriter` names an event's files by it
+     *     alone and appends to a file that exists, so a repeated identifier mixes two dumps.
      *   - start_unix_seconds : integer
      *     Whole part of the start time of the dump (seconds since Unix
      *     epoch) at the reference frequency channel

@@ -5,17 +5,16 @@
 -#}
 
 
-# num_dishes: the dump frames carry all num_elements = 2 * num_dishes inputs. Must match pathfinder.j2.
-{% set num_dishes = 64 %}
-
-# Time samples per dump frame; a frame holds one frequency. Must match pathfinder.j2.
-{% set baseband_samples_per_frame = 4096 %}
+# num_dishes: the dump frames carry all num_elements = 2 * num_dishes inputs.
+# baseband_samples_per_frame: time samples per dump frame; a frame holds one frequency.
+# Both are set in telescope.j2, where pathfinder.j2 takes them from too.
+{% from "telescope.j2" import num_dishes, baseband_samples_per_frame %}
 
 ---
 {% include "common.j2" %}
 
-# The cores recv.j2 leaves free (it uses 0-12), so both receivers can run on recv1.
-cpu_affinity: [13,14,15]
+# The receiver has the baseband VM (8 cores) to itself.
+cpu_affinity: [0,1,2,3,4,5,6,7]
 
 {% include "telescope.j2" %}
 
@@ -50,16 +49,14 @@ buffer_recv_baseband:
     listen_port: 11043
     drop_frames: false
     connection_timeout: 600
-    # REST port of the X-engine nodes, for the config tracker. Stated here so this instance
-    # can bind another port and share a node with the N2 receiver (recv.j2).
-    upstream_rest_port: 12048
 
 
 ## Write out the baseband dumps
 
 # One file per event and frequency:
 # <root_path>/baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data, each frame as its
-# BasebandMetadata followed by the samples. root_path must exist. A file stays open until
+# BasebandMetadata followed by the samples. root_path must exist. The writer appends to a
+# file that exists, so an event_id must not be used twice. A file stays open until
 # it has been idle for dump_timeout (60 s), and an event has 7424 of them, so this instance
 # needs a file descriptor limit well above the default 1024 (LimitNOFILE in the service unit).
 write_baseband:

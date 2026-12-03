@@ -248,6 +248,10 @@ void basebandReadout::end_processing(basebandDumpData::Status status, const uint
                     dump_status.reason = "No data captured.";
                     readout_counter.labels({std::to_string(freq_id), "no_data"}).inc();
                     break;
+                case basebandDumpData::Status::TooEarly:
+                    dump_status.reason = "Requested data is further ahead than the buffer is long.";
+                    readout_counter.labels({std::to_string(freq_id), "error"}).inc();
+                    break;
                 case basebandDumpData::Status::ReserveFailed:
                     dump_status.reason = "No free space in the baseband buffer";
                     readout_counter.labels({std::to_string(freq_id), "error"}).inc();
@@ -352,6 +356,14 @@ basebandDumpData basebandReadout::wait_for_data(const uint64_t event_id, const u
         int64_t last_sample_present = frame_fpga_seq + _samples_per_data_set;
         if (last_sample_present < trigger_end_fpga) {
             int64_t time_to_wait_seq = trigger_end_fpga - last_sample_present;
+            // The frequencies are read out in the order a dispersed signal arrives, so the next
+            // one is never far ahead. Data further ahead than the ring is long means a wrong
+            // start time: do not hold up the requests behind it.
+            if (frame_fpga_seq >= 0
+                && time_to_wait_seq > (int64_t)_samples_per_data_set * _num_frames_buffer) {
+                unlock_range(dump_start_frame, dump_end_frame);
+                return basebandDumpData::Status::TooEarly;
+            }
             if (!advance_info) {
                 // We only need to print this the first time
                 INFO("Advance dump trigger for {:d}, waiting for {:d} samples ({:.2f} sec)",
@@ -560,6 +572,8 @@ basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data) {
 
     if (stop_thread) {
         return basebandDumpData::Status::Cancelled;
+    } else if (stop_extract) {
+        return basebandDumpData::Status::ReserveFailed;
     } else {
         return basebandDumpData::Status::Ok;
     }

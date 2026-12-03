@@ -32,6 +32,10 @@ constexpr size_t TARGET_CHUNK_SIZE = 1024 * 1024;
  * This task manages a kotekan buffer, keeping it mostly full such that subsets
  * of the data can be written upon triggered request. A request is read out one
  * frequency at a time, highest frequency first, each frequency into its own output frames.
+ * The readout waits for requested data that has not arrived yet, as the low frequencies of
+ * a dispersed signal have not, and the requests behind it wait too. A frequency whose data
+ * is further ahead than the ring is long ends with an error. So does one that finds the
+ * output buffer full, which keeps the frames it had copied before then.
  *
  * @par Buffers
  * @buffer in_buf buffer to manage and read. Must be several frames larger than
@@ -131,7 +135,8 @@ private:
      * @param trigger_length_fpga number of FPGA samples to include in the dump
      *
      * @return A fully initialized `basebandDumpData` if the call succeeded, or
-     * an empty one if the frame data was not available for the time requested
+     * an empty one if the frame data was not available for the time requested:
+     * overwritten already (`Late`), or more than the ring's length ahead (`TooEarly`)
      */
     kotekan::basebandDumpData wait_for_data(const uint64_t event_id, const uint32_t freq_id,
                                             const uint32_t stream_freq_idx,
@@ -145,7 +150,8 @@ private:
      * @param data struct pointing to data to copy out of the ring buffer.
      *
      * @return `kotekan::basebandDumpData::Status::Ok` if the data was successfully copied, or one
-     * of the other enum values if there was an error
+     * of the other enum values if there was an error: `ReserveFailed` if the output buffer
+     * filled up before all of it was copied
      */
     kotekan::basebandDumpData::Status extract_data(kotekan::basebandDumpData data);
 
