@@ -24,6 +24,7 @@ import kotekan_src  # noqa: E402
 import b2b_code_check  # noqa: E402
 import e5b_code_check  # noqa: E402
 import glonass_ca_code_check  # noqa: E402
+import glonass_p_code_check  # noqa: E402
 import l1cd_code_check  # noqa: E402
 import l2oc_code_check  # noqa: E402
 import l3oc_code_check  # noqa: E402
@@ -51,6 +52,7 @@ CHECKS = (
     (l3oc_code_check, "glonassL3OCCode.cpp", "_cpp_codes", None, None),
     (l2oc_code_check, "glonassL2OCCode.cpp", "_cpp_codes", None, None),
     (glonass_ca_code_check, "glonassCACode.cpp", "cpp_code", None, None),
+    (glonass_p_code_check, "glonassPCode.cpp", "cpp_code", None, None),
 )
 
 
