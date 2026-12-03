@@ -4,7 +4,7 @@
 #include "Config.hpp"            // for Config
 #include "N2Layout.hpp"          // for N2Layout
 #include "Stage.hpp"             // for Stage
-#include "Telescope.hpp"         // for ElementOrder
+#include "Telescope.hpp"         // for ElementOrder, freq_id_t
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
 #include "prometheusMetrics.hpp" // for Gauge, MetricFamily, Counter
@@ -45,7 +45,8 @@
  * - Attributes: version, file_mode (CHORD/CHIME), abs_file_idx,
  *   num_file_t, num_elements, num_prod, num_ev, num_freq, n2_layout, telescope
  *   geometry (origin, orientations, dish maps), EOP tables, num_file_f.
- * - Index maps: /index_map/freq (MHz + width per file frequency), /index_map/prod,
+ * - Index maps: /index_map/freq (MHz + width per file frequency), /index_map/freq_id and
+ *   /index_map/freq_upchan_index (coarse channel and fine channel of each), /index_map/prod,
  *   per-element input tables over the frame's elements (/index_map/dish_idx, pol,
  *   grid_x_idx, grid_y_idx, feed_pos_disp_m, coelev_disp_deg, type, label), and
  *   /index_map/dish_positions_in_grid_coords per dish.
@@ -74,12 +75,14 @@ public:
     enum FileMode { CHORD, CHIME };
 
     // Structural information and fixed sizes
-    const size_t num_elements;      // number of inputs / elements
-    const size_t num_prod;          // number of products
-    const size_t num_ev;            // number of eigenvectors/values
-    const ElementOrder input_order; // element ordering on input frameviews.
-    const size_t num_file_f;        // number of frequencies
-    const size_t num_file_t;        // frames ("time" dimension)
+    const size_t num_elements;        // number of inputs / elements
+    const size_t num_prod;            // number of products
+    const size_t num_ev;              // number of eigenvectors/values
+    const ElementOrder input_order;   // element ordering on input frameviews.
+    const freq_id_t min_file_freq_id; // coarse freq_id of the first file frequency
+    const size_t freq_upchan_factor;  // fine channels per coarse channel
+    const size_t num_file_f;          // number of (fine) frequencies
+    const size_t num_file_t;          // frames ("time" dimension)
 
     // file bookkeeping owned by this object
     const FileMode file_mode;       // CHORD or CHIME (or other?)-type file
@@ -180,11 +183,12 @@ public:
 
     N2FileData(FileMode file_mode_, uint64_t num_file_t_, const N2FrameView& fv,
                const double open_wall_s_, const uint64_t abs_file_idx_,
-               const ElementOrder input_order_, const size_t blocksize_f_,
-               const size_t blocksize_p_, const size_t blocksize_t_, const std::string compression_,
-               const size_t compression_level_, const bool use_bitshuffle_,
-               const std::string base_dir_, const std::string baseband_gain_file_,
-               const int baseband_gain_update_idx_ = -1);
+               const ElementOrder input_order_, const freq_id_t min_file_freq_id_,
+               const size_t num_file_coarse_f_, const size_t freq_upchan_factor_,
+               const size_t blocksize_f_, const size_t blocksize_p_, const size_t blocksize_t_,
+               const std::string compression_, const size_t compression_level_,
+               const bool use_bitshuffle_, const std::string base_dir_,
+               const std::string baseband_gain_file_, const int baseband_gain_update_idx_ = -1);
 
     /**
      * @brief Add a frame of data at the computed time index.
@@ -347,6 +351,13 @@ public:
  * @conf late_frame_grace_seconds UInt. Grace period in seconds for late frames (default: 60).
  * @conf max_frames               Int. Stop writing after this many frames (-1 = unlimited).
  * @conf input_order              ElementOrder. The element order of input buffer.
+ * @conf input_upchannelization_factor UInt. Fine channels U per coarse channel in the input
+ *                                (default 1). Every frame must carry freq_upchan_factor U; its
+ *                                file frequency is (freq_id - min_freq_id) * U + freq_upchan_index.
+ * @conf min_freq_id              UInt. Coarse freq_id of the first file frequency (default: the
+ *                                telescope's min_science_freq_id).
+ * @conf max_freq_id              UInt. Coarse freq_id of the last file frequency (default: the
+ *                                telescope's max_science_freq_id).
  *
  * @par Metrics
  * @metric kotekan_hdf5N2Write_write_time_seconds        Duration to write the last flush
@@ -429,6 +440,9 @@ private:
         _late_frame_grace_seconds;   /// Grace period in seconds for late frames (default: 60)
     const int _max_frames;           /// Stop writing after this many frames (-1 = unlimited)
     const ElementOrder _input_order; /// The element ordering in input buffers.
+    const std::uint32_t _freq_upchan_factor; /// Fine channels per coarse channel
+    const freq_id_t _min_file_freq_id;       /// Coarse freq_id of the first file frequency
+    const freq_id_t _max_file_freq_id;       /// Coarse freq_id of the last file frequency
 
     Buffer* const _buffer;
     /// Optional bad feed mask stream; null when unwired.

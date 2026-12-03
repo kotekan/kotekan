@@ -493,6 +493,8 @@ BOOST_AUTO_TEST_CASE(test_metadata_dataset_identity_roundtrip) {
     N2Metadata source;
     source.dataset_id = id;
     source.freq_id = 614;
+    source.freq_upchan_factor = 8;
+    source.freq_upchan_index = 5;
     source.n_usable_variance_pairs = 7;
 
     N2MetadataFormat wire;
@@ -504,6 +506,8 @@ BOOST_AUTO_TEST_CASE(test_metadata_dataset_identity_roundtrip) {
     BOOST_CHECK_EQUAL(binary_copy.set_from_bytes(bytes, sizeof(wire)), sizeof(wire));
     BOOST_CHECK(binary_copy.dataset_id == id);
     BOOST_CHECK_EQUAL(binary_copy.freq_id, source.freq_id);
+    BOOST_CHECK_EQUAL(binary_copy.freq_upchan_factor, 8);
+    BOOST_CHECK_EQUAL(binary_copy.freq_upchan_index, 5);
     BOOST_CHECK_EQUAL(binary_copy.n_usable_variance_pairs, 7);
 
     auto encoded = source.to_json();
@@ -512,11 +516,17 @@ BOOST_AUTO_TEST_CASE(test_metadata_dataset_identity_roundtrip) {
     from_json(encoded, json_copy);
     BOOST_CHECK(json_copy.dataset_id == id);
     BOOST_CHECK_EQUAL(json_copy.freq_id, source.freq_id);
+    BOOST_CHECK_EQUAL(json_copy.freq_upchan_factor, 8);
+    BOOST_CHECK_EQUAL(json_copy.freq_upchan_index, 5);
     BOOST_CHECK_EQUAL(json_copy.n_usable_variance_pairs, 7);
 
     encoded.erase("dataset_id");
     encoded.erase("n_usable_variance_pairs");
+    encoded.erase("freq_upchan_factor");
+    encoded.erase("freq_upchan_index");
     from_json(encoded, json_copy);
     BOOST_CHECK(json_copy.dataset_id == dset_id_t::null);
     BOOST_CHECK_EQUAL(json_copy.n_usable_variance_pairs, 0);
+    BOOST_CHECK_EQUAL(json_copy.freq_upchan_factor, 1);
+    BOOST_CHECK_EQUAL(json_copy.freq_upchan_index, 0);
 }

@@ -578,10 +578,13 @@ void N2Accumulate::main_thread() {
         }
         if (coarse_freq_order.empty()) {
             coarse_freq_order = frame_coarse_freq;
-            if (_upchannelization_factor > 1
-                && (!frame_metadata->has_freq_upchan_factor()
-                    || frame_metadata->get_freq_upchan_factor()
-                           != std::vector<int>(_num_freq_per_n2k_frame, _upchannelization_factor)))
+            // Coarse channels may leave the upchannelization factors unset
+            const std::vector<int> frame_upchan_factor =
+                frame_metadata->has_freq_upchan_factor()
+                    ? frame_metadata->get_freq_upchan_factor()
+                    : std::vector<int>(_num_freq_per_n2k_frame, 1);
+            if (frame_upchan_factor
+                != std::vector<int>(_num_freq_per_n2k_frame, _upchannelization_factor))
                 FATAL_ERROR("N2Accumulate input_upchannelization_factor {:d} differs from the "
                             "upchannelization factors in the correlation metadata",
                             _upchannelization_factor);
@@ -994,22 +997,25 @@ void N2Accumulate::update_fringestop(int64_t bin_start_seq) {
 
 void N2Accumulate::set_frequencies(const chordMetadata& metadata) {
     const std::vector<int> coarse_freq = metadata.get_coarse_freq();
-    // Coarse channels have upchannelization factor 1 and index 0
-    const std::vector<int> upchan_factor = metadata.has_freq_upchan_factor()
-                                               ? metadata.get_freq_upchan_factor()
-                                               : std::vector<int>(coarse_freq.size(), 1);
+    // Coarse channels have index 0
     const std::vector<int> upchan_index = metadata.has_freq_upchan_index()
                                               ? metadata.get_freq_upchan_index()
                                               : std::vector<int>(coarse_freq.size(), 0);
+    const int U = _upchannelization_factor;
     _freq_MHz.resize(_num_freq_per_n2k_frame);
+    _freq_upchan_index.resize(_num_freq_per_n2k_frame);
     _freq_labels.resize(_num_freq_per_n2k_frame);
     for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
         const freq_id_t freq_id = static_cast<freq_id_t>(coarse_freq.at(f));
-        const int U = upchan_factor.at(f);
         const int u = upchan_index.at(f);
+        if (u < 0 || u >= U)
+            FATAL_ERROR("N2Accumulate: fine channel index {:d} of frequency {:d} is outside "
+                        "[0, {:d})",
+                        u, f, U);
         // Fine channel `u` of `U` is centred at an offset of (u + 1/2) / U - 1/2 coarse channels
         _freq_MHz.at(f) =
             _tel.to_freq_MHz(freq_id) + _tel.freq_width_MHz(freq_id) * ((u + 0.5) / U - 0.5);
+        _freq_upchan_index.at(f) = u;
         _freq_labels.at(f) =
             U == 1 ? std::to_string(freq_id) : fmt::format(fmt("{:d}_{:d}"), freq_id, u);
     }
@@ -1356,6 +1362,8 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
 
         meta->freq_id = coarse_freq.at(f);
         meta->freq_MHz = _freq_MHz.at(f);
+        meta->freq_upchan_factor = _upchannelization_factor;
+        meta->freq_upchan_index = _freq_upchan_index.at(f);
 
         meta->abs_time_idx = _accum_bin_idx;
 

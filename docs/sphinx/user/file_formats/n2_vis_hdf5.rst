@@ -97,8 +97,8 @@ Dimension symbols
      - Meaning
    * - :math:`N_f`
      - ``frequency``
-     - science frequency channels (``num_file_f`` attribute; the telescope's
-       science band)
+     - frequency channels (``num_file_f`` attribute; by default the
+       telescope's science band, times :math:`U` for upchannelized data)
    * - :math:`N_p`
      - ``product``
      - correlation products; :math:`N_e(N_e+1)/2` for the ``FullUpperTri``
@@ -138,10 +138,19 @@ by ``dish``; see below.)
 **Frequency axis.**
 Index :math:`f` along the ``frequency`` axis corresponds to FPGA channel
 ``freq_id`` :math:`= f_{\min} + f`, where :math:`f_{\min}` is the
-telescope's first science channel. The physical centre frequency and width
-of each channel are in ``/index_map/freq``. The telescope may have more
-channels in total (``num_telescope_f``) than are written
-(``num_file_f``).
+telescope's first science channel, or the stage's ``min_freq_id``. The
+physical centre frequency and width of each channel are in
+``/index_map/freq``. The telescope may have more channels in total
+(``num_telescope_f``) than are written (``num_file_f``).
+
+Upchannelized data (``freq_upchan_factor`` attribute :math:`U > 1`) splits
+each FPGA channel into :math:`U` fine channels, stored next to each other:
+index :math:`f` is fine channel :math:`u = f \bmod U` of
+``freq_id`` :math:`= f_{\min} + \lfloor f / U \rfloor`. Fine channel
+:math:`u` is centred at :math:`(u + 1/2)/U - 1/2` FPGA channel widths from
+the FPGA channel's centre and is :math:`1/U` as wide.
+``/index_map/freq_id`` and ``/index_map/freq_upchan_index`` give
+``freq_id`` and :math:`u` of each index.
 
 **Product ordering (FullUpperTri).**
 Products enumerate the upper triangle of the :math:`N_e \times N_e`
@@ -234,7 +243,10 @@ File identity and structure
      - Time bins per file, :math:`N_t`.
    * - ``num_file_f``
      - uint64
-     - Science frequency channels in the file, :math:`N_f`.
+     - Frequency channels in the file, :math:`N_f`.
+   * - ``freq_upchan_factor``
+     - uint64
+     - Fine channels :math:`U` per FPGA channel; 1 if not upchannelized.
    * - ``num_telescope_f``
      - uint64
      - Total telescope channels.
@@ -405,6 +417,15 @@ leave them out.
      - compound {centre: f8, width: f8}
      - Centre frequency and channel width in MHz of each ``frequency``
        index.
+   * - ``freq_id``
+     - (:math:`N_f`)
+     - u4
+     - FPGA channel of each ``frequency`` index.
+   * - ``freq_upchan_index``
+     - (:math:`N_f`)
+     - u4
+     - Fine channel :math:`u` within the FPGA channel; 0 if not
+       upchannelized.
    * - ``prod``
      - (:math:`N_p`)
      - compound {input_a: u2, input_b: u2}
