@@ -83,6 +83,7 @@ void N2TimeDownsample::main_thread() {
 
     int64_t num_rotations = -1;
     int32_t freq_id = -1; // needs to be set by first frame
+    uint32_t freq_upchan_index = 0;
     double freq_MHz = -1.0;
 
     // Whether we're waiting for an accumulation bin to start.
@@ -130,6 +131,7 @@ void N2TimeDownsample::main_thread() {
 
             // Get parameters from first frame
             freq_id = frame.freq_id;
+            freq_upchan_index = frame.freq_upchan_index;
             freq_MHz = frame.freq_MHz;
 
             era_bin_idx = (uint32_t)(frame.bin_eop.ERA_deg / era_bin_width);
@@ -162,7 +164,7 @@ void N2TimeDownsample::main_thread() {
 
         // Check that this is the frequency we care about,
         // throw runtime error if not.
-        if (frame.freq_id != (unsigned)freq_id) {
+        if (frame.freq_id != (unsigned)freq_id || frame.freq_upchan_index != freq_upchan_index) {
             throw std::runtime_error("Cannot downsample stream with more than one frequency.");
         }
 

@@ -41,6 +41,8 @@ size_t N2Metadata::set_from_bytes(const char* bytes, [[maybe_unused]] size_t len
     abs_time_idx = fmt->abs_time_idx;
     freq_id = fmt->freq_id; // this is an int in chordMetadata, maybe change later
     freq_MHz = fmt->freq_MHz;
+    freq_upchan_factor = fmt->freq_upchan_factor;
+    freq_upchan_index = fmt->freq_upchan_index;
 
     time_center_eop = fmt->time_center_eop;
     bin_eop = fmt->bin_eop;
@@ -79,6 +81,8 @@ size_t N2Metadata::serialize(char* bytes) {
     fmt->abs_time_idx = abs_time_idx;
     fmt->freq_id = freq_id; // this is an int in chordMetadata, maybe change later
     fmt->freq_MHz = freq_MHz;
+    fmt->freq_upchan_factor = freq_upchan_factor;
+    fmt->freq_upchan_index = freq_upchan_index;
     fmt->time_center_eop = time_center_eop;
     fmt->bin_eop = bin_eop;
     fmt->bin_start_ERA_deg = bin_start_ERA_deg;
@@ -141,6 +145,8 @@ void to_json(nlohmann::json& j, const N2Metadata& m) {
     j.emplace("abs_time_idx", m.abs_time_idx);
     j.emplace("freq_id", m.freq_id); // this is an int in chordMetadata, maybe change later
     j.emplace("freq_MHz", m.freq_MHz);
+    j.emplace("freq_upchan_factor", m.freq_upchan_factor);
+    j.emplace("freq_upchan_index", m.freq_upchan_index);
 
     j.emplace("time_center_eop", m.time_center_eop);
     j.emplace("bin_eop", m.bin_eop);
@@ -176,6 +182,9 @@ void from_json(const nlohmann::json& j, N2Metadata& m) {
     m.abs_time_idx = j.at("abs_time_idx");
     m.freq_id = j.at("freq_id"); // this is an int in chordMetadata, maybe change later
     m.freq_MHz = j.at("freq_MHz");
+    // Older JSON has no upchannelized frames
+    m.freq_upchan_factor = j.value("freq_upchan_factor", uint32_t(1));
+    m.freq_upchan_index = j.value("freq_upchan_index", uint32_t(0));
 
     m.time_center_eop = j.at("time_center_eop");
     m.bin_eop = j.at("bin_eop");
