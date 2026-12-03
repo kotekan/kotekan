@@ -58,6 +58,7 @@ GNSS_SITE_LL=${GNSS_SITE_LL:-"--lat 49.3199845 --lon -119.62262691 --alt 528.4"}
 # is in the code table), 146.5 m each; code_len is the 20 ms primary, not the 1 s baked code.
 # L2OF's carrier is the k = 0 centre (each satellite sits k x 437.5 kHz off it) and code_len the
 # 511-chip C/A primary, not the 20 ms Manchester-tiled code; 587 m chips at 511 kcps.
+# L2P's are 5.11 Mcps chips (58.7 m) on L2OF's carriers; code_len the 1 ms primary, not the 1 s code.
 #   chain  sys carrier_hz   chip_rate_hz  code_len
 GNSS_CHAIN_RF="
 gps_l5  G 1176450000 10230000 10230
@@ -71,6 +72,7 @@ gps_l2c G 1227600000   511500 10230
 glo_l3oc R 1202025000 10230000 10230
 glo_l2oc R 1248060000  2046000 40920
 glo_l2of R 1246000000   511000   511
+glo_l2p R 1246000000  5110000  5110
 sbas_l5 S 1176450000 10230000 10230
 bds_b1i C 1561098000  2046000  2046
 gps_l1ca G 1575420000  1023000  1023
