@@ -210,6 +210,12 @@ std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
         (void)prn; // shared by every satellite, as GLO_L2OF
         return glonass::p_code();
     }
+    if (name == "GLO_L2P_MS") {
+        // The first millisecond of the shared P code: glo_l2p's primary (gnssSignal.hpp).
+        (void)prn;
+        const auto& a = glonass::p_code();
+        return std::vector<int8_t>(a.begin(), a.begin() + 5110);
+    }
     if (name == "GLO_L2OC_P")
         return glonass::generate_l2ocp_code(prn); // already a vector (zeros = TDM'd data slots)
     // L2OC-p with the shared OC2 baked in: 50 periods of 40920 chips, 1 s (a code phase in this
