@@ -967,6 +967,26 @@ inline constexpr SignalDescriptor GLO_L2OC_P_OC = {
     /*tdm_phase=*/0,
 };
 
+/// The first millisecond of the GLONASS P code (5110 chips): the primary of the glo_l2p chain, not
+/// a periodic code of its own. The broker keeps that chain's code phase and clock mod 1 ms, as it
+/// keeps L2OF's mod one C/A period, and places the millisecond within the 1 s GLO_L2P code from
+/// absolute time, as it places GLO_L2OC_P_OC's 20 ms period (long_code_segments 1000). The record
+/// slot-2 argument is reduced mod 5110 chips (record_cp_mod_chips), so float32 keeps ~5e-4 chip
+/// where the 5,110,000-chip phase would keep 0.5. Never searched alone.
+inline constexpr SignalDescriptor GLO_L2P_MS = {
+    "GLO_L2P_MS",
+    1246.0e6,
+    5.11e6,
+    5110,
+    1e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
 /// GLONASS L2 P (FDMA, the GLO_L2OF carriers), in quadrature with L2OF: one 5,110,000-chip code
 /// at 5.11 Mcps, 1 s, shared by every satellite (glonassPCode; not in the ICD). Chip 0 is sent on
 /// the GLONASS second, a whole number of seconds from GPS time as for GLO_L2OC_P_OC, so the broker
@@ -1022,7 +1042,7 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &GLO_L2OF,     &GLO_L2OC_P,   &GAL_E6_C_CS,  &GLO_L3OC_P_NH, &GLO_L2OC_P_OC, &SBAS_L5_I,
     &SBAS_L5_I_MC, &GLO_L2OF_MC,  &GW_1202,      &BDS_B1I_NH,    &GPS_L1CA_BIT,  &SBAS_L1,
     &SBAS_L1_SYM,  &GAL_E1C_CS,   &GPS_L5_I_NH,  &GAL_E5A_I_CS,  &BDS_B2A_D_CS,  &GAL_E5B_I_CS,
-    &QZSS_L5_Q,    &QZSS_L5_Q_NH, &QZSS_L2C_CM,  &QZSS_L2C_CL,   &GLO_L2P};
+    &QZSS_L5_Q,    &QZSS_L5_Q_NH, &QZSS_L2C_CM,  &QZSS_L2C_CL,   &GLO_L2P,       &GLO_L2P_MS};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {
