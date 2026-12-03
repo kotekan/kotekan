@@ -118,6 +118,23 @@ inline bool fleet_lane_direction(const FleetLane& L, const ElemSteer& geo, doubl
     return true;
 }
 
+/// The raw-frame direction of a sky source with unit instrument response along the track @p S
+/// on a channel at @p f_hz at time @p t: conj(D(f, e(t))), D the phasor ElemSteer::shift gives,
+/// which is fleet_lane_direction's for a lane steered exactly onto the source (q = conj(D(f_src,
+/// e))). @p sh is scratch; out holds geo.n_elem() entries. False if the track is degenerate (out
+/// untouched).
+inline bool source_direction(const FleetLane& S, const ElemSteer& geo, double f_hz, double t,
+                             std::vector<ElemSteer::cf>& sh, std::complex<double>* out) {
+    double e[3];
+    if (!S.los_at(t, e))
+        return false;
+    const int n = geo.n_elem();
+    sh.resize((size_t)n);
+    geo.shift(e, f_hz, sh.data());
+    for (int i = 0; i < n; ++i)
+        out[i] = std::complex<double>(sh[(size_t)i].real(), -sh[(size_t)i].imag());
+    return true;
+}
 /**
  * @struct InstPhaseTable
  * @brief Each element's instrumental phase at knots in freq_id, from a Tau A calibration

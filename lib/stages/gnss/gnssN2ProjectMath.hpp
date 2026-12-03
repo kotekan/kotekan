@@ -1,8 +1,8 @@
 /**
  * @file
  * @brief The arithmetic of GnssN2Project, header-only and independent of the stage: the n2k
- *        blocked lower-triangular layout, the live-block extraction and write-back, and the
- *        rank-k projection V' = (I - Q Q^H) V (I - Q Q^H).
+ *        blocked lower-triangular layout, the live-block extraction and write-back, the
+ *        rank-k projection V' = (I - Q Q^H) V (I - Q Q^H), and the in-channel lane measurement.
  */
 #ifndef GNSS_N2_PROJECT_MATH_HPP
 #define GNSS_N2_PROJECT_MATH_HPP
@@ -11,6 +11,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace gnss_n2proj {
@@ -466,6 +467,388 @@ inline double rank_key(int n, int m, const cd* Uk, const cd* S, const cd* q) {
         for (int y = 0; y < m; ++y)
             r += (std::conj(a[x]) * S[(size_t)x * m + y] * a[y]).real();
     return r / e;
+}
+
+/// lane_inchannel (GnssN2Project): a transferred lane measured again in its own channel, from the
+/// cross-hand products of Rs = V - N, the block less its noise model (taua_gate.py's z8a3,
+/// fixtures/lane_refine_1203). A satellite is circularly polarised, so its X and Y voltages are
+/// fully correlated; the sky is nearly unpolarised and the receivers' noise is not correlated
+/// between the two, so Rs[X][Y] holds the satellites and little else. The blocks are held with
+/// real and imaginary parts apart so that the products with them vectorise.
+struct XhandBlocks {
+    std::vector<int> xi, yi; ///< the X and Y positions on the stations axis (set by the caller)
+    double ns = 0.0;         ///< samples per integration (set by the caller)
+    std::vector<double> xyr, xyi; ///< Rs[X][Y], [nx][ny]
+    std::vector<double> yxr, yxi; ///< Rs[Y][X], [ny][nx]
+    std::vector<double> xxr, xxi; ///< Rs[X][X]
+    std::vector<double> yyr, yyi; ///< Rs[Y][Y]
+    std::vector<double> ndx, ndy; ///< |N_aa| on X and on Y
+    std::vector<int> at;          ///< scratch
+    double mu = 0.0;              ///< the single-frame noise edge, 2 mean |N_aa| sqrt(n / ns)
+};
+
+/// orth_rows' threshold when GnssN2Project rebuilds a basis from measured lanes: a lane with less
+/// of its energy outside the span so far is inside it (refine_test.py orth()'s cut at 1e-9 of the
+/// largest singular value, squared).
+constexpr double XHAND_ORTH_MIN = 1e-18;
+
+/// M[a][b] = V[r[a]][c[b]] for V n x n, parts apart.
+inline void xhand_gather(int n, const cd* V, const std::vector<int>& r, const std::vector<int>& c,
+                         std::vector<double>& mr, std::vector<double>& mi) {
+    const size_t nc = c.size();
+    mr.resize(r.size() * nc);
+    mi.resize(r.size() * nc);
+    for (size_t a = 0; a < r.size(); ++a) {
+        const cd* row = V + (size_t)r[a] * n;
+        for (size_t b = 0; b < nc; ++b) {
+            mr[a * nc + b] = row[c[b]].real();
+            mi[a * nc + b] = row[c[b]].imag();
+        }
+    }
+}
+
+/// M[k] -= x, parts apart.
+inline void xhand_sub(std::vector<double>& mr, std::vector<double>& mi, size_t k, cd x) {
+    mr[k] -= x.real();
+    mi[k] -= x.imag();
+}
+
+/// Fill @p B from the block @p V (n x n) less its noise model (@p d, @p pairs, @p s, as
+/// model_add). B.xi and B.yi together must hold every station once.
+inline void xhand_blocks(int n, const cd* V, const double* d, int n_pairs, const int32_t* pairs,
+                         const cd* s, XhandBlocks& B) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size();
+    xhand_gather(n, V, B.xi, B.yi, B.xyr, B.xyi);
+    xhand_gather(n, V, B.yi, B.xi, B.yxr, B.yxi);
+    xhand_gather(n, V, B.xi, B.xi, B.xxr, B.xxi);
+    xhand_gather(n, V, B.yi, B.yi, B.yyr, B.yyi);
+    // Each station's place in its half: +1 + i on X, -1 - i on Y
+    B.at.assign(n, 0);
+    for (int a = 0; a < nx; ++a)
+        B.at[B.xi[a]] = 1 + a;
+    for (int a = 0; a < ny; ++a)
+        B.at[B.yi[a]] = -1 - a;
+    double m = 0.0;
+    B.ndx.resize(nx);
+    B.ndy.resize(ny);
+    for (int a = 0; a < nx; ++a) {
+        B.xxr[(size_t)a * nx + a] -= d[B.xi[a]];
+        m += B.ndx[a] = std::fabs(d[B.xi[a]]);
+    }
+    for (int a = 0; a < ny; ++a) {
+        B.yyr[(size_t)a * ny + a] -= d[B.yi[a]];
+        m += B.ndy[a] = std::fabs(d[B.yi[a]]);
+    }
+    // N[a][b] = s_p, N[b][a] = conj(s_p), wherever a and b fall
+    for (int p = 0; p < n_pairs; ++p) {
+        int ia = B.at[pairs[2 * p]], ib = B.at[pairs[2 * p + 1]];
+        cd sp = s[p];
+        if (ia == 0 || ib == 0)
+            continue;
+        if (ia < 0 && ib > 0) { // keep X first: the entry (b, a) holds conj(s_p)
+            std::swap(ia, ib);
+            sp = std::conj(sp);
+        }
+        const size_t i = (size_t)std::abs(ia) - 1, j = (size_t)std::abs(ib) - 1;
+        if (ia > 0 && ib > 0) {
+            xhand_sub(B.xxr, B.xxi, i * nx + j, sp);
+            xhand_sub(B.xxr, B.xxi, j * nx + i, std::conj(sp));
+        } else if (ia < 0 && ib < 0) {
+            xhand_sub(B.yyr, B.yyi, i * ny + j, sp);
+            xhand_sub(B.yyr, B.yyi, j * ny + i, std::conj(sp));
+        } else {
+            xhand_sub(B.xyr, B.xyi, i * ny + j, sp);
+            xhand_sub(B.yxr, B.yxi, j * nx + i, std::conj(sp));
+        }
+    }
+    // refine_test.py fit(): mu = 2 mean(nd) sqrt(n / NS)
+    B.mu = n > 0 && B.ns > 0.0 ? 2.0 * (m / n) * std::sqrt(n / B.ns) : 0.0;
+}
+
+/// out = M^H c for M [rows][cols], parts apart, accumulated four rows at a time as axpys (no
+/// reduction in the inner loop). Rs is Hermitian, so each product with one of its blocks is one
+/// of these.
+inline void xhand_mhv(int rows, int cols, const double* mr, const double* mi, const double* cr,
+                      const double* ci, double* __restrict outr, double* __restrict outi) {
+    std::fill(outr, outr + cols, 0.0);
+    std::fill(outi, outi + cols, 0.0);
+    int r = 0;
+    for (; r + 4 <= rows; r += 4) {
+        const double a0 = cr[r], b0 = ci[r], a1 = cr[r + 1], b1 = ci[r + 1];
+        const double a2 = cr[r + 2], b2 = ci[r + 2], a3 = cr[r + 3], b3 = ci[r + 3];
+        const double* __restrict p0 = mr + (size_t)r * cols;
+        const double* __restrict q0 = mi + (size_t)r * cols;
+        const double* __restrict p1 = p0 + cols;
+        const double* __restrict q1 = q0 + cols;
+        const double* __restrict p2 = p1 + cols;
+        const double* __restrict q2 = q1 + cols;
+        const double* __restrict p3 = p2 + cols;
+        const double* __restrict q3 = q2 + cols;
+        for (int c = 0; c < cols; ++c) {
+            outr[c] += p0[c] * a0 + q0[c] * b0 + p1[c] * a1 + q1[c] * b1 + p2[c] * a2 + q2[c] * b2
+                       + p3[c] * a3 + q3[c] * b3;
+            outi[c] += p0[c] * b0 - q0[c] * a0 + p1[c] * b1 - q1[c] * a1 + p2[c] * b2 - q2[c] * a2
+                       + p3[c] * b3 - q3[c] * a3;
+        }
+    }
+    for (; r < rows; ++r) {
+        const double a = cr[r], b = ci[r];
+        const double* __restrict p = mr + (size_t)r * cols;
+        const double* __restrict q = mi + (size_t)r * cols;
+        for (int c = 0; c < cols; ++c) {
+            outr[c] += p[c] * a + q[c] * b;
+            outi[c] += p[c] * b - q[c] * a;
+        }
+    }
+}
+
+/// sum conj(x) y over @p len entries, parts apart.
+inline cd xhand_dot(int len, const double* xr, const double* xi, const double* yr,
+                    const double* yi) {
+    double sr = 0.0, si = 0.0;
+    for (int i = 0; i < len; ++i) {
+        sr += xr[i] * yr[i] + xi[i] * yi[i];
+        si += xr[i] * yi[i] - xi[i] * yr[i];
+    }
+    return cd(sr, si);
+}
+
+/// One lane's state from xhand_z to xhand_update.
+struct XhandLane {
+    std::vector<double> vxr, vxi, vyr, vyi; ///< the lane on X and on Y
+    std::vector<double> lxr, lxi, lyr, lyi; ///< Rs[X][Y] v_Y and Rs[Y][X] v_X
+    std::vector<double> tr, ti;             ///< scratch
+    cd px;                                  ///< v_X^H Rs[X][Y] v_Y
+};
+
+/// The gate statistic of lane @p v ([n], any norm): z = |v_X^H Rs[X][Y] v_Y| / sigma, with
+/// sigma^2 = (sum_X |N_aa| |v_a|^2) (sum_Y |N_aa| |v_a|^2) / ns the thermal variance of that
+/// number. The unpolarised sky reaches it only through the X-Y leak. Keeps in @p L what
+/// xhand_update needs.
+inline double xhand_z(const XhandBlocks& B, const cd* v, XhandLane& L) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size();
+    L.vxr.resize(nx);
+    L.vxi.resize(nx);
+    L.vyr.resize(ny);
+    L.vyi.resize(ny);
+    L.lxr.resize(nx);
+    L.lxi.resize(nx);
+    double sx = 0.0, sy = 0.0;
+    for (int a = 0; a < nx; ++a) {
+        const cd x = v[B.xi[a]];
+        L.vxr[a] = x.real();
+        L.vxi[a] = x.imag();
+        sx += B.ndx[a] * std::norm(x);
+    }
+    for (int a = 0; a < ny; ++a) {
+        const cd x = v[B.yi[a]];
+        L.vyr[a] = x.real();
+        L.vyi[a] = x.imag();
+        sy += B.ndy[a] * std::norm(x);
+    }
+    // l_X = Rs[X][Y] v_Y = Rs[Y][X]^H v_Y
+    xhand_mhv(ny, nx, B.yxr.data(), B.yxi.data(), L.vyr.data(), L.vyi.data(), L.lxr.data(),
+              L.lxi.data());
+    L.px = xhand_dot(nx, L.vxr.data(), L.vxi.data(), L.lxr.data(), L.lxi.data());
+    return std::abs(L.px) / std::max(std::sqrt(sx * sy / B.ns), 1e-30);
+}
+
+/// The top eigenvector (u0, u1), unit norm, of the Hermitian [[a, b], [conj b, c]].
+inline void top_eig2(double a, cd b, double c, cd& u0, cd& u1) {
+    const double h = std::sqrt(0.25 * (a - c) * (a - c) + std::norm(b));
+    // (lambda - c, conj b) and (b, lambda - a) both solve it; the larger is the better conditioned.
+    if (a >= c) {
+        u0 = cd(0.5 * (a - c) + h, 0.0);
+        u1 = std::conj(b);
+    } else {
+        u0 = b;
+        u1 = cd(0.5 * (c - a) + h, 0.0);
+    }
+    const double e = std::sqrt(std::norm(u0) + std::norm(u1));
+    if (e > 0.0) {
+        u0 /= e;
+        u1 /= e;
+    } else {
+        u0 = 1.0;
+        u1 = 0.0;
+    }
+}
+
+/// The lane measured from the cross-hand products, after xhand_z(B, v, L) (xpol_test.py xlanes,
+/// one column): l_X = Rs[X][Y] v_Y and l_Y = Rs[Y][X] v_X, each plus @p anchor / sqrt(2) times
+/// v's own half turned to the phase of v_X^H l_X (v_Y^H l_Y), so that a lane with little behind
+/// it stays near the carried one. The halves are then weighted by the top eigenvector w of
+/// B^H Rs B w = lambda B^H B w, B = [l_X 0; 0 l_Y]: the X/Y ratio and phase that capture the most
+/// power in the block. Writes the unit-norm lane B w into @p out ([n]); false, @p out untouched,
+/// if one half vanishes (|l|^2 <= 1e-12 of the other's).
+inline bool xhand_update(const XhandBlocks& B, double anchor, XhandLane& L, cd* out) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size();
+    L.lyr.resize(ny);
+    L.lyi.resize(ny);
+    L.tr.resize(std::max(nx, ny));
+    L.ti.resize(std::max(nx, ny));
+    // l_Y = Rs[Y][X] v_X = Rs[X][Y]^H v_X
+    xhand_mhv(nx, ny, B.xyr.data(), B.xyi.data(), L.vxr.data(), L.vxi.data(), L.lyr.data(),
+              L.lyi.data());
+    const cd py = xhand_dot(ny, L.vyr.data(), L.vyi.data(), L.lyr.data(), L.lyi.data());
+    const double mux = anchor / std::sqrt(2.0);
+    const cd ax = mux * (std::abs(L.px) > 0.0 ? L.px / std::abs(L.px) : cd(1.0, 0.0));
+    const cd ay = mux * (std::abs(py) > 0.0 ? py / std::abs(py) : cd(1.0, 0.0));
+    double g0 = 0.0, g1 = 0.0;
+    for (int a = 0; a < nx; ++a) {
+        L.lxr[a] += ax.real() * L.vxr[a] - ax.imag() * L.vxi[a];
+        L.lxi[a] += ax.real() * L.vxi[a] + ax.imag() * L.vxr[a];
+        g0 += L.lxr[a] * L.lxr[a] + L.lxi[a] * L.lxi[a];
+    }
+    for (int a = 0; a < ny; ++a) {
+        L.lyr[a] += ay.real() * L.vyr[a] - ay.imag() * L.vyi[a];
+        L.lyi[a] += ay.real() * L.vyi[a] + ay.imag() * L.vyr[a];
+        g1 += L.lyr[a] * L.lyr[a] + L.lyi[a] * L.lyi[a];
+    }
+    if (std::min(g0, g1) <= 1e-12 * std::max(g0, g1))
+        return false;
+    // B^H Rs B: l_X^H Rs[X][X] l_X, l_X^H Rs[X][Y] l_Y, l_Y^H Rs[Y][Y] l_Y
+    double* tr = L.tr.data();
+    double* ti = L.ti.data();
+    xhand_mhv(nx, nx, B.xxr.data(), B.xxi.data(), L.lxr.data(), L.lxi.data(), tr, ti);
+    const double a00 = xhand_dot(nx, L.lxr.data(), L.lxi.data(), tr, ti).real();
+    xhand_mhv(ny, nx, B.yxr.data(), B.yxi.data(), L.lyr.data(), L.lyi.data(), tr, ti);
+    const cd a01 = xhand_dot(nx, L.lxr.data(), L.lxi.data(), tr, ti);
+    xhand_mhv(ny, ny, B.yyr.data(), B.yyi.data(), L.lyr.data(), L.lyi.data(), tr, ti);
+    const double a11 = xhand_dot(ny, L.lyr.data(), L.lyi.data(), tr, ti).real();
+    // B^H B = diag(g0, g1): the problem in u = diag(sqrt g) w, |u| = 1 (w^H B^H B w = 1)
+    cd u0, u1;
+    top_eig2(a00 / g0, a01 / std::sqrt(g0 * g1), a11 / g1, u0, u1);
+    const cd w0 = u0 / std::sqrt(g0), w1 = u1 / std::sqrt(g1);
+    for (int a = 0; a < nx; ++a)
+        out[B.xi[a]] = w0 * cd(L.lxr[a], L.lxi[a]);
+    for (int a = 0; a < ny; ++a)
+        out[B.yi[a]] = w1 * cd(L.lyr[a], L.lyi[a]);
+    return true;
+}
+
+/// Orthonormalise the @p k rows of @p v ([k][n]) in order into @p q ([k][n]), modified
+/// Gram-Schmidt; a row with less than @p min_frac of its energy outside the rows kept before it
+/// is dropped (ProjBasis::add's test). Returns the rows kept. The work is done on real and
+/// imaginary parts held apart in @p W, in blocks of eight, so the dot products vectorise.
+inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vector<double>& W) {
+    constexpr int B = 8;
+    const int np = (n + B - 1) / B * B;
+    W.assign((size_t)2 * (k + 1) * np, 0.0); // the pads past n stay zero
+    double* rr = W.data();
+    double* ri = rr + np;
+    double* qr = ri + np;
+    double* qi = qr + (size_t)k * np;
+    int m = 0;
+    for (int j = 0; j < k; ++j) {
+        double e_in = 0.0;
+        for (int i = 0; i < n; ++i) {
+            rr[i] = v[(size_t)j * n + i].real();
+            ri[i] = v[(size_t)j * n + i].imag();
+            e_in += rr[i] * rr[i] + ri[i] * ri[i];
+        }
+        if (!(e_in > 0.0))
+            continue;
+        for (int l = 0; l < m; ++l) {
+            const double* a = qr + (size_t)l * np;
+            const double* b = qi + (size_t)l * np;
+            v8d sr = {}, si = {};
+            for (int c = 0; c < np; c += B) {
+                const v8d x = *(const v8d*)(a + c), y = *(const v8d*)(b + c);
+                const v8d u = *(const v8d*)(rr + c), w = *(const v8d*)(ri + c);
+                sr += x * u + y * w;
+                si += x * w - y * u;
+            }
+            double dr = 0.0, di = 0.0;
+            for (int t = 0; t < B; ++t) {
+                dr += sr[t];
+                di += si[t];
+            }
+            for (int c = 0; c < np; c += B) {
+                const v8d x = *(const v8d*)(a + c), y = *(const v8d*)(b + c);
+                *(v8d*)(rr + c) = *(const v8d*)(rr + c) - (x * dr - y * di);
+                *(v8d*)(ri + c) = *(const v8d*)(ri + c) - (x * di + y * dr);
+            }
+        }
+        double e = 0.0;
+        for (int i = 0; i < n; ++i)
+            e += rr[i] * rr[i] + ri[i] * ri[i];
+        if (e < min_frac * e_in)
+            continue;
+        const double inv = 1.0 / std::sqrt(e);
+        for (int i = 0; i < n; ++i) {
+            qr[(size_t)m * np + i] = rr[i] * inv;
+            qi[(size_t)m * np + i] = ri[i] * inv;
+            q[(size_t)m * n + i] = cd(rr[i] * inv, ri[i] * inv);
+        }
+        ++m;
+    }
+    return m;
+}
+
+/// v <- v - A A^H v for the @p m orthonormal rows of @p ar ([m][n]).
+inline void protect_lane(int n, int m, const cd* ar, cd* v) {
+    for (int j = 0; j < m; ++j) {
+        const cd* aj = ar + (size_t)j * n;
+        cd s(0.0, 0.0);
+        for (int i = 0; i < n; ++i)
+            s += std::conj(aj[i]) * v[i];
+        for (int i = 0; i < n; ++i)
+            v[i] -= aj[i] * s;
+    }
+}
+
+/// lane_protect (taua_gate.py protect): the parts of the @p n_src protected sources' steering
+/// vectors @p w ([n_src][n]), each split into its X and its Y half, that lie outside the span of
+/// the @p k0 orthonormal rows of @p q0 (the basis before the in-channel update), orthonormalised
+/// into @p ar ([m][n]); returns m <= 2 n_src. A half with at most 1e-9 of the largest one's norm
+/// left after the span and the halves before it is dropped, as orth()'s singular value cut. The
+/// projector q0 builds leaves these directions untouched; with every updated lane projected off
+/// them (protect_lane) the new projector leaves them untouched too. Protecting each lane on its
+/// own fails: two near-duplicate lanes then differ exactly along the source, which puts it into
+/// their span.
+inline int protect_dirs(int n, int k0, const cd* q0, int n_src, const cd* w,
+                        const std::vector<int>& xi, const std::vector<int>& yi,
+                        std::vector<cd>& ar) {
+    const int m0 = 2 * n_src;
+    ar.assign((size_t)m0 * n, cd(0.0, 0.0));
+    double e_max = 0.0;
+    for (int h = 0; h < m0; ++h) {
+        cd* r = &ar[(size_t)h * n];
+        const cd* ws = w + (size_t)(h / 2) * n;
+        for (const int a : (h % 2 ? yi : xi))
+            r[a] = ws[a];
+        for (int j = 0; j < k0; ++j) {
+            const cd* qj = q0 + (size_t)j * n;
+            cd s(0.0, 0.0);
+            for (int i = 0; i < n; ++i)
+                s += std::conj(qj[i]) * r[i];
+            for (int i = 0; i < n; ++i)
+                r[i] -= qj[i] * s;
+        }
+        double e = 0.0;
+        for (int i = 0; i < n; ++i)
+            e += std::norm(r[i]);
+        e_max = std::max(e_max, e);
+    }
+    int m = 0;
+    for (int h = 0; h < m0; ++h) {
+        cd* r = &ar[(size_t)m * n];
+        if (m != h)
+            std::copy(&ar[(size_t)h * n], &ar[(size_t)h * n] + n, r);
+        protect_lane(n, m, ar.data(), r);
+        double eh = 0.0;
+        for (int i = 0; i < n; ++i)
+            eh += std::norm(r[i]);
+        if (!(eh > 1e-18 * e_max))
+            continue;
+        const double inv = 1.0 / std::sqrt(eh);
+        for (int i = 0; i < n; ++i)
+            r[i] *= inv;
+        ++m;
+    }
+    ar.resize((size_t)m * n);
+    return m;
 }
 
 } // namespace gnss_n2proj
