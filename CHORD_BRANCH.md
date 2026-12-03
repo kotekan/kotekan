@@ -19,6 +19,7 @@ Base: `develop` at `b4a01af38` (#1926).
 | #1903 | `jbm/incoherent-search` | `5510aebd4` | 2026-11-17 | 2026-11-30 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
 | #1938 | `eschnett-claude/baseband-beamformer-shared-memory-bff285` | `05a9542eb` | 2026-12-01 | 2026-12-01 | Baseband beamformer: 32-bit sums, output scaled by a multiplier (`bb_scale`); #1970 is stacked on it |
 | #1970 | `jbm/bb-beams` | `8a38fbae4` | 2026-12-01 | 2026-12-01 | Tracking beams: gain phases in calcBBPhase, cudaBasebandBeamPower; pathfinder kernels for 464 frequencies |
+| #1983 | `jbm/n2accumulate-skipped-fraction` | `4fbf08f64` | 2026-12-03 | 2026-12-03 | N2Accumulate: report skipped_frames as a fraction (ports #1982 from `chime/upgrade`) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
 
