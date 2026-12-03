@@ -107,6 +107,10 @@ void N2AutoSpectrum::main_thread() {
 
         N2FrameView input_vis(in_buf, in_frame_id);
         const uint64_t bin = input_vis.abs_time_idx;
+        if (input_vis.freq_upchan_factor != 1)
+            FATAL_ERROR("N2AutoSpectrum does not handle upchannelized frames (freq_id {:d}, "
+                        "freq_upchan_factor {:d})",
+                        input_vis.freq_id, input_vis.freq_upchan_factor);
 
         PendingBin* slab = nullptr;
         for (size_t i = 0; i < pending.size(); ++i) {

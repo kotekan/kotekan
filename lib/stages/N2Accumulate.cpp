@@ -38,7 +38,9 @@
 #include <memory>     // for shared_ptr, __shared_ptr_access, dynamic_pointer_cast
 #include <mutex>      // for mutex, lock_guard
 #include <ostream>    // for ostream, basic_ostream
+#include <string>     // for string, to_string
 #include <utility>    // for pair, swap
+#include <vector>     // for vector
 #ifdef WITH_OMP
 #include <omp.h>
 #endif
@@ -73,8 +75,12 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
         config.get_default<int64_t>(unique_name, "num_subintegrations_per_bin", 0)),
     _num_bins_per_rotation(config.get_default<uint32_t>(unique_name, "num_bins_per_rotation", 0)),
     _packet_loss_is_scalar(config.get<bool>(unique_name, "packet_loss_is_scalar")),
-    _n_fpga_samples_per_n2k_frame(config.get<int64_t>(unique_name, "samples_per_data_set")),
-    _n_fpga_samples_per_n2k_correlation(config.get<int64_t>(unique_name, "sub_integration_ntime")),
+    _upchannelization_factor(
+        config.get_default<int64_t>(unique_name, "input_upchannelization_factor", 1)),
+    _n_fpga_samples_per_n2k_frame(config.get<int64_t>(unique_name, "samples_per_data_set")
+                                  * _upchannelization_factor),
+    _n_fpga_samples_per_n2k_correlation(config.get<int64_t>(unique_name, "sub_integration_ntime")
+                                        * _upchannelization_factor),
     _num_polarizations(config.get<int64_t>(unique_name, "num_polarizations")),
     _num_dishes(config.get<int64_t>(unique_name, "num_dishes")),
     _num_elements(_num_polarizations * _num_dishes),
@@ -135,8 +141,11 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     in_plcounts_buf = get_buffer("in_plcounts_buf");
     in_plcounts_buf->register_consumer(unique_name);
 
-    in_rfiframemask_buf = get_buffer("in_rfiframemask_buf");
-    in_rfiframemask_buf->register_consumer(unique_name);
+    in_rfiframemask_buf = config.exists(unique_name, "in_rfiframemask_buf")
+                              ? get_buffer("in_rfiframemask_buf")
+                              : nullptr;
+    if (in_rfiframemask_buf != nullptr)
+        in_rfiframemask_buf->register_consumer(unique_name);
 
     if (!_fringestop_config_path.empty()) {
         using namespace std::placeholders;
@@ -177,6 +186,9 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                 "N2Accumulate configured to use packet loss matrix, which is not implemented.");
 
         // sampling information
+        if (!(_upchannelization_factor > 0))
+            FATAL_ERROR("input_upchannelization_factor is not positive: {:d}",
+                        _upchannelization_factor);
         if (!(_n_fpga_samples_per_n2k_frame > 0))
             FATAL_ERROR("samples_per_data_set is not positve: {:d}", _n_fpga_samples_per_n2k_frame);
         if (!(_n_fpga_samples_per_n2k_correlation > 0))
@@ -288,9 +300,11 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                                           {_n_integrations_per_n2k_frame, _num_freq_per_n2k_frame},
                                           {"Tc", "F"}, {_n_fpga_samples_per_n2k_correlation, 1}));
 
-    in_rfiframemask_buf->require_frame_desc(kotekan::GenericNDArray::describe(
-        kotekan::uint8, "RFIFrameMask", {_n_integrations_per_n2k_frame, _num_freq_per_n2k_frame},
-        {"Tc", "F"}, {_n_fpga_samples_per_n2k_correlation, 1}));
+    if (in_rfiframemask_buf != nullptr)
+        in_rfiframemask_buf->require_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::uint8, "RFIFrameMask",
+            {_n_integrations_per_n2k_frame, _num_freq_per_n2k_frame}, {"Tc", "F"},
+            {_n_fpga_samples_per_n2k_correlation, 1}));
 
     if (in_bad_feed_mask_buf != nullptr) {
         // The mask is consumed 1:1 with the correlation frames, so each mask frame must be
@@ -347,7 +361,8 @@ void N2Accumulate::main_thread() {
     frameID in_counts_frame_id(in_counts_buf);
     frameID in_rficounts_frame_id(in_rficounts_buf);
     frameID in_plcounts_frame_id(in_plcounts_buf);
-    frameID in_rfiframemask_frame_id(in_rfiframemask_buf);
+    // Without a frame mask input this is not used; any buffer gives it a valid range
+    frameID in_rfiframemask_frame_id(in_rfiframemask_buf != nullptr ? in_rfiframemask_buf : in_buf);
     int in_bad_feed_mask_frame_id = 0; // only used when the mask input is wired
     frameID out_frame_id(out_buf);
 
@@ -397,6 +412,13 @@ void N2Accumulate::main_thread() {
     // track the number of skipped input frames per frequency
     std::vector<uint64_t> _vis_input_frames_skipped_rfi(_num_freq_per_n2k_frame, 0);
 
+    // Frame mask used without an RFI frame mask input
+    const std::vector<uint8_t> all_good_rfiframemask(
+        _n_integrations_per_n2k_frame * _num_freq_per_n2k_frame, 1);
+    // Time samples per correlation; the counts are in these units
+    const int64_t samples_per_correlation =
+        _n_fpga_samples_per_n2k_correlation / _upchannelization_factor;
+
 #ifdef WITH_OMP
     [[maybe_unused]] double prof_last_time = omp_get_wtime();
 #endif
@@ -433,13 +455,18 @@ void N2Accumulate::main_thread() {
         if (plcounts == nullptr)
             break;
 
-        // Fetch a new rfiframemask frame
-        DEBUG("Waiting for new input RFIFrameMask frame {:s}[{:d}].",
-              in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id);
-        const uint8_t* rfiframemask = (uint8_t*)in_rfiframemask_buf->wait_for_full_frame(
-            unique_name, in_rfiframemask_frame_id);
-        if (rfiframemask == nullptr)
-            break;
+        // Fetch a new rfiframemask frame, if any. Without one all samples are kept.
+        const uint8_t* rfiframemask = nullptr;
+        if (in_rfiframemask_buf != nullptr) {
+            DEBUG("Waiting for new input RFIFrameMask frame {:s}[{:d}].",
+                  in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id);
+            rfiframemask = (uint8_t*)in_rfiframemask_buf->wait_for_full_frame(
+                unique_name, in_rfiframemask_frame_id);
+            if (rfiframemask == nullptr)
+                break;
+        } else {
+            rfiframemask = all_good_rfiframemask.data();
+        }
 
         // Fetch the bad feed mask applied to this frame, when wired. Masks arrive 1:1
         // with the correlation frames, so the recorded flags are exactly the masks the
@@ -463,8 +490,10 @@ void N2Accumulate::main_thread() {
             get_chord_metadata(in_rficounts_buf, in_rficounts_frame_id);
         std::shared_ptr<chordMetadata> plcounts_metadata =
             get_chord_metadata(in_plcounts_buf, in_plcounts_frame_id);
-        std::shared_ptr<chordMetadata> rfiframemask_metadata =
-            get_chord_metadata(in_rfiframemask_buf, in_rfiframemask_frame_id);
+        const std::shared_ptr<chordMetadata> rfiframemask_metadata =
+            in_rfiframemask_buf != nullptr
+                ? get_chord_metadata(in_rfiframemask_buf, in_rfiframemask_frame_id)
+                : nullptr;
 
         // Check synchronization
         if (frame_metadata->get_fpga_seq_num() != counts_metadata->get_fpga_seq_num()) {
@@ -488,7 +517,8 @@ void N2Accumulate::main_thread() {
                         in_plcounts_buf->buffer_name, in_plcounts_frame_id,
                         plcounts_metadata->get_fpga_seq_num());
         }
-        if (frame_metadata->get_fpga_seq_num() != rfiframemask_metadata->get_fpga_seq_num()) {
+        if (rfiframemask_metadata
+            && frame_metadata->get_fpga_seq_num() != rfiframemask_metadata->get_fpga_seq_num()) {
             FATAL_ERROR("Correlation buffer {:s}[{:d}] seq={:d} has lost synchronization with "
                         "RFIFrameMask buffer {:s}[{:d}] seq={:d}",
                         in_buf->buffer_name, in_frame_id, frame_metadata->get_fpga_seq_num(),
@@ -508,12 +538,13 @@ void N2Accumulate::main_thread() {
         }
 
         // Counts and masks must refer to the same times and frequencies as the correlations.
-        const std::array<std::pair<const char*, std::shared_ptr<chordMetadata>>, 5> stream_metadata{
+        std::vector<std::pair<const char*, std::shared_ptr<chordMetadata>>> stream_metadata{
             {{"correlation", frame_metadata},
              {"counts", counts_metadata},
              {"RFI counts", rficounts_metadata},
-             {"packet-loss counts", plcounts_metadata},
-             {"RFI frame mask", rfiframemask_metadata}}};
+             {"packet-loss counts", plcounts_metadata}}};
+        if (rfiframemask_metadata)
+            stream_metadata.push_back({"RFI frame mask", rfiframemask_metadata});
         for (const auto& stream : stream_metadata) {
             if (!stream.second->has_coarse_freq()) {
                 FATAL_ERROR("N2Accumulate missing coarse-frequency metadata in {} stream",
@@ -547,6 +578,17 @@ void N2Accumulate::main_thread() {
         }
         if (coarse_freq_order.empty()) {
             coarse_freq_order = frame_coarse_freq;
+            // Coarse channels may leave the upchannelization factors unset
+            const std::vector<int> frame_upchan_factor =
+                frame_metadata->has_freq_upchan_factor()
+                    ? frame_metadata->get_freq_upchan_factor()
+                    : std::vector<int>(_num_freq_per_n2k_frame, 1);
+            if (frame_upchan_factor
+                != std::vector<int>(_num_freq_per_n2k_frame, _upchannelization_factor))
+                FATAL_ERROR("N2Accumulate input_upchannelization_factor {:d} differs from the "
+                            "upchannelization factors in the correlation metadata",
+                            _upchannelization_factor);
+            set_frequencies(*frame_metadata);
         } else if (frame_coarse_freq != coarse_freq_order) {
             FATAL_ERROR("N2Accumulate coarse-frequency order changed between correlation frames");
         }
@@ -575,13 +617,12 @@ void N2Accumulate::main_thread() {
                 const int64_t count = counts_mat[t * counts_stride_t + f * counts_stride_f];
                 const int64_t rfi_count = rficounts[t * _num_freq_per_n2k_frame + f];
                 const int64_t pl_count = plcounts[t * _num_freq_per_n2k_frame + f];
-                if (count < 0 || pl_count < 0
-                    || count + pl_count > _n_fpga_samples_per_n2k_correlation || rfi_count < 0
-                    || rfi_count > _n_fpga_samples_per_n2k_correlation) {
+                if (count < 0 || pl_count < 0 || count + pl_count > samples_per_correlation
+                    || rfi_count < 0 || rfi_count > samples_per_correlation) {
                     FATAL_ERROR(
                         "N2Accumulate counts out of range at subintegration {:d}, frequency "
                         "{:d}: valid {:d}, packet loss {:d}, RFI {:d}, period {:d}",
-                        t, f, count, pl_count, rfi_count, _n_fpga_samples_per_n2k_correlation);
+                        t, f, count, pl_count, rfi_count, samples_per_correlation);
                 }
             }
         }
@@ -615,8 +656,6 @@ void N2Accumulate::main_thread() {
 
             state = AccumState::WAITING_FOR_ALIGNMENT;
         }
-
-        const auto& coarse_freq = frame_metadata->get_coarse_freq();
 
         // Apply a pending first-stage excision switch from the first frame starting at or
         // after its valid seq, the rule cudaRFISKtilde applies. This matches the GPU while
@@ -728,7 +767,7 @@ void N2Accumulate::main_thread() {
             EOP eop_t1 =
                 _tel.get_EOP_at_time(_tel.to_time(seq + _n_fpga_samples_per_n2k_correlation / 2));
 
-            int64_t n_samples_per_pair = 2 * _n_fpga_samples_per_n2k_correlation;
+            int64_t n_samples_per_pair = 2 * samples_per_correlation;
 
 #ifdef WITH_OMP
 #pragma omp parallel for num_threads(_num_workers)
@@ -763,12 +802,10 @@ void N2Accumulate::main_thread() {
                 float samples_diff = count_t1 - count_t0;
                 _n_valid_sample_diff_sq_sum[f] += samples_diff * samples_diff;
 
-                double freq_MHz = _tel.to_freq_MHz(static_cast<freq_id_t>(coarse_freq.at(f)));
-
                 // Fifth: Now for the hard part, visibilities and variances
                 accum_corr_and_var(_vis.data() + f * corr_stride_f,
                                    _var.data() + f * corr_stride_f / 2, corr_t0 + f * corr_stride_f,
-                                   corr_t1 + f * corr_stride_f, freq_MHz, target_eop, eop_t0,
+                                   corr_t1 + f * corr_stride_f, _freq_MHz.at(f), target_eop, eop_t0,
                                    eop_t1, count_t0, count_t1, fringe_phase_t0.at(f),
                                    fringe_phase_t1.at(f));
             }
@@ -785,7 +822,7 @@ void N2Accumulate::main_thread() {
                 samples_in_out_frame.set(_vis_samples_in_out_frame);
                 // set skipped frame metrics and reset counter
                 for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
-                    skipped_input_frames.labels({std::to_string(coarse_freq.at(f)), "rfi"})
+                    skipped_input_frames.labels({_freq_labels.at(f), "rfi"})
                         .set(_vis_input_frames_skipped_rfi.at(f));
                 }
                 output_and_reset(in_frame_id, in_rfiframemask_frame_id, out_frame_id);
@@ -830,9 +867,12 @@ void N2Accumulate::main_thread() {
         if (previous_in_plcounts_frame_id != -1)
             in_plcounts_buf->mark_frame_empty(unique_name, previous_in_plcounts_frame_id);
         previous_in_plcounts_frame_id = in_plcounts_frame_id++;
-        if (previous_in_rfiframemask_frame_id != -1)
-            in_rfiframemask_buf->mark_frame_empty(unique_name, previous_in_rfiframemask_frame_id);
-        previous_in_rfiframemask_frame_id = in_rfiframemask_frame_id++;
+        if (in_rfiframemask_buf != nullptr) {
+            if (previous_in_rfiframemask_frame_id != -1)
+                in_rfiframemask_buf->mark_frame_empty(unique_name,
+                                                      previous_in_rfiframemask_frame_id);
+            previous_in_rfiframemask_frame_id = in_rfiframemask_frame_id++;
+        }
         if (in_bad_feed_mask_buf != nullptr) {
             if (previous_in_bad_feed_mask_frame_id != -1)
                 in_bad_feed_mask_buf->mark_frame_empty(unique_name,
@@ -952,6 +992,32 @@ void N2Accumulate::update_fringestop(int64_t bin_start_seq) {
     if (bin_start_seq >= _next_fringestop_valid_at_seq) {
         _do_fringestop = _next_do_fringestop;
         _next_fringestop_valid_at_seq = std::numeric_limits<int64_t>::max();
+    }
+}
+
+void N2Accumulate::set_frequencies(const chordMetadata& metadata) {
+    const std::vector<int> coarse_freq = metadata.get_coarse_freq();
+    // Coarse channels have index 0
+    const std::vector<int> upchan_index = metadata.has_freq_upchan_index()
+                                              ? metadata.get_freq_upchan_index()
+                                              : std::vector<int>(coarse_freq.size(), 0);
+    const int U = _upchannelization_factor;
+    _freq_MHz.resize(_num_freq_per_n2k_frame);
+    _freq_upchan_index.resize(_num_freq_per_n2k_frame);
+    _freq_labels.resize(_num_freq_per_n2k_frame);
+    for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
+        const freq_id_t freq_id = static_cast<freq_id_t>(coarse_freq.at(f));
+        const int u = upchan_index.at(f);
+        if (u < 0 || u >= U)
+            FATAL_ERROR("N2Accumulate: fine channel index {:d} of frequency {:d} is outside "
+                        "[0, {:d})",
+                        u, f, U);
+        // Fine channel `u` of `U` is centred at an offset of (u + 1/2) / U - 1/2 coarse channels
+        _freq_MHz.at(f) =
+            _tel.to_freq_MHz(freq_id) + _tel.freq_width_MHz(freq_id) * ((u + 0.5) / U - 0.5);
+        _freq_upchan_index.at(f) = u;
+        _freq_labels.at(f) =
+            U == 1 ? std::to_string(freq_id) : fmt::format(fmt("{:d}_{:d}"), freq_id, u);
     }
 }
 
@@ -1173,8 +1239,6 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
     // Different frame for each frequency
     // But, mostly same metadata
     std::shared_ptr<chordMetadata> chord_frame_metadata = get_chord_metadata(in_buf, in_frame_id);
-    std::shared_ptr<chordMetadata> rfiframemask_metadata =
-        get_chord_metadata(in_rfiframemask_buf, in_rfiframemask_frame_id);
 
     int64_t ticks_in_accum = _vis_samples_in_out_frame * _n_fpga_samples_per_n2k_correlation;
 
@@ -1213,26 +1277,33 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
 
     int64_t accum_start_time_ns = _tel.to_time_ns(_accum_fpga_start_tick);
 
-    // Grab RFI excision metadata to paste into N2 metadata.
-    if (!rfiframemask_metadata->has_rfi_frame_excision_enabled())
-        FATAL_ERROR(
-            "RFIFrameMask buffer {:s}[{:d}] does not have rfi_frame_excision_enabled metadata.",
-            in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id);
+    // Grab RFI excision metadata to paste into N2 metadata. Without a frame mask input there is
+    // no second-stage excision.
+    bool rfi_frame_excision_enabled = false;
+    std::vector<std::array<float, 2>> thresholds_pack;
+    if (in_rfiframemask_buf != nullptr) {
+        const std::shared_ptr<chordMetadata> rfiframemask_metadata =
+            get_chord_metadata(in_rfiframemask_buf, in_rfiframemask_frame_id);
 
-    bool rfi_frame_excision_enabled = rfiframemask_metadata->get_rfi_frame_excision_enabled();
+        if (!rfiframemask_metadata->has_rfi_frame_excision_enabled())
+            FATAL_ERROR(
+                "RFIFrameMask buffer {:s}[{:d}] does not have rfi_frame_excision_enabled metadata.",
+                in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id);
 
-    if (!rfiframemask_metadata->has_rfi_frame_excision_thresholds())
-        FATAL_ERROR(
-            "RFIFrameMask buffer {:s}[{:d}] does not have rfi_frame_excision_thresholds metadata.",
-            in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id);
+        rfi_frame_excision_enabled = rfiframemask_metadata->get_rfi_frame_excision_enabled();
 
-    std::vector<std::array<float, 2>> thresholds_pack =
-        rfiframemask_metadata->get_rfi_frame_excision_thresholds();
-    if (thresholds_pack.size() > MAX_NUM_RFI_THRESHOLDS) {
-        FATAL_ERROR("RFIFrameMask buffer {:s}[{:d}] has too large rfi thresholds buffer {:d}, "
-                    "expected <= {:d}",
-                    in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id,
-                    thresholds_pack.size(), MAX_NUM_RFI_THRESHOLDS);
+        if (!rfiframemask_metadata->has_rfi_frame_excision_thresholds())
+            FATAL_ERROR("RFIFrameMask buffer {:s}[{:d}] does not have "
+                        "rfi_frame_excision_thresholds metadata.",
+                        in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id);
+
+        thresholds_pack = rfiframemask_metadata->get_rfi_frame_excision_thresholds();
+        if (thresholds_pack.size() > MAX_NUM_RFI_THRESHOLDS) {
+            FATAL_ERROR("RFIFrameMask buffer {:s}[{:d}] has too large rfi thresholds buffer {:d}, "
+                        "expected <= {:d}",
+                        in_rfiframemask_buf->buffer_name, in_rfiframemask_frame_id,
+                        thresholds_pack.size(), MAX_NUM_RFI_THRESHOLDS);
+        }
     }
 
     size_t num_thresholds = thresholds_pack.size();
@@ -1257,9 +1328,6 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
     const dset_id_t dataset_id = chord_frame_metadata->has_dataset_id()
                                      ? chord_frame_metadata->get_dataset_id()
                                      : dset_id_t::null;
-
-    const std::vector<std::array<float, 2>>& thresholds =
-        rfiframemask_metadata->get_rfi_frame_excision_thresholds();
 
     [[maybe_unused]] double prof_out_setup_time = 0;
     [[maybe_unused]] double prof_out_work_time = 0;
@@ -1293,7 +1361,9 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         const std::shared_ptr<N2Metadata>& meta = metas.at(f);
 
         meta->freq_id = coarse_freq.at(f);
-        meta->freq_MHz = _tel.to_freq_MHz(meta->freq_id);
+        meta->freq_MHz = _freq_MHz.at(f);
+        meta->freq_upchan_factor = _upchannelization_factor;
+        meta->freq_upchan_index = _freq_upchan_index.at(f);
 
         meta->abs_time_idx = _accum_bin_idx;
 
@@ -1308,11 +1378,13 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         meta->fpga_start_tick = _accum_fpga_start_tick;
         meta->frame_start_time_ns = accum_start_time_ns;
         meta->frame_length_fpga_ticks = ticks_in_accum;
-        meta->n_valid_fpga_ticks = _n_valid_fpga_samples_in_vis.at(f);
-        meta->n_rfi_fpga_ticks = _n_rfi_samples_in_vis.at(f);
+        // The sample counts are in input time samples, of U FPGA ticks each
+        const int64_t U = _upchannelization_factor;
+        meta->n_valid_fpga_ticks = U * _n_valid_fpga_samples_in_vis.at(f);
+        meta->n_rfi_fpga_ticks = U * _n_rfi_samples_in_vis.at(f);
         meta->n_rfi_only_fpga_ticks =
-            ticks_in_accum - _n_valid_fpga_samples_in_vis.at(f) - _n_pl_samples_in_vis.at(f);
-        meta->n_pl_fpga_ticks = _n_pl_samples_in_vis.at(f);
+            ticks_in_accum - U * (_n_valid_fpga_samples_in_vis.at(f) + _n_pl_samples_in_vis.at(f));
+        meta->n_pl_fpga_ticks = U * _n_pl_samples_in_vis.at(f);
         meta->n_rfi_first_stage_enabled_fpga_ticks = _n_rfi_first_stage_enabled_ticks;
         meta->n_dtv_mask_enabled_fpga_ticks = _n_dtv_mask_enabled_ticks;
         meta->n_usable_variance_pairs = _n_usable_variance_pairs.at(f);
@@ -1329,7 +1401,7 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         N2FrameView out_vis(out_buf, out_frame_id + f);
 
         // Update some prometheus metrics here, since metadata is already available
-        auto fid = std::to_string(meta->freq_id);
+        const std::string& fid = _freq_labels.at(f);
         n_valid_gauge.labels({fid}).set(static_cast<float>(meta->n_valid_fpga_ticks)
                                         / ticks_in_accum);
         n_pl_gauge.labels({fid}).set(static_cast<float>(meta->n_pl_fpga_ticks) / ticks_in_accum);
