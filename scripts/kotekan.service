@@ -11,6 +11,8 @@ Type=simple
 User=kotekan
 Group=kotekan
 LimitMEMLOCK=infinity
+# BasebandWriter keeps a file open per event and frequency.
+LimitNOFILE=524288
 Restart=always
 RestartSec=10
 StateDirectory=kotekan
