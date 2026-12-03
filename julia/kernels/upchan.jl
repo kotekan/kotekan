@@ -1092,9 +1092,12 @@ function upchan!(emitter)
                             1i32 * 0i32 + 2i32 * thread1 + 4i32 * thread0 + 8i32 * thread2 + 16i32 * thread4 + 32i32 * thread3
                         freqlo1 =
                             1i32 * 1i32 + 2i32 * thread1 + 4i32 * thread0 + 8i32 * thread2 + 16i32 * thread4 + 32i32 * thread3
+                        # The extra phases `X` leave out time bit 0, which is a spectator index for
+                        # U ≥ 128. Its share of the half-channel offset, exp(-iπ/U) for the odd
+                        # samples, is applied here.
                         (Γ⁴0, Γ⁴1) = (
-                            cispi((-2i32 * timelo * freqlo0 / $(Float32(2^(m + n)))) % 2.0f0),
-                            cispi((-2i32 * timelo * freqlo1 / $(Float32(2^(m + n)))) % 2.0f0),
+                            cispi((-(2i32 * freqlo0 + 1i32) * timelo / $(Float32(2^(m + n)))) % 2.0f0),
+                            cispi((-(2i32 * freqlo1 + 1i32) * timelo / $(Float32(2^(m + n)))) % 2.0f0),
                         )
                         (Γ⁴0, Γ⁴1)
                     end
