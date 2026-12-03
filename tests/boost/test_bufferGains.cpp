@@ -179,7 +179,7 @@ BOOST_AUTO_TEST_CASE(test_default_then_updates) {
     // The initial block has no gains, so the first frame holds the default unit gains.
     h.out->consume(std::vector<cfloat>(num_local_freq * num_elements, unit));
 
-    // An update with the frequencies in another order, and one this instance does not have.
+    // An update with the frequency ids in another order, and one that is not in coarse_freq.
     json u1 = update("u1", {9, 100, 5, 7}, labelled({9, 100, 5, 7}));
     BOOST_CHECK(h.stage->receive_gains(u1));
     h.out->consume(labelled(local_freq));

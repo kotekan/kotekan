@@ -126,9 +126,9 @@ bool bufferGains::receive_gains(nlohmann::json& json) {
     update.initial = fatal_on_error;
 
     std::lock_guard<std::mutex> lock(mtx);
-    // An update must have gains for every frequency of this instance. main_thread reads those
-    // frequencies from metadata_source. An update that arrives before it has done so is queued
-    // without this check, and main_thread makes the check before it writes the frame.
+    // A gains update must have gains for each frequency id in coarse_freq. coarse_freq is
+    // empty until main_thread() reads it from metadata_source. An update that arrives before
+    // that is stored in `pending` without this check, and main_thread() does the check.
     if (!update.gain.empty() && !coarse_freq.empty()) {
         if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
             WARN("Ignoring gains update '{:s}': it has no gains for frequency id {:d}",
@@ -153,7 +153,7 @@ void bufferGains::main_thread() {
     const std::shared_ptr<const kotekan::GenericNDArray> frame_desc =
         out_buf->get_frame_desc<kotekan::GenericNDArray>();
 
-    // This instance's frequencies, from the first frame of the clock buffer.
+    // Read coarse_freq from the first frame of metadata_source.
     if (metadata_source->wait_for_full_frame(unique_name, 0) == nullptr)
         return;
     {
@@ -186,8 +186,8 @@ void bufferGains::main_thread() {
             pending.reset();
         }
 
-        // The check that receive_gains could not make for an update that arrived before the
-        // frequencies were read. The initial block is config, so a bad one is fatal.
+        // receive_gains() does not check an update that arrives while coarse_freq is empty.
+        // Do the check here. An initial config block that fails it stops kotekan.
         if (!update.gain.empty()) {
             if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
                 if (update.initial)
