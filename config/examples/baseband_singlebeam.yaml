@@ -57,10 +57,11 @@ baseband_bufs:
     baseband_recv_buffer:
         kotekan_buffer: ndarray
         num_frames: 16384
-  # Absorbs beamformer stalls; the Valve drops beam-path frames only when this is full
+  # Absorbs beamformer stalls, mainly the burst at the start of a dump while it sets up every
+  # frequency; the Valve drops beam-path frames only when this is full
     beam_in_buffer:
         kotekan_buffer: ndarray
-        num_frames: 1024
+        num_frames: 4096
 # One frequency of the beam per frame; the dedisperser's four outputs share frame indices, so
 # they need the same num_frames
 beam_bufs:
