@@ -254,6 +254,34 @@
  * @conf noise_model_pairs   Int list [m][2]. Station pairs whose product is modelled (the two
  *                           inputs of each dish); empty models the autos only.
  *
+ * In-channel lanes. A transfer (a board entry with xfer 1) predicts a closed channel's direction
+ * from another band, to ~0.85-0.9 overlap. With lane_inchannel, each live channel's transfers in
+ * the basis build_lanes chose are measured again from that channel's raw block less the noise
+ * model, Rs = V - N, using only its cross-hand products (gnssN2ProjectMath.hpp xhand_z,
+ * xhand_update): a satellite's X and Y voltages are fully correlated, the sky's and the
+ * receivers' noise nearly not. A transfer is replaced only where its own cross-hand power is
+ * detected, z = |v_X^H Rs[X][Y] v_Y| / sigma > lane_inchannel_z_min, sigma the thermal rms of that
+ * number from N's autos and the samples per integration, and the measurement is anchored toward
+ * the carried lane at lane_inchannel_anchor noise edges, mu = 2 mean(N_aa) sqrt(n / samples). The
+ * basis is then rebuilt from the lanes in their order. Native lanes (xfer 0, the fleet's
+ * included) are not touched. X are the stations of the first half of the tracker element axis,
+ * Y the rest. A channel whose model is seeded on this frame is left as built. The lane dump
+ * records the lanes as carried, the basis record the basis applied; with gpu the basis measured
+ * on a frame is applied from the next. lane_inchannel_k per freq_id counts the lanes replaced.
+ *
+ * With lane_protect, set_lanes may also carry "protect": [{"name", "los": [E, N, U], "los_rate":
+ * [E, N, U], "t_utc"}, ...], the tracks of bright modelled sources ([] clears them, absent keeps
+ * them; a list not posted again within fleet_lane_max_age_s is not used). Each source's
+ * direction on a live channel is evaluated as a fleet lane's is (gnssFleetLane.hpp
+ * source_direction, with the instrumental phase table under lane_inst_phase). Where lanes were
+ * replaced, they are projected off the part of each source's X and Y halves outside the basis as
+ * built (gnssN2ProjectMath.hpp protect_dirs), so the new projector leaves the sources as the
+ * carried one did. lane_protect_dirs per freq_id counts the directions withheld.
+ * @conf lane_inchannel        Bool (false). Needs noise_model.
+ * @conf lane_inchannel_z_min  Double. The detection threshold on z (8.0).
+ * @conf lane_inchannel_anchor Double. The anchor, in noise edges (3.0).
+ * @conf lane_protect          Bool (false). Needs lane_inchannel and fleet_lanes.
+ *
  * @buffer basis_buf  Optional. The basis record, one frame per input frame, no metadata.
  *
  * GPU (docs/CHORD_GPU_PROJECTION.md). With gpu, cudaGnssN2Project projects the correlation
@@ -333,7 +361,7 @@ private:
         lane_rq_raw_db; ///< per channel: top lane's q^H V q / mean auto
     std::vector<double> auto_raw,
         auto_proj; ///< per channel: mean live auto before / after projection
-    uint64_t lane_dup = 0, lane_used = 0;
+    uint64_t lane_dup = 0, lane_used = 0, inch_used = 0;
     struct LaneCand {
         double power, coh;
         bool held = false; ///< the assembler's held direction (ProjEntry::held_s > 0)
@@ -359,9 +387,15 @@ private:
         std::vector<gnss::ElemSteer::cf> lane_sh; ///< lane_resteer scratch [n_elem]
         std::vector<cd> inst_uf, inst_us;         ///< inst_u_at scratch [n_elem]
         std::vector<double> rank_y;
-        std::vector<double> nd, pd; ///< noise model: d as applied (float-rounded); scratch
-        std::vector<cd> ns;         ///< noise model: s as applied
-        uint64_t lane_dup = 0, lane_used = 0, proj = 0;
+        std::vector<double> nd, pd;  ///< noise model: d as applied (float-rounded); scratch
+        std::vector<cd> ns;          ///< noise model: s as applied
+        gnss_n2proj::XhandBlocks xb; ///< lane_inchannel: the channel's Rs blocks
+        gnss_n2proj::XhandLane xl;
+        std::vector<cd> xv;    ///< lane_inchannel: the basis' lanes, measured where detected [k][n]
+        std::vector<char> xup; ///< ... per lane: replaced
+        std::vector<cd> xw, xa; ///< lane_protect: the sources' directions; protect_dirs' result
+        std::vector<double> xo; ///< orth_rows scratch
+        uint64_t lane_dup = 0, lane_used = 0, proj = 0, inch = 0;
     };
     std::vector<Scratch> work; ///< per worker
     /// Read the board for local channel f, build `w.lanes` from the fresh, coherent entries in
@@ -458,6 +492,25 @@ private:
     void build_fleet(double t_utc);
     void get_lanes_callback(kotekan::connectionInstance& conn);
     void set_lanes_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
+
+    // In-channel lanes
+    const bool lane_inchannel;
+    const double lane_inchannel_z_min;
+    const double lane_inchannel_anchor;
+    const bool lane_protect;
+    std::vector<int> pol_x, pol_y; ///< the X and Y stations, positions on the stations axis
+    std::vector<int> inch_k;       ///< per channel: lanes measured in the channel this frame
+    std::vector<int> prot_k;       ///< per channel: protected directions withheld this frame
+    std::vector<gnss::FleetLane> protect_src;     ///< the protected sources' tracks (main_thread's)
+    std::vector<gnss::FleetLane> protect_pending; ///< set_lanes' list, under fleet_mtx
+    bool protect_pending_set = false;
+    double protect_t_rx = 0.0; ///< steady seconds the list was taken
+    bool protect_on = false;   ///< lane_protect and the list is fresh this frame
+    std::vector<std::vector<std::vector<cd>>> protect_v; ///< [source][channel][stations]; empty
+                                                         ///< where not evaluated
+    /// lane_inchannel: measure the transfers in the basis build_lanes left in @p w for channel
+    /// @p f from the block @p V less the noise model as applied (w.nd, w.ns), and rebuild it.
+    void inchannel_lanes(Scratch& w, int f, const cd* V);
 };
 
 #endif

@@ -84,7 +84,11 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         config.get_default<double>(unique_name, "lane_inst_phase_max_age_s", 900.0)),
     gpu(config.get_default<bool>(unique_name, "gpu", false)),
     noise_model(config.get_default<bool>(unique_name, "noise_model", false)),
-    noise_model_tau_s(config.get_default<double>(unique_name, "noise_model_tau_s", 10.0)) {
+    noise_model_tau_s(config.get_default<double>(unique_name, "noise_model_tau_s", 10.0)),
+    lane_inchannel(config.get_default<bool>(unique_name, "lane_inchannel", false)),
+    lane_inchannel_z_min(config.get_default<double>(unique_name, "lane_inchannel_z_min", 8.0)),
+    lane_inchannel_anchor(config.get_default<double>(unique_name, "lane_inchannel_anchor", 3.0)),
+    lane_protect(config.get_default<bool>(unique_name, "lane_protect", false)) {
     if (source != "eigen" && source != "lanes" && source != "lanes+residual")
         FATAL_ERROR("GnssN2Project: source '{:s}' must be eigen, lanes or lanes+residual", source);
     eigen_channels = config.get_default<std::string>(unique_name, "eigen_channels", "all");
@@ -318,12 +322,45 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
              "{:.1f} s; basis record version {:d}",
              nm_n, noise_model_tau_s, gnss_n2proj::BASIS_VERSION_MODEL);
     }
+    if (lane_inchannel) {
+        if (!noise_model)
+            FATAL_ERROR("GnssN2Project: lane_inchannel needs noise_model: the lanes are measured "
+                        "on the block less the noise model");
+        if (!(lane_inchannel_z_min >= 0.0) || !(lane_inchannel_anchor >= 0.0))
+            FATAL_ERROR("GnssN2Project: lane_inchannel_z_min {:f} and lane_inchannel_anchor {:f} "
+                        "must be >= 0",
+                        lane_inchannel_z_min, lane_inchannel_anchor);
+        // X: the stations of the first half of the tracker element axis (the first polarisation)
+        std::vector<char> x((size_t)n, 0);
+        for (size_t e = 0; e < e2a.size() / 2; ++e)
+            if (e2a[e] >= 0)
+                x[(size_t)e2a[e]] = 1;
+        for (int a = 0; a < n; ++a)
+            (x[(size_t)a] ? pol_x : pol_y).push_back(a);
+        if (pol_x.empty() || pol_y.empty())
+            FATAL_ERROR("GnssN2Project: lane_inchannel needs stations of both polarisations ({:d} "
+                        "X, {:d} Y)",
+                        (int)pol_x.size(), (int)pol_y.size());
+        inch_k.assign(num_local_freq, 0);
+        prot_k.assign(num_local_freq, 0);
+        INFO("GnssN2Project: transfers measured in their own channel where z > {:g}, anchored at "
+             "{:g} noise edges; {:d} X and {:d} Y stations, {:d} samples per integration",
+             lane_inchannel_z_min, lane_inchannel_anchor, (int)pol_x.size(), (int)pol_y.size(),
+             sub_integration_ntime);
+    }
+    if (lane_protect && !(lane_inchannel && fleet_lanes))
+        FATAL_ERROR("GnssN2Project: lane_protect needs lane_inchannel and fleet_lanes: the "
+                    "protected sources arrive at set_lanes");
     work.resize((size_t)num_workers);
     for (Scratch& w : work) {
         if (use_lanes)
             w.lanes.init(n, k_lanes_max);
         if (lane_probe)
             w.probe.init(n, n);
+        w.xb.xi = pol_x;
+        w.xb.yi = pol_y;
+        // The samples in one integration (8192 at 41.9 ms), the thermal scale of z and mu
+        w.xb.ns = sub_integration_ntime;
     }
     INFO("GnssN2Project {:s}: {:d} live stations of {:d}, k_max {:d}, tau {:.2f} s, trigger "
          "frac0 >= {:.2f}, lambda0 >= {:.1f} x mean auto, spread >= {:.1f} inputs, solve every "
@@ -530,6 +567,57 @@ void GnssN2Project::probe_lanes(Scratch& w, int f, size_t i_cut) {
     lane_sats_cut[f] = (int)cut.size();
 }
 
+void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
+    const int n = (int)stations.size();
+    gnss::ProjBasis& lanes = w.lanes;
+    const int k = lanes.k;
+    gnss_n2proj::xhand_blocks(n, V, w.nd.data(), nm_n, nm_pairs.data(), w.ns.data(), w.xb);
+    const double anchor = lane_inchannel_anchor * w.xb.mu;
+    // The basis' lanes in its order, unit norm, each transfer measured where it is detected
+    w.xv.resize((size_t)k * n);
+    w.xup.assign((size_t)k, 0);
+    int j = 0, nu = 0;
+    for (const LaneCand& c : w.cand) {
+        if (c.verdict != 1 || j >= k)
+            continue;
+        cd* v = &w.xv[(size_t)j * n];
+        double e = 0.0;
+        for (int i = 0; i < n; ++i)
+            e += std::norm(c.v[(size_t)i]);
+        const double inv = 1.0 / std::sqrt(e);
+        for (int i = 0; i < n; ++i)
+            v[i] = c.v[(size_t)i] * inv;
+        if (c.xfer == 1 && gnss_n2proj::xhand_z(w.xb, v, w.xl) > lane_inchannel_z_min
+            && gnss_n2proj::xhand_update(w.xb, anchor, w.xl, v)) {
+            w.xup[(size_t)j] = 1;
+            ++nu;
+        }
+        ++j;
+    }
+    inch_k[f] = nu;
+    w.inch += (uint64_t)nu;
+    if (nu == 0)
+        return;
+    if (protect_on) {
+        int n_src = 0;
+        w.xw.resize(protect_v.size() * n);
+        for (const std::vector<std::vector<cd>>& pv : protect_v)
+            if (pv.size() > (size_t)f && !pv[(size_t)f].empty())
+                std::copy(pv[(size_t)f].begin(), pv[(size_t)f].end(),
+                          w.xw.begin() + (size_t)n_src++ * n);
+        if (n_src > 0) {
+            const int m = gnss_n2proj::protect_dirs(n, k, lanes.q.data(), n_src, w.xw.data(), pol_x,
+                                                    pol_y, w.xa);
+            for (int l = 0; l < k; ++l)
+                if (w.xup[(size_t)l])
+                    gnss_n2proj::protect_lane(n, m, w.xa.data(), &w.xv[(size_t)l * n]);
+            prot_k[f] = m;
+        }
+    }
+    lanes.k = gnss_n2proj::orth_rows(n, k, w.xv.data(), gnss_n2proj::XHAND_ORTH_MIN, lanes.q.data(),
+                                     w.xo);
+}
+
 void GnssN2Project::dump_channel(uint8_t* slot, const Scratch& w, int f, const cd* V) const {
     const int n = (int)stations.size();
     const std::vector<LaneCand>& cand = w.cand;
@@ -587,6 +675,14 @@ void GnssN2Project::take_fleet(double now_s) {
         fleet_pending_set = false;
         fleet_t_rx = now_s;
         fleet_t_built = 0.0;
+    }
+    if (protect_pending_set) {
+        protect_src.swap(protect_pending);
+        protect_pending.clear();
+        protect_pending_set = false;
+        protect_t_rx = now_s;
+        if (lane_protect)
+            fleet_t_built = 0.0;
     }
     if (inst_pending_set) {
         inst_delay_s.swap(inst_pending);
@@ -686,6 +782,32 @@ void GnssN2Project::build_fleet(double t_utc) {
             }
         }
     }
+    // lane_protect: each protected source on the live channels, with lane_inst_phase through
+    // the instrumental phase there
+    protect_v.resize(lane_protect ? protect_src.size() : 0);
+    for (size_t s = 0; s < protect_v.size(); ++s) {
+        std::vector<std::vector<cd>>& vf = protect_v[s];
+        vf.resize((size_t)num_local_freq);
+        for (int f = 0; f < num_local_freq; ++f) {
+            std::vector<cd>& v = vf[(size_t)f];
+            if (!live_ch[f]
+                || !gnss::source_direction(protect_src[s], geo, freq_ids[f] * 195312.5, t_utc,
+                                           fleet_sh, fleet_tmp.data())) {
+                v.clear();
+                continue;
+            }
+            const cd* uf = lane_inst_phase ? inst_u_row(freq_ids[f]) : nullptr;
+            v.assign((size_t)n, cd(0.0, 0.0));
+            for (int el = 0; el < n_e; ++el) {
+                const int a = e2a[(size_t)el];
+                if (a < 0)
+                    continue;
+                v[(size_t)a] = lane_conj ? std::conj(fleet_tmp[(size_t)el]) : fleet_tmp[(size_t)el];
+                if (uf)
+                    v[(size_t)a] *= uf[el];
+            }
+        }
+    }
     fleet_t_built = t_utc;
 }
 
@@ -749,6 +871,8 @@ void GnssN2Project::set_lanes_callback(kotekan::connectionInstance& conn, nlohma
     bool inst_given = false;
     gnss::InstPhaseTable tab;
     bool tab_given = false;
+    std::vector<gnss::FleetLane> prot;
+    bool prot_given = false;
     try {
         auto di = request.find("inst_delay_ns");
         if (di != request.end()) {
@@ -796,6 +920,27 @@ void GnssN2Project::set_lanes_callback(kotekan::connectionInstance& conn, nlohma
                                                         : x.get<double>() * M_PI / 180.0);
                     }
                 }
+            }
+        }
+        // lane_protect's sources: [] clears them, absent keeps them.
+        auto pj = request.find("protect");
+        if (pj != request.end()) {
+            if (!pj->is_array())
+                throw std::runtime_error("'protect' must be an array");
+            prot_given = true;
+            for (auto& j : *pj) {
+                gnss::FleetLane S;
+                S.id = j.value("name", std::string());
+                S.t_utc = j.value("t_utc", 0.0);
+                auto& los = j.at("los");
+                auto& rate = j.at("los_rate");
+                if (!los.is_array() || los.size() != 3 || !rate.is_array() || rate.size() != 3)
+                    throw std::runtime_error("'protect' los and los_rate must be [E, N, U]");
+                for (int i = 0; i < 3; ++i) {
+                    S.los[i] = los[i].get<double>();
+                    S.los_rate[i] = rate[i].get<double>();
+                }
+                prot.push_back(std::move(S));
             }
         }
         auto& arr = request.at("lanes");
@@ -850,6 +995,10 @@ void GnssN2Project::set_lanes_callback(kotekan::connectionInstance& conn, nlohma
         if (tab_given) {
             inst_phase_pending = std::move(tab);
             inst_phase_pending_set = true;
+        }
+        if (prot_given) {
+            protect_pending.swap(prot);
+            protect_pending_set = true;
         }
     }
     conn.send_json_reply(nlohmann::json{{"lanes", n_in}, {"ready", labelled_pub.load()}});
@@ -915,6 +1064,14 @@ void GnssN2Project::main_thread() {
                                                    unique_name, {"freq_id"});
     auto& g_ranked = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_ranked",
                                                    unique_name, {"freq_id"});
+    kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>* g_inch_k = nullptr;
+    kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>* g_prot_k = nullptr;
+    if (lane_inchannel)
+        g_inch_k = &Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_inchannel_k",
+                                                  unique_name, {"freq_id"});
+    if (lane_protect)
+        g_prot_k = &Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_protect_dirs",
+                                                  unique_name, {"freq_id"});
     auto& g_lane_sats =
         Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_sats", unique_name, {"freq_id"});
     auto& g_lane_demand = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_demand_k",
@@ -1071,7 +1228,9 @@ void GnssN2Project::main_thread() {
                 inst_u_stale = false;
             }
             fleet_on = !fleet.empty() && now_s - fleet_t_rx <= fleet_lane_max_age_s;
-            if (fleet_on) {
+            protect_on = lane_protect && !protect_src.empty()
+                         && now_s - protect_t_rx <= fleet_lane_max_age_s;
+            if (fleet_on || protect_on) {
                 // The tracks are evaluated at the frame's own time.
                 double t_utc = t_frame;
                 if (!(t_utc > 0.0))
@@ -1160,6 +1319,7 @@ void GnssN2Project::main_thread() {
                 // The noise model as applied this frame: seeded from the first raw block, and
                 // rounded to the record's precision so the record holds what is applied.
                 const bool nm = noise_model && live_ch[f];
+                const bool nm_warm = nm && nm_set[f]; // seeded before this frame
                 double* nd = nm ? &nm_d[(size_t)f * n] : nullptr;
                 cd* ns = nm ? &nm_s[(size_t)f * nm_n] : nullptr;
                 if (nm && !nm_set[f]) {
@@ -1194,6 +1354,13 @@ void GnssN2Project::main_thread() {
                                                : t_frame + (t + 0.5) * dt_int;
                     kl = build_lanes(w, f, freq_ids[f], w.V.data(), now_s, t_int, solve_now, dump_f,
                                      t == 0 && f == probe_ch);
+                    if (lane_inchannel) {
+                        inch_k[f] = prot_k[f] = 0;
+                        if (nm_warm && kl > 0) {
+                            inchannel_lanes(w, f, w.V.data());
+                            kl = w.lanes.k;
+                        }
+                    }
                     // The record's precision, so the record is the basis applied, on either path.
                     gnss_n2proj::round_to_float(w.lanes.q.data(), (size_t)kl * n);
                     if (dump_f)
@@ -1330,8 +1497,9 @@ void GnssN2Project::main_thread() {
         for (Scratch& w : work) {
             lane_used += w.lane_used;
             lane_dup += w.lane_dup;
+            inch_used += w.inch;
             c_proj.inc(w.proj);
-            w.lane_used = w.lane_dup = w.proj = 0;
+            w.lane_used = w.lane_dup = w.proj = w.inch = 0;
         }
         if (dump) {
             std::memcpy(dump + 24, &live_slots, sizeof(live_slots));
@@ -1389,6 +1557,10 @@ void GnssN2Project::main_thread() {
                     g_held_k.labels({fid}).set(held_k[f]);
                     if (lane_rank_min_rel > 0.0)
                         g_ranked.labels({fid}).set(lane_ranked[f]);
+                    if (g_inch_k)
+                        g_inch_k->labels({fid}).set(inch_k[f]);
+                    if (g_prot_k)
+                        g_prot_k->labels({fid}).set(prot_k[f]);
                     if (lane_sats[f] >= 0) {
                         g_lane_sats.labels({fid}).set(lane_sats[f]);
                         g_lane_demand.labels({fid}).set(lane_demand[f]);
@@ -1415,6 +1587,8 @@ void GnssN2Project::main_thread() {
     if (use_lanes)
         INFO("GnssN2Project {:s}: {:d} frames; lane directions used {:d}, duplicates {:d}", source,
              (int)frame_count, (int)lane_used, (int)lane_dup);
+    if (lane_inchannel)
+        INFO("GnssN2Project: {:d} lanes measured in their own channel", (int)inch_used);
     INFO("GnssN2Project: {:d} frames, {:.2f} ms each on {:d} workers", (int)frame_count,
          frame_count ? 1e3 * busy_all_s / frame_count : 0.0, num_workers);
 }
