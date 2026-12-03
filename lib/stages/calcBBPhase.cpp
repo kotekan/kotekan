@@ -122,6 +122,8 @@ public:
 
         // Telescope
         const Telescope& telescope = Telescope::instance();
+        // See Telescope::nyquist_zone
+        const float zone_sign = telescope.nyquist_zone() % 2 ? +1 : -1;
 
         // Get dish positions (in the Telescope's GRID frame in meters).
         const std::vector<vec3d_t> feed_pos_m =
@@ -246,7 +248,7 @@ public:
                                 const float deltat =
                                     n_x * dish_x / c0 + n_y * dish_y / c0 + n_z * dish_z / c0;
                                 const float f = frequencies.at(freq);
-                                const float phi = 2 * float(M_PI) * f * deltat;
+                                const float phi = -zone_sign * 2 * float(M_PI) * f * deltat;
                                 const std::complex<float> A = polar(bb_amplitude, phi);
                                 const std::complex<std::int8_t> iA(
                                     clamp(int(lrint(real(A))), -127, +127),

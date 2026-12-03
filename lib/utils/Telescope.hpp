@@ -349,6 +349,11 @@ public:
     /**
      * @brief Get which Nyquist zone we are in.
      *
+     * The zone sets the sign of the geometric phase. A source in direction n (grid frame) reaches
+     * the feed at r earlier by n·r/c, so its channelized voltage is proportional to
+     * exp(+2πi ν n·r/c) in odd zones. Even zones conjugate the signal, giving exp(-2πi ν n·r/c).
+     * The beamformers and fringe stopping use zone_sign = +1 in odd and -1 in even zones.
+     *
      * @return  The Nyquist zone.
      **/
     virtual nyquist_zone_t nyquist_zone() const = 0;
@@ -665,6 +670,9 @@ public:
 
     /**
      * @brief   Compute the fringestopping phases for the given feed locations.
+     *
+     * The phases are exp(-i zone_sign k r·(n - n0)), applied as V_ij exp(i(phase_i - phase_j)).
+     * See `nyquist_zone` for zone_sign.
      *
      * @param   freq_MHz Frequency to compute phases for.
      * @param   eop     Current EOP.
