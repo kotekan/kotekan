@@ -29,8 +29,12 @@ using kotekan::Config;
 struct N2MetadataFormat {
     /// ID of the frequency bin
     uint32_t freq_id = 0; // this is an int in chordMetadata, maybe change later
-    /// Physical frequency in Hz
+    /// Physical frequency in MHz; the centre of the fine channel if upchannelized
     double freq_MHz = 0.0;
+    /// Upchannelization factor U: @c freq_id is the coarse channel, split into U fine channels
+    uint32_t freq_upchan_factor = 1;
+    /// Fine channel within the coarse channel, 0 <= index < @c freq_upchan_factor
+    uint32_t freq_upchan_index = 0;
 
     /// absolute time index of this frame in its stream. Begins at 0 at some
     /// epoch and counts monotonically upwards afterwards.

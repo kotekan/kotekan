@@ -123,7 +123,8 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * With input_upchannelization_factor U > 1 the correlations are of a U-fold upchannelizer's
  * output. Each input frequency is then a fine channel, labelled in the metadata by its coarse
  * channel and its index within it, and every time sample covers U FPGA samples. The output
- * frames keep the coarse channel as freq_id; freq_MHz is the centre of the fine channel. The
+ * frames keep the coarse channel as freq_id and name the fine channel by freq_upchan_factor
+ * and freq_upchan_index; freq_MHz is the centre of the fine channel. The
  * FPGA tick counts in the output metadata are U times the input sample counts.
  *
  * TODO:    - radiometer_chi2
@@ -293,10 +294,12 @@ public:
                           frameID& out_frame_id);
 
 private:
-    /// Set @c _freq_MHz and @c _freq_labels from the correlation metadata
+    /// Set @c _freq_MHz, @c _freq_upchan_index and @c _freq_labels from the correlation metadata
     void set_frequencies(const chordMetadata& metadata);
     /// Centre frequency of each input frequency, a fine channel if the input is upchannelized
     std::vector<double> _freq_MHz;
+    /// Fine channel of each input frequency within its coarse channel
+    std::vector<uint32_t> _freq_upchan_index;
     /// Label of each input frequency in the Prometheus metrics
     std::vector<std::string> _freq_labels;
 

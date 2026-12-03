@@ -62,6 +62,8 @@ this correlator ``cudaPLMaskUpchannelizer`` writes the mask once per fine channe
 mask to the fine channels the same way. ``CountLostPLSamplesScalar`` counts the
 lost samples in the fine-channel mask, which is not downsampled
 (``pl_mask_time_downsampling`` and ``pl_mask_frequency_downsampling`` are 1).
+Each N2 frame of this correlator keeps the FPGA channel as ``freq_id`` and
+names its fine channel by ``freq_upchan_factor`` (8) and ``freq_upchan_index``.
 
 The FRB output mask
 ===================

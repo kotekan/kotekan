@@ -417,6 +417,10 @@ public:
                     group->emplace("num_prod",
                                    std::make_shared<ASDF::int_entry>(frame_view.num_prod));
                     group->emplace("freq_id", std::make_shared<ASDF::int_entry>(meta->freq_id));
+                    group->emplace("freq_upchan_factor",
+                                   std::make_shared<ASDF::int_entry>(meta->freq_upchan_factor));
+                    group->emplace("freq_upchan_index",
+                                   std::make_shared<ASDF::int_entry>(meta->freq_upchan_index));
                 }
 
                 // Define file name
