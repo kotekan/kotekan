@@ -9,7 +9,7 @@ scriptdir=$(dirname "$0")
 cd "$scriptdir/.."
 
 setups='
-    charts_U32_K4
+    charts_U32_K4 charts_U64_K4
     chime_U2_K4 chime_U4_K4 chime_U8_K4 chime_U16_K4 chime_U32_K4 chime_U64_K4 chime_U128_K4
     chime_U2_K8 chime_U4_K8 chime_U8_K8 chime_U16_K8 chime_U32_K8 chime_U64_K8 chime_U128_K8
     chord_U2_K4 chord_U4_K4 chord_U8_K4 chord_U16_K4 chord_U32_K4 chord_U64_K4 chord_U128_K4

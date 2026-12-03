@@ -80,6 +80,7 @@ if(NOT ${IWYU})
                 generated/cudaCHIMEFRBBeamformer_chime_U16_K8.cpp
                 generated/cudaCHIMEFRBBeamformer_chime_U128_K8.cpp
                 generated/cudaFRBBeamformer_charts_U32.cpp
+                generated/cudaFRBBeamformer_charts_U64_Fds2.cpp
                 generated/cudaFRBBeamformer_chord_U1.cpp
                 generated/cudaFRBBeamformer_chord_U2.cpp
                 generated/cudaFRBBeamformer_chord_U4.cpp
@@ -88,6 +89,11 @@ if(NOT ${IWYU})
                 generated/cudaFRBBeamformer_chord_U32.cpp
                 generated/cudaFRBBeamformer_chord_U64.cpp
                 generated/cudaFRBBeamformer_chord_U128.cpp
+                generated/cudaFRBBeamformer_chord_U16_Fds8.cpp
+                generated/cudaFRBBeamformer_chord_U32_Fds8.cpp
+                generated/cudaFRBBeamformer_chord_U64_Fds2.cpp
+                generated/cudaFRBBeamformer_chord_U64_Fds4.cpp
+                generated/cudaFRBBeamformer_chord_U64_Fds8.cpp
                 generated/cudaFRBBeamformer_hirax_U1.cpp
                 generated/cudaFRBBeamformer_hirax_U2.cpp
                 generated/cudaFRBBeamformer_hirax_U4.cpp
@@ -96,6 +102,9 @@ if(NOT ${IWYU})
                 generated/cudaFRBBeamformer_hirax_U32.cpp
                 generated/cudaFRBBeamformer_hirax_U64.cpp
                 generated/cudaFRBBeamformer_hirax_U128.cpp
+                generated/cudaFRBBeamformer_hirax_U64_Fds8.cpp
+                generated/cudaFRBBeamformer_hirax_U128_Fds4.cpp
+                generated/cudaFRBBeamformer_hirax_U128_Fds8.cpp
                 generated/cudaFRBBeamformer_hirax128_U1.cpp
                 generated/cudaFRBBeamformer_hirax128_U2.cpp
                 generated/cudaFRBBeamformer_hirax128_U4.cpp
@@ -104,6 +113,9 @@ if(NOT ${IWYU})
                 generated/cudaFRBBeamformer_hirax128_U32.cpp
                 generated/cudaFRBBeamformer_hirax128_U64.cpp
                 generated/cudaFRBBeamformer_hirax128_U128.cpp
+                generated/cudaFRBBeamformer_hirax128_U64_Fds8.cpp
+                generated/cudaFRBBeamformer_hirax128_U128_Fds4.cpp
+                generated/cudaFRBBeamformer_hirax128_U128_Fds8.cpp
                 generated/cudaFRBBeamformer_pathfinder_U1.cpp
                 generated/cudaFRBBeamformer_pathfinder_U2.cpp
                 generated/cudaFRBBeamformer_pathfinder_U4.cpp
@@ -111,7 +123,13 @@ if(NOT ${IWYU})
                 generated/cudaFRBBeamformer_pathfinder_U16.cpp
                 generated/cudaFRBBeamformer_pathfinder_U32.cpp
                 generated/cudaFRBBeamformer_pathfinder_U64.cpp
+                generated/cudaFRBBeamformer_pathfinder_U16_Fds8.cpp
+                generated/cudaFRBBeamformer_pathfinder_U32_Fds8.cpp
+                generated/cudaFRBBeamformer_pathfinder_U64_Fds2.cpp
+                generated/cudaFRBBeamformer_pathfinder_U64_Fds4.cpp
+                generated/cudaFRBBeamformer_pathfinder_U64_Fds8.cpp
                 generated/cudaUpchannelizer_charts_U32_K4.cpp
+                generated/cudaUpchannelizer_charts_U64_K4.cpp
                 generated/cudaUpchannelizer_chime_U2_K4.cpp
                 generated/cudaUpchannelizer_chime_U4_K4.cpp
                 generated/cudaUpchannelizer_chime_U8_K4.cpp

@@ -48,14 +48,25 @@ setup::Symbol
 F::Integer
 T::Integer
 U::Integer
+Fds::Integer
+
+const setup_name = Fds == 1 ? "$(setup)_U$(U)" : "$(setup)_U$(U)_Fds$(Fds)"
 
 const F̄ = F_per_U[U] * U
 
 const Tbar = T ÷ U
 const Tds = Tds_U1 ÷ U
 
-const Fbar_W = F̄
 const Fbar_in = U == 1 ? F : F̄
+
+# Each block sums `Fds` adjacent input frequencies into one output frequency. It treats the `Fds`
+# input frequencies of a time sample as `Fds` consecutive time samples: it sees `Tbar_blk` time
+# samples and sums `Tds_blk` of them into an output sample. The output then has the frequencies
+# and time samples of the upchannelization factor `U ÷ Fds`, and so have the weights `W`.
+const Fbar_blk = idiv(Fbar_in, Fds)
+const Tbar_blk = Fds * Tbar
+const Tds_blk = Fds * Tds
+const Fbar_W = F_per_band[idiv(U, Fds)] * idiv(U, Fds)
 
 # Compile-time constants (section 4.4)
 @static if setup ≡ :chord
@@ -140,7 +151,7 @@ const TW = 4                # length of time axis of beamforming weights
 # after) bounds both the intermediate |Ẽ|² and the accumulated I by 49·M·N,
 # which is below the Float16 maximum of 65504 for any representable input.
 const input_gain = 1 / (2 * sqrt(M*N))
-const output_gain = 2 / (P * Tds)
+const output_gain = 2 / (P * Tds_blk)
 
 # Derived compile-time parameters (section 4.4)
 const Mpad = nextpow(2, M)
@@ -180,7 +191,7 @@ const Gsh_shmem_size = ΣG0 * 2
 const num_simd_bits = 32
 const num_threads = 32
 const num_warps = W
-const num_blocks = Fbar_in
+const num_blocks = Fbar_blk
 const num_blocks_per_sm = B
 
 # Benchmark results:
@@ -293,8 +304,10 @@ const layout_E_memory = Layout([
     Dish(:dish, 1, 4) => SIMD(:simd, 8, 4),
     Dish(:dish, 4, idiv(D, 4)) => Memory(:memory, 1, idiv(D, 4)),
     Polr(:polr, 1, P) => Memory(:memory, idiv(D, 4), P),
-    Freq(:freq, 1, Fbar_in) => Memory(:memory, idiv(D, 4) * P, Fbar_in),
-    Time(:time, 1, Tbar) => Memory(:memory, idiv(D, 4) * Fbar_in * P, Tbar),
+    # A block's time sample `t` is input frequency `t % Fds` of the block at time `t ÷ Fds`
+    (Fds == 1 ? Pair{Index{Physics},Memory}[] : [Time(:time, 1, Fds) => Memory(:memory, idiv(D, 4) * P, Fds)])...,
+    Freq(:freq, 1, Fbar_blk) => Memory(:memory, idiv(D, 4) * P * Fds, Fbar_blk),
+    Time(:time, Fds, Tbar) => Memory(:memory, idiv(D, 4) * Fbar_in * P, Tbar),
 ])
 
 # We have M * N ≥ D dishes here. The additional ("dummy") dishes are initialized to zero.
@@ -343,11 +356,11 @@ const layout_Fsh1_shared = Layout([
     Cplx(:cplx, 1, C) => SIMD(:simd, 16, 2),
     Dish(:dish, 1, 8) => Shared(:shared, 32, 8),
     Dish(:dish, 8, idiv(D, 8)) => Shared(:shared, ΣF1, idiv(D, 8)),
-    Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+    Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
     Polr(:polr, 1, P) => SIMD(:simd, 4, 2),
     Time(:time, 1, idiv(Touter, 2)) => Shared(:shared, 1, idiv(Touter, 2)),
     Time(:time, idiv(Touter, 2), 2) => SIMD(:simd, 8, 2),
-    Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+    Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
 ])
 @assert max(32 * 8, ΣF1 * idiv(D, 8), 1 * idiv(Touter, 2)) == Fsh1_shmem_size
 
@@ -356,11 +369,11 @@ const layout_Fsh1_shared = Layout([
 const layout_Fsh2_gridding_shared = Layout([
     IntValue(:intvalue, 1, 4) => SIMD(:simd, 1, 4),
     Cplx(:cplx, 1, C) => SIMD(:simd, 16, 2),
-    Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+    Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
     Polr(:polr, 1, P) => SIMD(:simd, 4, 2),
     Time(:time, 1, idiv(Touter, 2)) => Shared(:shared, 1, idiv(Touter, 2)),
     Time(:time, idiv(Touter, 2), 2) => SIMD(:simd, 8, 2),
-    Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+    Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
 ])
 @assert 1 * idiv(Touter, 2) + 33 * (M - 1) + ΣF2 * (N - 1) ≤ Fsh2_shmem_size
 @assert max(1 * idiv(Touter, 2), 33 * M, ΣF2 * N) == Fsh2_shmem_size
@@ -376,11 +389,11 @@ const layout_Fsh2_shared = Layout([
     # DishN(:dishN, 1, N) => Shared(:shared, ΣF2, N),
     DishNLo(:dishNLo, 1, idiv(N, 4)) => Shared(:shared, ΣF2, idiv(N, 4)),
     DishNHi(:dishNHi, 1, 4) => Shared(:shared, ΣF2 * idiv(N, 4), 4),
-    Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+    Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
     Polr(:polr, 1, P) => SIMD(:simd, 4, 2),
     Time(:time, 1, idiv(Touter, 2)) => Shared(:shared, 1, idiv(Touter, 2)),
     Time(:time, idiv(Touter, 2), 2) => SIMD(:simd, 8, 2),
-    Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+    Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
 ])
 @assert max(33 * M, ΣF2 * idiv(N, 4), ΣF2 * idiv(N, 4) * 4, 1 * idiv(Touter, 2)) == Fsh2_shmem_size
 
@@ -419,13 +432,13 @@ const layout_Gsh_fft1_shared = Layout([
             @assert false
         end
     )...,
-    Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+    Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
     Polr(:polr, 1, P) => Shared(:shared, Mpad, 2),
     Time(:time, 1, Tinner) => Shared(:shared, Mpad * 2, Tinner),
     # Time(:time, Tinner, idiv(Touter, Tinner)) => Loop(:t_inner, Tinner, idiv(Touter, Tinner)),
     Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
     Time(:time, idiv(Touter, 2), 2) => UnrolledLoop(:t_inner_hi, idiv(Touter, 2), 2),
-    Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+    Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
 ])
 @assert max(1 * M, ΣG0 * 2, (
     if Npad == 32
@@ -501,13 +514,13 @@ function copy_global_memory_to_Fsh1!(emitter)
             Dish(:dish, 4, 4) => Register(:dish, 4, 4),
             Dish(:dish, 16, 16) => Thread(:thread, 1, 16),
             Dish(:dish, 256, idiv(D, 256)) => Register(:dish, 256, idiv(D, 256)),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Polr(:polr, 1, P) => Thread(:thread, 16, 2),
             # Time(:time, 1, idiv(Touter, 2)) => Warp(:warp, 1, W),
             # Time(:time, idiv(Touter, 2), 2) => Register(:time, idiv(Touter, 2), 2),
             Time(:time, 1, W) => Warp(:warp, 1, W),
             Time(:time, W, idiv(Touter, W)) => Register(:time, W, idiv(Touter, W)),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         load!(
             emitter,
@@ -548,13 +561,13 @@ function copy_global_memory_to_Fsh1!(emitter)
             Dish(:dish, 1, 4) => SIMD(:simd, 8, 4),
             Dish(:dish, 4, 4) => Register(:dish, 4, 4),
             Dish(:dish, 16, 8) => Thread(:thread, 1, 8),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Polr(:polr, 1, P) => Thread(:thread, 8, 2),
             Time(:time, 1, 2) => Thread(:thread, 16, 2),
             Time(:time, 2, W) => Warp(:warp, 1, W),
             Time(:time, 2 * W, idiv(Touter, 4 * W)) => Register(:time, 2 * W, idiv(Touter, 4 * W)),
             Time(:time, idiv(Touter, 2), 2) => Register(:time, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         load!(
             emitter,
@@ -595,12 +608,12 @@ function copy_global_memory_to_Fsh1!(emitter)
             Dish(:dish, 1, 4) => SIMD(:simd, 8, 4),
             Dish(:dish, 4, 4) => Register(:dish, 4, 4),
             Dish(:dish, 16, 4) => Thread(:thread, 1, 4),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Polr(:polr, 1, P) => Thread(:thread, 4, 2),
             Time(:time, 1, 4) => Thread(:thread, 8, 4),
             Time(:time, 4, idiv(Touter, 8)) => Warp(:warp, 1, W),
             Time(:time, idiv(Touter, 2), 2) => Register(:time, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         load!(
             emitter,
@@ -641,12 +654,12 @@ function copy_global_memory_to_Fsh1!(emitter)
             Dish(:dish, 1, 4) => SIMD(:simd, 8, 4),
             Dish(:dish, 4, 4) => Register(:dish, 4, 4),
             Dish(:dish, 16, 4) => Thread(:thread, 1, 4),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Polr(:polr, 1, P) => Thread(:thread, 4, 2),
             Time(:time, 1, 4) => Thread(:thread, 8, 4),
             Time(:time, 4, idiv(Touter, 8)) => Warp(:warp, 1, W),
             Time(:time, idiv(Touter, 2), 2) => Register(:time, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         load!(
             emitter,
@@ -688,11 +701,11 @@ function read_Fsh1!(emitter)
         Cplx(:cplx, 1, C) => SIMD(:simd, 16, 2),
         Dish(:dish, 1, W) => Warp(:warp, 1, W),
         Dish(:dish, W, RF1) => Register(:dish, W, RF1),
-        Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+        Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
         Polr(:polr, 1, 2) => SIMD(:simd, 4, 2),
         Time(:time, 1, idiv(Touter, 2)) => Thread(:thread, 1, idiv(Touter, 2)),
         Time(:time, idiv(Touter, 2), 2) => SIMD(:simd, 8, 2),
-        Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+        Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
     ])
     # This loads garbage for threadidx ≥ idiv(Touter, 2)
     load!(emitter, :Freg1 => layout_Freg1_registers, :Fsh1_shared => layout_Fsh1_shared)
@@ -761,12 +774,12 @@ function read_Fsh2!(emitter)
         # Threads idiv(N,8) .. idiv(Npad,8) are padding
         DishNLo(:dishNLo, 2, idiv(Npad, 8)) => Thread(:thread, 8 * (1 << νm), idiv(Npad, 8)),
         DishNHi(:dishNHi, 1, 4) => Thread(:thread, 1, 4),
-        Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+        Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
         Polr(:polr, 1, P) => SIMD(:simd, 4, 2),
         Time(:time, 1, Tw) => Warp(:warp, Mw, Tw),
         Time(:time, Tw, idiv(Touter, 2 * Tw)) => Register(:time, Tw, Tr),
         Time(:time, idiv(Touter, 2), 2) => SIMD(:simd, 8, 2),
-        Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+        Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
     ])
     # This loads garbage for nlo ≥ idiv(N, 4)
     apply!(emitter, :Freg2 => layout_Freg2_registers, swap_offset(zero(Int4x8)))
@@ -1067,12 +1080,12 @@ function do_first_fft!(emitter)
             DishNLo(:dishNLo, 2, idiv(Npad, 8)) => Thread(:thread, 8 * Mt, idiv(Npad, 8)),
             DishNHi(:dishNHi, 1, 4) => Thread(:thread, 1, 4),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Time(:time, 1, Tw) => Warp(:warp, Mw, Tw),
             Time(:time, Tw, idiv(Tinner, Tw)) => Register(:time, Tw, idiv(Tinner, Tw)),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => UnrolledLoop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         @assert emitter.environment[:X] == layout_X_registers
 
@@ -1091,7 +1104,7 @@ function do_first_fft!(emitter)
             DishNLo(:dishNLo, 1, 2) => SIMD(:simd, 16, 2),
             DishNLo(:dishNLo, 2, idiv(Npad, 8)) => Thread(:thread, Mt, idiv(Npad, 8)),
             BeamQ(:beamQ, 1, 8) => Thread(:thread, 4, 8),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
             Time(:time, 1, Tw) => Warp(:warp, Mw, Tw),
             # Time(:time, Tw, idiv(Touter, 2 * Tw)) => Register(:time, Tw, Tr),
@@ -1100,7 +1113,7 @@ function do_first_fft!(emitter)
             # Time(:time, Tinner, idiv(Touter, Tinner)) => Loop(:t_inner, Tinner, idiv(Touter, Tinner)),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         apply!(emitter, :Z => layout_Z_registers, :(zero(Float16x2)))
 
@@ -1170,12 +1183,12 @@ function do_first_fft!(emitter)
                 DishM(:dishM, Mt, Mw) => Warp(:warp, 1, Mw),
                 DishM(:dishM, Mt * Mw, Mr) => Register(:dishM, Mt * Mw, Mr),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
-                Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+                Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
                 Time(:time, 1, Tw) => Warp(:warp, idiv(M, 4 * Mt) * Mw, Tw),
                 Time(:time, Tw, idiv(Tinner, Tw)) => Register(:time, Tw, idiv(Tinner, Tw)),
                 Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
                 Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-                Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+                Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
             ])
         elseif trailing_zeros(Npad) == 4
             layout_V_registers = Layout([
@@ -1188,12 +1201,12 @@ function do_first_fft!(emitter)
                 DishM(:dishM, Mt, Mw) => Warp(:warp, 1, Mw),
                 DishM(:dishM, Mt * Mw, Mr) => Register(:dishM, Mt * Mw, Mr),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
-                Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+                Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
                 Time(:time, 1, Tw) => Warp(:warp, Mw, Tw),
                 Time(:time, Tw, idiv(Tinner, Tw)) => Register(:time, Tw, idiv(Tinner, Tw)),
                 Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
                 Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-                Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+                Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
             ])
         elseif trailing_zeros(Npad) == 3
             # CHARTS
@@ -1206,12 +1219,12 @@ function do_first_fft!(emitter)
                 DishM(:dishM, Mt, Mw) => Warp(:warp, 1, Mw),
                 DishM(:dishM, Mt * Mw, Mr) => Register(:dishM, Mt * Mw, Mr),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
-                Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+                Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
                 Time(:time, 1, Tw) => Warp(:warp, Mw, Tw),
                 Time(:time, Tw, idiv(Tinner, Tw)) => Register(:time, Tw, idiv(Tinner, Tw)),
                 Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
                 Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-                Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+                Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
             ])
         else
             @assert false
@@ -1233,7 +1246,7 @@ function do_first_fft!(emitter)
             BeamQ(:beamQ, 1, 2) => SIMD(:simd, 16, 2),
             BeamQ(:beamQ, 2, 4) => Thread(:thread, 1, 4),
             BeamQ(:beamQ, 8, 1 << (νn + 1)) => Thread(:thread, 4, 1 << (νn + 1)),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
             Time(:time, 1, Tw) => Warp(:warp, Mw, Tw),
             # Time(:time, Tw, idiv(Touter, 2 * Tw)) => Register(:time, Tw, Tr),
@@ -1242,7 +1255,7 @@ function do_first_fft!(emitter)
             # Time(:time, Tinner, idiv(Touter, Tinner)) => Loop(:t_inner, Tinner, idiv(Touter, Tinner)),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         apply!(emitter, :Y => layout_Y_registers, :(zero(Float16x2)))
 
@@ -1344,14 +1357,14 @@ function do_second_fft!(emitter)
             # BeamQ(:beamQ, 32, 2) => Warp(:warp, 1, 2),
             BeamQ(:beamQ, 1, N) => Warp(:warp, 1, N),
             BeamQ(:beamQ, N, 2) => Register(:beamQ, N, 2),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             # Polr(:polr, 1, P) => Loop(:polr, 1, P),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
             Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
             # Time(:time, Tinner, idiv(Touter, Tinner)) => Loop(:t_inner, Tinner, idiv(Touter, Tinner)),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => UnrolledLoop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
     elseif trailing_zeros(Mpad) == 4
         layout_G_registers = Layout([
@@ -1370,14 +1383,14 @@ function do_second_fft!(emitter)
             # BeamQ(:beamQ, 16, 2) => Warp(:warp, 2, 2),
             # BeamQ(:beamQ, 32, 2) => Warp(:warp, 1, 2),
             BeamQ(:beamQ, 2, N) => Warp(:warp, 1, N),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             # Polr(:polr, 1, P) => Loop(:polr, 1, P),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
             Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
             # Time(:time, Tinner, idiv(Touter, Tinner)) => Loop(:t_inner, Tinner, idiv(Touter, Tinner)),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => UnrolledLoop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
     elseif trailing_zeros(Mpad) == 3
         layout_G_registers = Layout([
@@ -1395,14 +1408,14 @@ function do_second_fft!(emitter)
             # BeamQ(:beamQ, 16, 2) => Warp(:warp, 2, 2),
             # BeamQ(:beamQ, 32, 2) => Warp(:warp, 1, 2),
             BeamQ(:beamQ, 4, idiv(N, 2)) => Warp(:warp, 1, idiv(N, 2)),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             # Polr(:polr, 1, P) => Loop(:polr, 1, P),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
             Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
             # Time(:time, Tinner, idiv(Touter, Tinner)) => Loop(:t_inner, Tinner, idiv(Touter, Tinner)),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => UnrolledLoop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
     else
         @assert false
@@ -1492,11 +1505,11 @@ function do_second_fft!(emitter)
             DishMLo(:dishMLo, 2, idiv(Mpad, 8)) => Thread(:thread, 8 * Mt, idiv(Mpad, 8)),
             DishMHi(:dishMHi, 1, 4) => Thread(:thread, 1, 4),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => UnrolledLoop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         @assert emitter.environment[:X] == layout_X_registers
 
@@ -1511,14 +1524,14 @@ function do_second_fft!(emitter)
             BeamQ(:beamQ, 1, Qt) => Thread(:thread, 1, Qt),
             BeamQ(:beamQ, Qt, Qw) => Warp(:warp, 1, Qw),
             BeamQ(:beamQ, Qt * Qw, Qr) => Register(:beamQ, Qt * Qw, Qr),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             # Polr(:polr, 1, P) => Loop(:polr, 1, P),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
             Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
             # Time(:time, Tinner, idiv(Touter, Tinner)) => Loop(:t_inner, Tinner, idiv(Touter, Tinner)),
             Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
             Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-            Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+            Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
         ])
         apply!(emitter, :Z => layout_Z_registers, :(zero(Float16x2)))
 
@@ -1572,12 +1585,12 @@ function do_second_fft!(emitter)
                 BeamP(:beamP, 8, 8) => Thread(:thread, 4, 8),
                 BeamQ(:beamQ, 1, W) => Warp(:warp, 1, W),
                 BeamQ(:beamQ, W, idiv(2N, W)) => Register(:beamQ, W, idiv(2N, W)),
-                Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+                Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
                 Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
                 Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
                 Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-                Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+                Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
             ])
         elseif trailing_zeros(Mpad) == 4
             layout_Y_registers = Layout([
@@ -1589,12 +1602,12 @@ function do_second_fft!(emitter)
                 BeamQ(:beamQ, 1, 2) => Thread(:thread, 16, 2),
                 BeamQ(:beamQ, 2, W) => Warp(:warp, 1, W),
                 BeamQ(:beamQ, 2W, idiv(2N, 2W)) => Register(:beamQ, 2W, idiv(2N, 2W)),
-                Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+                Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
                 Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
                 Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
                 Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-                Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+                Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
             ])
         elseif trailing_zeros(Mpad) == 3
             layout_Y_registers = Layout([
@@ -1606,12 +1619,12 @@ function do_second_fft!(emitter)
                 BeamQ(:beamQ, 1, 4) => Thread(:thread, 8, 4),
                 BeamQ(:beamQ, 4, W) => Warp(:warp, 1, W),
                 BeamQ(:beamQ, 4W, idiv(2N, 4W)) => Register(:beamQ, 4W, idiv(2N, 4W)),
-                Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+                Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
                 Time(:time, 1, Tinner) => UnrolledLoop(:t, 1, Tinner),
                 Time(:time, Tinner, idiv(Touter, 2 * Tinner)) => Loop(:t_inner_lo, Tinner, idiv(Touter, 2 * Tinner)),
                 Time(:time, idiv(Touter, 2), 2) => Loop(:t_inner_hi, idiv(Touter, 2), 2),
-                Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter)),
+                Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter)),
             ])
         else
             @assert false
@@ -1680,7 +1693,7 @@ function do_second_fft!(emitter)
             muladd($Ẽp1im, $Ẽp1im, muladd($Ẽp1re, $Ẽp1re, muladd($Ẽp0im, $Ẽp0im, $Ẽp0re * $Ẽp0re))),
             $I,
         ));
-        ignore=[Time(:time, 1, Tbar)],
+        ignore=[Time(:time, 1, Tbar_blk)],
     )
 
     return nothing
@@ -1701,7 +1714,7 @@ function make_frb_kernel()
             !(
                 0i32 ≤ Tbarmin < $(Int32(Tbar)) &&
                 Tbarmin ≤ Tbarmax < $(Int32(2 * Tbar)) &&
-                (Tbarmax - Tbarmin) % $(Int32(Touter)) == 0i32 &&
+                ($(Int32(Fds)) * (Tbarmax - Tbarmin)) % $(Int32(Touter)) == 0i32 &&
                 0i32 ≤ Ttildemin < $(Int32(Ttilde)) &&
                 Ttildemin ≤ Ttildemax < $(Int32(2 * Ttilde)) &&
                 Ttildemax - Ttildemin == (Tbarmax - Tbarmin) ÷ $(Int32(Tds))
@@ -1716,7 +1729,7 @@ function make_frb_kernel()
 
     # Check parameters `Fbar_in_min`, `Fbar_in_max`, `Fbar_out_min`, `Fbar_out_max`
     @assert Fbar_in % U == 0
-    @assert Fbar_out % U == 0
+    @assert Fbar_out % idiv(U, Fds) == 0
     if!(
         emitter,
         :(
@@ -1724,8 +1737,7 @@ function make_frb_kernel()
                 0i32 ≤ Fbar_in_min ≤ Fbar_in_max ≤ $(Int32(Fbar_in)) &&
                 (Fbar_in_max - Fbar_in_min) % $(Int32(U)) == 0i32 &&
                 0i32 ≤ Fbar_out_min ≤ Fbar_out_max ≤ $(Int32(Fbar_out)) &&
-                (Fbar_out_max - Fbar_out_min) % $(Int32(U)) == 0i32 &&
-                Fbar_out_max - Fbar_out_min == Fbar_in_max - Fbar_in_min
+                $(Int32(Fds)) * (Fbar_out_max - Fbar_out_min) == Fbar_in_max - Fbar_in_min
             )
         ),
     ) do emitter
@@ -1830,7 +1842,7 @@ function make_frb_kernel()
             DishNLo(:dishNLo, 1, 2) => Thread(:thread, 4, 2),
             DishNLo(:dishNLo, 2, idiv(Npad, 8)) => Thread(:thread, 8 * (1 << νm), idiv(Npad, 8)),
             DishNHi(:dishNHi, 1, 4) => Thread(:thread, 1, 4),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             Polr(:polr, 1, P) => Register(:polr, 1, P),
         ])
         # This loads garbage for idiv(N, 4) ≤ nlo ≤ idiv(Npad, 4)
@@ -1864,7 +1876,7 @@ function make_frb_kernel()
             BeamQ(:beamQ, 1, Qt) => Thread(:thread, Pt, Qt),
             BeamQ(:beamQ, Qt, Qw) => Warp(:warp, 1, W),
             BeamQ(:beamQ, Qt * Qw, Qr) => Register(:beamQ, Qt * Qw, Qr),
-            Freq(:freq, 1, Fbar_in) => Block(:block, 1, Fbar_in),
+            Freq(:freq, 1, Fbar_blk) => Block(:block, 1, Fbar_blk),
             DSTime(:dstime, 1, Ttilde) => Loop(:dstime, 1, Ttilde),
         ])
         apply!(emitter, :I => layout_I_registers, :(zero(Float16x2)))
@@ -1872,11 +1884,11 @@ function make_frb_kernel()
         push!(emitter.statements, :(t_running = $(0i32)))
     end
 
-    loop!(emitter, Time(:time, Touter, fld(Tbar, Touter)) => Loop(:t_outer, Touter, fld(Tbar, Touter))) do emitter
+    loop!(emitter, Time(:time, Touter, fld(Tbar_blk, Touter)) => Loop(:t_outer, Touter, fld(Tbar_blk, Touter))) do emitter
         push!(
             emitter.statements,
             quote
-                Tbarmin + t_outer ≥ Tbarmax && break
+                t_outer ≥ $(Int32(Fds)) * (Tbarmax - Tbarmin) && break
             end,
         )
 
@@ -1938,8 +1950,8 @@ function make_frb_kernel()
                         push!(emitter.statements, :(t_running += $(1i32)))
                         # Skip this write-back for some of the `t` and `t_inner` iterations, depending on `% T_ds`
                         # (This condition will be evaluated at compile time)
-                        if!(emitter, :((t_inner_hi + t + 1i32) % $(Int32(gcd(Tinner, Tds))) == 0i32)) do emitter
-                            if!(emitter, :(t_running == $(Int32(Tds)))) do emitter
+                        if!(emitter, :((t_inner_hi + t + 1i32) % $(Int32(gcd(Tinner, Tds_blk))) == 0i32)) do emitter
+                            if!(emitter, :(t_running == $(Int32(Tds_blk)))) do emitter
                                 store!(
                                     emitter,
                                     :I_memory => layout_I_memory,
@@ -2070,7 +2082,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     !silent && println("CHORD FRB beamformer")
 
     if output_kernel
-        open("output/frb_$(setup)_U$(U).jl", "w") do fh
+        open("output/frb_$(setup_name).jl", "w") do fh
             println(fh, "# Julia source code for CUDA frb beamformer")
             println(fh, "# This file has been generated automatically by `frb.jl`.")
             println(fh, "# Do not modify this file, your changes will be lost.")
@@ -2151,21 +2163,23 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
         Ttildemin = Int32(0)
         Ttildemax = Int32(Ttildemin + fld(Tbarmax - Tbarmin, Tds))
 
-        # As in Kotekan, `W` holds just the frequency span, which therefore cannot exceed `Fbar_W`
-        max_span = U * fld(min(Fbar_in, Fbar_W, Fbar_out), U)
+        # As in Kotekan, `W` holds just the output frequency span, which therefore cannot exceed
+        # `Fbar_W`. `span` counts output frequencies, which are whole coarse frequencies.
+        Uout = idiv(U, Fds)
+        max_span = Uout * fld(min(Fbar_blk, Fbar_W, Fbar_out), Uout)
         if run_selftest
             # A random span, placed at random in the input and the output
-            span = U * rand(1:(max_span ÷ U))
-            Fbar_in_min = Int32(rand(0:(Fbar_in - span)))
+            span = Uout * rand(1:(max_span ÷ Uout))
+            Fbar_in_min = Int32(rand(0:(Fbar_in - Fds * span)))
             Fbar_out_min = Int32(rand(0:(Fbar_out - span)))
         else
             span = max_span
             Fbar_in_min = Int32(0)
             Fbar_out_min = Int32(0)
         end
-        Fbar_in_max = Int32(Fbar_in_min + span)
+        Fbar_in_max = Int32(Fbar_in_min + Fds * span)
         Fbar_out_max = Int32(Fbar_out_min + span)
-        # As in Kotekan, one block per frequency of the span
+        # As in Kotekan, one block per output frequency of the span
         blocks = span
 
         @show Tbarmin Tbarmax Fbar_in_min Fbar_in_max
@@ -2201,7 +2215,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
 
             dish = rand(0:(D - 1))
             block = rand(0:(blocks - 1))
-            freq_in = Fbar_in_min + block
+            freq_in = Fbar_in_min + Fds * block + rand(0:(Fds - 1))
             freq_out = Fbar_out_min + block
             polr = rand(0:(P - 1))
             time = rand(time_range)
@@ -2246,13 +2260,15 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                 Smn_memory[d] = Int16x2(dish_grid[d]...)
             end
 
-            # Block `block` beamforms input frequency `freq_in` with the weights `W[block]`, and
-            # writes output frequency `freq_out`
+            # Block `block` beamforms the input frequencies `Fbar_in_min + Fds * block .+ (0:(Fds - 1))`
+            # with the weights `W[block]`, and writes their sum to output frequency `freq_out`. Each
+            # input frequency gets its own plane wave at a random time of the same output sample.
             block = rand(0:(blocks - 1))
-            freq_in = Fbar_in_min + block
             freq_out = Fbar_out_min + block
-            time = rand(time_range)
-            @show block freq_in freq_out time
+            dstime = rand(0:(Ttildemax - Ttildemin - 1))
+            freqs_in = [Fbar_in_min + Fds * block + f for f in 0:(Fds - 1)]
+            times = [Tbarmin + Tds * dstime + rand(0:(Tds - 1)) for f in 0:(Fds - 1)]
+            @show block freq_out dstime freqs_in times
 
             # Eqn. (4): the phase of dish (m, n) in beam (p, q)
             beam_phase = (m, n, p, q) -> cispi((2 * m * p / Float32(2 * M) + 2 * n * q / Float32(2 * N)) % 2.0f0)
@@ -2268,12 +2284,11 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
             end
 
             Wvalues = zeros(ComplexF32, M, N, P)
-            Evalues = zeros(Complex{Int}, D, P)
+            Evalues = zeros(Complex{Int}, D, P, Fds)
             for polr in 0:(P - 1)
-                p0, q0 = rand(0:(2 * M - 1)), rand(0:(2 * N - 1))
                 Δp, Δq = rand(0:(2 * M - 1)), rand(0:(2 * N - 1))
                 Wgain = (0.5f0 + 0.5f0 * rand(Float32)) * cispi(2 * rand(Float32))
-                @show polr p0 q0 Δp Δq Wgain
+                @show polr Δp Δq Wgain
 
                 for n in 0:(N - 1), m in 0:(M - 1)
                     Wvalue = Wgain * beam_phase(m, n, Δp, Δq)
@@ -2282,30 +2297,35 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                     W_memory[m + M * n + M * N * polr + M * N * P * block + 1] = Float16x2(c2t(Wvalue)...)
                 end
 
-                for dish in 0:(D - 1)
-                    dishm, dishn = dish_grid[dish + 1]
-                    Fvalue = 7.0f0 * conj(beam_phase(dishm, dishn, p0, q0))
-                    Evalue = round(Int, real(Fvalue)) + im * round(Int, imag(Fvalue))
-                    Evalues[dish + 1, polr + 1] = Evalue
-                    Eidx = dish ÷ 4 + idiv(D, 4) * polr + idiv(D, 4) * P * freq_in + idiv(D, 4) * P * Fbar_in * time
-                    Evalue8 = convert(NTuple{8,Int8}, swap_offset(E_memory[Eidx + 1]))
-                    Evalue8 = setindex(Evalue8, real(Evalue), 2 * (dish % 4) + 0 + 1)
-                    Evalue8 = setindex(Evalue8, imag(Evalue), 2 * (dish % 4) + 1 + 1)
-                    E_memory[Eidx + 1] = swap_offset(Int4x8(Evalue8...))
+                for f in 0:(Fds - 1)
+                    p0, q0 = rand(0:(2 * M - 1)), rand(0:(2 * N - 1))
+                    @show f p0 q0
+                    for dish in 0:(D - 1)
+                        dishm, dishn = dish_grid[dish + 1]
+                        Fvalue = 7.0f0 * conj(beam_phase(dishm, dishn, p0, q0))
+                        Evalue = round(Int, real(Fvalue)) + im * round(Int, imag(Fvalue))
+                        Evalues[dish + 1, polr + 1, f + 1] = Evalue
+                        Eidx =
+                            dish ÷ 4 + idiv(D, 4) * polr + idiv(D, 4) * P * freqs_in[f + 1] + idiv(D, 4) * P * Fbar_in * times[f + 1]
+                        Evalue8 = convert(NTuple{8,Int8}, swap_offset(E_memory[Eidx + 1]))
+                        Evalue8 = setindex(Evalue8, real(Evalue), 2 * (dish % 4) + 0 + 1)
+                        Evalue8 = setindex(Evalue8, imag(Evalue), 2 * (dish % 4) + 1 + 1)
+                        E_memory[Eidx + 1] = swap_offset(Int4x8(Evalue8...))
+                    end
                 end
             end
 
-            dstime = time ÷ Tds
-            @show dstime
             for beamq in 0:(2 * N - 1), beamp in 0:(2 * M - 1)
                 Iidx = beamp ÷ 2 + M * beamq + M * 2 * N * freq_out + M * 2 * N * Fbar_out * dstime
                 Ivalue = 0.0f0
-                for polr in 0:(P - 1)
+                for f in 0:(Fds - 1), polr in 0:(P - 1)
                     Ẽvalue = zero(ComplexF32)
                     for dish in 0:(D - 1)
                         dishm, dishn = dish_grid[dish + 1]
                         Ẽvalue +=
-                            beam_phase(dishm, dishn, beamp, beamq) * Wvalues[dishm + 1, dishn + 1, polr + 1] * Evalues[dish + 1, polr + 1]
+                            beam_phase(dishm, dishn, beamp, beamq) *
+                            Wvalues[dishm + 1, dishn + 1, polr + 1] *
+                            Evalues[dish + 1, polr + 1, f + 1]
                     end
                     Ivalue += output_gain * abs2(input_gain * Ẽvalue)
                 end
@@ -2484,9 +2504,9 @@ function with_buffer_labels(kernel_arguments)
 end
 
 function fix_ptx_kernel()
-    ptx = read("output/frb_$(setup)_U$(U).ptx", String)
+    ptx = read("output/frb_$(setup_name).ptx", String)
     ptx = replace(ptx, r".extern .func gpu_([^;]*);"s => s".func gpu_\1.noreturn\n{\n\ttrap;\n}")
-    open("output/frb_$(setup)_U$(U).ptx", "w") do fh
+    open("output/frb_$(setup_name).ptx", "w") do fh
         println(fh, "// PTX kernel code for CUDA frb beamformer")
         println(fh, "// This file has been generated automatically by `frb.jl`.")
         println(fh, "// Do not modify this file, your changes will be lost.")
@@ -2494,7 +2514,7 @@ function fix_ptx_kernel()
         write(fh, ptx)
         return nothing
     end
-    open("output/frb_$(setup)_U$(U).sass", "w") do fh
+    open("output/frb_$(setup_name).sass", "w") do fh
         println(fh, "// SASS kernel code for CUDA frb beamformer")
         println(fh, "// This file has been generated automatically by `frb.jl`.")
         println(fh, "// Do not modify this file, your changes will be lost.")
@@ -2511,7 +2531,7 @@ function fix_ptx_kernel()
         return nothing
     end
     kernel_symbol = match(r"\s\.globl\s+(\S+)"m, ptx).captures[1]
-    open("output/frb_$(setup)_U$(U).yaml", "w") do fh
+    open("output/frb_$(setup_name).yaml", "w") do fh
         println(fh, "# Metadata code for CUDA frb beamformer")
         println(fh, "# This file has been generated automatically by `frb.jl`.")
         println(fh, "# Do not modify this file, your changes will be lost.")
@@ -2527,6 +2547,7 @@ function fix_ptx_kernel()
         beam-layout: [$(2*M), $(2*N)]
         dish-layout: [$M, $N]
         downsampling-factor: $Tds
+        frequency-downsampling-factor: $Fds
         number-of-complex-components: $C
         number-of-dishes: $D
         number-of-frequencies: $Fbar_in
@@ -2608,7 +2629,7 @@ function fix_ptx_kernel()
     cxx = Mustache.render(
         cxx,
         Dict(
-            "kernel_name" => "FRBBeamformer_$(setup)_U$(U)",
+            "kernel_name" => "FRBBeamformer_$(setup_name)",
             "cuda_arch" => cuda_arch,
             "upchannelization_factor" => "$U",
             "downsampling_factor" => "$Tds",
@@ -2619,12 +2640,18 @@ function fix_ptx_kernel()
                 Dict("type" => "int", "name" => "cuda_dish_layout_N", "value" => "$N"),
                 Dict("type" => "int", "name" => "cuda_upchannelization_factor", "value" => "$U"),
                 Dict("type" => "int", "name" => "cuda_downsampling_factor", "value" => "$Tds"),
+                Dict("type" => "int", "name" => "cuda_frequency_downsampling_factor", "value" => "$Fds"),
                 Dict("type" => "int", "name" => "cuda_number_of_complex_components", "value" => "$C"),
                 Dict("type" => "int", "name" => "cuda_number_of_dishes", "value" => "$D"),
                 Dict("type" => "int", "name" => "cuda_number_of_frequencies", "value" => "$Fbar_in"),
                 Dict("type" => "int", "name" => "cuda_number_of_polarizations", "value" => "$P"),
                 Dict("type" => "int", "name" => "cuda_number_of_timesamples", "value" => "$Tbar"),
-                Dict("type" => "int", "name" => "cuda_granularity_number_of_timesamples", "value" => "$Touter"),
+                # A block processes `Touter` of its time samples at a time (see `Tbar_blk`)
+                Dict(
+                    "type" => "int",
+                    "name" => "cuda_granularity_number_of_timesamples",
+                    "value" => "$(idiv(Touter, gcd(Touter, Fds)))",
+                ),
                 # Number of PFB taps of the upchannelizers. This defines the time offset of the
                 # upchannelized voltages (see `frb_template.cxx`).
                 Dict("type" => "int", "name" => "cuda_upchan_number_of_taps", "value" => "$upchan_number_of_taps"),
@@ -2787,14 +2814,14 @@ function fix_ptx_kernel()
             ]),
         ),
     )
-    write("output/frb_$(setup)_U$(U).cxx", cxx)
+    write("output/frb_$(setup_name).cxx", cxx)
     return nothing
 end
 
 if CUDA.functional()
     # Output kernel
     main(; output_kernel=true)
-    open("output/frb_$(setup)_U$(U).ptx", "w") do fh
+    open("output/frb_$(setup_name).ptx", "w") do fh
         redirect_stdout(fh) do
             println("R\"===(")
             @device_code_ptx main(; compile_only=true, silent=true)

@@ -1,0 +1,58 @@
+[Creating frb kernel...]
+[Done creating frb kernel]
+CHORD FRB beamformer
+Compiling kernel...
+Allocating input data...
+Setting up input data...
+Tbarmin = 0
+Tbarmax = 128
+Fbar_in_min = 0
+Fbar_in_max = 4096
+Ttildemin = 0
+Ttildemax = 42
+Fbar_out_min = 0
+Fbar_out_max = 1024
+num_threads = 32
+num_warps = 16
+blocks = 1024
+block = 701
+freq_out = 701
+dstime = 41
+freqs_in = [2804, 2805, 2806, 2807]
+times = [123, 125, 123, 124]
+polr = 0
+Δp = 5
+Δq = 31
+Wgain = -0.4025119f0 - 0.2996139f0im
+f = 0
+p0 = 15
+q0 = 31
+f = 1
+p0 = 27
+q0 = 9
+f = 2
+p0 = 19
+q0 = 2
+f = 3
+p0 = 29
+q0 = 17
+polr = 1
+Δp = 7
+Δq = 11
+Wgain = -0.09611583f0 - 0.6281408f0im
+f = 0
+p0 = 25
+q0 = 7
+f = 1
+p0 = 17
+q0 = 16
+f = 2
+p0 = 27
+q0 = 25
+f = 3
+p0 = 15
+q0 = 16
+Copying data from CPU to GPU...
+Running kernel...
+Copying data back from GPU to CPU...
+Done.

@@ -96,6 +96,7 @@ private:
     static constexpr int cuda_dish_layout_N = 12;
     static constexpr int cuda_upchannelization_factor = 2;
     static constexpr int cuda_downsampling_factor = 96;
+    static constexpr int cuda_frequency_downsampling_factor = 1;
     static constexpr int cuda_number_of_complex_components = 2;
     static constexpr int cuda_number_of_dishes = 64;
     static constexpr int cuda_number_of_frequencies = 256;
@@ -691,10 +692,13 @@ cudaFRBBeamformer_pathfinder_U2::execute(cudaPipelineState& /*pipestate*/,
 
         // The span checks below are repeated before each launch; here they guard the metadata
         // we are about to publish for all downstream consumers.
-        if (Fbar_out_max - Fbar_out_min != Fbar_in_max - Fbar_in_min)
-            FATAL_ERROR("Input and output frequency spans have different lengths for kernel "
-                        "FRBBeamformer_pathfinder_U2: input [{:d},{:d}), output [{:d},{:d})",
-                        Fbar_in_min, Fbar_in_max, Fbar_out_min, Fbar_out_max);
+        if (Fbar_in_max - Fbar_in_min
+            != cuda_frequency_downsampling_factor * (Fbar_out_max - Fbar_out_min))
+            FATAL_ERROR("Kernel FRBBeamformer_pathfinder_U2 sums groups of {:d} input frequencies, "
+                        "but its input "
+                        "frequency span [{:d},{:d}) does not match its output span [{:d},{:d})",
+                        int(cuda_frequency_downsampling_factor), Fbar_in_min, Fbar_in_max,
+                        Fbar_out_min, Fbar_out_max);
         const auto Ebar_nfreq = Ebar_meta->get_nfreq();
         const auto I_all_nfreq = I_meta->dim[I_rank - 1 - I_index_Fbar];
         const auto I_nfreq = Fbar_out_max - Fbar_out_min;
@@ -703,56 +707,67 @@ cudaFRBBeamformer_pathfinder_U2::execute(cudaPipelineState& /*pipestate*/,
                 "Kernel FRBBeamformer_pathfinder_U2 would write {:d} frequencies, but its output "
                 "buffer I holds {:d}",
                 I_nfreq, I_all_nfreq);
-        // We are not using all the non-upchannelized frequencies.
-        // But we are (should be!) using all the upchannelized ones.
-        if (cuda_upchannelization_factor > 1 && I_nfreq != Ebar_nfreq)
-            FATAL_ERROR(
-                "Kernel FRBBeamformer_pathfinder_U2 writes {:d} of the {:d} upchannelized input "
-                "frequencies; it must consume all of them",
-                I_nfreq, Ebar_nfreq);
+        // Several kernels may read different frequencies of the same upchannelized voltages
+        if (!(0 <= Fbar_in_min && Fbar_in_max <= Ebar_nfreq))
+            FATAL_ERROR("Kernel FRBBeamformer_pathfinder_U2 reads the input frequencies "
+                        "[{:d},{:d}), but its "
+                        "input buffer Ebar holds {:d}",
+                        Fbar_in_min, Fbar_in_max, Ebar_nfreq);
 
         const auto Ebar_freq_upchan_factor = Ebar_meta->get_freq_upchan_factor();
-        if (Ebar_freq_upchan_factor.size() != static_cast<std::size_t>(Ebar_nfreq))
-            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `freq_upchan_factor` "
-                        "has {:d} entries",
-                        Ebar_nfreq, Ebar_freq_upchan_factor.size());
-        std::vector<int> I_freq_upchan_factor;
-        if (I_has_metadata)
-            I_freq_upchan_factor = I_meta->get_freq_upchan_factor();
-        if (I_freq_upchan_factor.size() < std::size_t(Fbar_out_min + I_nfreq))
-            I_freq_upchan_factor.resize(Fbar_out_min + I_nfreq, -1);
-        for (int freq = 0; freq < I_nfreq; ++freq)
-            I_freq_upchan_factor.at(Fbar_out_min + freq) =
-                Ebar_freq_upchan_factor.at(Fbar_in_min + freq);
-        I_meta->set_freq_upchan_factor(I_freq_upchan_factor);
-
         const auto Ebar_freq_upchan_index = Ebar_meta->get_freq_upchan_index();
-        if (Ebar_freq_upchan_index.size() != static_cast<std::size_t>(Ebar_nfreq))
-            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `freq_upchan_index` "
-                        "has {:d} entries",
-                        Ebar_nfreq, Ebar_freq_upchan_index.size());
-        std::vector<int> I_freq_upchan_index;
-        if (I_has_metadata)
-            I_freq_upchan_index = I_meta->get_freq_upchan_index();
-        if (I_freq_upchan_index.size() < std::size_t(Fbar_out_min + I_nfreq))
-            I_freq_upchan_index.resize(Fbar_out_min + I_nfreq, -1);
-        for (int freq = 0; freq < I_nfreq; ++freq)
-            I_freq_upchan_index.at(Fbar_out_min + freq) =
-                Ebar_freq_upchan_index.at(Fbar_in_min + freq);
-        I_meta->set_freq_upchan_index(I_freq_upchan_index);
-
         const auto Ebar_coarse_freq = Ebar_meta->get_coarse_freq();
-        if (Ebar_coarse_freq.size() != static_cast<std::size_t>(Ebar_nfreq))
-            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `coarse_freq` "
-                        "has {:d} entries",
-                        Ebar_nfreq, Ebar_coarse_freq.size());
-        std::vector<int> I_coarse_freq;
-        if (I_has_metadata)
+        if (!(Ebar_freq_upchan_factor.size() == static_cast<std::size_t>(Ebar_nfreq)
+              && Ebar_freq_upchan_index.size() == static_cast<std::size_t>(Ebar_nfreq)
+              && Ebar_coarse_freq.size() == static_cast<std::size_t>(Ebar_nfreq)))
+            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `freq_upchan_factor`, "
+                        "`freq_upchan_index` and `coarse_freq` have {:d}, {:d} and {:d} entries",
+                        Ebar_nfreq, Ebar_freq_upchan_factor.size(), Ebar_freq_upchan_index.size(),
+                        Ebar_coarse_freq.size());
+
+        std::vector<int> I_freq_upchan_factor, I_freq_upchan_index, I_coarse_freq;
+        if (I_has_metadata) {
+            I_freq_upchan_factor = I_meta->get_freq_upchan_factor();
+            I_freq_upchan_index = I_meta->get_freq_upchan_index();
             I_coarse_freq = I_meta->get_coarse_freq();
-        if (I_coarse_freq.size() < std::size_t(Fbar_out_min + I_nfreq))
-            I_coarse_freq.resize(Fbar_out_min + I_nfreq, -1);
-        for (int freq = 0; freq < I_nfreq; ++freq)
-            I_coarse_freq.at(Fbar_out_min + freq) = Ebar_coarse_freq.at(Fbar_in_min + freq);
+        }
+        I_freq_upchan_factor.resize(
+            std::max(I_freq_upchan_factor.size(), std::size_t(Fbar_out_min + I_nfreq)), -1);
+        I_freq_upchan_index.resize(
+            std::max(I_freq_upchan_index.size(), std::size_t(Fbar_out_min + I_nfreq)), -1);
+        I_coarse_freq.resize(std::max(I_coarse_freq.size(), std::size_t(Fbar_out_min + I_nfreq)),
+                             -1);
+        // Output frequency `Fbar_out_min + f` sums the input frequencies starting at
+        // `Fbar_in_min + Fds * f`. They must be the consecutive upchannelized channels of one
+        // coarse frequency, so that the output is the same as that of a `Fds` times smaller
+        // upchannelization factor.
+        for (int freq = 0; freq < I_nfreq; ++freq) {
+            const int freq0 = Fbar_in_min + cuda_frequency_downsampling_factor * freq;
+            for (int fds = 0; fds < cuda_frequency_downsampling_factor; ++fds)
+                if (!(Ebar_coarse_freq.at(freq0 + fds) == Ebar_coarse_freq.at(freq0)
+                      && Ebar_freq_upchan_factor.at(freq0 + fds)
+                             == Ebar_freq_upchan_factor.at(freq0)
+                      && Ebar_freq_upchan_index.at(freq0 + fds)
+                             == Ebar_freq_upchan_index.at(freq0) + fds
+                      && Ebar_freq_upchan_factor.at(freq0) % cuda_frequency_downsampling_factor == 0
+                      && Ebar_freq_upchan_index.at(freq0) % cuda_frequency_downsampling_factor
+                             == 0))
+                    FATAL_ERROR("Kernel FRBBeamformer_pathfinder_U2 sums the input frequencies "
+                                "[{:d},{:d}), but "
+                                "input frequency {:d} (coarse frequency {:d}, upchannelization "
+                                "index {:d} of {:d}) is not channel {:d} of that group",
+                                freq0, freq0 + int(cuda_frequency_downsampling_factor), freq0 + fds,
+                                Ebar_coarse_freq.at(freq0 + fds),
+                                Ebar_freq_upchan_index.at(freq0 + fds),
+                                Ebar_freq_upchan_factor.at(freq0 + fds), fds);
+            I_coarse_freq.at(Fbar_out_min + freq) = Ebar_coarse_freq.at(freq0);
+            I_freq_upchan_factor.at(Fbar_out_min + freq) =
+                Ebar_freq_upchan_factor.at(freq0) / cuda_frequency_downsampling_factor;
+            I_freq_upchan_index.at(Fbar_out_min + freq) =
+                Ebar_freq_upchan_index.at(freq0) / cuda_frequency_downsampling_factor;
+        }
+        I_meta->set_freq_upchan_factor(I_freq_upchan_factor);
+        I_meta->set_freq_upchan_index(I_freq_upchan_index);
         I_meta->set_coarse_freq(I_coarse_freq);
 
         const auto Ebar_time_downsampling_fpga = Ebar_meta->get_time_downsampling_fpga();
@@ -900,11 +915,14 @@ cudaFRBBeamformer_pathfinder_U2::execute(cudaPipelineState& /*pipestate*/,
                     "Fbar_out_min={:d}, Fbar_out_max={:d} "
                     "(require 0 <= Fbar_out_min <= Fbar_out_max)",
                     Fbar_out_min, Fbar_out_max);
-    if (Fbar_out_max - Fbar_out_min != Fbar_in_max - Fbar_in_min)
-        FATAL_ERROR("Input and output frequency spans have different lengths for kernel "
-                    "FRBBeamformer_pathfinder_U2: input [{:d},{:d}) holds {:d} frequencies, "
-                    "output [{:d},{:d}) holds {:d}",
-                    Fbar_in_min, Fbar_in_max, Fbar_in_max - Fbar_in_min, Fbar_out_min, Fbar_out_max,
+    if (Fbar_in_max - Fbar_in_min
+        != cuda_frequency_downsampling_factor * (Fbar_out_max - Fbar_out_min))
+        FATAL_ERROR("Kernel FRBBeamformer_pathfinder_U2 sums groups of {:d} input frequencies, but "
+                    "its input "
+                    "frequency span [{:d},{:d}) holds {:d} frequencies and its output span "
+                    "[{:d},{:d}) holds {:d}",
+                    int(cuda_frequency_downsampling_factor), Fbar_in_min, Fbar_in_max,
+                    Fbar_in_max - Fbar_in_min, Fbar_out_min, Fbar_out_max,
                     Fbar_out_max - Fbar_out_min);
     Fbar_in_min_arg = Fbar_in_min;
     Fbar_in_max_arg = Fbar_in_max;
