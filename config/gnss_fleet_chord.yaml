@@ -920,6 +920,27 @@ chains:
       proj-sys: G
       shared-ref-band: qzss_l2c
 
+    # 1246.0 + k x 0.4375 MHz: GLONASS L2 P, the high-accuracy FDMA signal on L2OF's carriers, in
+    # quadrature with it: one 1 s code at 5.11 Mcps on every satellite (glonassPCode.hpp; not in
+    # the ICD, measured on the sky by the gx10 2026-12-03). Its +-5.11 MHz lobe, 1237.8-1254.6
+    # MHz over the k range (6338-6424), is the band L2OF's lanes reach only by transfer, so its
+    # lanes are native there. Slots and k as glo_l2of's (one list for both; gen_fleet.py
+    # --check-prns checks k against broadcast ephemeris). Record slot 2 wraps at 5110 chips
+    # (1 ms, the GLO_L2P_MS primary): over the 5,110,000-chip code a float32 phase has a
+    # 0.5-chip ulp, and the broker places the millisecond from absolute time. Some satellites
+    # carry 4 ms data symbols on the 1 s grid, others none: a data satellite's 10.49 ms record
+    # keeps about a third of its power (as GW_1202's). DLL spacing as B1I's: the fleet's channels
+    # cover the whole main lobe, so the sum is the band-limited chip triangle.
+    - id: 20
+      key: glo_l2p
+      descriptor: GLO_L2P
+      prns: 1@1,2@-4,3@5,4@6,5@1,6@-4,7@5,8@6,9@-2,10@-7,11@0,12@-1,13@-2,14@-7,15@0,16@-1,17@4,18@-3,19@3,20@2,21@4,22@-3,23@3,24@2,25@8
+      dll-spacing-chips: 0.5
+      record-cp-mod-chips: 5110
+      telem-rows: 14
+      proj-sys: R
+      shared-ref-band: l2p
+
 nodes:
     # THE FLEET LIST: every host that runs the GNSS branch, and nothing else names one.
     # config/gnss_fleet.py derives from it each node's search-port-base, the search aggregator's
