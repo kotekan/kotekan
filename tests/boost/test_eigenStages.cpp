@@ -18,6 +18,8 @@
 #include "test_logging.hpp"
 #include "test_utils.hpp"
 
+#include "fmt.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -763,4 +765,131 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_dish_inputs) {
     for (size_t i = 0; i < 4; ++i)
         evec[i] = out.evec[i];
     check_phase_vector(evec, {}, 4, 1e-3, 1e-3);
+}
+
+// With min_baseline_m, the products of feeds closer than that do not reach the
+// decomposition. The feed positions must be those of the telescope's connected elements,
+// which for a compact DishInputs frame are not the frame's own indices.
+BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
+    ensure_n2metadata_registered();
+
+    const size_t num_dishes = 8;
+    const size_t missing_dish = 2;
+    const size_t n = 2 * (num_dishes - 1);
+
+    nlohmann::json cfg;
+    cfg["log_level"] = "ERROR";
+    cfg["cpu_affinity"] = std::vector<int>{0};
+    cfg["num_polarizations"] = 2;
+    cfg["num_ev"] = 1;
+
+    cfg["n2buf"]["num_elements"] = 2 * num_dishes;
+    cfg["n2buf"]["num_ev"] = 1;
+    cfg["n2buf"]["n2_layout"] = "DishInputs";
+
+    cfg["eigen_mb"]["kotekan_stage"] = "EigenN2Iter";
+    cfg["eigen_mb"]["in_buf"] = "in_buf";
+    cfg["eigen_mb"]["out_buf"] = "out_buf";
+    cfg["eigen_mb"]["num_ev_conv"] = 1;
+    cfg["eigen_mb"]["max_iterations"] = 200;
+    // Dishes are 6.3 m apart: mask each dish with itself and with its neighbours
+    cfg["eigen_mb"]["min_baseline_m"] = 7.0;
+
+    cfg["dataset_manager"]["enable_state_caching"] = false;
+    cfg["dataset_manager"]["use_dataset_broker"] = false;
+
+    // One row of dishes, one of them Missing
+    add_test_telescope_config(cfg);
+    cfg["telescope"]["num_dishes"] = num_dishes;
+    nlohmann::json dishes = nlohmann::json::array();
+    for (size_t d = 0; d < num_dishes; d++)
+        dishes.push_back({{"dish_idx", d},
+                          {"grid_x_idx", d},
+                          {"grid_y_idx", 0},
+                          {"feed_pos_disp_m", {0.0, 0.0, 0.0}},
+                          {"coelev_disp_deg", 0.0},
+                          {"type", d == missing_dish ? "Missing" : "ArrayDish"},
+                          {"label", fmt::format("D{:02d}", d)}});
+    cfg["telescope"]["dish_inputs"] = dishes;
+
+    kotekan::Config conf;
+    conf.update_config(cfg);
+    kotekan::configUpdater::instance().apply_config(conf);
+    Telescope::instance(conf);
+    datasetManager::instance(conf);
+
+    const auto* tel = dynamic_cast<const CHORDTelescope*>(&Telescope::instance());
+    BOOST_REQUIRE(tel != nullptr);
+    const std::vector<uint64_t> connected =
+        tel->get_connected_elements(tel->fiducial_element_order());
+    BOOST_REQUIRE_EQUAL(connected.size(), n);
+    auto desc = std::make_shared<kotekan::N2FrameDesc>(conf, "/n2buf");
+    BOOST_REQUIRE_EQUAL(desc->get_num_elements(), n);
+
+    const size_t frame_size = desc->get_byte_size();
+    auto pool = metadataPool::create(4, sizeof(N2Metadata), "n2_pool_mb", "N2Metadata");
+    Buffer in_buf(2, frame_size, pool, "in_buf", "N2", 0, false, false, std::vector<int>{}, true);
+    Buffer out_buf(2, frame_size, pool, "out_buf", "N2", 0, false, false, std::vector<int>{}, true);
+    in_buf.ensure_frame_desc(desc);
+    out_buf.ensure_frame_desc(desc);
+    in_buf.register_producer("test-producer");
+    out_buf.register_consumer("test_sink");
+    kotekan::bufferContainer bc;
+    bc.add_buffer("in_buf", &in_buf);
+    bc.add_buffer("out_buf", &out_buf);
+
+    EigenN2Iter stage(conf, "/eigen_mb", bc);
+    stage.start();
+
+    // One frame: rank-1 vis(a, b) = e^{i(a-b)} over the compact element axis, with
+    // power added to every product of feeds closer than the minimum baseline.
+    BOOST_REQUIRE(in_buf.wait_for_empty_frame("test-producer", 0) != nullptr);
+    in_buf.allocate_new_metadata_object(0);
+    auto meta = get_N2_metadata(&in_buf, 0);
+    meta->freq_id = 0;
+    meta->fpga_start_tick = 100;
+    meta->frame_length_fpga_ticks = 100;
+    size_t num_short = 0;
+    {
+        N2FrameView fv(&in_buf, 0);
+        fv.zero_frame();
+        const auto& prods = desc->get_product_list();
+        for (size_t p = 0; p < prods.size(); ++p) {
+            const size_t a = prods[p].input_a, b = prods[p].input_b;
+            fv.vis[p] = std::polar(1.0f, float(a) - float(b));
+            fv.weight[p] = 1.0f;
+            // In the fiducial order the element index is dish + num_dishes * polarization
+            const int64_t dish_a = connected[a] % num_dishes, dish_b = connected[b] % num_dishes;
+            if (std::abs(dish_a - dish_b) <= 1) {
+                fv.vis[p] += 5.0f;
+                num_short++;
+            }
+        }
+        for (size_t i = 0; i < n; ++i) {
+            fv.flags[i] = 1.0f;
+            fv.gain[i] = 1.0f;
+        }
+    }
+    // Each element with itself, 7 dishes across polarizations, 5 pairs of neighbours
+    BOOST_REQUIRE_EQUAL(num_short, n + 7 + 4 * 5);
+    in_buf.mark_frame_full("test-producer", 0);
+
+    const auto timeout = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (out_buf.get_num_full_frames() < 1) {
+        BOOST_REQUIRE(std::chrono::steady_clock::now() < timeout);
+        std::this_thread::sleep_for(10ms);
+    }
+
+    in_buf.send_shutdown_signal();
+    out_buf.send_shutdown_signal();
+    stage.stop();
+    stage.join();
+
+    N2FrameView out(&out_buf, 0);
+    BOOST_CHECK_GT(out.erms, 0.0f); // converged
+    BOOST_CHECK_CLOSE(out.eval[0], float(n), 1.0);
+    std::vector<std::complex<float>> evec(n);
+    for (size_t i = 0; i < n; ++i)
+        evec[i] = out.evec[i];
+    check_phase_vector(evec, {}, n, 1e-3, 1e-3);
 }

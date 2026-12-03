@@ -160,7 +160,7 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     in_gains_buf =
         config.exists(unique_name, "in_gains_buf") ? get_buffer("in_gains_buf") : nullptr;
     if (in_gains_buf != nullptr)
-        in_gains_buf->register_consumer(unique_name);
+        _gains_reader.emplace(in_gains_buf, unique_name);
 
     // Optional mean projector: GnssN2Project's basis record in, one frame per bin out.
     in_proj_basis_buf =
@@ -399,8 +399,6 @@ void N2Accumulate::main_thread() {
     int previous_in_plcounts_frame_id = -1;
     int previous_in_rfiframemask_frame_id = -1;
     int previous_in_bad_feed_mask_frame_id = -1; // only used when the mask input is wired
-    int in_gains_frame_id = 0;                   // only used when the gains input is wired
-    bool have_gains = false;
     bool have_previous_seq = false;
     int64_t previous_seq = 0;
     std::vector<int> coarse_freq_order;
@@ -606,38 +604,12 @@ void N2Accumulate::main_thread() {
             FATAL_ERROR("N2Accumulate coarse-frequency order changed between correlation frames");
         }
 
-        // Take every gains frame produced since the last poll; only the newest matters. The
-        // first one is waited for, so that the record never starts on the sentinel: bufferGains
-        // produces it at startup.
-        if (in_gains_buf != nullptr) {
-            while (true) {
-                int status;
-                if (have_gains)
-                    status = in_gains_buf->wait_for_full_frame_timeout(unique_name,
-                                                                       in_gains_frame_id, {0, 0});
-                else if (in_gains_buf->wait_for_full_frame(unique_name, in_gains_frame_id)
-                         == nullptr)
-                    status = -1;
-                else
-                    status = 0;
-                if (status != 0)
-                    break; // -1: shutdown, the next buffer wait returns; 1: no new frame
-                const std::shared_ptr<chordMetadata> gains_metadata =
-                    get_chord_metadata(in_gains_buf, in_gains_frame_id);
-                if (!gains_metadata->has_coarse_freq()
-                    || gains_metadata->get_coarse_freq() != frame_coarse_freq)
-                    FATAL_ERROR("N2Accumulate coarse-frequency mismatch in gains stream {:s}",
-                                in_gains_buf->buffer_name);
-                const float* gains = (const float*)in_gains_buf->frames.at(in_gains_frame_id);
-                for (size_t i = 0; i < _gains.size(); ++i)
-                    _gains[i] = {gains[2 * i], gains[2 * i + 1]};
-                INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
-                     in_gains_frame_id, frame_metadata->get_fpga_seq_num());
-                in_gains_buf->mark_frame_empty(unique_name, in_gains_frame_id);
-                in_gains_frame_id = (in_gains_frame_id + 1) % in_gains_buf->num_frames;
-                have_gains = true;
-            }
-        }
+        // The newest gains. The first frame is waited for, so that the record never starts on
+        // the sentinel: bufferGains produces it at startup. At shutdown the next buffer wait
+        // returns.
+        if (_gains_reader && _gains_reader->update(frame_coarse_freq, _gains) > 0)
+            INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
+                 _gains_reader->frame_id(), frame_metadata->get_fpga_seq_num());
 
         // The even frame may be saved for the next iteration, so frames must be consecutive.
         const int64_t frame_seq = frame_metadata->get_fpga_seq_num();
@@ -908,8 +880,13 @@ void N2Accumulate::main_thread() {
                 samples_in_out_frame.set(_vis_samples_in_out_frame);
                 // set skipped frame metrics and reset counter
                 for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
+                    // _vis_samples_in_out_frame counts both samples of a pair; the skip
+                    // counter counts a flagged pair once.
+                    float frac_skipped = 2.0
+                                         * static_cast<float>(_vis_input_frames_skipped_rfi.at(f))
+                                         / _vis_samples_in_out_frame;
                     skipped_input_frames.labels({std::to_string(coarse_freq.at(f)), "rfi"})
-                        .set(_vis_input_frames_skipped_rfi.at(f));
+                        .set(frac_skipped);
                 }
                 if (in_proj_basis_buf != nullptr)
                     output_proj_mean(proj_mean_dropped);

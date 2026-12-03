@@ -27,31 +27,38 @@ constexpr size_t TARGET_CHUNK_SIZE = 1024 * 1024;
 
 /**
  * @class basebandReadout
- * @brief Stage for extracting one frequency from the baseband buffer and putting it into a new
- * frame.
+ * @brief Stage for copying triggered baseband dumps out of a ring of baseband data.
  *
- * This task manages a kotekan buffer, keeping it mostly full such that it subsets
- * of the data can be written upon triggered request.
+ * This task manages a kotekan buffer, keeping it mostly full such that subsets
+ * of the data can be written upon triggered request. A request is read out one
+ * frequency at a time, highest frequency first, each frequency into its own output frames.
+ * The readout waits for requested data that has not arrived yet, as the low frequencies of
+ * a dispersed signal have not, and the requests behind it wait too. A frequency whose data
+ * is further ahead than the ring is long ends with an error. So does one that finds the
+ * output buffer full, which keeps the frames it had copied before then.
  *
  * @par Buffers
  * @buffer in_buf buffer to manage and read. Must be several frames larger than
  *                ``num_frames_buffer`` config parameter.
- *         @buffer_format DPDK baseband ``samples_per_data_set x num_elements`` bytes
- *         @buffer_metadata chimeMetadata
+ *         @buffer_format DPDK baseband ``samples_per_data_set x num_local_freq x num_elements``
+ *                        bytes
+ *         @buffer_metadata chordMetadata
  *
- * @buffer out_buf The extracted single frequency baseband output
- *         @buffer_format DPDK baseband ``samples_per_data_set x num_elements`` bytes
+ * @buffer out_buf The extracted baseband data, one frequency per frame
+ *         @buffer_format ``frame_size / num_elements`` time samples of ``num_elements``
+ *                        bytes. The last frame of a frequency's dump is zero padded
+ *                        past the metadata's ``valid_to``.
  *         @buffer_metadata BasebandMetadata
  *
  * @conf  num_elements          Int. The number of elements (i.e. inputs) in the
  *                              correlator data.
- * @conf  samples_per_data_set  Int. The number of time samples in a frame.
- * @conf  max_dump_samples      Int, default 2^30. Maximum number of samples in
- *                              baseband dump. Memory used for dumps limited to
- *                              3 x num_elements x this_number.
+ * @conf  samples_per_data_set  Int. The number of time samples in an input frame.
+ * @conf  max_dump_samples      Int, default 2^30. Maximum number of samples in the dump
+ *                              of one frequency. A longer request is cut down to its
+ *                              middle samples.
  * @conf  num_frames_buffer     Int. Number of buffer frames to simultaneously keep
  *                              full of data. Should be few less than in_buf length.
- * @conf  num_local_freq        UInt. Number of frequencies in each GPU frame.
+ * @conf  num_local_freq        UInt, default 1. Number of frequencies in each input frame.
  *
  * @par Metrics
  * @metric kotekan_baseband_readout_total
@@ -98,9 +105,14 @@ private:
 
     /**
      * @brief Process incoming requests by copying the baseband data from the ring buffer
+     *
+     * @param freq_ids channel frequency of each in-frame frequency index
+     * @param readout_manager request queue of each in-frame frequency index
+     * @param readout_order in-frame frequency indices in the order to read them out
      */
-    void readout_thread(const uint32_t freq_ids[],
-                        const std::vector<kotekan::basebandReadoutManager*>& readout_manager);
+    void readout_thread(const std::vector<uint32_t>& freq_ids,
+                        const std::vector<kotekan::basebandReadoutManager*>& readout_manager,
+                        const std::vector<uint32_t>& readout_order);
 
     //@{
     /// @brief convenience methods for updating request status and metrics */
@@ -123,7 +135,8 @@ private:
      * @param trigger_length_fpga number of FPGA samples to include in the dump
      *
      * @return A fully initialized `basebandDumpData` if the call succeeded, or
-     * an empty one if the frame data was not available for the time requested
+     * an empty one if the frame data was not available for the time requested:
+     * overwritten already (`Late`), or more than the ring's length ahead (`TooEarly`)
      */
     kotekan::basebandDumpData wait_for_data(const uint64_t event_id, const uint32_t freq_id,
                                             const uint32_t stream_freq_idx,
@@ -137,7 +150,8 @@ private:
      * @param data struct pointing to data to copy out of the ring buffer.
      *
      * @return `kotekan::basebandDumpData::Status::Ok` if the data was successfully copied, or one
-     * of the other enum values if there was an error
+     * of the other enum values if there was an error: `ReserveFailed` if the output buffer
+     * filled up before all of it was copied
      */
     kotekan::basebandDumpData::Status extract_data(kotekan::basebandDumpData data);
 

@@ -290,6 +290,66 @@ BOOST_AUTO_TEST_CASE(masked_band_is_not_searched) {
     BOOST_CHECK(run(p, {{4, 100, 6000, 96}}).empty());
 }
 
+BOOST_AUTO_TEST_CASE(waterfall_bins_the_samples_and_marks_what_is_masked) {
+    // Channels 0-96 are at 400-550 MHz: columns 0-11 of 8 channels are masked whole.
+    IncoherentSearchParams p = test_params();
+    p.mask_bands_mhz = {{400, 550}};
+    p.waterfall_time_bin = 32;
+    p.waterfall_freq_bin = 8;
+    IncoherentSearch search(p);
+    std::mt19937 rng(1);
+    std::normal_distribution<float> gauss(0, 1);
+    std::vector<float> power(p.num_freq);
+    for (int t = 0; t < 8000; ++t) {
+        for (int c = 0; c < p.num_freq; ++c)
+            power[c] = (float)(1000 * (1 + p.thermal * gauss(rng)));
+        // No data in channels 8-15 (column 1), and a step in the masked channels 16-23
+        // (column 2) of the rows from sample 7488.
+        std::fill(power.begin() + 8, power.begin() + 16, 0.0f);
+        if (t >= 7488)
+            for (int c = 16; c < 24; ++c)
+                power[c] *= (float)(1 + 2 * p.thermal);
+        search.add_sample(power.data());
+    }
+    const int rows = 16, columns = 32;
+    std::vector<int8_t> image((size_t)rows * columns);
+    search.waterfall(7008, rows, image.data());
+    double square[2] = {0, 0};
+    int bins[2] = {0, 0};
+    for (int r = 0; r < rows; ++r)
+        for (int b = 0; b < columns; ++b) {
+            const int8_t v = image[(size_t)r * columns + b];
+            if (b == 1) {
+                BOOST_CHECK_EQUAL(v, IncoherentSearch::waterfall_no_data);
+                continue;
+            }
+            BOOST_REQUIRE_NE(v, IncoherentSearch::waterfall_no_data);
+            // The masked columns carry the mark; column 12 is masked in part.
+            if (b != 12)
+                BOOST_CHECK_EQUAL(v & 1, b < 12);
+            if (b == 2 && r == 15) {
+                // 2 sigma in each of the 256 samples of the bin, far past the scale.
+                BOOST_CHECK_EQUAL(v, 2 * 63 + 1);
+            } else if (b != 2 && b != 12) {
+                square[v & 1] += (double)(v >> 1) * (v >> 1);
+                ++bins[v & 1];
+            }
+        }
+    // Thermal noise is about 1 sigma in a bin, masked or not.
+    for (int masked = 0; masked < 2; ++masked) {
+        const double rms =
+            std::sqrt(square[masked] / bins[masked]) / IncoherentSearch::waterfall_scale;
+        BOOST_CHECK_GT(rms, 0.8);
+        BOOST_CHECK_LT(rms, 1.1);
+    }
+
+    // Rows past the newest sample have no data.
+    search.waterfall(8000 - 32, 2, image.data());
+    BOOST_CHECK_NE(image[columns - 1], IncoherentSearch::waterfall_no_data);
+    BOOST_CHECK_EQUAL(image[2 * columns - 1], IncoherentSearch::waterfall_no_data);
+    BOOST_CHECK_EQUAL(image[columns], IncoherentSearch::waterfall_no_data);
+}
+
 BOOST_AUTO_TEST_CASE(faint_pulse_is_found_beside_a_bright_one_at_another_dm) {
     // 2.5 sigma per channel is about 35 sigma in the sum, and 0.5 is 8. The faint pulse lies
     // within the sweep between the two DMs, where the bright pulse has no residue this strong.
