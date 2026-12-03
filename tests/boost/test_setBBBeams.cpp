@@ -33,6 +33,7 @@ BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
 // One fixed beam and one tracking beam, from an updatable block
 static const std::uint64_t lifetime = 64;
 static const std::uint64_t seq0 = 1000;
+static const std::vector<int> coarse_freq = {900, 901};
 
 // Where the tracking beam is told to point
 struct target {
@@ -128,6 +129,7 @@ struct harness {
         BOOST_REQUIRE(clock->wait_for_empty_frame("test", 0) != nullptr);
         clock->allocate_new_metadata_object(0);
         get_chord_metadata(clock.get(), 0)->set_fpga_seq_num(seq0);
+        get_chord_metadata(clock.get(), 0)->set_coarse_freq(coarse_freq);
         clock->mark_frame_full("test", 0);
     }
 
@@ -151,6 +153,8 @@ struct harness {
         const position taken = {
             std::uint64_t(get_chord_metadata(pos.get(), id)->get_fpga_seq_num()), p[2], p[3]};
         BOOST_CHECK_EQUAL(taken.seq, seq0 + pos_frames * lifetime);
+        // The clock frame's frequencies are copied
+        BOOST_CHECK(get_chord_metadata(pos.get(), id)->get_coarse_freq() == coarse_freq);
         pos->mark_frame_empty("test", id);
         ids->mark_frame_empty("test", id);
         ++pos_frames;

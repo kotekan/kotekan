@@ -48,15 +48,14 @@
  * @par Buffers
  * @buffer bb_beam_positions The beam positions, [B][X/Y], float32
  * @buffer bf_mask           The bad feed mask, [Tbf=1][P][D], int8, 1 = good
- * @buffer gains             Optional. The gains, [F][P][D][C], float32, e.g. from bufferGains
+ * @buffer gains             Optional. The gains, [F][P][D][C], float32
  * @buffer bb_phase          The phases, [Tbb=1][F][P][B][D][C], int8
  * @buffer bb_scale          The scale, [F][P][B], int32; written once
  *
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
  * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
  *                           given, they are the `coarse_freq` of the first beam position frame
- *                           (setBBBeams copies them from its metadata source). If both are
- *                           given, they must agree.
+ *                           (setBBBeams copies them from its metadata source).
  */
 class calcBBPhase : public kotekan::Stage {
     // Telescope setup
@@ -73,7 +72,8 @@ class calcBBPhase : public kotekan::Stage {
 
     // Baseband beamformer setup
     const int bb_num_beams = config.get<int>(unique_name, "bb_num_beams");
-    // The beams are J = bb_gain · Σ_d exp(iφ_d) E_d.
+    // The beams are J = bb_gain · Σ_d w_d exp(iφ_d) E_d, with the weights w_d = 1 without the
+    // gains buffer.
     const double bb_gain = config.get<double>(unique_name, "bb_gain");
 
     // Each phase matrix is valid for this many FPGA samples. It is the cadence at which this
@@ -155,7 +155,7 @@ class calcBBPhase : public kotekan::Stage {
             }
             const std::shared_ptr<const chordMetadata> gains_meta =
                 get_chord_metadata(gains_buffer, gains_frame_id);
-            if (!gains_meta->has_coarse_freq()
+            if (!gains_meta || !gains_meta->has_coarse_freq()
                 || gains_meta->get_coarse_freq() != frequency_channels)
                 FATAL_ERROR("The frequencies of {:s}[{:d}] are not those of the phases",
                             gains_buffer->buffer_name, gains_frame_id);
@@ -274,11 +274,12 @@ public:
                     unique_name, bb_beam_positions_frame_id)));
             if (!bb_beam_positions_frame)
                 return;
+            std::vector<bool> beam_is_off(bb_num_beams);
             for (int beam = 0; beam < bb_num_beams; ++beam) {
                 const float n_x = bb_beam_positions_frame[2 * beam + 0];
                 const float n_y = bb_beam_positions_frame[2 * beam + 1];
-                const bool beam_off = std::isnan(n_x) && std::isnan(n_y);
-                if (!beam_off && (!std::isfinite(n_x) || !std::isfinite(n_y)))
+                beam_is_off[beam] = std::isnan(n_x) && std::isnan(n_y);
+                if (!beam_is_off[beam] && (!std::isfinite(n_x) || !std::isfinite(n_y)))
                     FATAL_ERROR("{:s}[{:d}]: beam {:d} has a non-finite position ({:g}, {:g})",
                                 bb_beam_positions_buffer->buffer_name, bb_beam_positions_frame_id,
                                 beam, n_x, n_y);
@@ -305,10 +306,6 @@ public:
                         FATAL_ERROR("frequency_channels is not set, and {:s} has no coarse_freq",
                                     bb_beam_positions_buffer->buffer_name);
                     frequency_channels = bb_beam_positions_meta->get_coarse_freq();
-                } else if (bb_beam_positions_meta->has_coarse_freq()
-                           && bb_beam_positions_meta->get_coarse_freq() != frequency_channels) {
-                    FATAL_ERROR("frequency_channels is not the coarse_freq of {:s}",
-                                bb_beam_positions_buffer->buffer_name);
                 }
                 if (std::ptrdiff_t(frequency_channels.size()) != num_frequencies)
                     FATAL_ERROR("There are {:d} frequency channels, but num_frequencies is {:d}",
@@ -348,15 +345,13 @@ public:
 
             // The geometric delay of each element for each beam, [B][E] in seconds
             std::vector<float> delays(std::size_t(bb_num_beams) * num_elements);
-            std::vector<bool> beam_is_off(bb_num_beams);
             for (int beam = 0; beam < bb_num_beams; ++beam) {
                 const float c0 = 299792458.0f; // speed of light in vacuum [m/s]
                 // Buffered beam positions are nx & ny cartesian components in GRID frame.
-                // |n| = 1.0
+                // |n| = 1.0. At the horizon, rounding can give n_x^2 + n_y^2 > 1.
                 const float n_x = bb_beam_positions_frame[2 * beam + 0];
                 const float n_y = bb_beam_positions_frame[2 * beam + 1];
-                beam_is_off[beam] = std::isnan(n_x);
-                const float n_z = std::sqrt(1 - (n_x * n_x + n_y * n_y));
+                const float n_z = std::sqrt(std::max(0.0f, 1 - (n_x * n_x + n_y * n_y)));
                 for (int element = 0; element < num_elements; ++element) {
                     // Dish positions are cartesian components in GRID frame in meters.
                     const float dish_x = feed_pos_m.at(element)[0];

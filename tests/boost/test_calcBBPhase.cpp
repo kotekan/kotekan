@@ -252,9 +252,9 @@ struct harness {
 };
 
 BOOST_AUTO_TEST_CASE(test_without_gains) {
-    // frequency_channels may be given as well as the positions' coarse_freq
+    // A given frequency_channels is used, whatever the positions' coarse_freq
     harness h(false, coarse_freq);
-    h.put_position(0);
+    h.put_position(0, true, {900});
     h.put_mask(0, 3);
     h.check_phase(0, -1, 3);
     // A beam that is off has no phases
@@ -283,18 +283,9 @@ BOOST_AUTO_TEST_CASE(test_gain_weights) {
 }
 
 BOOST_AUTO_TEST_CASE(test_frequency_mismatch) {
-    const std::vector<int> other_freq = {900, 902};
-    {
-        // frequency_channels that are not the positions' coarse_freq
-        harness h(false, other_freq, false);
-        h.put_position(0);
-        BOOST_CHECK_THROW(h.stage->main_thread(), FatalError);
-    }
-    {
-        // Gains of other frequencies
-        harness h(true, {}, false);
-        h.put_position(0);
-        h.put_gains(0, 0, other_freq);
-        BOOST_CHECK_THROW(h.stage->main_thread(), FatalError);
-    }
+    // Gains of other frequencies
+    harness h(true, {}, false);
+    h.put_position(0);
+    h.put_gains(0, 0, {900, 902});
+    BOOST_CHECK_THROW(h.stage->main_thread(), FatalError);
 }
