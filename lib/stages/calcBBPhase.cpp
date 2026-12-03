@@ -31,6 +31,11 @@
  * bad feeds are zero. A beam whose position is (NaN, NaN) is off: its phases are zero, and so
  * is its voltage.
  *
+ * The phase of input d for a beam at n is the conjugate of the phase a source at n gives the
+ * voltage of that input. In an odd Nyquist zone the voltage has the phase +2π ν n·r_d / c, as
+ * measured on the CHORD pathfinder; in an even zone, as on CHIME, the spectrum is mirrored and
+ * the voltage has the opposite phase.
+ *
  * With the optional `gains` buffer, each phase is multiplied by a weight w from the complex gain
  * g of its input. The gains have an amplitude and a phase, in the convention of the N2 files: the
  * calibrated voltage of an input is g E. The weight is 1/conj(g) = g/|g|^2 times a real factor.
@@ -229,6 +234,9 @@ public:
         // Telescope
         const Telescope& telescope = Telescope::instance();
 
+        // The sign of the phases; see the class comment
+        const float phase_sign = telescope.nyquist_zone() % 2 == 1 ? -1 : +1;
+
         // Get dish positions (in the Telescope's GRID frame in meters).
         const std::vector<vec3d_t> feed_pos_m =
             telescope.get_feed_positions_m(num_elements, telescope.fiducial_element_order());
@@ -386,7 +394,8 @@ public:
                                 }
                                 using std::clamp, std::lrint, std::polar;
                                 const float phi =
-                                    two_pi_f * delays[std::size_t(beam) * num_elements + element];
+                                    phase_sign * two_pi_f
+                                    * delays[std::size_t(beam) * num_elements + element];
                                 // |A| is at most bb_amplitude, since no weight is larger than 1
                                 const std::complex<float> A =
                                     polar(bb_amplitude, phi)
