@@ -13,6 +13,7 @@ add_library(
     BasebandFrameView.cpp
     visBuffer.cpp
     visUtil.cpp
+    singleBeamSearch.cpp
     visFile.cpp
     visFileRaw.cpp
     hfbFileRaw.cpp
