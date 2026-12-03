@@ -37,8 +37,8 @@ using kotekan::div_noremainder;
  * 128 or more) saturate there.
  *
  * The power is that of the beamformer's int4 output. It is too low where the beam voltage
- * reaches the int4 range, so `bb_gain` must leave room for the brightest source. Clipped samples
- * are not counted.
+ * reaches the int4 range, so `bb_gain` must leave room for the brightest source. The number of
+ * clipped samples is not reported.
  *
  * The beams are read from the baseband beamformer's per-frame output, and one frame of the PL mask
  * ring buffer is claimed with each frame of beams; the two must start at the same FPGA sample.
@@ -68,7 +68,7 @@ using kotekan::div_noremainder;
  * @conf  buffer_depth          Int.     The number of GPU frames used for pipelining commands.
  * @conf  num_times             Int.     Number of time samples per frame.
  * @conf  num_times_per_output  Int.     Time samples per output bin. A multiple of 64 that
- *                                       divides num_times.
+ *                                       divides num_times into at most 512 bins.
  * @conf  num_frequencies       Int.     Number of frequencies handled by this GPU.
  * @conf  bb_num_beams          Int.     Number of beams.
  * @conf  bb_beams_name         String.  Base name for the input beams.

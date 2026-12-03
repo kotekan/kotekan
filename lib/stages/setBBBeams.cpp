@@ -332,6 +332,9 @@ void setBBBeams::main_thread() {
             const bool repeat = !record_pending && pointing_record_period != 0
                                 && num_frames - record_frame >= pointing_record_period;
             if (changed || repeat) {
+                if (record_pending)
+                    WARN("{:s} was full: the pointing record from FPGA sample {:d} is not written",
+                         out_pointing_buf->buffer_name, record_seq_num);
                 record = pointing;
                 record_seq_num = seq_num;
                 record_frame = num_frames;

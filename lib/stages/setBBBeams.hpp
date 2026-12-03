@@ -63,8 +63,8 @@
  * @par Buffers
  * @buffer metadata_source     Any time-dependent buffer with an `fpga_seq_num`. Used to synchronize
  *                          output buffers. Only first frame is read. `host_voltage_buffer`
- * recommended. Its `coarse_freq`, if set, is copied to the output frames, where calcBBPhase can
- * take its frequencies from.
+ *                          recommended. Its `coarse_freq`, if set, is copied to the output
+ *                          frames; calcBBPhase uses it if it has no `frequency_channels`.
  *      @buffer_format      Any
  *      @buffer_metadata    chordMetadata
  * @buffer out_pos_buf      Output beam positions in the GRID frame.
@@ -82,7 +82,8 @@
  *                          a tracking beam in degrees, also while the beam is off. They are NaN
  *                          for a fixed beam. The third is 1 if the beam is on and 0 if it is
  *                          off. If the buffer has no empty frame, the record waits for one and
- *                          the positions are not delayed.
+ *                          the positions are not delayed. A record that still waits when the
+ *                          pointings change again is not written; a warning names it.
  *      @buffer_format      NDArray float32 [num_beams, 3]
  *      @buffer_metadata    chordMetadata
  *

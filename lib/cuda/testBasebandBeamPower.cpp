@@ -1,7 +1,7 @@
 // Tests for the baseband beam power. testBasebandBeamPower is standalone: it runs the GPU
 // launcher and the CPU reference on the same made-up data and compares them exactly, and checks a
-// few values by hand. It is modeled on testPLMaskBasebandBeamformer. checkBasebandBeamPower
-// checks the output of the cudaBasebandBeamPower command in a pipeline.
+// few values by hand. checkBasebandBeamPower checks the output of the cudaBasebandBeamPower
+// command in a pipeline.
 
 #include "Config.hpp"                // for Config
 #include "DataType.hpp"              // for int4x2_swapped_withoffset_t
