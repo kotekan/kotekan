@@ -12,6 +12,7 @@
 #include "Stage.hpp"             // for Stage
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "geoUtil.hpp"           // for vec3d_t
 #include "prometheusMetrics.hpp" // for Gauge, MetricFamily
 
 #include <blaze/Blaze.h> // for DynamicVector
@@ -64,6 +65,13 @@
  *                         Positive values should be provided as parameters, but both
  *                         super- and sub-diagonals are masked symmetrically.
  * @conf  block_fill_size  UInt, default 0. Mask out blocks of this size on the diagonal.
+ * @conf  min_baseline_m   Float, default 0. If greater than zero, mask out the pairs of
+ *                         elements whose feeds are closer than this many meters, each
+ *                         element with itself included. These are filled like the
+ *                         diagonal bands. The feed positions are the telescope's: a frame
+ *                         element is the telescope's connected element of the same index
+ *                         for a DishInputs buffer, and the array element of the same index
+ *                         in the telescope's fiducial order otherwise.
  * @conf  exclude_inputs   List of UInts, optional. Inputs to exclude (rows and
  *                         columns to set to zero) in visibilities prior to
  *                         factorization. These are indices into the incoming
@@ -167,6 +175,9 @@ private:
     std::vector<size_t> _exclude_inputs;
     const size_t _block_fill_size;
     std::vector<std::pair<size_t, size_t>> _diagonal_bands_filled;
+    const double _min_baseline_m;
+    /// Feed position of each frame element; empty unless `min_baseline_m` is set
+    std::vector<vec3d_t> _feed_positions_m;
 
     /// Whether to also mask the inputs the incoming frames flag as bad
     const bool _mask_flagged_inputs;
