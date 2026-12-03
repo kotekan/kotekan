@@ -1,10 +1,11 @@
-// 4-bit FRB beam quantizer for CHORD
+// 4-bit FRB beam quantizer for CHORD and HIRAX
 
 #include "Config.hpp"              // for Config
 #include "DataType.hpp"            // for int4x2_t, float16_t
 #include "NDArray.hpp"             // for NDArray
 #include "NDArrayBuffer.hpp"       // for NDArrayBuffer
 #include "NDArrayRingBuffer.hpp"   // for NDArrayRingBuffer, read_descriptor_t
+#include "Telescope.hpp"           // for Telescope
 #include "bufferContainer.hpp"     // for bufferContainer
 #include "chordMetadata.hpp"       // for chordMetadata
 #include "cudaCommand.hpp"         // for cudaCommand, cudaPipelineState, REGISTER_CUDA_COMMAND
@@ -25,7 +26,7 @@
 #include <cstddef>            // for ptrdiff_t
 #include <cstdint>            // for int64_t, uint8_t
 #include <cuda_fp16.h>        // for __half
-#include <cuda_runtime_api.h> // for cudaGetLastError
+#include <cuda_runtime_api.h> // for cudaGetLastError, cudaMemcpyAsync
 #include <stdexcept>          // for runtime_error
 #include <string>             // for allocator, basic_string, string
 #include <tuple>              // for tuple, make_tuple
@@ -44,6 +45,10 @@ using kotekan::mod;
  * and are encoded as -8, the code that also represents nan. The mask is the ring buffer written by
  * `cudaPLMaskFRB1`; each frame reads `num_times` of its samples, as `cudaFRBBeamReformer` reads the
  * FRB1 beams.
+ *
+ * In even Nyquist zones (HIRAX) the fine frequencies of each coarse frequency are reversed, as in
+ * `cudaQuantize8` (CHIME), and `freq_upchan_index` with them. The sky frequency already falls with
+ * `freq_upchan_index` in these zones, so the output runs low-to-high within each coarse frequency.
  *
  * @conf  frb1_max_num_times        Int.  Size of the packet loss mask ring buffer, in samples.
  * @conf  frb1_max_num_frequencies  Int.  Number of frequencies of the packet loss mask.
@@ -84,6 +89,13 @@ private:
     /// GPU side memory name for the packet loss mask input
     const std::string _gpu_mem_pl_mask;
 
+    /// Whether to reverse the fine frequencies of each coarse frequency (even Nyquist zones)
+    const bool _reverse_fine_frequencies;
+    /// GPU side memory name for the output frequency of each input frequency
+    const std::string _gpu_mem_out_freq_index;
+    /// The output frequency of each input frequency, set from the first frame's metadata
+    std::vector<int> out_freq_index;
+
     const NDArrayBuffer<float16_t, 4> input_buffer;
     NDArrayRingBuffer<std::uint8_t, 2> pl_mask_buffer;
     NDArrayBuffer<kotekan::int4x2_t, 4> beam_buffer;
@@ -111,6 +123,9 @@ cudaQuantize4::cudaQuantize4(Config& config, const std::string& unique_name,
     _gpu_mem_beams(config.get<std::string>(unique_name, "gpu_mem_output")),
     _gpu_mem_beams_offsetscale(config.get<std::string>(unique_name, "gpu_mem_offsetscale")),
     _gpu_mem_pl_mask(config.get<std::string>(unique_name, "gpu_mem_pl_mask")),
+    //
+    _reverse_fine_frequencies(Telescope::instance().nyquist_zone() % 2 == 0),
+    _gpu_mem_out_freq_index(_gpu_mem_beams + "_out_freq_index"),
     //
     input_buffer([&]() {
         const std::array<std::ptrdiff_t, 4> input_lengths{1, _num_beams, _num_frequencies,
@@ -168,16 +183,8 @@ cudaQuantize4::cudaQuantize4(Config& config, const std::string& unique_name,
         FATAL_ERROR("The packet loss mask ring buffer [{:d}, {:d}] must hold at least the {:d} "
                     "frequencies, and a multiple of the {:d} times, of a frame",
                     _frb1_max_num_times, _frb1_max_num_frequencies, _num_frequencies, _num_times);
-    // check that Telescope is as expected
-    const auto& tel = Telescope::instance();
-    // TOOD: this could use Telescope::nyquist_zone() which may yield the same
-    // information
-    if (tel.num_freq() >= 2 && tel.to_freq_MHz(freq_id_t(0)) > tel.to_freq_MHz(freq_id_t(1))) {
-        FATAL_ERROR("This stage passes on the fine frequencies such that they appear low-to-high "
-                    "frequency (in MHz) in the output array (as appropriate for CHORD), but the "
-                    "telescope ({:s}) sorts its coarse frequencies high-to-low (like CHIME does).",
-                    tel.get_name());
-    }
+    if (_reverse_fine_frequencies)
+        device.get_gpu_memory(_gpu_mem_out_freq_index, _num_frequencies * sizeof(int));
 }
 
 cudaQuantize4::~cudaQuantize4() {}
@@ -275,7 +282,36 @@ cudaEvent_t cudaQuantize4::execute(cudaPipelineState&, const std::vector<cudaEve
 
     cudaStream_t stream = device.getStream(cuda_stream_id);
 
-    gpu_quantize4(input, pl_mask, pl_mask_stride, outputf, outputi,                              //
+    int* out_freq_index_gpu = nullptr;
+    if (_reverse_fine_frequencies) {
+        out_freq_index_gpu =
+            (int*)device.get_gpu_memory(_gpu_mem_out_freq_index, _num_frequencies * sizeof(int));
+        if (out_freq_index.empty()) {
+            // Reverse each run of fine frequencies of one coarse frequency and upchannelization
+            const std::vector<int> input_freq_upchan_factor = input_meta->get_freq_upchan_factor();
+            out_freq_index.resize(_num_frequencies);
+            int end = 0;
+            for (int begin = 0; begin < _num_frequencies; begin = end) {
+                end = begin + 1;
+                while (end < _num_frequencies
+                       && input_coarse_freq.at(end) == input_coarse_freq.at(begin)
+                       && input_freq_upchan_factor.at(end) == input_freq_upchan_factor.at(begin))
+                    ++end;
+                for (int freq = begin; freq < end; ++freq)
+                    out_freq_index.at(freq) = begin + end - 1 - freq;
+            }
+            CHECK_CUDA_ERROR(cudaMemcpyAsync(out_freq_index_gpu, out_freq_index.data(),
+                                             _num_frequencies * sizeof(int), cudaMemcpyHostToDevice,
+                                             stream));
+        }
+        std::vector<int> freq_upchan_index(_num_frequencies);
+        for (int freq = 0; freq < _num_frequencies; ++freq)
+            freq_upchan_index.at(out_freq_index.at(freq)) = input_freq_upchan_index.at(freq);
+        beam_buffer.get_metadata()->set_freq_upchan_index(freq_upchan_index);
+        offsetscale_buffer.get_metadata()->set_freq_upchan_index(freq_upchan_index);
+    }
+
+    gpu_quantize4(input, pl_mask, pl_mask_stride, outputf, outputi, out_freq_index_gpu,          //
                   input_size1, input_size2, input_size3, input_stride2, input_stride3,           //
                   outputf_size1, outputf_size2, outputf_size3, outputf_stride2, outputf_stride3, //
                   outputi_size1, outputi_size2, outputi_size3, outputi_stride2, outputi_stride3, //

@@ -152,12 +152,12 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
 __global__ void gpu_quantize4_chunks(
     const __half* __restrict__ const input0, const std::uint8_t* __restrict__ const pl_mask,
     const int pl_mask_stride, __half* __restrict__ const outputf0,
-    kotekan::int4x2_t* __restrict__ const outputi0, const int input_size1, const int input_size2,
-    const int input_size3, const int input_stride2, const int input_stride3,
-    const int outputf_size1, const int outputf_size2, const int outputf_size3,
-    const int outputf_stride2, const int outputf_stride3, const int outputi_size1,
-    const int outputi_size2, const int outputi_size3, const int outputi_stride2,
-    const int outputi_stride3, const float stddev_cutoff) {
+    kotekan::int4x2_t* __restrict__ const outputi0, const int* __restrict__ const out_freq_index,
+    const int input_size1, const int input_size2, const int input_size3, const int input_stride2,
+    const int input_stride3, const int outputf_size1, const int outputf_size2,
+    const int outputf_size3, const int outputf_stride2, const int outputf_stride3,
+    const int outputi_size1, const int outputi_size2, const int outputi_size3,
+    const int outputi_stride2, const int outputi_stride3, const float stddev_cutoff) {
     static_assert(chunk_size >= 0);
     static_assert(chunk_size % (8 * nthreads) == 0);
 
@@ -188,6 +188,7 @@ __global__ void gpu_quantize4_chunks(
     const int dim1 = blockIdx.x * chunk_size;
     const int dim2 = blockIdx.y;
     const int dim3 = blockIdx.z * nchunks;
+    const int out_dim2 = out_freq_index ? out_freq_index[dim2] : dim2;
 
     static_assert(nchunks == nthreads);
     static_assert(chunk_size == 8 * nthreads);
@@ -339,9 +340,9 @@ __global__ void gpu_quantize4_chunks(
             | (std::uint32_t(i4 & 0x0f) << 0x10) | (std::uint32_t(i5 & 0x0f) << 0x14)
             | (std::uint32_t(i6 & 0x0f) << 0x18) | (std::uint32_t(i7 & 0x0f) << 0x1c);
 
-        outputi((dim1 + 8 * thread) / 2, dim2, dim3 + chunk) = outi;
+        outputi((dim1 + 8 * thread) / 2, out_dim2, dim3 + chunk) = outi;
     }
-    outputf(2 * dim1 / chunk_size, dim2, dim3 + thread) = outf;
+    outputf(2 * dim1 / chunk_size, out_dim2, dim3 + thread) = outf;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -351,7 +352,8 @@ __global__ void gpu_quantize4_chunks(
 void cpu_quantize4(const __half* __restrict__ const input,
                    const std::uint8_t* __restrict__ const pl_mask, const int pl_mask_stride,
                    __half* __restrict__ const outputf,
-                   kotekan::int4x2_t* __restrict__ const outputi, const int input_size1,
+                   kotekan::int4x2_t* __restrict__ const outputi,
+                   const int* __restrict__ const out_freq_index, const int input_size1,
                    const int input_size2, const int input_size3, const int input_stride2,
                    const int input_stride3, const int outputf_size1, const int outputf_size2,
                    const int outputf_size3, const int outputf_stride2, const int outputf_stride3,
@@ -394,15 +396,16 @@ void cpu_quantize4(const __half* __restrict__ const input,
 
     for (int dim3 = 0; dim3 < input_size3; ++dim3) {
         for (int dim2 = 0; dim2 < input_size2; ++dim2) {
+            const int out_dim2 = out_freq_index ? out_freq_index[dim2] : dim2;
             for (int dim1 = 0; dim1 < input_size1; dim1 += chunk_size) {
                 const int input_dim1 = dim1;
                 const int outputf_dim1 = 2 * dim1 / chunk_size;
                 const int outputi_dim1 = dim1 / 2;
                 const int input_offset = input_dim1 + input_stride2 * dim2 + input_stride3 * dim3;
                 const int outputf_offset =
-                    outputf_dim1 + outputf_stride2 * dim2 + outputf_stride3 * dim3;
+                    outputf_dim1 + outputf_stride2 * out_dim2 + outputf_stride3 * dim3;
                 const int outputi_offset =
-                    outputi_dim1 + outputi_stride2 * dim2 + outputi_stride3 * dim3;
+                    outputi_dim1 + outputi_stride2 * out_dim2 + outputi_stride3 * dim3;
                 const int pl_mask_offset = input_dim1 * pl_mask_stride + dim2;
                 cpu_quantize4_chunk(input + input_offset, pl_mask + pl_mask_offset, pl_mask_stride,
                                     outputf + outputf_offset, outputi + outputi_offset,
@@ -415,7 +418,8 @@ void cpu_quantize4(const __half* __restrict__ const input,
 void gpu_quantize4(const __half* __restrict__ const input,
                    const std::uint8_t* __restrict__ const pl_mask, const int pl_mask_stride,
                    __half* __restrict__ const outputf,
-                   kotekan::int4x2_t* __restrict__ const outputi, const int input_size1,
+                   kotekan::int4x2_t* __restrict__ const outputi,
+                   const int* __restrict__ const out_freq_index, const int input_size1,
                    const int input_size2, const int input_size3, const int input_stride2,
                    const int input_stride3, const int outputf_size1, const int outputf_size2,
                    const int outputf_size3, const int outputf_stride2, const int outputf_stride3,
@@ -464,8 +468,8 @@ void gpu_quantize4(const __half* __restrict__ const input,
     nblocks.z = input_size3 / nchunks;
     const int shmem_nbytes = 0;
     gpu_quantize4_chunks<<<nblocks, nthreads, shmem_nbytes, stream>>>(
-        input, pl_mask, pl_mask_stride, outputf, outputi, input_size1, input_size2, input_size3,
-        input_stride2, input_stride3, outputf_size1, outputf_size2, outputf_size3, outputf_stride2,
-        outputf_stride3, outputi_size1, outputi_size2, outputi_size3, outputi_stride2,
-        outputi_stride3, stddev_cutoff);
+        input, pl_mask, pl_mask_stride, outputf, outputi, out_freq_index, input_size1, input_size2,
+        input_size3, input_stride2, input_stride3, outputf_size1, outputf_size2, outputf_size3,
+        outputf_stride2, outputf_stride3, outputi_size1, outputi_size2, outputi_size3,
+        outputi_stride2, outputi_stride3, stddev_cutoff);
 }

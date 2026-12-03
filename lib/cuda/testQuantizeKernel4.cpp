@@ -128,12 +128,28 @@ public:
             }
         }
 
+        // The output frequency of each input frequency: the identity (null), or each group of
+        // fine frequencies reversed (as in even Nyquist zones). The groups have uneven sizes.
+        std::vector<int> reversed_freq_index(nfreqs);
+        {
+            const int group_sizes[] = {3, 8, 16, 5};
+            int begin = 0;
+            for (const int size : group_sizes) {
+                for (int freq = begin; freq < begin + size; ++freq)
+                    reversed_freq_index.at(freq) = 2 * begin + size - 1 - freq;
+                begin += size;
+            }
+            assert(begin == nfreqs);
+        }
+        const int* out_freq_index = nullptr;
+
         // A function to check the result
         const auto check_result = [&]() {
             using std::fabs, std::fmax, std::fmin, std::isfinite, std::isnan, std::sqrt;
 
             for (int beam = 0; beam < nbeams; ++beam) {
                 for (int freq = 0; freq < nfreqs; ++freq) {
+                    const int ofreq = out_freq_index ? out_freq_index[freq] : freq;
                     for (int chunk = 0; chunk < nchunks; ++chunk) {
 
                         // Calculate expected result from the valid samples
@@ -177,9 +193,9 @@ public:
                         }
 
                         const float offset =
-                            offsetscale.at(2 * chunk + 2 * nchunks * (freq + nfreqs * beam) + 0);
+                            offsetscale.at(2 * chunk + 2 * nchunks * (ofreq + nfreqs * beam) + 0);
                         const float scale =
-                            offsetscale.at(2 * chunk + 2 * nchunks * (freq + nfreqs * beam) + 1);
+                            offsetscale.at(2 * chunk + 2 * nchunks * (ofreq + nfreqs * beam) + 1);
                         if (!isfinite(offset))
                             FATAL_ERROR("Found non-finite offset {}", offset);
                         if (!isfinite(scale))
@@ -215,7 +231,7 @@ public:
                         for (int time2 = chunk * chunk_size; time2 < (chunk + 1) * chunk_size;
                              time2 += 2) {
                             const kotekan::int4x2_t i01 =
-                                beams.at(time2 / 2 + ntimes / 2 * (freq + nfreqs * beam));
+                                beams.at(time2 / 2 + ntimes / 2 * (ofreq + nfreqs * beam));
                             for (int time = time2; time < time2 + 2; ++time) {
                                 const int idx = time + ntimes * (freq + nfreqs * beam);
                                 const float expected_x = input.at(idx);
@@ -274,72 +290,86 @@ public:
 
         ////////////////////////////////////////////////////////////////////////////////
 
-        // Poison output
-        std::fill(offsetscale.begin(), offsetscale.end(), fpoison);
-        std::fill(beams.begin(), beams.end(), ipoison);
+        int* gpu_out_freq_index;
+        CHECK_CUDA_ERROR(cudaMalloc(&gpu_out_freq_index, nfreqs * sizeof(int)));
+        CHECK_CUDA_ERROR(cudaMemcpy(gpu_out_freq_index, reversed_freq_index.data(),
+                                    nfreqs * sizeof(int), cudaMemcpyHostToDevice));
 
-        // Quantize on the CPU
-        INFO("Testing on CPU...");
-        cpu_quantize4(input.data(), pl_mask.data(), pl_mask_stride,                   //
-                      offsetscale.data(), beams.data(),                               //
-                      ntimes, nfreqs, nbeams, ntimes, ntimes * nfreqs,                //
-                      2 * nchunks, nfreqs, nbeams, 2 * nchunks, 2 * nchunks * nfreqs, //
-                      ntimes / 2, nfreqs, nbeams, ntimes / 2, ntimes / 2 * nfreqs,    //
-                      stddev_cutoff                                                   //
-        );
+        for (const bool reverse : {false, true}) {
+            INFO("Output frequencies {:s}", reverse ? "reversed in groups" : "in input order");
+            out_freq_index = reverse ? reversed_freq_index.data() : nullptr;
 
-        // Check CPU result
-        check_result();
+            // Poison output
+            std::fill(offsetscale.begin(), offsetscale.end(), fpoison);
+            std::fill(beams.begin(), beams.end(), ipoison);
 
-        ////////////////////////////////////////////////////////////////////////////////
+            // Quantize on the CPU
+            INFO("Testing on CPU...");
+            cpu_quantize4(input.data(), pl_mask.data(), pl_mask_stride,                   //
+                          offsetscale.data(), beams.data(), out_freq_index,               //
+                          ntimes, nfreqs, nbeams, ntimes, ntimes * nfreqs,                //
+                          2 * nchunks, nfreqs, nbeams, 2 * nchunks, 2 * nchunks * nfreqs, //
+                          ntimes / 2, nfreqs, nbeams, ntimes / 2, ntimes / 2 * nfreqs,    //
+                          stddev_cutoff                                                   //
+            );
 
-        // Allocate memory on the GPU
-        float16_t* gpu_input;
-        CHECK_CUDA_ERROR(cudaMalloc(&gpu_input, input.size() * sizeof *input.data()));
-        std::uint8_t* gpu_pl_mask;
-        CHECK_CUDA_ERROR(cudaMalloc(&gpu_pl_mask, pl_mask.size() * sizeof *pl_mask.data()));
-        float16_t* gpu_offsetscale;
-        CHECK_CUDA_ERROR(
-            cudaMalloc(&gpu_offsetscale, offsetscale.size() * sizeof *offsetscale.data()));
-        kotekan::int4x2_t* gpu_beams;
-        CHECK_CUDA_ERROR(cudaMalloc(&gpu_beams, beams.size() * sizeof *beams.data()));
+            // Check CPU result
+            check_result();
 
-        // Poison output
-        std::fill(offsetscale.begin(), offsetscale.end(), fpoison);
-        std::fill(beams.begin(), beams.end(), ipoison);
+            ////////////////////////////////////////////////////////////////////////////////
 
-        // Copy input and poisoned outputs to GPU
-        CHECK_CUDA_ERROR(cudaMemcpy(gpu_input, input.data(), input.size() * sizeof *input.data(),
-                                    cudaMemcpyHostToDevice));
-        CHECK_CUDA_ERROR(cudaMemcpy(gpu_pl_mask, pl_mask.data(),
-                                    pl_mask.size() * sizeof *pl_mask.data(),
-                                    cudaMemcpyHostToDevice));
-        CHECK_CUDA_ERROR(cudaMemcpy(gpu_offsetscale, offsetscale.data(),
-                                    offsetscale.size() * sizeof *offsetscale.data(),
-                                    cudaMemcpyHostToDevice));
-        CHECK_CUDA_ERROR(cudaMemcpy(gpu_beams, beams.data(), beams.size() * sizeof *beams.data(),
-                                    cudaMemcpyHostToDevice));
+            // Allocate memory on the GPU
+            float16_t* gpu_input;
+            CHECK_CUDA_ERROR(cudaMalloc(&gpu_input, input.size() * sizeof *input.data()));
+            std::uint8_t* gpu_pl_mask;
+            CHECK_CUDA_ERROR(cudaMalloc(&gpu_pl_mask, pl_mask.size() * sizeof *pl_mask.data()));
+            float16_t* gpu_offsetscale;
+            CHECK_CUDA_ERROR(
+                cudaMalloc(&gpu_offsetscale, offsetscale.size() * sizeof *offsetscale.data()));
+            kotekan::int4x2_t* gpu_beams;
+            CHECK_CUDA_ERROR(cudaMalloc(&gpu_beams, beams.size() * sizeof *beams.data()));
 
-        // Quantize on the GPU
-        INFO("Testing on GPU...");
-        gpu_quantize4(gpu_input, gpu_pl_mask, pl_mask_stride,                         //
-                      gpu_offsetscale, gpu_beams,                                     //
-                      ntimes, nfreqs, nbeams, ntimes, ntimes * nfreqs,                //
-                      2 * nchunks, nfreqs, nbeams, 2 * nchunks, 2 * nchunks * nfreqs, //
-                      ntimes / 2, nfreqs, nbeams, ntimes / 2, ntimes / 2 * nfreqs,    //
-                      stddev_cutoff,                                                  //
-                      nullptr                                                         //
-        );
+            // Poison output
+            std::fill(offsetscale.begin(), offsetscale.end(), fpoison);
+            std::fill(beams.begin(), beams.end(), ipoison);
 
-        // Copy output from GPU
-        CHECK_CUDA_ERROR(cudaMemcpy(offsetscale.data(), gpu_offsetscale,
-                                    offsetscale.size() * sizeof *offsetscale.data(),
-                                    cudaMemcpyDeviceToHost));
-        CHECK_CUDA_ERROR(cudaMemcpy(beams.data(), gpu_beams, beams.size() * sizeof *beams.data(),
-                                    cudaMemcpyDeviceToHost));
+            // Copy input and poisoned outputs to GPU
+            CHECK_CUDA_ERROR(cudaMemcpy(gpu_input, input.data(),
+                                        input.size() * sizeof *input.data(),
+                                        cudaMemcpyHostToDevice));
+            CHECK_CUDA_ERROR(cudaMemcpy(gpu_pl_mask, pl_mask.data(),
+                                        pl_mask.size() * sizeof *pl_mask.data(),
+                                        cudaMemcpyHostToDevice));
+            CHECK_CUDA_ERROR(cudaMemcpy(gpu_offsetscale, offsetscale.data(),
+                                        offsetscale.size() * sizeof *offsetscale.data(),
+                                        cudaMemcpyHostToDevice));
+            CHECK_CUDA_ERROR(cudaMemcpy(gpu_beams, beams.data(),
+                                        beams.size() * sizeof *beams.data(),
+                                        cudaMemcpyHostToDevice));
 
-        // Check GPU result
-        check_result();
+            // Quantize on the GPU
+            INFO("Testing on GPU...");
+            gpu_quantize4(gpu_input, gpu_pl_mask, pl_mask_stride,                         //
+                          gpu_offsetscale, gpu_beams,                                     //
+                          reverse ? gpu_out_freq_index : nullptr,                         //
+                          ntimes, nfreqs, nbeams, ntimes, ntimes * nfreqs,                //
+                          2 * nchunks, nfreqs, nbeams, 2 * nchunks, 2 * nchunks * nfreqs, //
+                          ntimes / 2, nfreqs, nbeams, ntimes / 2, ntimes / 2 * nfreqs,    //
+                          stddev_cutoff,                                                  //
+                          nullptr                                                         //
+            );
+
+            // Copy output from GPU
+            CHECK_CUDA_ERROR(cudaMemcpy(offsetscale.data(), gpu_offsetscale,
+                                        offsetscale.size() * sizeof *offsetscale.data(),
+                                        cudaMemcpyDeviceToHost));
+            CHECK_CUDA_ERROR(cudaMemcpy(beams.data(), gpu_beams,
+                                        beams.size() * sizeof *beams.data(),
+                                        cudaMemcpyDeviceToHost));
+
+            // Check GPU result
+            check_result();
+        }
 
         // Done.
         TEST_PASSED();
