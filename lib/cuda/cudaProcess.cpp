@@ -10,6 +10,7 @@
 #include "driver_types.h"           // for CUevent_st, cudaEvent_t, cudaEventDisableTiming, cudaH...
 #include "factory.hpp"              // for FACTORY, FACTORY_VARIANT
 #include "kotekanLogging.hpp"       // for DEBUG, DEBUG2
+#include "kotekanNvtx.hpp"          // for KOTEKAN_NVTX_RANGE
 
 #include "fmt.hpp" // for compile_string_to_view
 
@@ -143,6 +144,7 @@ void cudaProcess::queue_commands(int gpu_frame_counter) {
         cudaPipelineState pipestate(gpu_frame_counter);
 
         for (auto& command : commands) {
+            KOTEKAN_NVTX_RANGE("execute " + command[icommand]->get_unique_name());
             // Feed the last signal into the next operation
             cudaEvent_t event = ((cudaCommand*)command[icommand])->execute_base(pipestate, events);
             if (event != nullptr) {
