@@ -67,6 +67,11 @@ v4l2Input::v4l2Input(Config& config, const std::string& unique_name,
     _pixel_format = config.get_default<std::string>(unique_name, "pixel_format", "GREY");
     if (_pixel_format.size() != 4)
         throw std::invalid_argument("v4l2Input: 'pixel_format' must be a 4-character fourcc");
+    _input = config.get_default<int>(unique_name, "input", -1);
+    _dv_timings = config.get_default<std::string>(unique_name, "dv_timings", "");
+    if (!_dv_timings.empty() && _dv_timings != "query")
+        throw std::invalid_argument("v4l2Input: 'dv_timings' must be \"query\" or empty");
+    _fps = config.get_default<int>(unique_name, "fps", 0);
     _io_mode = config.get_default<std::string>(unique_name, "io_mode", "userptr");
     if (_io_mode != "userptr" && _io_mode != "mmap")
         throw std::invalid_argument("v4l2Input: 'io_mode' must be 'userptr' or 'mmap'");
@@ -129,6 +134,23 @@ void v4l2Input::open_device() {
     INFO("Opened {:s}: {:s} (driver {:s})", _device, (const char*)cap.card,
          (const char*)cap.driver);
 
+    if (_input >= 0) {
+        int in = _input;
+        if (xioctl(fd, VIDIOC_S_INPUT, &in) < 0)
+            throw std::runtime_error(
+                fmt::format(fmt("v4l2Input: VIDIOC_S_INPUT({:d}) failed: {:s}"), _input,
+                            strerror(errno)));
+        INFO("Selected input {:d}", _input);
+    }
+    if (_dv_timings == "query") {
+        v4l2_dv_timings dv;
+        memset(&dv, 0, sizeof dv);
+        if (xioctl(fd, VIDIOC_QUERY_DV_TIMINGS, &dv) < 0 || xioctl(fd, VIDIOC_S_DV_TIMINGS, &dv) < 0)
+            throw std::runtime_error(fmt::format(
+                fmt("v4l2Input: querying/setting DV timings failed: {:s}"), strerror(errno)));
+        INFO("DV timings {:d}x{:d}", dv.bt.width, dv.bt.height);
+    }
+
     v4l2_format f;
     memset(&f, 0, sizeof f);
     f.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -153,6 +175,19 @@ void v4l2Input::open_device() {
             buf->frame_size));
     INFO("Capture format {:d}x{:d} {:s}, {:d} B per frame, io_mode {:s}", _width, _height,
          _pixel_format, sizeimage, _io_mode);
+
+    if (_fps > 0) {
+        v4l2_streamparm sp;
+        memset(&sp, 0, sizeof sp);
+        sp.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        sp.parm.capture.timeperframe.numerator = 1;
+        sp.parm.capture.timeperframe.denominator = _fps;
+        if (xioctl(fd, VIDIOC_S_PARM, &sp) < 0)
+            WARN("VIDIOC_S_PARM failed: {:s}", strerror(errno));
+        else
+            INFO("Frame rate: {:d}/{:d} s per frame", sp.parm.capture.timeperframe.numerator,
+                 sp.parm.capture.timeperframe.denominator);
+    }
 
     v4l2_requestbuffers rb;
     memset(&rb, 0, sizeof rb);

@@ -52,6 +52,12 @@
  * @conf   width            Int (default 1920). Capture width in pixels.
  * @conf   height           Int (default 1080). Capture height in pixels.
  * @conf   pixel_format     String (default "GREY"). V4L2 fourcc, e.g. GREY, YUYV, Y16.
+ * @conf   input           Int (default -1). V4L2 input to select with VIDIOC_S_INPUT; -1 leaves the
+ *                          device's current input.
+ * @conf   dv_timings       String (default ""). "query" runs VIDIOC_QUERY_DV_TIMINGS and applies the
+ *                          result with VIDIOC_S_DV_TIMINGS (HDMI-style inputs, e.g. vivid's HDMI
+ *                          input); empty leaves the timings alone.
+ * @conf   fps              Int (default 0). Frame rate to request with VIDIOC_S_PARM; 0 leaves it.
  * @conf   io_mode          String (default "userptr"). "userptr" (zero copy) or "mmap" (one copy).
  * @conf   num_v4l2_buffers Int (default 4). V4L2 buffers in flight; must be less than the number
  *                          of frames in @c out_buf for @c userptr.
@@ -103,6 +109,9 @@ private:
     int _width, _height;
     std::string _pixel_format;
     std::string _io_mode;
+    int _input;
+    std::string _dv_timings;
+    int _fps;
     int _num_v4l2_buffers;
     std::vector<int> _array_shape;
     std::vector<std::string> _dim_name;

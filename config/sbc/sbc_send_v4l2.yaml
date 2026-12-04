@@ -63,6 +63,9 @@ capture_v4l2:
     kotekan_stage: v4l2Input
     out_buf: voltage_buffer
     device: /dev/video0
+    # input: 3               # vivid: HDMI input, runs 1080p at 60 fps (the webcam input only does 5 fps)
+    # dv_timings: query
+    # fps: 0                 # request a frame rate with VIDIOC_S_PARM
     width: 1920
     height: 1080
     pixel_format: GREY
