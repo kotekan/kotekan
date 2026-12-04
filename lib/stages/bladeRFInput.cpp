@@ -294,6 +294,13 @@ bool bladeRFInput::configure_device() {
             return false;
         }
         INFO("VCTCXO locked to the {:.3f} MHz reference", _ref_in_freq / 1e6);
+    } else {
+        // The PLL setting outlives a close, so an earlier session may have left it on.
+        status = bladerf_set_pll_enable(dev, false);
+        if (status != 0) {
+            FATAL_ERROR("Turning the REF IN PLL off failed: {:s}", bladerf_strerror(status));
+            return false;
+        }
     }
 
     // OVERSAMPLE must be on before the sample rate is set: libbladeRF applies its register
