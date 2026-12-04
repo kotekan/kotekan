@@ -1,0 +1,171 @@
+"""Real lane-dump channels and the offline reference for test_gnss_lane_inchannel.
+
+From one frame of a GnssN2Project lane dump and the node config it ran with, per channel: the raw
+block R, a noise model N on the node model's entries (the autos and noise_model_pairs, from the
+offline per-frame fit refine_test.fit), the lanes the node projected, the steering vector of
+Tau A at the frame time (geometry only, as the node builds it without the instrumental phase
+table), and the results of the offline code on Rs = R - N: the gate z (taua_gate.py),
+xpol_test.xlanes at the anchor, and the projector of refine_test.orth of the lanes with and
+without taua_gate.protect, applied to two probe vectors.
+
+    make_fixture.py CONFIG DUMP OUT.bin [FREQ_ID ...]     (no FREQ_ID: every channel)
+"""
+
+import struct
+import sys
+
+import numpy as np
+import yaml
+
+sys.path.insert(0, "/home/kvand/gnss/fixtures/lane_refine_1203")
+sys.path.insert(0, "/home/kvand/gnss/fixtures/gw1268_xfer_1202")
+sys.path.insert(0, "/home/kvand/gnss/fixtures/hi21_feasibility")
+import hi21_lib as L  # noqa: E402
+import ld_read  # noqa: E402
+import refine_test as RT  # noqa: E402
+import taua_gate as TG  # noqa: E402
+import xpol_test as XP  # noqa: E402
+
+Z_MIN, ANCHOR = 8.0, 3.0  # taua_gate.py z8a3
+SIGN = 1.0  # elem_steer_sign
+CH_HZ = 195312.5
+
+
+def main():
+    cfg = yaml.safe_load(open(sys.argv[1]))
+    path, out = sys.argv[2], sys.argv[3]
+    want = set(int(x) for x in sys.argv[4:])
+    g = 0 if "_gnss0_" in path else 1
+    blk = [
+        b
+        for b in RT.proj_blocks(cfg)
+        if str(b.get("board_group", "")).endswith("gnss%d" % g)
+    ][0]
+    G, isx = RT.Geo(blk), XP.isx_of(blk)
+    n = G.n
+    st = list(blk["stations"])
+    ts = list(blk["tracker_stations"])
+    e2a = np.array([st.index(s) if s in st else -1 for s in ts], np.int32)
+    pos = np.array(blk["elem_positions_enu"], float).reshape(-1, 3)
+    pairs = np.array(
+        sorted(
+            tuple(sorted((st.index(a), st.index(b))))
+            for a, b in blk["noise_model_pairs"]
+        ),
+        np.int32,
+    )
+    assert set(map(tuple, pairs)) == set((i, j) for i, j in zip(G.si, G.sj) if i < j)
+    fr = next(ld_read.frames(path))
+    assert fr["conj"] == 1
+    t = fr["t"]
+    ra, dec = L.taua_ra_of_date(np.array([t]))
+    ha = float(L.lst_rad(np.array([t]))[0]) - ra
+    los = L.enu(ha, dec)
+    rng = np.random.default_rng(1203)
+    chans = []
+    for s in fr["slots"]:
+        fid, R = s["fid"], s["R"]
+        if want and fid not in want:
+            continue
+        acc, raw = {}, {}
+        for c in s["cands"]:
+            if c["verdict"] == 1 and np.vdot(c["v"], c["v"]).real > 0:
+                k = (c["owner"], c["src"], c["xfer"])
+                if k not in acc:
+                    acc[k] = c["v"] / np.linalg.norm(c["v"])
+                    raw[k] = c["v"].astype(np.complex64)
+        if len(acc) < 2:
+            continue
+        keys = list(acc)
+        V0 = np.array([acc[k] for k in keys]).T
+        xf = np.array([k[2] == 1 for k in keys])
+        N1 = RT.fit(G, R, V0, xf)[1]
+        # The node's model: real autos, and each pair's product above the diagonal (its conjugate below).
+        d = N1.diagonal().real.copy()
+        sp = N1[pairs[:, 0], pairs[:, 1]].copy()
+        N = np.diag(d).astype(complex)
+        N[pairs[:, 0], pairs[:, 1]] = sp
+        N[pairs[:, 1], pairs[:, 0]] = sp.conj()
+        Rs = R - N
+        nd = np.abs(d)
+        mu = 2 * np.mean(nd) * np.sqrt(n / RT.NS)
+        Xi, Yi = np.nonzero(isx)[0], np.nonzero(~isx)[0]
+        px = np.abs(np.einsum("ij,ik,kj->j", V0[Xi].conj(), Rs[np.ix_(Xi, Yi)], V0[Yi]))
+        sg = np.sqrt(
+            (nd[Xi] @ np.abs(V0[Xi]) ** 2) * (nd[Yi] @ np.abs(V0[Yi]) ** 2) / RT.NS
+        )
+        z = px / np.maximum(sg, 1e-30)
+        gate = xf & (z > Z_MIN)
+        V1 = XP.xlanes(Rs, V0, ANCHOR * mu, isx, gate)
+        upd = np.array(
+            [
+                gate[j] and not np.array_equal(V1[:, j], V0[:, j])
+                for j in range(len(keys))
+            ]
+        )
+        # Tau A's steering vector in the N^2 frame (lane_conj): D(f, e) = exp(i sign 2 pi f tau).
+        w = np.zeros(n, complex)
+        for e in range(len(ts)):
+            if e2a[e] >= 0:
+                w[e2a[e]] = np.exp(
+                    1j * SIGN * 2 * np.pi * fid * CH_HZ * (pos[e] @ los) / RT.C
+                )
+        Qn = RT.orth(V0)
+        Q1 = RT.orth(V1) if gate.any() else Qn
+        Qp = RT.orth(TG.protect(V1, Qn, w, isx)) if gate.any() else Qn
+        x2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) / np.sqrt(2)
+        probes = [x - Q @ (Q.conj().T @ x) for Q in (Q1, Qp) for x in (w, x2)]
+        resp = [
+            np.vdot(w, p).real / np.vdot(w, w - Qn @ (Qn.conj().T @ w)).real
+            for p in probes[0::2]
+        ]
+        print(
+            "fid %d %.3f MHz K %d xfer %d updated %d mu %.4g  Tau A response vs node lanes: %.3f, protected %.3f"
+            % (fid, fid * RT.CH, len(keys), xf.sum(), upd.sum(), mu, resp[0], resp[1])
+        )
+        chans.append(
+            dict(
+                fid=fid,
+                R=R,
+                d=d,
+                s=sp,
+                xfer=np.array([k[2] for k in keys], np.int32),
+                lanes=np.array([raw[k] for k in keys]),
+                w=w,
+                z=np.where(xf, z, -1.0),
+                upd=upd.astype(np.int32),
+                v1=V1[:, upd].T,
+                x2=x2,
+                probes=np.array(probes),
+            )
+        )
+    iu = np.triu_indices(n)
+    with open(out, "wb") as f:
+        f.write(b"LANEINCH")
+        f.write(
+            struct.pack("<6i", 1, n, len(ts), len(pairs), len(chans), int(isx.sum()))
+        )
+        f.write(struct.pack("<8d", RT.NS, Z_MIN, ANCHOR, t, SIGN, *los))
+        f.write(isx.astype(np.int32).tobytes())
+        f.write(e2a.tobytes())
+        f.write(pos.astype("<f8").tobytes())
+        f.write(pairs.tobytes())
+        for c in chans:
+            K = len(c["xfer"])
+            f.write(struct.pack("<4i", c["fid"], K, int(c["upd"].sum()), 0))
+            f.write(c["R"][iu].astype(np.complex64).tobytes())
+            f.write(c["d"].astype("<f8").tobytes())
+            f.write(c["s"].astype(np.complex128).tobytes())
+            f.write(c["xfer"].tobytes())
+            f.write(c["lanes"].astype(np.complex64).tobytes())
+            f.write(c["w"].astype(np.complex128).tobytes())
+            f.write(c["z"].astype("<f8").tobytes())
+            f.write(c["upd"].tobytes())
+            f.write(c["v1"].astype(np.complex64).tobytes())
+            f.write(c["x2"].astype(np.complex128).tobytes())
+            f.write(c["probes"].astype(np.complex128).tobytes())
+    print("t %.3f los %s: %d channels -> %s" % (t, np.round(los, 4), len(chans), out))
+
+
+if __name__ == "__main__":
+    main()

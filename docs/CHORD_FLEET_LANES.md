@@ -63,6 +63,7 @@ Three pieces:
 
     {"t_utc": <unix s>,
      "inst_delay_ns": [<n>] (optional; the pooled per-element instrumental delay),
+     "protect": [...] (optional; lane_protect's sources, "Protected sources" below),
      "lanes": [{"id": "<node>/<owner>", "f_src_hz": <Hz>, "t_utc": <unix s>,
                 "los": [E, N, U], "los_rate": [E, N, U] (per s), "coh": c, "power": p,
                 "fids": [[lo, hi], ...], "q": [[re, im], ...] (n entries, unit norm)}, ...]}
@@ -250,3 +251,23 @@ satellite's lane the same way, whichever GPU measured it.
 **Check.** A lane dump at a bright pass: a carried lane's overlap with the top mode against
 distance from its source (G03 table, `fixtures/deproj_1125/G03_LANE_DUMP.md` section 6); and
 `sat_fit.py` on the GPS L2C satellites at 1216.8 and 1238.7 MHz (9-12% left on 11-26 05-07Z).
+
+## Protected sources (lane_protect)
+
+With `lane_inchannel` (GnssN2Project.hpp "In-channel lanes") a transfer detected in its own
+channel is replaced by a measurement from that channel's cross-hand products. That measurement
+also tilts toward a bright sky source in the beam (offline: 9-18% of Tau A lost at transit with
+the gate at z > 8 and the anchor at 3 noise edges, fixtures/lane_refine_1203). With
+`lane_protect` (needs `lane_inchannel` and `fleet_lanes`) the relay may list modelled sources:
+
+    "protect": [{"name": "<name>", "los": [E, N, U], "los_rate": [E, N, U] (per s),
+                 "t_utc": <unix s the los describes>}, ...]
+
+Absent keeps the node's list, `[]` clears it, and a list not posted again within
+`fleet_lane_max_age_s` is not used; the body is refused (400) for a `los` or `los_rate` that is
+not three numbers. Each source's direction on a live channel is built as a fleet lane's is, at
+the frame time along its track (`gnss::source_direction`, geometry, then the instrumental phase
+u(f) with `lane_inst_phase`). Where a channel's lanes were replaced, they are projected off the
+part of each source's X and Y halves that the basis as built does not hold, so the new projector
+leaves the source as the carried lanes did. Per source this withholds two directions from the
+lanes. Gauge: `kotekan_gnss_n2project_lane_protect_dirs{freq_id}`. No relay sends the list yet.

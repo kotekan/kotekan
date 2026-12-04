@@ -103,6 +103,13 @@ target_include_directories(test_gnss_lane_direction PRIVATE ../../lib/stages ../
 add_executable(test_gnss_n2project_math test_gnss_n2project_math.cpp)
 target_include_directories(test_gnss_n2project_math PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# GnssN2Project lane_inchannel / lane_protect arithmetic against the offline reference on real
+# lane-dump channels (testdata/lane_inchannel): header-only.
+add_executable(test_gnss_lane_inchannel test_gnss_lane_inchannel.cpp)
+target_include_directories(test_gnss_lane_inchannel PRIVATE ../../lib/stages ../../lib/stages/gnss)
+target_compile_definitions(test_gnss_lane_inchannel
+                           PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
+
 # Per-channel noise weights for the assembler's cross-channel sums: header-only.
 add_executable(test_gnss_chan_power test_gnss_chan_power.cpp)
 target_include_directories(test_gnss_chan_power PRIVATE ../../lib/stages ../../lib/stages/gnss)

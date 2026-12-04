@@ -1,0 +1,341 @@
+// lane_inchannel and lane_protect's arithmetic (gnssN2ProjectMath.hpp xhand_*, protect_*;
+// gnssFleetLane.hpp source_direction) against the offline reference on real lane-dump channels
+// (testdata/lane_inchannel/README.md), and their edge cases. Header-only.
+#define BOOST_TEST_MODULE "test_gnss_lane_inchannel"
+#include "gnssFleetLane.hpp"     // for FleetLane, source_direction
+#include "gnssN2ProjectMath.hpp" // for XhandBlocks, xhand_z, xhand_update, protect_dirs
+#include "gnssProjSubspace.hpp"  // for ProjBasis
+
+#include <boost/test/included/unit_test.hpp>
+#include <complex> // for complex, conj, norm, abs
+#include <cstdint> // for int32_t
+#include <fstream> // for ifstream
+#include <random>  // for mt19937, normal_distribution
+#include <string>  // for string
+#include <vector>  // for vector
+
+using cd = std::complex<double>;
+
+namespace {
+
+struct Channel {
+    int32_t fid = 0, K = 0, n_upd = 0;
+    std::vector<cd> V;         // the raw block, n x n
+    std::vector<double> d;     // the noise model: autos
+    std::vector<cd> s;         // ... and pair products
+    std::vector<int32_t> xfer; // [K]
+    std::vector<cd> lanes;     // [K][n], as the node tested them
+    std::vector<cd> w;         // Tau A's steering vector [n]
+    std::vector<double> z;     // [K], -1 where xfer != 1
+    std::vector<int32_t> upd;  // [K]
+    std::vector<cd> v1;        // the updated lanes, [n_upd][n]
+    std::vector<cd> x2;        // a probe vector [n]
+    std::vector<cd> probes;    // (I - Q Q^H) x for Q unprotected, protected and x = w, x2: [4][n]
+};
+
+struct Fixture {
+    int32_t n = 0, n_e = 0, n_pairs = 0;
+    double ns = 0, z_min = 0, anchor = 0, t = 0, sign = 0, los[3] = {0, 0, 0};
+    std::vector<int32_t> isx, e2a, pairs;
+    std::vector<double> pos;
+    std::vector<Channel> ch;
+};
+
+template<typename T>
+std::vector<T> take(std::ifstream& f, size_t len) {
+    std::vector<T> v(len);
+    f.read(reinterpret_cast<char*>(v.data()), (std::streamsize)(len * sizeof(T)));
+    BOOST_REQUIRE_EQUAL((size_t)f.gcount(), len * sizeof(T));
+    return v;
+}
+
+std::vector<cd> widen(const std::vector<std::complex<float>>& v) {
+    return std::vector<cd>(v.begin(), v.end());
+}
+
+const Fixture& fixture() {
+    static Fixture F;
+    if (F.n > 0)
+        return F;
+    std::ifstream f(std::string(TEST_DATA_DIR) + "/lane_inchannel/lane_inchannel_cx43_1203.bin",
+                    std::ios::binary);
+    BOOST_REQUIRE_MESSAGE(f.good(), "missing fixture lane_inchannel_cx43_1203.bin");
+    const std::vector<char> magic = take<char>(f, 8);
+    BOOST_REQUIRE(std::string(magic.begin(), magic.end()) == "LANEINCH");
+    const std::vector<int32_t> h = take<int32_t>(f, 6);
+    BOOST_REQUIRE_EQUAL(h[0], 1);
+    F.n_e = h[2];
+    F.n_pairs = h[3];
+    const int n_ch = h[4];
+    const std::vector<double> g = take<double>(f, 8);
+    F.ns = g[0];
+    F.z_min = g[1];
+    F.anchor = g[2];
+    F.t = g[3];
+    F.sign = g[4];
+    for (int i = 0; i < 3; ++i)
+        F.los[i] = g[5 + i];
+    const int n = h[1];
+    F.isx = take<int32_t>(f, n);
+    F.e2a = take<int32_t>(f, F.n_e);
+    F.pos = take<double>(f, 3 * (size_t)F.n_e);
+    F.pairs = take<int32_t>(f, 2 * (size_t)F.n_pairs);
+    for (int c = 0; c < n_ch; ++c) {
+        Channel C;
+        const std::vector<int32_t> ch = take<int32_t>(f, 4);
+        C.fid = ch[0];
+        C.K = ch[1];
+        C.n_upd = ch[2];
+        const std::vector<cd> tri = widen(take<std::complex<float>>(f, (size_t)n * (n + 1) / 2));
+        C.V.resize((size_t)n * n);
+        size_t k = 0;
+        for (int i = 0; i < n; ++i)
+            for (int j = i; j < n; ++j, ++k) {
+                C.V[(size_t)i * n + j] = tri[k];
+                C.V[(size_t)j * n + i] = std::conj(tri[k]);
+            }
+        C.d = take<double>(f, n);
+        C.s = take<cd>(f, F.n_pairs);
+        C.xfer = take<int32_t>(f, C.K);
+        C.lanes = widen(take<std::complex<float>>(f, (size_t)C.K * n));
+        C.w = take<cd>(f, n);
+        C.z = take<double>(f, C.K);
+        C.upd = take<int32_t>(f, C.K);
+        C.v1 = widen(take<std::complex<float>>(f, (size_t)C.n_upd * n));
+        C.x2 = take<cd>(f, n);
+        C.probes = take<cd>(f, 4 * (size_t)n);
+        F.ch.push_back(std::move(C));
+    }
+    F.n = n;
+    return F;
+}
+
+double max_abs(const cd* x, int n) {
+    double m = 0.0;
+    for (int i = 0; i < n; ++i)
+        m = std::max(m, std::abs(x[i]));
+    return m;
+}
+
+// The lanes orthonormalised in order, as the stage rebuilds its basis.
+gnss::ProjBasis basis_of(int n, int K, const std::vector<cd>& V) {
+    gnss::ProjBasis q;
+    std::vector<double> W;
+    q.init(n, K);
+    q.k = gnss_n2proj::orth_rows(n, K, V.data(), gnss_n2proj::XHAND_ORTH_MIN, q.q.data(), W);
+    return q;
+}
+
+// max |(I - Q Q^H) x - p| / max |x|
+double probe_err(const gnss::ProjBasis& q, const cd* x, const cd* p) {
+    std::vector<cd> y(x, x + q.n);
+    q.project(y.data());
+    double e = 0.0;
+    for (int i = 0; i < q.n; ++i)
+        e = std::max(e, std::abs(y[(size_t)i] - p[i]));
+    return e / max_abs(x, q.n);
+}
+
+} // namespace
+
+// Real channels: z, the gate, every updated lane, and the projector with and without Tau A
+// protected, against taua_gate.py / xpol_test.py's xlanes / taua_gate.protect / refine_test.orth.
+BOOST_AUTO_TEST_CASE(real_channels_match_offline) {
+    const Fixture& F = fixture();
+    const int n = F.n;
+    BOOST_REQUIRE_EQUAL(F.ch.size(), 3u);
+    gnss_n2proj::XhandBlocks B;
+    B.ns = F.ns;
+    for (int a = 0; a < n; ++a)
+        (F.isx[a] ? B.xi : B.yi).push_back(a);
+    std::vector<cd> rs, ar;
+    gnss_n2proj::XhandLane L;
+    double ez = 0.0, ev = 0.0, ep = 0.0;
+    int n_upd = 0;
+    for (const Channel& C : F.ch) {
+        gnss_n2proj::xhand_blocks(n, C.V.data(), C.d.data(), F.n_pairs, F.pairs.data(), C.s.data(),
+                                  B);
+        std::vector<cd> V0(C.lanes);
+        for (int j = 0; j < C.K; ++j) {
+            cd* v = &V0[(size_t)j * n];
+            double e = 0.0;
+            for (int i = 0; i < n; ++i)
+                e += std::norm(v[i]);
+            for (int i = 0; i < n; ++i)
+                v[i] /= std::sqrt(e);
+        }
+        std::vector<cd> V1(V0);
+        int iu = 0;
+        for (int j = 0; j < C.K; ++j) {
+            if (C.xfer[j] != 1) {
+                BOOST_CHECK_LT(C.z[j], 0.0);
+                continue;
+            }
+            const double z = gnss_n2proj::xhand_z(B, &V0[(size_t)j * n], L);
+            ez = std::max(ez, std::abs(z - C.z[j]) / C.z[j]);
+            const bool up =
+                z > F.z_min && gnss_n2proj::xhand_update(B, F.anchor * B.mu, L, &V1[(size_t)j * n]);
+            BOOST_REQUIRE_EQUAL((int)up, C.upd[j]);
+            if (!up)
+                continue;
+            // The eigenvector's phase is arbitrary; align before comparing.
+            const cd* a = &V1[(size_t)j * n];
+            const cd* b = &C.v1[(size_t)iu++ * n];
+            cd c(0.0, 0.0);
+            for (int i = 0; i < n; ++i)
+                c += std::conj(b[i]) * a[i];
+            c /= std::abs(c);
+            double e = 0.0;
+            for (int i = 0; i < n; ++i)
+                e = std::max(e, std::abs(a[i] - c * b[i]));
+            ev = std::max(ev, e / max_abs(b, n));
+        }
+        BOOST_REQUIRE_EQUAL(iu, C.n_upd);
+        n_upd += iu;
+        // The node's basis of the carried lanes, and the protection against it
+        const gnss::ProjBasis q0 = basis_of(n, C.K, V0);
+        const int m =
+            gnss_n2proj::protect_dirs(n, q0.k, q0.q.data(), 1, C.w.data(), B.xi, B.yi, ar);
+        BOOST_CHECK_EQUAL(m, 2);
+        std::vector<cd> Vp(V1);
+        for (int j = 0; j < C.K; ++j)
+            if (C.upd[j])
+                gnss_n2proj::protect_lane(n, m, ar.data(), &Vp[(size_t)j * n]);
+        const gnss::ProjBasis q1 = basis_of(n, C.K, V1), qp = basis_of(n, C.K, Vp);
+        BOOST_CHECK_EQUAL(q1.k, C.K);
+        BOOST_CHECK_EQUAL(qp.k, C.K);
+        ep = std::max(ep, probe_err(q1, C.w.data(), &C.probes[0]));
+        ep = std::max(ep, probe_err(q1, C.x2.data(), &C.probes[(size_t)n]));
+        ep = std::max(ep, probe_err(qp, C.w.data(), &C.probes[2 * (size_t)n]));
+        ep = std::max(ep, probe_err(qp, C.x2.data(), &C.probes[3 * (size_t)n]));
+    }
+    BOOST_TEST_MESSAGE("lanes updated " << n_upd << "; max relative error: z " << ez
+                                        << ", updated lanes " << ev << ", projector " << ep);
+    BOOST_CHECK_GT(n_upd, 0);
+    BOOST_CHECK_LT(ez, 1e-9);
+    BOOST_CHECK_LT(ev, 1e-6);
+    BOOST_CHECK_LT(ep, 1e-6);
+}
+
+// The protected source's steering vector, built as the stage builds it (geometry, lane_conj),
+// against the one the fixture's reference used.
+BOOST_AUTO_TEST_CASE(source_direction_matches_reference) {
+    const Fixture& F = fixture();
+    const gnss::ElemSteer geo(F.pos, std::vector<double>(), 0, F.sign, 0.0);
+    gnss::FleetLane S;
+    S.t_utc = F.t;
+    for (int i = 0; i < 3; ++i)
+        S.los[i] = F.los[i];
+    std::vector<gnss::ElemSteer::cf> sh;
+    std::vector<cd> raw((size_t)F.n_e);
+    double e = 0.0;
+    for (const Channel& C : F.ch) {
+        BOOST_REQUIRE(gnss::source_direction(S, geo, C.fid * 195312.5, F.t, sh, raw.data()));
+        std::vector<cd> v((size_t)F.n, cd(0.0, 0.0));
+        for (int el = 0; el < F.n_e; ++el)
+            if (F.e2a[el] >= 0)
+                v[(size_t)F.e2a[el]] = std::conj(raw[(size_t)el]);
+        for (int a = 0; a < F.n; ++a)
+            e = std::max(e, std::abs(v[(size_t)a] - C.w[(size_t)a]));
+    }
+    BOOST_TEST_MESSAGE("steering vector max error " << e);
+    BOOST_CHECK_LT(e, 1e-6);
+}
+
+BOOST_AUTO_TEST_CASE(top_eig2_is_the_top_eigenvector) {
+    std::mt19937 rng(11);
+    std::normal_distribution<double> g(0.0, 1.0);
+    for (int t = 0; t < 200; ++t) {
+        double a = g(rng), c = g(rng);
+        cd b(g(rng), g(rng));
+        if (t == 0)
+            b = 0.0; // diagonal, a vs c either way
+        if (t == 1)
+            c = a, b = 0.0; // degenerate: any unit vector
+        cd u0, u1;
+        gnss_n2proj::top_eig2(a, b, c, u0, u1);
+        const double lam = 0.5 * (a + c) + std::sqrt(0.25 * (a - c) * (a - c) + std::norm(b));
+        BOOST_CHECK_CLOSE(std::norm(u0) + std::norm(u1), 1.0, 1e-10);
+        BOOST_CHECK_SMALL(std::abs((a - lam) * u0 + b * u1), 1e-12 * (1.0 + std::abs(lam)));
+        BOOST_CHECK_SMALL(std::abs(std::conj(b) * u0 + (c - lam) * u1),
+                          1e-12 * (1.0 + std::abs(lam)));
+    }
+}
+
+// A lane with nothing on X and no anchor has no Y half to measure: the update is skipped.
+BOOST_AUTO_TEST_CASE(update_skips_a_vanishing_half) {
+    const int n = 4;
+    std::vector<cd> V((size_t)n * n);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+            V[(size_t)i * n + j] = i == j ? cd(4.0, 0.0) : cd(0.3 * (i + j), 0.1 * (i - j));
+    const std::vector<double> d(n, 1.0);
+    gnss_n2proj::XhandBlocks B;
+    B.xi = {0, 1};
+    B.yi = {2, 3};
+    B.ns = 8192;
+    std::vector<cd> rs;
+    gnss_n2proj::xhand_blocks(n, V.data(), d.data(), 0, nullptr, nullptr, B);
+    gnss_n2proj::XhandLane L;
+    const std::vector<cd> v = {0.0, 0.0, cd(0.6, 0.1), cd(-0.2, 0.7)};
+    std::vector<cd> out(n, cd(9.0, 9.0));
+    gnss_n2proj::xhand_z(B, v.data(), L);
+    BOOST_CHECK(!gnss_n2proj::xhand_update(B, 0.0, L, out.data()));
+    for (const cd& x : out)
+        BOOST_CHECK(x == cd(9.0, 9.0));
+    gnss_n2proj::xhand_z(B, v.data(), L);
+    BOOST_CHECK(gnss_n2proj::xhand_update(B, 1.0, L, out.data()));
+}
+
+// The protected directions lie outside the carried span, and a basis rebuilt from protected
+// lanes leaves them untouched; a half the carried span already holds is dropped.
+BOOST_AUTO_TEST_CASE(protect_leaves_the_source_untouched) {
+    const int n = 16, k0 = 3;
+    std::mt19937 rng(5);
+    std::normal_distribution<double> g(0.0, 1.0);
+    std::vector<int> xi, yi;
+    for (int a = 0; a < n; ++a)
+        (a < n / 2 ? xi : yi).push_back(a);
+    std::vector<cd> V((size_t)(k0 + 2) * n), w(n);
+    for (cd& x : V)
+        x = cd(g(rng), g(rng));
+    for (cd& x : w)
+        x = std::polar(1.0, g(rng));
+    const gnss::ProjBasis q0 = basis_of(n, k0, V);
+    std::vector<cd> ar;
+    const int m = gnss_n2proj::protect_dirs(n, q0.k, q0.q.data(), 1, w.data(), xi, yi, ar);
+    BOOST_REQUIRE_EQUAL(m, 2);
+    for (int h = 0; h < m; ++h) {
+        const cd* r = &ar[(size_t)h * n];
+        for (int j = 0; j < k0; ++j) {
+            cd s(0.0, 0.0);
+            for (int i = 0; i < n; ++i)
+                s += std::conj(q0.q[(size_t)j * n + i]) * r[i];
+            BOOST_CHECK_SMALL(std::abs(s), 1e-12);
+        }
+    }
+    // Two more lanes, as if updated, projected off the source: the rebuilt basis leaves it alone.
+    for (int j = k0; j < k0 + 2; ++j)
+        gnss_n2proj::protect_lane(n, m, ar.data(), &V[(size_t)j * n]);
+    const gnss::ProjBasis q = basis_of(n, k0 + 2, V);
+    BOOST_CHECK_EQUAL(q.k, k0 + 2);
+    for (int h = 0; h < m; ++h)
+        BOOST_CHECK_SMALL(probe_err(q, &ar[(size_t)h * n], &ar[(size_t)h * n]), 1e-12);
+    // A source whose X half lies in the carried span keeps only its Y half.
+    std::vector<cd> w2(n, cd(0.0, 0.0));
+    for (int a : xi)
+        w2[a] = q0.q[a];
+    for (int a : yi)
+        w2[a] = w[a];
+    gnss::ProjBasis q0x;
+    q0x.init(n, 1);
+    q0x.add(w2.data(), 0.0);
+    for (int a : yi)
+        q0x.q[a] = 0.0;
+    double e = 0.0;
+    for (int a : xi)
+        e += std::norm(q0x.q[a]);
+    for (int a : xi)
+        q0x.q[a] /= std::sqrt(e);
+    BOOST_CHECK_EQUAL(gnss_n2proj::protect_dirs(n, 1, q0x.q.data(), 1, w2.data(), xi, yi, ar), 1);
+}
