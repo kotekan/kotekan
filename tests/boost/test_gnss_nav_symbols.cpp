@@ -259,3 +259,121 @@ BOOST_AUTO_TEST_CASE(no_pilot_noisy) {
     BOOST_CHECK_LT(errors(t, sky.symbols, gw_first_symbol(t, sky)), 0.01 * t.n_sym);
     BOOST_CHECK_CLOSE(t.carrier_hz, -55.0, 2.0);
 }
+
+namespace {
+
+// GLONASS P on the bladeRF: 4 ms symbols of a 1 s code (20440 chips at 5.11 Mcps), 1 ms
+// records of 122880 samples at 122.88 MHz, on the nominal L2 carrier.
+constexpr double P_SYM_CHIPS = 20440.0;
+constexpr double P_CHIP_RATE = 5.11e6;
+constexpr double P_FS = 122.88e6;
+constexpr double P_CARRIER = 1246.0e6;
+constexpr long long P_REC = 122880;
+
+// The code argument a record carries for physical phase @p ph at sample @p seq, reduced mod
+// the symbol (as record_cp_mod_chips does), by the generators' C(n) = arg + n * cps.
+double p_arg(double ph, long long seq, double dop) {
+    const long double cps = (long double)(P_CHIP_RATE / P_FS * (1.0 + dop / P_CARRIER));
+    long double a = std::fmod((long double)ph - (long double)seq * cps, (long double)P_SYM_CHIPS);
+    if (a < 0.0L)
+        a += P_SYM_CHIPS;
+    return (double)a;
+}
+
+} // namespace
+
+// The edges a record stream finds sit one symbol apart on the code's own clock, L / cps samples,
+// however far from sample 0 the records are, and a record without one says so.
+BOOST_AUTO_TEST_CASE(symbol_edge_frac_spacing) {
+    for (double dop : {-4321.0, 0.0, 3150.5}) {
+        const double cps = P_CHIP_RATE / P_FS * (1.0 + dop / P_CARRIER);
+        const long long seq0 = 151234567890123LL; // ~14 days after sample 0
+        const double arg = p_arg(1234.5, seq0, dop);
+        double last_edge = -1.0;
+        int n_edges = 0;
+        for (int r = 0; r < 4000; ++r) {
+            const long long seq = seq0 + (long long)r * P_REC;
+            const double f = gnss::symbol_edge_frac(arg, dop, seq, P_REC, P_CHIP_RATE, P_FS,
+                                                    P_CARRIER, 1.0, P_SYM_CHIPS);
+            BOOST_REQUIRE(f >= 0.0 && f <= 1.0);
+            if (f >= 1.0)
+                continue;
+            const double edge = (double)(r * P_REC) + f * (double)P_REC; // samples after seq0
+            if (last_edge >= 0.0)
+                BOOST_CHECK_SMALL(edge - last_edge - P_SYM_CHIPS / cps, 1e-3);
+            last_edge = edge;
+            ++n_edges;
+        }
+        BOOST_TEST_CONTEXT("doppler " << dop) {
+            BOOST_CHECK_EQUAL(n_edges, 1000);
+            // The first edge: the phase starts 1234.5 chips into a symbol.
+            const double f0 = gnss::symbol_edge_frac(arg, dop, seq0 + 3 * P_REC, P_REC, P_CHIP_RATE,
+                                                     P_FS, P_CARRIER, 1.0, P_SYM_CHIPS);
+            BOOST_CHECK_CLOSE(f0, ((P_SYM_CHIPS - 1234.5) / cps - 3.0 * P_REC) / P_REC, 1e-6);
+        }
+    }
+}
+
+namespace {
+
+// Records of a data-modulated long-code signal, as GnssNavSymbols feeds them under
+// symbol_chips: symbols of sym_rec records (a little off 4, so the edges drift across the
+// record grid), a residual carrier, and the record holding an edge dropped, its edge position
+// kept.
+struct LongSky {
+    double edge0 = 0.6;      // the first symbol edge, records
+    double sym_rec = 4.0003; // records per symbol
+    double resid_hz = 25.0;
+    double sigma = 0.0;
+    std::vector<int> symbols; // symbols[k + 1] starts at edge0 + k * sym_rec
+    std::mt19937 rng{11};
+
+    cd noise(double var) {
+        std::normal_distribution<double> n(0.0, std::sqrt(var / 2));
+        return {n(rng), n(rng)};
+    }
+    NavSymbolTrack::Rec record(long long r) {
+        NavSymbolTrack::Rec out;
+        out.seq = r * REC_SAMP;
+        out.utc = 1000.0 + r * REC_DT;
+        const double k = std::ceil((r - edge0) / sym_rec); // the next edge's symbol count
+        const double e = edge0 + k * sym_rec;
+        if (e < r + 1.0) {
+            out.head_frac = e - r;
+            return out; // dropped: no data
+        }
+        const cd carrier = std::polar(1.0, 0.4 + 2 * M_PI * resid_hz * (r + 0.5) * REC_DT);
+        out.data = carrier * (double)symbols[(size_t)k] + noise(sigma * sigma);
+        return out;
+    }
+};
+
+} // namespace
+
+// With the edge records dropped, the edge crossing the record grid shortens or lengthens one
+// symbol by a record: short_ok keeps the stream through either, and without it a short one
+// restarts the stream.
+BOOST_AUTO_TEST_CASE(dropped_edges_keep_the_stream) {
+    for (double sym_rec : {4.0003, 3.9997}) {
+        LongSky sky;
+        sky.sym_rec = sym_rec;
+        sky.symbols = random_symbols(6000, 12);
+        NavSymbolTrack keep(4, 1, REC_SAMP, REC_DT, false, 0.0, 6000, true);
+        NavSymbolTrack strict(4, 1, REC_SAMP, REC_DT, false, 0.0, 6000);
+        for (long long r = 0; r < 20000; ++r) {
+            keep.push(sky.record(r));
+            strict.push(sky.record(r));
+        }
+        BOOST_TEST_CONTEXT("records per symbol " << sym_rec) {
+            BOOST_CHECK_EQUAL(keep.n_restart, 0);
+            BOOST_CHECK_GT(keep.n_sym, 4900);
+            // Symbol 0 of the stream starts at the edge t0 labels, edge j, which starts sky
+            // symbol j + 1.
+            const int j = (int)std::lround(((keep.t0 - 1000.0) / REC_DT - sky.edge0) / sym_rec);
+            BOOST_CHECK_EQUAL(errors(keep, sky.symbols, j + 1), 0);
+            BOOST_CHECK_CLOSE(keep.carrier_hz, 25.0, 1.0);
+            if (sym_rec < 4.0)
+                BOOST_CHECK_GT(strict.n_restart, 0);
+        }
+    }
+}

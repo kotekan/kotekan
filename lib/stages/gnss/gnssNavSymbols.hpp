@@ -58,9 +58,11 @@ public:
 
     /// @p symbol_records records per symbol in @p periods_per_symbol code periods (1 with a
     /// pilot), @p rec_samples samples and @p rec_dt seconds per record, @p offset_rad the data
-    /// carrier's offset from the pilot's, and @p keep the decisions held for export.
+    /// carrier's offset from the pilot's, and @p keep the decisions held for export. With
+    /// @p short_ok a period one record short is kept: when the caller drops the records that
+    /// hold a boundary (@ref symbol_edge_frac), the boundary crossing a record edge shortens one.
     NavSymbolTrack(int symbol_records, int periods_per_symbol, long long rec_samples, double rec_dt,
-                   bool pilot, double offset_rad, size_t keep);
+                   bool pilot, double offset_rad, size_t keep, bool short_ok = false);
 
     /// Add the next record.
     void push(const Rec& r);
@@ -100,6 +102,7 @@ private:
     const long long _rec_samples;
     const double _rec_dt;
     const bool _pilot;
+    const bool _short_ok;
     const std::complex<double> _unturn; ///< e^{-i offset_rad}
     const size_t _keep;
 
@@ -126,6 +129,19 @@ private:
     double _th = 0.0; ///< the reference phase, continuous
     bool _have_th = false;
 };
+
+/// Where a record starts a symbol of @p symbol_chips chips on a code longer than the symbol
+/// (GLONASS P: 4 ms symbols on a 1 s code): the share of the record before the edge, in [0, 1),
+/// or 1 when the record holds none.
+///
+/// The physical code phase at the record is formed as ChannelizedReplicaBank::phase_from_arg
+/// forms it, from the record's code argument @p cp_arg and Doppler @p doppler_hz (gnssRecord.hpp
+/// slots 2 and 1) at its first sample @p seq, so the argument must be reduced mod a multiple of
+/// @p symbol_chips (the assembler's record_cp_mod_chips). @p carrier_hz is the signal's nominal
+/// carrier, as the generators take it.
+double symbol_edge_frac(double cp_arg, double doppler_hz, long long seq, long long rec_samples,
+                        double chip_rate, double sample_rate, double carrier_hz,
+                        double code_doppler_sign, double symbol_chips);
 
 } // namespace gnss
 

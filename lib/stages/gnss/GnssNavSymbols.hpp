@@ -63,6 +63,15 @@
  * @conf offset_deg      Double, with a pilot. The data carrier's phase offset from the pilot's,
  *                       degrees (90 for GPS L5's I5 and Q5).
  * @conf symbol_export   Int (default 1500). Decisions per slot in get_status.
+ * @conf symbol_chips    Double (default 0 = off). Without a pilot, on a code longer than its
+ *                       symbols (GLO_L2P: 20440, the 4 ms symbols of the 1 s code): the symbol
+ *                       edges come from each record's code phase (gnss::symbol_edge_frac), not
+ *                       from the tracker's code-period boundary, and a record holding one adds
+ *                       nothing to either symbol. data_buf's assembler must reduce the code
+ *                       argument mod a multiple of it (record_cp_mod_chips). Needs chip_rate and
+ *                       carrier_hz, and periods_per_symbol 1.
+ * @conf chip_rate       Double, with symbol_chips. The code's chip rate, Hz.
+ * @conf carrier_hz      Double, with symbol_chips. The signal's nominal carrier, Hz.
  */
 class GnssNavSymbols : public kotekan::Stage {
 public:
@@ -83,6 +92,8 @@ private:
     int _n_prn, _n_elem, _symbol_records;
     long long _rec_samples;
     double _rec_dt;
+    double _sample_rate;
+    double _symbol_chips = 0.0, _chip_rate = 0.0, _carrier_hz = 0.0;
 
     std::mutex _m; ///< guards _tracks and _prn against get_status
     std::vector<gnss::NavSymbolTrack> _tracks;

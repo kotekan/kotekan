@@ -14,10 +14,28 @@ static constexpr double EMA_W_FLL = 0.01;
 static constexpr long long PARITY_MIN = 25;
 
 NavSymbolTrack::NavSymbolTrack(int symbol_records, int periods_per_symbol, long long rec_samples,
-                               double rec_dt, bool pilot, double offset_rad, size_t keep) :
+                               double rec_dt, bool pilot, double offset_rad, size_t keep,
+                               bool short_ok) :
     _period_records(symbol_records / periods_per_symbol), _periods_per_symbol(periods_per_symbol),
-    _rec_samples(rec_samples), _rec_dt(rec_dt), _pilot(pilot),
+    _rec_samples(rec_samples), _rec_dt(rec_dt), _pilot(pilot), _short_ok(short_ok),
     _unturn(std::polar(1.0, -offset_rad)), _keep(keep) {}
+
+double symbol_edge_frac(double cp_arg, double doppler_hz, long long seq, long long rec_samples,
+                        double chip_rate, double sample_rate, double carrier_hz,
+                        double code_doppler_sign, double symbol_chips) {
+    // The generators' C(n) = arg + n * cps (ChannelizedReplicaBank::window_advance_chips, the
+    // same cps), at the record's first sample, in long double: n is ~1e14 samples.
+    const double cps =
+        chip_rate / sample_rate * (1.0 + code_doppler_sign * doppler_hz / carrier_hz);
+    const long double L = (long double)symbol_chips;
+    const long double adv = (long double)seq * (long double)cps;
+    long double ph = std::fmod((long double)cp_arg + adv - std::floor(adv / L) * L, L);
+    if (ph < 0.0L)
+        ph += L;
+    const double span = (double)rec_samples * cps;
+    const double to_edge = (double)(L - ph);
+    return to_edge < span ? to_edge / span : 1.0;
+}
 
 void NavSymbolTrack::reset() {
     _next_seq = -1;
@@ -82,7 +100,7 @@ void NavSymbolTrack::push(const Rec& r) {
 void NavSymbolTrack::end_period(const Sym& s, int n_rec) {
     // A period spans its records, plus one when its ends split records. Any other length means
     // a boundary was missed or doubled, and the count is lost.
-    if (n_rec < _period_records || n_rec > _period_records + 1) {
+    if (n_rec < _period_records - (_short_ok ? 1 : 0) || n_rec > _period_records + 1) {
         restart();
         return;
     }

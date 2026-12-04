@@ -42,6 +42,16 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
     const int keep = config.get_default<int>(unique_name, "symbol_export", 1500);
     _rec_samples = (long long)hops * fft_len;
     _rec_dt = (double)_rec_samples / fs;
+    _sample_rate = fs;
+    _symbol_chips = config.get_default<double>(unique_name, "symbol_chips", 0.0);
+    if (_symbol_chips > 0.0) {
+        if (_pilot_buf || periods != 1)
+            FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_chips needs no pilot_buf and "
+                        "periods_per_symbol 1",
+                        unique_name);
+        _chip_rate = config.get<double>(unique_name, "chip_rate");
+        _carrier_hz = config.get<double>(unique_name, "carrier_hz");
+    }
     if (_symbol_records < 1 || keep < 1)
         FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_records and symbol_export must be >= 1",
                     unique_name);
@@ -57,7 +67,7 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
 
     for (int p = 0; p < _n_prn; ++p)
         _tracks.emplace_back(_symbol_records, periods, _rec_samples, _rec_dt, _pilot_buf != nullptr,
-                             offset_deg * M_PI / 180.0, (size_t)keep);
+                             offset_deg * M_PI / 180.0, (size_t)keep, _symbol_chips > 0.0);
     _prn.assign((size_t)_n_prn, 0);
     _sent_n.assign((size_t)_n_prn, 0);
     _sent_t0.assign((size_t)_n_prn, -1.0);
@@ -110,6 +120,15 @@ void GnssNavSymbols::push_records(const float* pilot, const float* data, long lo
         r.head_frac = d[gnss::REC_P_ENERGY] > 0.0f
                           ? (double)d[gnss::REC_PH_ENERGY] / (double)d[gnss::REC_P_ENERGY]
                           : 1.0;
+        if (_symbol_chips > 0.0) {
+            // The record has no prompt split at a symbol edge, so one holding an edge is
+            // dropped; the edge's position still places the next symbol's start.
+            r.head_frac =
+                gnss::symbol_edge_frac(d[gnss::REC_CP], d[gnss::REC_DOPPLER], seq, _rec_samples,
+                                       _chip_rate, _sample_rate, _carrier_hz, 1.0, _symbol_chips);
+            if (r.head_frac < 1.0)
+                r.data = r.head = 0.0;
+        }
         t.push(r);
     }
 }
