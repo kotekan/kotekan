@@ -3,15 +3,15 @@
   and needs the bundle in dtv_runtime_bundle_dir (below).
   /dtv_mask_enabled applies the DTV mask to N2 and /dtv_write_enabled sends the products to
   the recv node. Both start off.
-  Only the mask and the fine_decision_v3 statistic [n_peak, d_rho] are sent unless
-  dtv_calibration_mode is set, which also sends the powers, fine support and fine powers
-  (telescope.j2, which recv.j2 reads too). A v3 bundle is decided in DtvRfiMask from the
-  statistic.
+  Only the mask and the fine_decision_v3 statistic [n_peak, d_rho] are sent
+  (telescope.j2, which recv.j2 reads too). The words are fixed (PilotProxy
+  bind-fixed-words), so no product is recorded for calibration. A v3 bundle is decided in
+  DtvRfiMask from the statistic.
   dtv_mask_control masks the control, channel 37, like a pilot (default: never masked).
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
   Profiles bind by receiver_channel_id against each NUMA half's coarse_freq.
-  Every bound channel must be calibrated; halves without matches emit zero masks/powers.
+  Every bound channel must have its word; halves without matches emit zero masks.
   See docs/sphinx/user/modules/pilotproxy.rst for bundle setup and runtime controls.
 -#}
 {% from "telescope.j2" import dtv_blocks_per_frame, dtv_products, dtv_sent with context %}
@@ -75,10 +75,6 @@ run_dtv_detector:
             host_dtv_mask: host_dtv_mask_buffer{{ n.sfx }}
             host_dtv_fine_support: host_dtv_fine_support_buffer{{ n.sfx }}
             host_dtv_stat: host_dtv_stat_buffer{{ n.sfx }}
-{% if dtv_calibration_mode|default(false) %}
-            host_dtv_powers: host_dtv_powers_buffer{{ n.sfx }}
-            host_dtv_fine_powers: host_dtv_fine_powers_buffer{{ n.sfx }}
-{% endif %}
         commands:
         - name: cudaPilotProxyDetector
           num_frequencies: num_local_freq
@@ -88,10 +84,6 @@ run_dtv_detector:
           dtv_powers_name: dtv_powers
           dtv_fine_support_name: dtv_fine_support
           dtv_stat_name: dtv_stat
-{% if dtv_calibration_mode|default(false) %}
-          dtv_fine_powers_name: dtv_fine_powers
-          dtv_fine_powers_rows: 2
-{% endif %}
           pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
           weights_path: {{ dtv_runtime_bundle_dir }}/weights.bin
           bf_mask_name: bf_mask
@@ -106,14 +98,6 @@ run_dtv_detector:
         - name: cudaOutputData
           gpu_mem: dtv_stat_buffer
           out_buf: host_dtv_stat
-{% if dtv_calibration_mode|default(false) %}
-        - name: cudaOutputData
-          gpu_mem: dtv_powers_buffer
-          out_buf: host_dtv_powers
-        - name: cudaOutputData
-          gpu_mem: dtv_fine_powers_buffer
-          out_buf: host_dtv_fine_powers
-{% endif %}
 {% endfor %}
 
 # Blocks missing from a window are rows of 0xFF bytes: -1 masks and fine support,

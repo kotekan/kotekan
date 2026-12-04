@@ -28,7 +28,7 @@ namespace {
 
 /// Return why the runtime bundle may not mask, or an empty string when it may.
 /// Every channel with status "calibrated" must carry the mask_qualification record that
-/// pilotproxy's qualify-bundle writes. Pending channels never reach a mask; the control does only
+/// pilotproxy's bind-fixed-words writes (qualify-bundle in earlier releases). Pending channels never reach a mask; the control does only
 /// with mask_control, which needs no qualification.
 std::string mask_unqualified_reason(const std::string& path) {
     std::ifstream stream(path);
@@ -184,7 +184,7 @@ std::map<int, bool> calibrated_channels(const std::string& path) {
  *          read from fine_support_buf.
  * @conf    pilot_profiles_path String. pilot_profiles.json of the detector's runtime bundle.
  *          The mask can be on only when every calibrated channel in it carries the
- *          mask_qualification record of pilotproxy's qualify-bundle. Otherwise the stage
+ *          mask_qualification record of pilotproxy's bind-fixed-words. Otherwise the stage
  *          refuses to start with the mask on, and a POST that switches it on stops Kotekan.
  * @conf    mask_control Bool. Reject the fine_decision_v3 control (channel 37) like a pilot,
  *          so its false alarms show what the mask does without DTV (default false).

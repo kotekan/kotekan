@@ -15,7 +15,7 @@ presence or absence of the pilot is decided once per 8192-sample block
 (41.94304 ms, one n2k integration).
 
 The tests are described in :ref:`dev_pilotproxy_testing`.
-To calibrate, test, and deploy a bundle on a telescope, see
+To set the words of a bundle and deploy it on a telescope, see
 ``docs/RUNNING_THE_DETECTOR.md`` in the
 `PilotProxy repository <https://github.com/WVURAIL/pilotproxy>`_.
 
@@ -39,7 +39,7 @@ Components
     feed mask ring, and a flagged input is then packed as zero. When the bundle
     records ``summed_inputs``, the detector logs a warning while the count of
     good inputs differs from it by more than 10%, since the words hold for the
-    inputs summed at calibration.
+    inputs the words were set for.
     The leading ``T`` axis holds one block, scaled by its FPGA sequence period,
     so ``hdf5FileWrite`` can concatenate blocks with ``frames_per_file``.
 
@@ -60,10 +60,10 @@ Components
 For each of the 256 fine bins, the core divides the power in a target cell at
 the pilot by the mean power in two reference cells beside it. A rank statistic
 of this ratio is taken over the bundle's bulk bins, and the block is
-rejected when the ratio in a bin at the pilot exceeds a calibrated multiple of
+rejected when the ratio in a bin at the pilot exceeds the bundle's multiple of
 that statistic. This is ``fine_decision_v1``. With ``fine_decision_v2``, the
 rank statistic is taken of the reference power over the bulk bins, and the block
-is rejected when the target power in a bin at the pilot exceeds a calibrated
+is rejected when the target power in a bin at the pilot exceeds the bundle's
 multiple of it. The ``decision_version`` of each bundle profile selects the
 test. All of the arithmetic is exact integer arithmetic, and the GPU result
 matches the CPU reference bit for bit.
@@ -84,20 +84,22 @@ stays 0 and its support ``(-1, -1)``. The knee word ``cfar_multiplier_q16`` is
 the default for a backend that has not set its own. ``dtv_mask_control`` masks
 the v3 control in ``DtvRfiMask``.
 
-A bundle that PilotProxy calibrates with its power-limit test gives each
-``fine_decision_v3`` channel with no passing power-limit word, or no captures,
-the reject word 1 as ``power_limit_multiplier_q16``. ``DtvRfiMask`` then keeps
+A bundle that an earlier PilotProxy release calibrated with its power-limit test
+gives each ``fine_decision_v3`` channel with no passing power-limit word, or no
+captures, the reject word 1 as ``power_limit_multiplier_q16``. ``DtvRfiMask`` then keeps
 a block only when ``n_peak * 2^16 <= d_rho``, which noise does not meet, so,
 with the mask on, the channel's pilot frequency is cleared in every evaluated
 block. A bundle without power-limit words, such as the
-``pathfinder-commissioning`` bundles, has no such channel.
+``pathfinder-commissioning`` bundles, has no such channel. PilotProxy now sets
+each word from the tolerance, the coupling and the detector geometry
+(``bind-fixed-words``) and writes no power-limit words.
 
 ``dtv_fine_support`` records the validity of each test. A row of ``(1, n)`` is
 a valid test with ``n`` bulk bins. A row of ``(0, n)`` has too few usable bulk
 bins, and its mask of 0 does not mark the block as clean. A row of
 ``(-1, -1)`` means that no test was run, because the frequency has no pilot, is
 permanently masked, or is on a node with the detector disabled. The support
-product does not cover packet loss, input health, or calibration quality.
+product does not cover packet loss or input health.
 
 
 Runtime bundle
@@ -174,8 +176,10 @@ pilot is given only in the bundle. The two lists must not overlap, and every
 listed ID must be on the node, so the lists are set for each node.
 
 A bundle masks only when every channel with status ``calibrated`` carries the
-``mask_qualification`` record, which PilotProxy's ``qualify-bundle`` writes from
-a passing ``test-bundle`` report and the name of the person who read it. Other
+``mask_qualification`` record. PilotProxy's ``bind-fixed-words`` writes it with
+the SHA-256 of the word table and the name of the person who chose the channels;
+bundles of earlier releases, such as the Pathfinder's, carry it from
+``qualify-bundle``. Kotekan reads both the same way. Other
 bundles are detect-only. ``DtvRfiMask`` reads ``pilot_profiles.json`` and
 refuses to start with the mask on and a detect-only bundle.
 
@@ -201,22 +205,20 @@ runtime, and both start off:
 ``/dtv_write_enabled``
     Send the detector products to the recv node.
 
-``dtv_calibration_mode`` (template only, default false) sets which products are
-sent: the mask and ``dtv_stat``, or with them the powers, fine support and fine
-powers for calibration and debugging. ``config/chord/telescope.j2`` holds the
-products' shapes and ports for both configs, so render ``config/chord/recv.j2``
-with the same ``dtv_enabled`` and ``dtv_calibration_mode``.
+Only the mask and ``dtv_stat`` are sent. The words are fixed, so no product is
+recorded for calibration. ``config/chord/telescope.j2`` holds the products'
+shapes and ports for both configs, so render ``config/chord/recv.j2`` with the
+same ``dtv_enabled``.
 
 ``config/chord/dtv.j2`` passes neither ``dtv_permanent_mask_freq_ids`` nor
-``dtv_require_fine_freq_ids``, so they have no effect on the Pathfinder. An
-uncalibrated channel must be removed from the bundle.
+``dtv_require_fine_freq_ids``, so they have no effect on the Pathfinder. A
+channel without a word must be removed from the bundle.
 
 The detector reads the bad feed mask ring of ``bufferBadInputs``, and a flagged
 input is packed as zero. ``bufferBadInputs`` also flags every element outside
 the main array, which on CHORD are the Missing dishes and the 16 RFI antennas,
 so the detector also drops the RFI antennas, which probably see DTV most
-strongly. ``dtv_powers`` and ``dtv_fine_powers`` fall as inputs are flagged, so
-a bundle calibrated from recorded files needs a steady input count.
+strongly.
 
 Each X-engine half packs 1024 blocks (about 43 seconds) of each sent product
 into one frame with ``NDArrayTimeConcat``, and sends the frames to the recv
@@ -294,8 +296,7 @@ it:
   ``fine_decision_v3`` bundle without ``receiver_channel_id_namespace`` or, in
   ``DtvRfiMask``, without ``stat_buf``, or a malformed configuration
 * at the first frame, missing or miscounted ``coarse_freq`` metadata, a listed
-  receiver ID that is not on the node, a bound channel that is not
-  calibrated, or a bound channel whose thresholds are qualified for archive
+  receiver ID that is not on the node, a bound channel without a word, or a bound channel whose thresholds are qualified for archive
   review only
 * during the run, a ``coarse_freq`` change after binding, or a CUDA or
   detector error
@@ -303,7 +304,7 @@ it:
   support row, or an unevaluated row for a required frequency or, while the
   mask is on, for a calibrated channel
 
-An uncalibrated channel must therefore be removed from the bundle before the
+A channel without a word must therefore be removed from the bundle before the
 run starts, or, with ``config/fengine/chord.j2``, listed in
 ``dtv_permanent_mask_freq_ids``. A node with no bundle
 pilot runs with the detector disabled and writes all-zero masks. These zero
@@ -320,22 +321,10 @@ Monitoring
 * ``output_chord.j2`` writes ``dtv_mask`` and ``dtv_powers``, and with
   ``dtv_apply_mask`` it also writes ``dtv_RFImask``. The ``RfiMaskSum`` counts
   then cover the DTV rejections as well.
-* ``dtv_powers`` holds the pilot and reference powers of every block, so a
-  moved pilot or a new line near a reference bin can be seen there even when
-  the mask does not fire. Either one requires a recalibration. On CHORD it is
-  sent only in calibration mode.
-* In calibration mode, ``config/chord/dtv.j2`` also sends ``dtv_fine_powers`` to
-  the recv node, on port 11037. PilotProxy calibrates a bundle from these files,
-  so a detect-only run replaces baseband captures for calibration. The output has
-  ``dtv_fine_powers_rows`` rows (R, 2 on the Pathfinder), with bound channel i
-  in row i and its ``coarse_freq`` in the metadata (-2 for an unused row, so
-  that the frames of a half that binds no channel keep their ``coarse_freq``
-  on the way to the recv node). A node that binds more than R channels stops at
-  its first frame.
 * A bundle profile with the status ``control`` (channel 37, which has no DTV) is
   decided and recorded like a pilot, and its mask stays zero. Its fine support
   stays ``(-1, -1)``, so ``DtvRfiMask`` never clears it. Only channel 37 can
-  have this status. Calibration uses it to set the noise floor. With the
+  have this status. With the
   detector's ``mask_control`` set (``dtv_mask_control`` in
   ``config/chord/dtv.j2`` and ``config/fengine/include/dtv_chord.j2``), the
   control is masked like a pilot, so its false alarms show what the mask does

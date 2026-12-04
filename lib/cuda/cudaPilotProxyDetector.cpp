@@ -638,8 +638,8 @@ private:
  *                                  support, and (1,n) has valid rank support. Input
  *                                  health and calibration are not covered.
  * @conf dtv_fine_powers_name       String. Optional uint64[1,R,3,256] output (default empty).
- *                                  The fine powers behind each decision, for calibration
- *                                  from a detect-only run. Bound channel i is in row i, and
+ *                                  The fine powers behind each decision, for debugging.
+ *                                  Bound channel i is in row i, and
  *                                  coarse_freq names the row (-2 for an unused row).
  * @conf dtv_fine_powers_rows       Int. Rows R of dtv_fine_powers, required with it. More
  *                                  bound channels than R on a node is a fatal error.
