@@ -90,6 +90,10 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     lane_inchannel_anchor(config.get_default<double>(unique_name, "lane_inchannel_anchor", 3.0)),
     lane_inchannel_successive(
         config.get_default<bool>(unique_name, "lane_inchannel_successive", true)),
+    lane_inchannel_native_deflate(
+        config.get_default<bool>(unique_name, "lane_inchannel_native_deflate", false)),
+    lane_inchannel_full_deflate(
+        config.get_default<bool>(unique_name, "lane_inchannel_full_deflate", false)),
     lane_protect(config.get_default<bool>(unique_name, "lane_protect", false)) {
     if (source != "eigen" && source != "lanes" && source != "lanes+residual")
         FATAL_ERROR("GnssN2Project: source '{:s}' must be eigen, lanes or lanes+residual", source);
@@ -328,6 +332,10 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         if (!noise_model)
             FATAL_ERROR("GnssN2Project: lane_inchannel needs noise_model: the lanes are measured "
                         "on the block less the noise model");
+        if ((lane_inchannel_native_deflate || lane_inchannel_full_deflate)
+            && !lane_inchannel_successive)
+            FATAL_ERROR("GnssN2Project: lane_inchannel_native_deflate and "
+                        "lane_inchannel_full_deflate need lane_inchannel_successive");
         if (!(lane_inchannel_z_min >= 0.0) || !(lane_inchannel_anchor >= 0.0))
             FATAL_ERROR("GnssN2Project: lane_inchannel_z_min {:f} and lane_inchannel_anchor {:f} "
                         "must be >= 0",
@@ -348,8 +356,14 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         INFO("GnssN2Project: transfers measured in their own channel where z > {:g}, anchored at "
              "{:g} noise edges, {:s}; {:d} X and {:d} Y stations, {:d} samples per integration",
              lane_inchannel_z_min, lane_inchannel_anchor,
-             lane_inchannel_successive ? "strongest first, each in the complement of those before"
-                                       : "each from its own pointer",
+             !lane_inchannel_successive ? "each from its own pointer"
+             : lane_inchannel_native_deflate && lane_inchannel_full_deflate
+                 ? "strongest first, natives and measured lanes deflated as full vectors"
+             : lane_inchannel_native_deflate
+                 ? "strongest first, natives deflated as full vectors, measured lanes by halves"
+             : lane_inchannel_full_deflate
+                 ? "strongest first, measured lanes deflated as full vectors"
+                 : "strongest first, each in the complement of those before",
              (int)pol_x.size(), (int)pol_y.size(), sub_integration_ntime);
     }
     if (lane_protect && !(lane_inchannel && fleet_lanes))
@@ -601,7 +615,11 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
         }
         ++j;
     }
-    if (lane_inchannel_successive)
+    if (lane_inchannel_successive && (lane_inchannel_native_deflate || lane_inchannel_full_deflate))
+        nu = gnss_n2proj::xhand_successive_full(
+            w.xb, anchor, lane_inchannel_z_min, n, j, w.xf.data(), w.xv.data(), w.xup.data(), w.xl,
+            w.xsf, lane_inchannel_native_deflate, lane_inchannel_full_deflate);
+    else if (lane_inchannel_successive)
         nu = gnss_n2proj::xhand_successive(w.xb, anchor, lane_inchannel_z_min, n, j, w.xf.data(),
                                            w.xv.data(), w.xup.data(), w.xl, w.xs);
     inch_k[f] = nu;

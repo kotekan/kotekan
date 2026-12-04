@@ -9,7 +9,9 @@ xpol_test.xlanes at the anchor, and the projector of refine_test.orth of the lan
 without taua_gate.protect, applied to two probe vectors. Version 2 adds the successive step
 (lane_inchannel_successive; defl_test2.py sz8a3): the gated lanes strongest first, each on the
 block projected off the X and Y halves of those measured before it, with the same projector
-probes.
+probes. Version 3 adds the whole-vector deflation variants (lane_inchannel_native_deflate,
+lane_inchannel_full_deflate; defl_test6.py): natives out as full vectors first, measured lanes out as
+full vectors, and both.
 
     make_fixture.py CONFIG DUMP OUT.bin [FREQ_ID ...]     (no FREQ_ID: every channel)
 """
@@ -32,6 +34,59 @@ import xpol_test as XP  # noqa: E402
 Z_MIN, ANCHOR = 8.0, 3.0  # taua_gate.py z8a3
 SIGN = 1.0  # elem_steer_sign
 CH_HZ = 195312.5
+
+
+def gs_add(rows, h):
+    """Append h to the orthonormal rows after taking it off them (dropped if < 1e-24 is left)."""
+    h = h.copy()
+    for q in rows:
+        h -= q * np.vdot(q, h)
+    e = np.vdot(h, h).real
+    if e > 1e-24:
+        rows.append(h / np.sqrt(e))
+
+
+def successive_full(Rs, V0, mu, isx, z, gate, xfer, native_full, step_full):
+    """successive() with P = P_h P_f: P_f off full vectors (the non-transfer lanes first with
+    native_full; each measured lane with step_full), P_h off the measured lanes' X and Y halves
+    otherwise; xpol_test.xlanes on P Rs P^H."""
+    n = len(isx)
+    Xi, Yi = np.nonzero(isx)[0], np.nonzero(~isx)[0]
+    full, rows = [], {"X": [], "Y": []}
+    if native_full:
+        for j in range(V0.shape[1]):
+            if xfer[j] != 1:
+                gs_add(full, V0[:, j])
+    V = V0.copy()
+    upd = np.zeros(V0.shape[1], bool)
+    for j in sorted(np.nonzero(gate)[0], key=lambda i: -z[i]):
+        Pf = np.eye(n, dtype=complex)
+        for q in full:
+            Pf -= np.outer(q, q.conj())
+        Ph = np.eye(n, dtype=complex)
+        for half, idx in (("X", Xi), ("Y", Yi)):
+            for q in rows[half]:
+                Ph[np.ix_(idx, idx)] -= np.outer(q, q.conj())
+        P = Ph @ Pf
+        p = P @ V0[:, j]
+        if np.linalg.norm(p[Xi]) < 1e-3 or np.linalg.norm(p[Yi]) < 1e-3:
+            continue
+        p = p / np.linalg.norm(p)
+        Vj = V0.copy()
+        Vj[:, j] = p
+        sel = np.zeros(V0.shape[1], bool)
+        sel[j] = True
+        V[:, j] = XP.xlanes(P @ Rs @ P.conj().T, Vj, mu, isx, sel)[:, j]
+        upd[j] = True
+        if step_full:
+            gs_add(full, V[:, j])
+        else:
+            gs_add(rows["X"], V[Xi, j])
+            gs_add(rows["Y"], V[Yi, j])
+    return V, upd
+
+
+FULL_MODES = ((True, False), (False, True), (True, True))  # (native_full, step_full)
 
 
 def successive(Rs, V0, mu, isx, z, gate):
@@ -164,6 +219,23 @@ def main():
         Qs = RT.orth(Vs) if upd_s.any() else Qn
         Qsp = RT.orth(TG.protect(Vs, Qn, w, isx)) if upd_s.any() else Qn
         probes_s = [x - Q @ (Q.conj().T @ x) for Q in (Qs, Qsp) for x in (w, x2)]
+        xfer_k = np.array([k[2] for k in keys])
+        full_res = []
+        for nf, sf in FULL_MODES:
+            Vf, upd_f = successive_full(
+                Rs, V0, ANCHOR * mu, isx, z, gate, xfer_k, nf, sf
+            )
+            Qf_ = RT.orth(Vf) if upd_f.any() else Qn
+            Qfp = RT.orth(TG.protect(Vf, Qn, w, isx)) if upd_f.any() else Qn
+            full_res.append(
+                dict(
+                    upd=upd_f.astype(np.int32),
+                    v1=Vf[:, upd_f].T,
+                    probes=np.array(
+                        [x - Q @ (Q.conj().T @ x) for Q in (Qf_, Qfp) for x in (w, x2)]
+                    ),
+                )
+            )
         resp = [
             np.vdot(w, p).real / np.vdot(w, w - Qn @ (Qn.conj().T @ w)).real
             for p in probes[0::2]
@@ -200,13 +272,14 @@ def main():
                 upd_s=upd_s.astype(np.int32),
                 v1s=Vs[:, upd_s].T,
                 probes_s=np.array(probes_s),
+                full=full_res,
             )
         )
     iu = np.triu_indices(n)
     with open(out, "wb") as f:
         f.write(b"LANEINCH")
         f.write(
-            struct.pack("<6i", 2, n, len(ts), len(pairs), len(chans), int(isx.sum()))
+            struct.pack("<6i", 3, n, len(ts), len(pairs), len(chans), int(isx.sum()))
         )
         f.write(struct.pack("<8d", RT.NS, Z_MIN, ANCHOR, t, SIGN, *los))
         f.write(isx.astype(np.int32).tobytes())
@@ -231,6 +304,11 @@ def main():
             f.write(c["upd_s"].tobytes())
             f.write(c["v1s"].astype(np.complex64).tobytes())
             f.write(c["probes_s"].astype(np.complex128).tobytes())
+            for r in c["full"]:
+                f.write(struct.pack("<i", int(r["upd"].sum())))
+                f.write(r["upd"].tobytes())
+                f.write(r["v1"].astype(np.complex64).tobytes())
+                f.write(r["probes"].astype(np.complex128).tobytes())
     print("t %.3f los %s: %d channels -> %s" % (t, np.round(los, 4), len(chans), out))
 
 

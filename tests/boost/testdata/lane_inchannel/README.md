@@ -42,4 +42,7 @@ Version 2 then adds, per channel, the successive step (`lane_inchannel_successiv
 lanes strongest first, each on the block projected off the halves of those measured before it;
 `successive()` in make_fixture.py, after defl_test2.py's sz8a3): int32 n_updated_s; int32
 updated_s[K]; complex64 updated lanes[n_updated_s][n]; complex128 [4][n] as above for its
-projector.
+projector. Version 3 then adds, per channel, the same four items for each whole-vector deflation
+variant (`successive_full()`, after defl_test6.py) in the order natives out as full vectors
+(`lane_inchannel_native_deflate`), measured lanes out as full vectors (`lane_inchannel_full_deflate`),
+both.

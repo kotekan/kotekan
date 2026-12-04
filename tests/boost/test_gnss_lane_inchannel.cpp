@@ -36,6 +36,13 @@ struct Channel {
     std::vector<int32_t> upd_s; // [K]
     std::vector<cd> v1s;        // [n_upd_s][n]
     std::vector<cd> probes_s;   // as probes, for its projector
+    // version 3: whole-vector deflation, modes (native full, step halves), (step full), (both)
+    struct Full {
+        int32_t n_upd = 0;
+        std::vector<int32_t> upd;
+        std::vector<cd> v1, probes;
+    };
+    std::vector<Full> full;
 };
 
 struct Fixture {
@@ -68,7 +75,7 @@ const Fixture& fixture() {
     const std::vector<char> magic = take<char>(f, 8);
     BOOST_REQUIRE(std::string(magic.begin(), magic.end()) == "LANEINCH");
     const std::vector<int32_t> h = take<int32_t>(f, 6);
-    BOOST_REQUIRE(h[0] == 1 || h[0] == 2);
+    BOOST_REQUIRE(h[0] >= 1 && h[0] <= 3);
     F.version = h[0];
     F.n_e = h[2];
     F.n_pairs = h[3];
@@ -116,6 +123,15 @@ const Fixture& fixture() {
             C.v1s = widen(take<std::complex<float>>(f, (size_t)C.n_upd_s * n));
             C.probes_s = take<cd>(f, 4 * (size_t)n);
         }
+        if (F.version >= 3)
+            for (int mode = 0; mode < 3; ++mode) {
+                Channel::Full R;
+                R.n_upd = take<int32_t>(f, 1)[0];
+                R.upd = take<int32_t>(f, C.K);
+                R.v1 = widen(take<std::complex<float>>(f, (size_t)R.n_upd * n));
+                R.probes = take<cd>(f, 4 * (size_t)n);
+                C.full.push_back(std::move(R));
+            }
         F.ch.push_back(std::move(C));
     }
     F.n = n;
@@ -304,6 +320,85 @@ BOOST_AUTO_TEST_CASE(real_channels_successive_match_offline) {
     BOOST_CHECK_LT(ez, 1e-9);
     BOOST_CHECK_LT(ev, 1e-6);
     BOOST_CHECK_LT(ep, 1e-6);
+}
+
+// Real channels, the whole-vector deflation variants (lane_inchannel_native_deflate,
+// lane_inchannel_full_deflate and both), against make_fixture.py's successive_full() (projector
+// matrices and xpol_test.xlanes on P Rs P^H).
+BOOST_AUTO_TEST_CASE(real_channels_full_deflate_match_offline) {
+    const Fixture& F = fixture();
+    BOOST_REQUIRE_GE(F.version, 3);
+    const int n = F.n;
+    gnss_n2proj::XhandBlocks B;
+    B.ns = F.ns;
+    for (int a = 0; a < n; ++a)
+        (F.isx[a] ? B.xi : B.yi).push_back(a);
+    std::vector<cd> ar;
+    gnss_n2proj::XhandLane L;
+    gnss_n2proj::XhandSuccFull S;
+    const bool modes[3][2] = {{true, false}, {false, true}, {true, true}};
+    for (int mode = 0; mode < 3; ++mode) {
+        double ez = 0.0, ev = 0.0, ep = 0.0;
+        int n_upd = 0;
+        for (const Channel& C : F.ch) {
+            const Channel::Full& R = C.full[(size_t)mode];
+            gnss_n2proj::xhand_blocks(n, C.V.data(), C.d.data(), F.n_pairs, F.pairs.data(),
+                                      C.s.data(), B);
+            std::vector<cd> V0(C.lanes);
+            for (int j = 0; j < C.K; ++j) {
+                cd* v = &V0[(size_t)j * n];
+                double e = 0.0;
+                for (int i = 0; i < n; ++i)
+                    e += std::norm(v[i]);
+                for (int i = 0; i < n; ++i)
+                    v[i] /= std::sqrt(e);
+            }
+            std::vector<cd> V1(V0);
+            std::vector<char> up((size_t)C.K, 0);
+            const int nu = gnss_n2proj::xhand_successive_full(B, F.anchor * B.mu, F.z_min, n, C.K,
+                                                              C.xfer.data(), V1.data(), up.data(),
+                                                              L, S, modes[mode][0], modes[mode][1]);
+            BOOST_REQUIRE_EQUAL(nu, R.n_upd);
+            int iu = 0;
+            for (int j = 0; j < C.K; ++j) {
+                if (C.xfer[j] == 1)
+                    ez = std::max(ez, std::abs(S.z[(size_t)j] - C.z[j]) / C.z[j]);
+                BOOST_REQUIRE_EQUAL((int)up[(size_t)j], R.upd[j]);
+                if (!up[(size_t)j])
+                    continue;
+                const cd* a = &V1[(size_t)j * n];
+                const cd* b = &R.v1[(size_t)iu++ * n];
+                cd c(0.0, 0.0);
+                for (int i = 0; i < n; ++i)
+                    c += std::conj(b[i]) * a[i];
+                c /= std::abs(c);
+                double e = 0.0;
+                for (int i = 0; i < n; ++i)
+                    e = std::max(e, std::abs(a[i] - c * b[i]));
+                ev = std::max(ev, e / max_abs(b, n));
+            }
+            n_upd += iu;
+            const gnss::ProjBasis q0 = basis_of(n, C.K, V0);
+            const int m =
+                gnss_n2proj::protect_dirs(n, q0.k, q0.q.data(), 1, C.w.data(), B.xi, B.yi, ar);
+            std::vector<cd> Vp(V1);
+            for (int j = 0; j < C.K; ++j)
+                if (up[(size_t)j])
+                    gnss_n2proj::protect_lane(n, m, ar.data(), &Vp[(size_t)j * n]);
+            const gnss::ProjBasis q1 = basis_of(n, C.K, V1), qp = basis_of(n, C.K, Vp);
+            ep = std::max(ep, probe_err(q1, C.w.data(), &R.probes[0]));
+            ep = std::max(ep, probe_err(q1, C.x2.data(), &R.probes[(size_t)n]));
+            ep = std::max(ep, probe_err(qp, C.w.data(), &R.probes[2 * (size_t)n]));
+            ep = std::max(ep, probe_err(qp, C.x2.data(), &R.probes[3 * (size_t)n]));
+        }
+        BOOST_TEST_MESSAGE("mode native_full " << modes[mode][0] << " step_full " << modes[mode][1]
+                                               << ": lanes " << n_upd << "; max relative error: z "
+                                               << ez << ", lanes " << ev << ", projector " << ep);
+        BOOST_CHECK_GT(n_upd, 0);
+        BOOST_CHECK_LT(ez, 1e-9);
+        BOOST_CHECK_LT(ev, 1e-6);
+        BOOST_CHECK_LT(ep, 1e-6);
+    }
 }
 
 // A near pass: a faint satellite A whose pointer overlaps a bright neighbour B. Measured from its

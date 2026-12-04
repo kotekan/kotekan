@@ -289,6 +289,13 @@
  * @conf lane_inchannel_successive Bool (true). Measure the gated transfers strongest first, each
  *                             in the complement of those before it; false: each from its own
  *                             pointer alone (the first canary's step).
+ * @conf lane_inchannel_native_deflate Bool (false). With lane_inchannel_successive: the lanes that
+ *                             are not transfers (native, fleet) are taken out of the block and the
+ *                             pointers as FULL vectors before the transfers are measured
+ *                             (gnssN2ProjectMath.hpp xhand_successive_full).
+ * @conf lane_inchannel_full_deflate Bool (false). With lane_inchannel_successive: each measured
+ *                             transfer is taken out as a full vector (one dimension, which the
+ *                             basis projects) rather than by its X and Y halves (two).
  * @conf lane_protect          Bool (false). Needs lane_inchannel and fleet_lanes.
  *
  * @buffer basis_buf  Optional. The basis record, one frame per input frame, no metadata.
@@ -404,6 +411,7 @@ private:
         std::vector<char> xup; ///< ... per lane: replaced
         std::vector<int32_t> xf;   ///< lane_inchannel_successive: per lane, a transfer
         gnss_n2proj::XhandSucc xs; ///< ... and its scratch
+        gnss_n2proj::XhandSuccFull xsf; ///< ... with whole-vector deflation
         std::vector<cd> xw, xa; ///< lane_protect: the sources' directions; protect_dirs' result
         std::vector<double> xo; ///< orth_rows scratch
         uint64_t lane_dup = 0, lane_used = 0, proj = 0, inch = 0;
@@ -509,6 +517,8 @@ private:
     const double lane_inchannel_z_min;
     const double lane_inchannel_anchor;
     const bool lane_inchannel_successive;
+    const bool lane_inchannel_native_deflate;
+    const bool lane_inchannel_full_deflate;
     const bool lane_protect;
     std::vector<int> pol_x, pol_y; ///< the X and Y stations, positions on the stations axis
     std::vector<int> inch_k;       ///< per channel: lanes measured in the channel this frame

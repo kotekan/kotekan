@@ -873,6 +873,214 @@ inline int xhand_successive(const XhandBlocks& B, double anchor, double z_min, i
     return nu;
 }
 
+/// xhand_successive_full's state: the projector P = P_h P_f of the measurement, P_h off
+/// per-polarisation half rows (XhandDefl d) and P_f off full rows (fr, fi [mf][nx + ny], local
+/// order: the X positions of B then its Y positions), plus scratch.
+struct XhandSuccFull {
+    XhandDefl d;
+    int mf = 0;
+    std::vector<double> fr, fi;
+    std::vector<int> order;
+    std::vector<double> z;
+    std::vector<double> ar, ai, br, bi, cr, ci, tr, ti, lxr, lxi, lyr, lyi, rr, ri;
+};
+
+/// x (local order, parts apart) := P x = P_h (P_f x).
+inline void xhand_full_P(const XhandBlocks& B, const XhandSuccFull& S, double* r, double* i) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size();
+    xhand_deflate(nx + ny, S.mf, S.fr.data(), S.fi.data(), r, i);
+    xhand_deflate(nx, S.d.mx, S.d.xr.data(), S.d.xi.data(), r, i);
+    xhand_deflate(ny, S.d.my, S.d.yr.data(), S.d.yi.data(), r + nx, i + nx);
+}
+
+/// x := P^H x = P_f (P_h x).
+inline void xhand_full_Pt(const XhandBlocks& B, const XhandSuccFull& S, double* r, double* i) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size();
+    xhand_deflate(nx, S.d.mx, S.d.xr.data(), S.d.xi.data(), r, i);
+    xhand_deflate(ny, S.d.my, S.d.yr.data(), S.d.yi.data(), r + nx, i + nx);
+    xhand_deflate(nx + ny, S.mf, S.fr.data(), S.fi.data(), r, i);
+}
+
+/// (yr, yi) = P Rs P^H (xr, xi), local order; @p S's tr / ti / cr / ci are scratch.
+inline void xhand_full_Rp(const XhandBlocks& B, XhandSuccFull& S, const double* xr,
+                          const double* xi, double* yr, double* yi) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size(), m = nx + ny;
+    S.cr.assign(xr, xr + m);
+    S.ci.assign(xi, xi + m);
+    xhand_full_Pt(B, S, S.cr.data(), S.ci.data());
+    S.tr.resize((size_t)std::max(nx, ny));
+    S.ti.resize((size_t)std::max(nx, ny));
+    // y_X = Rs[X][X] c_X + Rs[X][Y] c_Y, y_Y = Rs[Y][X] c_X + Rs[Y][Y] c_Y (each block product as
+    // M^H c)
+    xhand_mhv(nx, nx, B.xxr.data(), B.xxi.data(), S.cr.data(), S.ci.data(), yr, yi);
+    xhand_mhv(ny, nx, B.yxr.data(), B.yxi.data(), S.cr.data() + nx, S.ci.data() + nx, S.tr.data(),
+              S.ti.data());
+    for (int a = 0; a < nx; ++a) {
+        yr[a] += S.tr[a];
+        yi[a] += S.ti[a];
+    }
+    xhand_mhv(nx, ny, B.xyr.data(), B.xyi.data(), S.cr.data(), S.ci.data(), yr + nx, yi + nx);
+    xhand_mhv(ny, ny, B.yyr.data(), B.yyi.data(), S.cr.data() + nx, S.ci.data() + nx, S.tr.data(),
+              S.ti.data());
+    for (int a = 0; a < ny; ++a) {
+        yr[nx + a] += S.tr[a];
+        yi[nx + a] += S.ti[a];
+    }
+    xhand_full_P(B, S, yr, yi);
+}
+
+/// lane_inchannel's step with whole-vector deflation (lane_inchannel_native_deflate,
+/// lane_inchannel_full_deflate): as xhand_successive, but on P Rs P^H with P = P_h P_f, where P_f
+/// is off FULL vectors and P_h off per-polarisation halves (fixtures/lane_refine_1203
+/// defl_test6.py). With @p native_full the lanes that are not transfers (xfer != 1: native and
+/// fleet) are taken out as full vectors first (their own span, one dimension each, which the basis
+/// projects). With
+/// @p step_full each measured transfer joins P_f as a full vector, else P_h by its halves (two
+/// dimensions, of which the basis projects one). The products l_X = (P Rs P^H [0; p_Y])_X and
+/// l_Y = (P Rs P^H [p_X; 0])_Y and the X/Y fit on P Rs P^H are formed in full. A lane with an X or
+/// Y half of norm below 1e-3 left after the deflation keeps its pointer; one whose fit fails
+/// becomes the deflated pointer. Same arguments and results as xhand_successive.
+inline int xhand_successive_full(const XhandBlocks& B, double anchor, double z_min, int n, int k,
+                                 const int32_t* xfer, cd* v, char* up, XhandLane& L,
+                                 XhandSuccFull& S, bool native_full, bool step_full) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size(), m = nx + ny;
+    S.z.assign((size_t)k, -1.0);
+    S.order.clear();
+    for (int j = 0; j < k; ++j) {
+        up[j] = 0;
+        if (xfer[j] != 1)
+            continue;
+        S.z[(size_t)j] = xhand_z(B, v + (size_t)j * n, L);
+        if (S.z[(size_t)j] > z_min)
+            S.order.push_back(j);
+    }
+    std::stable_sort(S.order.begin(), S.order.end(),
+                     [&S](int a, int b) { return S.z[(size_t)a] > S.z[(size_t)b]; });
+    S.d.clear();
+    S.mf = 0;
+    S.ar.resize((size_t)m);
+    S.ai.resize((size_t)m);
+    S.br.resize((size_t)m);
+    S.bi.resize((size_t)m);
+    S.lxr.resize((size_t)m);
+    S.lxi.resize((size_t)m);
+    S.lyr.resize((size_t)m);
+    S.lyi.resize((size_t)m);
+    S.rr.resize((size_t)m);
+    S.ri.resize((size_t)m);
+    auto to_local = [&](const cd* x, double* r, double* i) {
+        for (int a = 0; a < nx; ++a) {
+            r[a] = x[B.xi[a]].real();
+            i[a] = x[B.xi[a]].imag();
+        }
+        for (int a = 0; a < ny; ++a) {
+            r[nx + a] = x[B.yi[a]].real();
+            i[nx + a] = x[B.yi[a]].imag();
+        }
+    };
+    if (native_full)
+        for (int j = 0; j < k; ++j)
+            if (xfer[j] != 1) {
+                to_local(v + (size_t)j * n, S.ar.data(), S.ai.data());
+                xhand_defl_add(m, S.mf, S.fr, S.fi, S.ar.data(), S.ai.data());
+            }
+    if (S.order.empty())
+        return 0;
+    int nu = 0;
+    for (int j : S.order) {
+        cd* vj = v + (size_t)j * n;
+        // p = P v, renormalised
+        to_local(vj, S.ar.data(), S.ai.data());
+        xhand_full_P(B, S, S.ar.data(), S.ai.data());
+        double ex = 0.0, ey = 0.0;
+        for (int a = 0; a < nx; ++a)
+            ex += S.ar[a] * S.ar[a] + S.ai[a] * S.ai[a];
+        for (int a = nx; a < m; ++a)
+            ey += S.ar[a] * S.ar[a] + S.ai[a] * S.ai[a];
+        if (std::sqrt(ex) < 1e-3 || std::sqrt(ey) < 1e-3)
+            continue;
+        const double inv = 1.0 / std::sqrt(ex + ey);
+        for (int a = 0; a < m; ++a) {
+            S.ar[a] *= inv;
+            S.ai[a] *= inv;
+        }
+        // l_X = (Rp [0; p_Y])_X, l_Y = (Rp [p_X; 0])_Y
+        std::fill(S.br.begin(), S.br.end(), 0.0);
+        std::fill(S.bi.begin(), S.bi.end(), 0.0);
+        std::copy(S.ar.begin() + nx, S.ar.end(), S.br.begin() + nx);
+        std::copy(S.ai.begin() + nx, S.ai.end(), S.bi.begin() + nx);
+        xhand_full_Rp(B, S, S.br.data(), S.bi.data(), S.lxr.data(), S.lxi.data());
+        std::fill(S.br.begin(), S.br.end(), 0.0);
+        std::fill(S.bi.begin(), S.bi.end(), 0.0);
+        std::copy(S.ar.begin(), S.ar.begin() + nx, S.br.begin());
+        std::copy(S.ai.begin(), S.ai.begin() + nx, S.bi.begin());
+        xhand_full_Rp(B, S, S.br.data(), S.bi.data(), S.lyr.data(), S.lyi.data());
+        // lx = l_X (first nx of lxr), ly = l_Y (last ny of lyr)
+        double* lxr = S.lxr.data();
+        double* lxi = S.lxi.data();
+        double* lyr = S.lyr.data() + nx;
+        double* lyi = S.lyi.data() + nx;
+        const cd px = xhand_dot(nx, S.ar.data(), S.ai.data(), lxr, lxi);
+        const cd py = xhand_dot(ny, S.ar.data() + nx, S.ai.data() + nx, lyr, lyi);
+        const double mux = anchor / std::sqrt(2.0);
+        const cd ax = mux * (std::abs(px) > 0.0 ? px / std::abs(px) : cd(1.0, 0.0));
+        const cd ay = mux * (std::abs(py) > 0.0 ? py / std::abs(py) : cd(1.0, 0.0));
+        double g0 = 0.0, g1 = 0.0;
+        for (int a = 0; a < nx; ++a) {
+            const double vr = S.ar[a], vi = S.ai[a];
+            lxr[a] += ax.real() * vr - ax.imag() * vi;
+            lxi[a] += ax.real() * vi + ax.imag() * vr;
+            g0 += lxr[a] * lxr[a] + lxi[a] * lxi[a];
+        }
+        for (int a = 0; a < ny; ++a) {
+            const double vr = S.ar[nx + a], vi = S.ai[nx + a];
+            lyr[a] += ay.real() * vr - ay.imag() * vi;
+            lyi[a] += ay.real() * vi + ay.imag() * vr;
+            g1 += lyr[a] * lyr[a] + lyi[a] * lyi[a];
+        }
+        if (std::min(g0, g1) <= 1e-12 * std::max(g0, g1)) {
+            for (int a = 0; a < nx; ++a)
+                vj[B.xi[a]] = cd(S.ar[a], S.ai[a]);
+            for (int a = 0; a < ny; ++a)
+                vj[B.yi[a]] = cd(S.ar[nx + a], S.ai[nx + a]);
+        } else {
+            // the X/Y fit on Rp: bx = [l_X; 0], by = [0; l_Y]
+            std::fill(S.br.begin(), S.br.end(), 0.0);
+            std::fill(S.bi.begin(), S.bi.end(), 0.0);
+            std::copy(lxr, lxr + nx, S.br.begin());
+            std::copy(lxi, lxi + nx, S.bi.begin());
+            xhand_full_Rp(B, S, S.br.data(), S.bi.data(), S.rr.data(), S.ri.data());
+            const double a00 = xhand_dot(nx, lxr, lxi, S.rr.data(), S.ri.data()).real();
+            // by^H Rp bx (the conjugate of a01)
+            const cd a10 = xhand_dot(ny, lyr, lyi, S.rr.data() + nx, S.ri.data() + nx);
+            std::fill(S.br.begin(), S.br.end(), 0.0);
+            std::fill(S.bi.begin(), S.bi.end(), 0.0);
+            std::copy(lyr, lyr + ny, S.br.begin() + nx);
+            std::copy(lyi, lyi + ny, S.bi.begin() + nx);
+            xhand_full_Rp(B, S, S.br.data(), S.bi.data(), S.rr.data(), S.ri.data());
+            const double a11 = xhand_dot(ny, lyr, lyi, S.rr.data() + nx, S.ri.data() + nx).real();
+            cd u0, u1;
+            top_eig2(a00 / g0, std::conj(a10) / std::sqrt(g0 * g1), a11 / g1, u0, u1);
+            const cd w0 = u0 / std::sqrt(g0), w1 = u1 / std::sqrt(g1);
+            for (int a = 0; a < nx; ++a)
+                vj[B.xi[a]] = w0 * cd(lxr[a], lxi[a]);
+            for (int a = 0; a < ny; ++a)
+                vj[B.yi[a]] = w1 * cd(lyr[a], lyi[a]);
+        }
+        up[j] = 1;
+        ++nu;
+        // the measured lane joins P_f whole, or P_h by its halves
+        to_local(vj, S.ar.data(), S.ai.data());
+        if (step_full) {
+            xhand_defl_add(m, S.mf, S.fr, S.fi, S.ar.data(), S.ai.data());
+        } else {
+            xhand_defl_add(nx, S.d.mx, S.d.xr, S.d.xi, S.ar.data(), S.ai.data());
+            xhand_defl_add(ny, S.d.my, S.d.yr, S.d.yi, S.ar.data() + nx, S.ai.data() + nx);
+        }
+    }
+    return nu;
+}
+
 /// Orthonormalise the @p k rows of @p v ([k][n]) in order into @p q ([k][n]), modified
 /// Gram-Schmidt; a row with less than @p min_frac of its energy outside the rows kept before it
 /// is dropped (ProjBasis::add's test). Returns the rows kept. The work is done on real and
