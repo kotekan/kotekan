@@ -553,7 +553,8 @@ public:
 
         const double start_time = current_time();
 
-        for (std::int64_t frame_counter = 0;; ++frame_counter) {
+        std::int64_t frame_counter;
+        for(frame_counter = 0;; ++frame_counter) {
             const std::uint32_t frame_id = frame_counter % buffer->num_frames;
 
             if (stop_thread)
@@ -632,14 +633,25 @@ public:
         the_single_file.reset();
 
         if (max_frames >= 0) {
+	    // keep consuming, cudaCopyToRingbuffer stalles in there's no conumser
+/*
             // Unregister to allow the pipeline to continue, unless I'm the last
             // consumer on this buffer.
             buffer->unregister_consumer(unique_name, true);
+*/
 
             if (--waiting_for_max_frames == 0) {
                 WARN("Shutting down Kotekan");
                 exit_kotekan(CLEAN_EXIT);
             }
+
+            while(!stop_thread) {
+                const std::uint32_t frame_id = (++frame_counter) % buffer->num_frames;
+                const std::uint8_t* const frame = buffer->wait_for_full_frame(unique_name, frame_id);
+                if (!frame)
+                    break;
+                buffer->mark_frame_empty(unique_name, frame_id);
+	    }
         }
 
         DEBUG("exiting");
