@@ -91,6 +91,7 @@ def main():
             p = r.get("prn")
             if r.get("adr_cycles") is None or (r.get("amp_snr") or 0) < a.min_snr:
                 hist.pop(p, None)
+                arc.pop(p, None)
                 continue
             if arc.get(p) != r.get("adr_arc"):
                 arc[p], hist[p] = r.get("adr_arc"), []
