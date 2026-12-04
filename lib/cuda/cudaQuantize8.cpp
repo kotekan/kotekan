@@ -198,9 +198,10 @@ cudaQuantize8::cudaQuantize8(Config& config, const std::string& unique_name,
     // TOOD: this could use Telescope::nyquist_zone() which may yield the same
     // information
     if (tel.num_freq() >= 2 && tel.to_freq_MHz(freq_id_t(0)) < tel.to_freq_MHz(freq_id_t(1))) {
-        FATAL_ERROR("This stage reverses the fine frequencies such that they appear high-to-low "
-                    "frequency (in MHz) in the output array (as appropriate for CHIME), but the "
-                    "telescope ({:s}) sorts its coarse frequencies low-to-high (like CHORD does).",
+        FATAL_ERROR("This stage reverses the fine frequencies of each coarse frequency, the output "
+                    "layout for telescopes whose coarse frequencies run high-to-low (like CHIME), "
+                    "but the telescope ({:s}) sorts its coarse frequencies low-to-high (like CHORD "
+                    "does).",
                     tel.get_name());
     }
 }
@@ -262,9 +263,10 @@ cudaEvent_t cudaQuantize8::execute(cudaPipelineState&, const std::vector<cudaEve
     // Set metadata
     beam_buffer.set_metadata(input_meta);
     offsetscale_buffer.set_metadata(input_meta);
-    // we reverse the order of the upchannelized frequency channels so that they
-    // are high-MHz -> low-MHz like the coarse frequency channels. Make sure
-    // metadata reflects this and that indeed the telescope is such.
+    // Reverse the fine frequencies of each coarse frequency, and freq_upchan_index with them.
+    // The coarse frequencies run high-to-low (checked in the constructor), and so does the sky
+    // frequency with freq_upchan_index, so the output runs low-to-high within each coarse
+    // frequency.
     auto freq_upchan_index = input_meta->get_freq_upchan_index();
     if (!(freq_upchan_index.size() == in_nfreqs)) {
         FATAL_ERROR("This stage hard-codes the number incoming fine frequencies to {:d}, but "
