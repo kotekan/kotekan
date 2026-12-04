@@ -16,14 +16,23 @@ k, sv, sign} to the feed's set_anchors, where it turns the stream's symbols into
 indices with their true signs; every later mark is checked against it, and one that disagrees
 replaces it (logged).
 
+GLONASS P's 4 ms symbols (l2p_symbols) carry data no decoder reads, so those streams are
+anchored from geometry instead: GnssNavSymbols puts a stream's symbol 0 on a symbol edge (its
+symbol_chips), whose satellite-clock transmit time, its receive time less the range from the
+broadcast orbit, falls on the symbol grid. An edge further than GEO_MAX_RESID_S from the grid
+(the host clock or the orbit off) is not anchored. Their sign stays open: posted resolved false.
+
 The index (CHORD's key): floor(t / T_sym), t the satellite clock's transmit time in seconds
-since 1980-01-06 on the system's own scale (GPST, GST = GPST, BDT = GPST - 14 s).
+since 1980-01-06 on the system's own scale (GPST, GST = GPST, BDT = GPST - 14 s; GLONASS on
+GPST, its seconds being UTC's).
 """
 
 import argparse
 import datetime
 import json
+import math
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -37,6 +46,7 @@ import beidou_bcnav2  # noqa: E402
 import beidou_bcnav3  # noqa: E402
 import galileo_fnav  # noqa: E402
 import galileo_inav  # noqa: E402
+import gnss_brdc_supply  # noqa: E402
 import gnss_ephemeris as ge  # noqa: E402
 import gnss_skytime  # noqa: E402
 
@@ -54,6 +64,12 @@ SLACK = {"BDS_B2B_BCNAV3": 3}
 # symbols from one sync pattern to the next: a mark older than the status window is carried
 # forward by whole frames (pages) into it, its satellite-time index with it
 PERIOD = {"GAL_E5AI_FNAV": 500, "BDS_B2A_BCNAV2": 600, "BDS_B2B_BCNAV3": 1000}
+# symbol stage -> (sys, NSYM sig code, symbol period s) for streams anchored from geometry
+GEO_SOURCES = {"l2p_symbols": ("R", 10, 0.004)}
+GEO_MAX_RESID_S = (
+    1e-3  # an edge's transmit time this far off the symbol grid is not anchored
+)
+BRDC_RELOAD_S = 900.0
 MIN_CORR = 0.8  # correlation per symbol a mark's symbols must reach
 REPOST_S = 60.0  # every anchor is posted again this often
 FORGET_S = 600.0  # an anchor whose stream has not been seen this long is forgotten
@@ -145,6 +161,40 @@ def anchor_of(row, marks, signal, sysc, t_sym):
     return None
 
 
+def site_ecef(broker_yaml):
+    """The receiver's ECEF position, m, from the broker's site (lat, lon, alt)."""
+    with open(broker_yaml) as fh:
+        s = fh.read()
+    lat, lon, alt = (
+        float(re.search(r"\n    %s: ([-0-9.]+)" % k, s).group(1))
+        for k in ("lat", "lon", "alt")
+    )
+    return ge._ecef_of_llh(lat, lon, alt)
+
+
+def geo_anchor(row, recs, rx, sysc, t_sym):
+    """(k, sv, resid_s) for a GnssNavSymbols status row's stream whose symbol 0 starts on a
+    symbol edge at t0: that edge's satellite-clock transmit time, the receive time less the
+    light time from the broadcast orbit, as a symbol index and its distance from the grid; or
+    None without an orbit."""
+    t_rx = ge.gpst_of_utc(float(row["t0"]))
+    e = ge.best_eph(recs.get((sysc, int(row["prn"])), []), t_rx)
+    if e is None:
+        return None
+    tau, clk = 0.075, 0.0
+    for _ in range(3):  # light time, and the Earth's turn during it
+        pos, _vel, clk = ge.sat_pos_clk(e, t_rx - tau)
+        th = ge.OMEGA_E[sysc] * tau
+        p = (
+            pos[0] * math.cos(th) + pos[1] * math.sin(th),
+            -pos[0] * math.sin(th) + pos[1] * math.cos(th),
+            pos[2],
+        )
+        tau = math.dist(p, rx) / ge.C_LIGHT
+    q = (t_rx - tau + clk) / t_sym
+    return 0, int(round(q)), (q - round(q)) * t_sym
+
+
 def get_json(url, body=None):
     req = urllib.request.Request(
         url,
@@ -157,10 +207,13 @@ def get_json(url, body=None):
 
 
 def run(a):
-    anchors = {}  # (sig, prn, stream_id) -> (k, sv, sign)
+    anchors = {}  # (sig, prn, stream_id) -> (k, sv, sign, resolved)
     seen = {}  # (sig, prn, stream_id) -> when its stream was last in a status
     t_post = 0.0
     marks_cache = {}
+    rx = site_ecef(a.broker_yaml)
+    recs, t_brdc = {}, -BRDC_RELOAD_S
+    off_grid = set()  # geometry streams already logged as off the grid
     while True:
         t = time.time()
         post = []
@@ -215,8 +268,48 @@ def run(a):
                         "%s %s%02d stream %d: anchored, symbol %d = satellite-time index %d, "
                         "sign %+d" % (ep, sysc, prn, sid, got[0], got[1], got[2])
                     )
-                anchors[key] = got
+                anchors[key] = got + (True,)
                 post.append(key)
+        if t - t_brdc >= BRDC_RELOAD_S:
+            try:
+                recs = ge.parse_rinex_nav(gnss_brdc_supply.fetch_brdc())
+                t_brdc = t
+            except Exception as e:  # keep the last orbits; try again next pass
+                log("BRDC: %s" % e)
+        for ep, (sysc, sig, t_sym) in GEO_SOURCES.items():
+            try:
+                rows = get_json("%s/%s/get_status" % (a.rest_url, ep))
+            except (OSError, ValueError) as e:
+                log("%s: %s" % (ep, e))
+                continue
+            for r in rows:
+                if "stream_id" not in r:
+                    continue
+                prn, sid = int(r["prn"]), int(r["stream_id"])
+                key = (sig, prn, sid)
+                seen[key] = t
+                if key in anchors:
+                    continue
+                got = geo_anchor(r, recs, rx, sysc, t_sym)
+                if got is None:
+                    continue
+                k, sv, resid = got
+                if abs(resid) > GEO_MAX_RESID_S:
+                    if key not in off_grid:
+                        off_grid.add(key)
+                        log(
+                            "%s %s%02d stream %d: NOT anchored, its first edge is %+.3f ms off "
+                            "the %g ms grid"
+                            % (ep, sysc, prn, sid, resid * 1e3, t_sym * 1e3)
+                        )
+                    continue
+                anchors[key] = (k, sv, 1, False)
+                post.append(key)
+                log(
+                    "%s %s%02d stream %d: anchored from geometry, symbol %d = satellite-time "
+                    "index %d (edge %+.3f ms off the grid), sign open"
+                    % (ep, sysc, prn, sid, k, sv, resid * 1e3)
+                )
         for key in [k for k in anchors if t - seen.get(k, t) > FORGET_S]:
             del anchors[key]
         if time.time() - t_post >= REPOST_S:
@@ -224,9 +317,17 @@ def run(a):
             post = list(anchors)
         if post:
             body = [
-                {"sig": s, "prn": p, "stream_id": i, "k": k, "sv": sv, "sign": sg}
+                {
+                    "sig": s,
+                    "prn": p,
+                    "stream_id": i,
+                    "k": k,
+                    "sv": sv,
+                    "sign": sg,
+                    "resolved": rs,
+                }
                 for (s, p, i) in post
-                for (k, sv, sg) in [anchors[(s, p, i)]]
+                for (k, sv, sg, rs) in [anchors[(s, p, i)]]
             ]
             try:
                 get_json("%s/%s/set_anchors" % (a.rest_url, a.sender), body)
@@ -247,6 +348,11 @@ def main():
         help="where nav_decode writes its --timemarks-file",
     )
     ap.add_argument("--every-s", type=float, default=2.0)
+    ap.add_argument(
+        "--broker-yaml",
+        default="/home/lwlab/gnss/bladerf/broker/chains_l5.yaml",
+        help="the site (lat, lon, alt) for the geometry anchors",
+    )
     run(ap.parse_args())
 
 

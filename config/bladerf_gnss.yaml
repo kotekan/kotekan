@@ -1341,15 +1341,28 @@ l2p_assemble:
     prns: *glo_prns
     chan_export: true
     channel_ids: [7, 8, 9, 10, 11, 12, 13, 14]
-    # The 5,110,000-chip code costs a float32 code phase 0.5 chip: keep it mod the 5110-chip
-    # millisecond (GLO_L2P_MS).
-    record_cp_mod_chips: 5110.0
+    # The 5,110,000-chip code costs a float32 code phase 0.5 chip: keep it mod the 20440-chip
+    # 4 ms (a multiple of the 5110-chip GLO_L2P_MS, so the broker's residual is unchanged), which
+    # also places l2p_symbols' symbol edges.
+    record_cp_mod_chips: 20440.0
 l2p_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [l2p_rec_buf]
     n_prn: 26
     integration_length: 200
     record_export: 64
+# GLONASS P's 4 ms data symbols (R5, R11, R12 and R22 carry them, 12-04), for the nav-symbol feed:
+# decided from its own records as GuoWang's are, no pilot, the edges from each record's code
+# phase mod 4 ms. A record holding an edge is dropped, so a symbol is 3 of its 4 ms.
+l2p_symbols:
+    kotekan_stage: GnssNavSymbols
+    data_buf: l2p_rec_buf
+    n_prn: 26
+    symbol_records: 4
+    symbol_chips: 20440.0
+    chip_rate: 5.11e6
+    carrier_hz: 1246.0e6
+    out_buf: l2p_navsym_buf
 
 b2b_assemble:
     kotekan_stage: GnssGpuRecordAssemble
@@ -1399,12 +1412,15 @@ e5ai_navsym_buf: *navsym_buf
 b2ad_navsym_buf: *navsym_buf
 l2cm_navsym_buf: *navsym_buf
 b2bi_navsym_buf: *navsym_buf
+l2p_navsym_buf: *navsym_buf
 navsym_send:
     kotekan_stage: GnssNavSymbolSend
-    in_bufs: [l2cm_navsym_buf, b2bi_navsym_buf, l5i_navsym_buf, e5ai_navsym_buf, b2ad_navsym_buf]
-    sys: [G, C, G, E, C]
-    # NSYM signal codes: 1 L2C_CM, 2 B2B_I, 3 L5_I, 4 E5A_I, 6 B2A_D
-    sig: [1, 2, 3, 4, 6]
+    in_bufs: [l2cm_navsym_buf, b2bi_navsym_buf, l5i_navsym_buf, e5ai_navsym_buf, b2ad_navsym_buf,
+              l2p_navsym_buf]
+    sys: [G, C, G, E, C, R]
+    # NSYM signal codes: 1 L2C_CM, 2 B2B_I, 3 L5_I, 4 E5A_I, 6 B2A_D, 10 GLO_L2P (sign open:
+    # nav_symbol_anchor.py anchors it from geometry)
+    sig: [1, 2, 3, 4, 6, 10]
     server_ip: 127.0.0.1
     server_port: 12080
     # A stall on the path (~1 s seen 11-24) holds the send; keep the connection through it, the
