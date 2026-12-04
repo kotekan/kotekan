@@ -142,7 +142,7 @@ fpga_controller:
 telescope:
   name: CHIMETelescope
   require_gps: true
-  query_gps: false # Set to false when coco is used
+  query_gps: true # Set to false when coco is used
   gps_host_info: /fpga_controller
   frequency_map_host: 10.0.0.2
   query_frequency_map: false # Set to false when coco is used
@@ -432,7 +432,7 @@ host_scatter_indices_buffer:
 {% set frequency_channels = [ 666, 698, 730, 738, 826, 898, 906, 978, 58, 66, 818, 962, 234, 746, 802, 954  ] %}
 {% set shuffled_host_buffers = [ 3, 4, 5, 6, 10, 11, 12, 15, 0, 1, 9, 14, 2, 7, 8, 13 ] %}
 {% for id in range(0,16) %}   # num_frequencies = 16
-{% if numa == 0 and id == 70 %}
+{% if numa == 0 and id == 7 %}
 fake_voltages_{{ id }}{{numa_sfx}}:
     kotekan_stage: hdf5FileRead
     input_dir: b0329-data
@@ -4081,3 +4081,7 @@ input_reorder:
   - [1949, 2045, FCC070901]
   - [1950, 2046, FCC070902]
   - [1951, 2047, FCC070903]
+
+fpga_dataset: 
+  id: 0a256badbe85946bacd7ea2fc816c228
+
