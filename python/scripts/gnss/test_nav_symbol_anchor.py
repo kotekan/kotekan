@@ -7,8 +7,11 @@ refuse a mark that does not line up with what the stream holds.
 """
 
 import datetime
+import json
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -151,6 +154,59 @@ class TestSign(unittest.TestCase):
         finally:
             na.sv_index = old
         self.assertEqual(got, (k, round((t_sym_start - 14.0) / 0.005), -1))
+
+
+class TestLabel(unittest.TestCase):
+    """label_offset on marks whose error gnss_skytime.measure would give is their "err" field."""
+
+    NOW = T0 + 3600.0
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.measure = na.gnss_skytime.measure
+        na.gnss_skytime.measure = lambda marks, orbits, site: [
+            (m["signal"], m["prn"], m["err"]) for m in marks
+        ]
+
+    def tearDown(self):
+        na.gnss_skytime.measure = self.measure
+        shutil.rmtree(self.dir)
+
+    def label(self, sats, t_run=0.0, extra=()):
+        """label_offset over 10 marks a satellite, each sats[i] with up to 1 ms of spread."""
+        marks = list(extra)
+        for i, err in enumerate(sats):
+            for j in range(10):
+                t = self.NOW - 30.0 * (j + 1)
+                marks.append(
+                    {"signal": "S", "prn": i, "t_host": t, "err": err + 1e-4 * j}
+                )
+        with open(os.path.join(self.dir, "timemarks_x.json"), "w") as fh:
+            json.dump({"marks": marks}, fh)
+        return na.label_offset(self.dir, None, None, self.NOW, t_run)
+
+    def test_median_over_satellites(self):
+        # One satellite a whole 20 ms symbol off does not move it.
+        label, n, agree = self.label([5e-3, 5.5e-3, 6e-3, 4.5e-3, 5.2e-3, 25e-3])
+        self.assertAlmostEqual(label, 5.35e-3 + 4.5e-4, places=6)
+        self.assertEqual((n, agree), (6, 5))
+
+    def test_too_few_satellites(self):
+        self.assertIsNone(self.label([5e-3] * 5)[0])
+
+    def test_satellites_disagree(self):
+        self.assertIsNone(self.label([5e-3] * 4 + [10e-3] * 4)[0])
+
+    def test_marks_of_an_earlier_run_left_out(self):
+        # Marks before the run's start carry its labels, here 7 ms off, for minutes after.
+        t_run = self.NOW - 400.0
+        old = [
+            {"signal": "S", "prn": i, "t_host": t_run - 5.0, "err": 12e-3}
+            for i in range(20)
+        ]
+        label, n, _ = self.label([5e-3] * 6, t_run, old)
+        self.assertAlmostEqual(label, 5e-3 + 4.5e-4, places=6)
+        self.assertEqual(n, 6)
 
 
 if __name__ == "__main__":

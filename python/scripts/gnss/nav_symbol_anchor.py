@@ -21,14 +21,14 @@ anchored from geometry instead: GnssNavSymbols puts each symbol's start on a sym
 symbol_chips), so the newest decision's (t_last), its receive time less the range from the
 broadcast orbit, falls on the symbol grid in satellite-clock time. The receive time is the host
 label less its offset from GPS time, which bladeRFInput fixes at each start from the system
-clock and which can be several ms (-5 ms on 12-04, more than half a 4 ms symbol): gnss_skytime's
-median over the decoded messages of the last LABEL_WINDOW_S, so the check that the edge falls
-on the grid holds P's code against the other systems' messages. The newest decision rather than
-symbol 0: a stream can start on seeds that misplace the millisecond and keep going once the
-broker corrects it, the edge moving a record. A stream is not anchored under GEO_MIN_SNR_DB
-(noise: a slot the tracker holds without a signal), without LABEL_MIN_MARKS recent marks, or
-with its edge further than GEO_MAX_RESID_S from the grid. Their sign stays open: posted
-resolved false.
+clock and which can be several ms (-5 ms on 12-04, more than half a 4 ms symbol): measured by
+gnss_skytime on the decoded messages of this kotekan run's last LABEL_WINDOW_S (label_offset), so
+the check that the edge falls on the grid holds P's code against the other systems' messages.
+The newest decision rather than symbol 0: a stream can start on seeds that misplace the
+millisecond and keep going once the broker corrects it, the edge moving a record. A stream is
+not anchored under GEO_MIN_SNR_DB (noise: a slot the tracker holds without a signal), without a
+label offset, or with its edge further than GEO_MAX_RESID_S from the grid. Their sign stays
+open: posted resolved false.
 
 The index (CHORD's key): floor(t / T_sym), t the satellite clock's transmit time in seconds
 since 1980-01-06 on the system's own scale (GPST, GST = GPST, BDT = GPST - 14 s; GLONASS on
@@ -82,9 +82,13 @@ GEO_MAX_RESID_S = 1e-3
 # Nor is a stream under this decision SNR (the symbol stage's snr_db, ~2-5 dB on noise): nothing
 # else shows it is a signal. The stage's min_snr_db holds back its symbols likewise.
 GEO_MIN_SNR_DB = 10.0
-# The host label's offset from GPS time: the decoders' marks of this long, at least this many.
-LABEL_WINDOW_S = 120.0
-LABEL_MIN_MARKS = 5
+# The host label's offset from GPS time, from the decoders' marks of this long. A mark is good to
+# ~1 ms (its edge is placed to a record, the same for a satellite's marks for minutes) and a few
+# are whole symbols off, so it is taken over satellites, at least LABEL_MIN_SATS, two in three of
+# them within LABEL_AGREE_S of it.
+LABEL_WINDOW_S = 600.0
+LABEL_MIN_SATS = 6
+LABEL_AGREE_S = 2e-3
 BRDC_RELOAD_S = 900.0
 MIN_CORR = 0.8  # correlation per symbol a mark's symbols must reach
 REPOST_S = 60.0  # every anchor is posted again this often
@@ -188,25 +192,34 @@ def site_ecef(broker_yaml):
     return ge._ecef_of_llh(lat, lon, alt)
 
 
-def label_offset(marks_dir, orbits, site, now):
-    """(offset s, marks) of the host labels from GPS time (gnss_skytime: positive = late), the
-    median over the decoded messages of the last LABEL_WINDOW_S; offset None with too few.
+def label_offset(marks_dir, orbits, site, now, t_run):
+    """(offset s, satellites, agreeing) of the host labels from GPS time (gnss_skytime: positive
+    = late): the median over satellites of each one's median over its marks of the last
+    LABEL_WINDOW_S since t_run, before which the marks may hold another kotekan run's labels.
+    Offset None under LABEL_MIN_SATS satellites, or with under two in three within
+    LABEL_AGREE_S of it.
     """
+    t_min = max(now - LABEL_WINDOW_S, t_run)
     marks = []
     for path in glob.glob(os.path.join(marks_dir, "timemarks_*.json")):
         try:
             with open(path) as fh:
                 marks += [
-                    m
-                    for m in json.load(fh).get("marks", [])
-                    if m["t_host"] > now - LABEL_WINDOW_S
+                    m for m in json.load(fh).get("marks", []) if m["t_host"] > t_min
                 ]
         except (OSError, ValueError):
             continue
-    errs = [e for _, _, e in gnss_skytime.measure(marks, orbits, site)]
-    if len(errs) < LABEL_MIN_MARKS:
-        return None, len(errs)
-    return statistics.median(errs), len(errs)
+    errs = {}
+    for sig, prn, e in gnss_skytime.measure(marks, orbits, site):
+        errs.setdefault((sig, prn), []).append(e)
+    sats = [statistics.median(v) for v in errs.values()]
+    if len(sats) < LABEL_MIN_SATS:
+        return None, len(sats), 0
+    label = statistics.median(sats)
+    agree = sum(abs(s - label) <= LABEL_AGREE_S for s in sats)
+    if 3 * agree < 2 * len(sats):
+        return None, len(sats), agree
+    return label, len(sats), agree
 
 
 def geo_anchor(row, recs, rx, sysc, t_sym, label_s):
@@ -250,10 +263,11 @@ def run(a):
     marks_cache = {}
     rx = site_ecef(a.broker_yaml)
     recs, t_brdc, orbits = {}, -BRDC_RELOAD_S, None
-    label_logged = None
+    label_logged = []  # the last label logged, once one is
     off_grid = set()  # geometry streams already logged as off the grid
     while True:
         t = time.time()
+        t_run = math.inf  # the oldest stream's start: this kotekan run is older
         post = []
         for ep, (sysc, sig, t_sym, fname, signal) in SOURCES.items():
             path = os.path.join(a.marks_dir, fname)
@@ -268,6 +282,8 @@ def run(a):
                 continue
             marks = [m for m in marks_cache[path][1] if m["signal"] == signal]
             for r in rows:
+                if r.get("n_sym", 0) > 0 and "t0" in r:
+                    t_run = min(t_run, float(r["t0"]))
                 if not r.get("nav_obs") or "stream_id" not in r:
                     continue
                 prn, sid = int(r["prn"]), int(r["stream_id"])
@@ -330,26 +346,32 @@ def run(a):
                 and float(r.get("snr_db", 0.0)) >= GEO_MIN_SNR_DB
                 and (sig, int(r["prn"]), int(r["stream_id"])) not in anchors
             ]
+            for r in rows:
+                if r.get("n_sym", 0) > 0 and "t0" in r:
+                    t_run = min(t_run, float(r["t0"]))
             if want and label is None and orbits is not None:
-                label, n_marks = label_offset(a.marks_dir, orbits, np.array(rx), t)
+                label, n_sats, n_agree = label_offset(
+                    a.marks_dir, orbits, np.array(rx), t, t_run
+                )
                 if (
-                    label is None
-                    or label_logged is None
-                    or abs(label - label_logged) > 5e-4
+                    not label_logged
+                    or (label is None) != (label_logged[0] is None)
+                    or (label is not None and abs(label - label_logged[0]) > 5e-4)
                 ):
                     log(
-                        "host labels %s GPS time (%d mark(s) in %.0f s)"
+                        "host labels %s GPS time (%d of %d satellite(s) agree, %.0f s of marks)"
                         % (
                             (
                                 "unknown against"
                                 if label is None
                                 else "%+.3f ms off" % (label * 1e3)
                             ),
-                            n_marks,
+                            n_agree,
+                            n_sats,
                             LABEL_WINDOW_S,
                         )
                     )
-                    label_logged = label
+                    label_logged = [label]
             if label is None:
                 continue
             for r in rows:
