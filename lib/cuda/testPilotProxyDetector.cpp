@@ -1,5 +1,5 @@
 // The GPU packer and PilotProxy kernels are compared with CPU references for the
-// packed samples, row sums, fine powers, frame powers, and fine mask. The fine
+// packed samples, row sums, fine powers, and fine mask. The fine
 // powers are checked against the vendored fixed-point FFT reference, and the fine
 // decisions of both versions against C++ ports of fine_decision.py from pilot-proxy
 // with wide-integer comparisons. The pipeline and metadata tests are in
@@ -293,14 +293,12 @@ public:
         // Device buffers.
         std::uint8_t* d_ring = nullptr;
         std::int8_t* d_packed = nullptr;
-        unsigned long long* d_powers = nullptr;
         std::int32_t* d_row_sums = nullptr;
         unsigned long long* d_fine_powers = nullptr;
         int* d_mask_i32 = nullptr;
         int* d_support = nullptr;
         CHECK_CUDA_ERROR(cudaMalloc(&d_ring, ring.size()));
         CHECK_CUDA_ERROR(cudaMalloc(&d_packed, packed_count));
-        CHECK_CUDA_ERROR(cudaMalloc(&d_powers, NUM_TERMS * sizeof(unsigned long long)));
         CHECK_CUDA_ERROR(
             cudaMalloc(&d_row_sums, std::size_t(NUM_TERMS) * detector_rows * 2 * sizeof(int)));
         CHECK_CUDA_ERROR(cudaMalloc(&d_fine_powers, std::size_t(NUM_TERMS) * FINE_BINS
@@ -380,10 +378,8 @@ public:
                                     freq_index, pos);
 
                     // The fused GPU fine powers are compared with fxfft256 v1
-                    // and exact feed sums over the CPU row sums. Each frame
-                    // power is the sum of the fine powers of its term.
-                    core.Compute_FusedFine_U64(handle, weights.data(), d_fine_powers, d_powers,
-                                               nullptr);
+                    // and exact feed sums over the CPU row sums.
+                    core.Compute_FusedFine_U64(handle, weights.data(), d_fine_powers, nullptr);
                     CHECK_CUDA_ERROR(cudaDeviceSynchronize());
                     CHECK_CUDA_ERROR(cudaMemcpy(fine_gpu.data(), d_fine_powers,
                                                 fine_gpu.size() * sizeof(uint64_t),
@@ -392,27 +388,13 @@ public:
                     if (fine_gpu != fine_cpu)
                         FATAL_ERROR("fine power mismatch (rev={:d},f={:d},pos={:d})", int(reverse),
                                     freq_index, pos);
-                    // The port above must match the vendored references,
-                    // which also give the expected frame powers.
+                    // The port above must match the vendored reference.
                     unsigned long long fine_ref[NUM_TERMS][FINE_BINS];
                     core.fine_powers_u64(row_sums_cpu.data(), int(num_streams), fine_ref);
                     for (int t = 0; t < NUM_TERMS; ++t)
                         for (int bin = 0; bin < FINE_BINS; ++bin)
                             if (fine_ref[t][bin] != fine_cpu[std::size_t(t) * FINE_BINS + bin])
                                 FATAL_ERROR("fine reference mismatch: term {:d} bin {:d}", t, bin);
-                    unsigned long long powers_cpu[NUM_TERMS];
-                    core.powers_from_fine_u64(fine_ref, powers_cpu);
-                    const auto check_powers = [&](const char* entry) {
-                        unsigned long long powers_gpu[NUM_TERMS];
-                        CHECK_CUDA_ERROR(cudaMemcpy(powers_gpu, d_powers, sizeof powers_gpu,
-                                                    cudaMemcpyDeviceToHost));
-                        for (int t = 0; t < NUM_TERMS; ++t)
-                            if (powers_gpu[t] != powers_cpu[t])
-                                FATAL_ERROR("{:s} frame power mismatch: term {:d}: gpu={:d} "
-                                            "cpu={:d}",
-                                            entry, t, powers_gpu[t], powers_cpu[t]);
-                    };
-                    check_powers("fused");
 
                     // The designated-set CFAR mask of the GPU epilogue is
                     // compared with the fine decision v1 and v2 ports for several
@@ -455,13 +437,10 @@ public:
                                 v2 ? core.Compute_FusedFineMaskV2WithSupport_U64
                                    : core.Compute_FusedFineMaskWithSupport_U64;
                             int mask_gpu_i32 = -1;
-                            CHECK_CUDA_ERROR(cudaMemset(d_powers, 0, NUM_TERMS * sizeof(uint64_t)));
                             mask_entry(handle, weights.data(), calibration.anchor,
                                        calibration.half_width, words.data(), calibration.rank,
-                                       calibration.mult_q16, d_fine_powers, d_mask_i32, d_powers,
-                                       nullptr);
+                                       calibration.mult_q16, d_fine_powers, d_mask_i32, nullptr);
                             CHECK_CUDA_ERROR(cudaDeviceSynchronize());
-                            check_powers("mask");
                             CHECK_CUDA_ERROR(cudaMemcpy(&mask_gpu_i32, d_mask_i32, sizeof(int),
                                                         cudaMemcpyDeviceToHost));
                             const FineDecisionRef ref =
@@ -476,13 +455,11 @@ public:
                                     calibration.rank, calibration.mult_q16, mask_gpu_i32, ref.mask,
                                     ref.n_bulk, int(ref.valid));
                             const int mask_without_support = mask_gpu_i32;
-                            CHECK_CUDA_ERROR(cudaMemset(d_powers, 0, NUM_TERMS * sizeof(uint64_t)));
                             support_entry(handle, weights.data(), calibration.anchor,
                                           calibration.half_width, words.data(), calibration.rank,
                                           calibration.mult_q16, d_fine_powers, d_mask_i32,
-                                          d_support, d_support + 1, d_powers, nullptr);
+                                          d_support, d_support + 1, nullptr);
                             CHECK_CUDA_ERROR(cudaDeviceSynchronize());
-                            check_powers("support");
                             std::array<int, 2> support;
                             CHECK_CUDA_ERROR(cudaMemcpy(support.data(), d_support, 2 * sizeof(int),
                                                         cudaMemcpyDeviceToHost));
@@ -507,7 +484,6 @@ public:
         CHECK_CUDA_ERROR(cudaFree(d_stream_good));
         CHECK_CUDA_ERROR(cudaFree(d_ring));
         CHECK_CUDA_ERROR(cudaFree(d_packed));
-        CHECK_CUDA_ERROR(cudaFree(d_powers));
         CHECK_CUDA_ERROR(cudaFree(d_row_sums));
         CHECK_CUDA_ERROR(cudaFree(d_fine_powers));
         CHECK_CUDA_ERROR(cudaFree(d_mask_i32));

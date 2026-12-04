@@ -151,9 +151,9 @@ def setup_pipeline(
     for key in (
         "run_send_voltage",
         "run_dtv_detector",
-        "dump_dtv_powers",
+        "dump_dtv_stat",
         "host_voltage_ringbuffer",
-        "host_dtv_powers_buffer",
+        "host_dtv_stat_buffer",
         "frame_arrival_period",
         "pilot_profiles_path",
         "weights_path",
@@ -236,7 +236,7 @@ def setup_pipeline(
         )
     cfg.pop("samples_per_data_set")
     cfg.pop("num_gen_frames")
-    for key in ("dump_dtv_mask", "dump_dtv_powers"):
+    for key in ("dump_dtv_mask", "dump_dtv_stat"):
         if key in cfg:
             cfg[key]["exit_after_n_files"] = FRAMES
     if real_detector:
@@ -270,8 +270,8 @@ def setup_pipeline(
             bound[0]["fine_calibration"]["status"] = "pending_campaign"
     else:
         cfg.pop("run_dtv_detector")
-        cfg.pop("dump_dtv_powers")
-        cfg.pop("host_dtv_powers_buffer")
+        cfg.pop("dump_dtv_stat")
+        cfg.pop("host_dtv_stat_buffer")
         # DtvRfiMask still reads the bundle's qualification
         cfg.pop("weights_path")
     cfg["host_dtv_RFImask_buffer"] = buffer(T * F // 8)

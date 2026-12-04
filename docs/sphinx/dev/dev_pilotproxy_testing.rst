@@ -43,7 +43,7 @@ CHORD bundle is exported, and the tests are run:
 
 An exported development bundle is for testing only and is not calibrated.
 
-In the integration tests, every mask, frame power, and FPGA timestamp is
+In the integration tests, every mask, v3 statistic, and FPGA timestamp is
 compared with the CPU reference, using a synthetic calibration.
 
 For a sustained workload, the larger geometries are enabled after the soft and
@@ -78,7 +78,7 @@ detector ring, so packet reception, the upstream transpose, and the live
 correlator are not covered.
 
 At every block, the full-rate fine-support product is compared with the
-independent CPU reference, along with the masks, frame powers, and FPGA
+independent CPU reference, along with the masks, v3 statistics, and FPGA
 timing. Unbound frequencies must keep the ``[-1, -1]`` support sentinel.
 
 Each 2048-frame CHORD case passes 768 GiB of voltage through a four-frame
