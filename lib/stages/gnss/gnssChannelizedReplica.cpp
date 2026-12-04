@@ -14,6 +14,7 @@
 #include "glonassCACode.hpp"
 #include "glonassL2OCCode.hpp"
 #include "glonassL3OCCode.hpp"
+#include "glonassPCode.hpp"
 #include "gnssBandPlan.hpp" // for ChannelBand, covering_channels
 #include "gpsCACode.hpp"    // for generate_ca_code
 #include "gpsL1CCode.hpp"   // for generate_l1cp_code
@@ -204,6 +205,16 @@ std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
             for (int8_t c : a)
                 tiled.push_back((int8_t)(c * (k < 10 ? 1 : -1)));
         return tiled;
+    }
+    if (name == "GLO_L2P") {
+        (void)prn; // shared by every satellite, as GLO_L2OF
+        return glonass::p_code();
+    }
+    if (name == "GLO_L2P_MS") {
+        // The first millisecond of the shared P code: glo_l2p's primary (gnssSignal.hpp).
+        (void)prn;
+        const auto& a = glonass::p_code();
+        return std::vector<int8_t>(a.begin(), a.begin() + 5110);
     }
     if (name == "GLO_L2OC_P")
         return glonass::generate_l2ocp_code(prn); // already a vector (zeros = TDM'd data slots)

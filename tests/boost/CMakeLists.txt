@@ -48,6 +48,10 @@ target_include_directories(test_galileo_codes PRIVATE ../../lib/stages ../../lib
 add_executable(test_beidou_b3i_code test_beidou_b3i_code.cpp ../../lib/stages/gnss/beidouB3ICode.cpp)
 target_include_directories(test_beidou_b3i_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# GLONASS P (5.11 Mcps, 1 s): chips pinned from the sequence that correlated on the sky
+add_executable(test_glonass_p_code test_glonass_p_code.cpp ../../lib/stages/gnss/glonassPCode.cpp)
+target_include_directories(test_glonass_p_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # GuoWang 1202.025 MHz code (#227): the codes read off the sky, the family, the frame replica
 add_executable(test_guowang_1202_code test_guowang_1202_code.cpp
                                       ../../lib/stages/gnss/guowang1202Code.cpp)
@@ -188,6 +192,7 @@ if(FFTW_FOUND)
         ../../lib/stages/gnss/beidouB3ICode.cpp
         ../../lib/stages/gnss/glonassL3OCCode.cpp
         ../../lib/stages/gnss/glonassL2OCCode.cpp
+        ../../lib/stages/gnss/glonassPCode.cpp
         ../../lib/stages/gnss/guowang1202Code.cpp
         ../../lib/stages/gnss/glonassCACode.cpp)
     target_include_directories(test_gnss_channelized_acquire PRIVATE ../../lib/stages
@@ -225,6 +230,7 @@ if(FFTW_FOUND)
         ../../lib/stages/gnss/beidouB3ICode.cpp
         ../../lib/stages/gnss/glonassL3OCCode.cpp
         ../../lib/stages/gnss/glonassL2OCCode.cpp
+        ../../lib/stages/gnss/glonassPCode.cpp
         ../../lib/stages/gnss/guowang1202Code.cpp)
     target_include_directories(test_gnss_channelized_replica PRIVATE ../../lib/stages
                                                                      ../../lib/stages/gnss

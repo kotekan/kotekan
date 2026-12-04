@@ -120,6 +120,12 @@ _CHAINS = {
     # carrier, carrier_hz + k * FDMA_SPACING_HZ (prn_carrier_hz). The node takes k per slot from
     # its config; the tracker code tiles the 10 ms Manchester halves of a 20 ms bit.
     "glo_l2of": ("GLO_L2OF", "GLO_L2OF_MC", None),
+    # L2 P is GLONASS's high-accuracy FDMA signal on the L2OF carriers, in quadrature with it: one
+    # 1 s code (5.11 Mcps, not in the ICD; glonassPCode.hpp) on every satellite. The primary is
+    # its first millisecond, so the code phase and clock are kept mod 1 ms, as L2OF's are mod one
+    # C/A period, and the millisecond within the second is placed from absolute time, as L2OC's
+    # 20 ms period is. Some satellites carry 4 ms data symbols on the 1 s grid, others none.
+    "glo_l2p": ("GLO_L2P_MS", "GLO_L2P", None),
     # GuoWang (China's LEO broadband constellation, #227): the 1202.025 MHz BPSK code, one 2 ms
     # frame of [1 ms code | 1 ms data] with the data half zeroed in the replica. PRN = G2' code
     # phase + 1 (1..2047), and codes are shared between satellites. No broadcast ephemeris: the
@@ -129,7 +135,7 @@ _CHAINS = {
 
 # Chains whose satellites are separated by carrier, and the channel spacing (glonassCACode.hpp
 # L2OF_CHANNEL_SPACING_HZ).
-FDMA_CHAINS = {"glo_l2of"}
+FDMA_CHAINS = {"glo_l2of", "glo_l2p"}
 FDMA_SPACING_HZ = 437.5e3
 
 

@@ -1086,6 +1086,36 @@
     "tdm_phase": 0,
     "time_multiplexed": false
    },
+   "GLO_L2P": {
+    "boc_m": 0,
+    "boc_n": 0,
+    "carrier_hz": "1246000000",
+    "chip_rate_hz": "5110000",
+    "code_length": 5110000,
+    "code_period_s": "1",
+    "half_bandwidth_hz": "5110000",
+    "mod": "BPSK",
+    "occupied_hi_hz": "1251110000",
+    "occupied_lo_hz": "1240890000",
+    "secondary_length": 0,
+    "tdm_phase": 0,
+    "time_multiplexed": false
+   },
+   "GLO_L2P_MS": {
+    "boc_m": 0,
+    "boc_n": 0,
+    "carrier_hz": "1246000000",
+    "chip_rate_hz": "5110000",
+    "code_length": 5110,
+    "code_period_s": "0.001",
+    "half_bandwidth_hz": "5110000",
+    "mod": "BPSK",
+    "occupied_hi_hz": "1251110000",
+    "occupied_lo_hz": "1240890000",
+    "secondary_length": 0,
+    "tdm_phase": 0,
+    "time_multiplexed": false
+   },
    "GLO_L3OC_D": {
     "boc_m": 0,
     "boc_n": 0,

@@ -342,7 +342,9 @@ def check_prns(man, rise_deg=RISE_DEG, hours=24.0, step_min=10.0):
         incap = signal_incapable_prns(MIRRORS.get(name, name))
         if name.startswith("QZSS_L2C"):
             incap = incap | QZSS_NO_L2C
-        if name.startswith("GLO_L2OF"):
+        # L2 P rides L2OF's carriers (the glo_l2p row shares glo_l2of's slots), so the slots
+        # with no L2OF carrier have no slot there either.
+        if name.startswith(("GLO_L2OF", "GLO_L2P")):
             incap = incap | GLO_NO_L2OF
         active = {p for (s, p) in peak if s == sysid and p not in incap}
         rises = {p for p in active if peak[(sysid, p)] > rise_deg}
