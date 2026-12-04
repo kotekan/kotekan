@@ -1668,9 +1668,13 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
                     # shares one REST server, so a shared path would apply one chain's trims to
                     # another chain's PRNs.
                     "set_trim_endpoint": f"/{pre}inject/set_trim",
-                    # Streamed data symbols (gnssTrackChain.hpp), for the chains named.
+                    # Streamed data symbols (gnssTrackChain.hpp), for the chains named, with
+                    # their symbol length where it is not one code period (NAV_SYMBOL_CHIPS).
                     **(
-                        {"set_nav_symbols_endpoint": f"/{pre}inject/set_nav_symbols"}
+                        dict(
+                            set_nav_symbols_endpoint=f"/{pre}inject/set_nav_symbols",
+                            **NAV_SYMBOL_CHIPS.get(chain["signal"], {}),
+                        )
                         if chain
                         and chain["signal"] in (args.nav_symbols or "").split(",")
                         else {}
@@ -2111,6 +2115,12 @@ def gpu_rows_form(blocks, merged, injects, corr, outputs, out_buffers, pres, gpu
         }
 
 
+# Streamed data symbols that are not one code period, by tracker descriptor, in component chips:
+# the unit of the broker's nav_frame_at_ref (its primary period) and the symbol the stream sends
+# (gnssTrackChain.hpp nav_frame_chips, nav_symbol_chips). GLONASS P: 1 ms periods of a 1 s code,
+# 4 ms symbols on the GLONASS second.
+NAV_SYMBOL_CHIPS = {"GLO_L2P": {"nav_frame_chips": 5110, "nav_symbol_chips": 20440}}
+
 # The keys a chain's injector keeps in its row of a hosted cudaGnssInject (--inject-host): those
 # cudaGnssChordTrackState requires in every row, then those a row may set. Every other key is
 # the same on every chain of a half and sits once on the host.
@@ -2133,6 +2143,8 @@ INJECT_ROW_OPTIONAL_KEYS = (
     "prn_freq_offset_hz",
     "trim_endpoint",
     "set_nav_symbols_endpoint",
+    "nav_frame_chips",
+    "nav_symbol_chips",
 )
 
 

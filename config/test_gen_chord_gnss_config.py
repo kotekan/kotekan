@@ -659,6 +659,43 @@ def test_recipe_lines():
     )
 
 
+def test_nav_symbol_lengths():
+    """A chain named in --nav-symbols gets set_nav_symbols_endpoint, and GLO_L2P also its frame
+    and symbol lengths (NAV_SYMBOL_CHIPS: 1 ms frames, 4 ms symbols); L2C CM keeps the default
+    of one code period, so its injector carries neither key."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    rows = {r.descriptor: r for r in gnss_chain_table.load()}
+    sigs = ["%s:%s" % (d, rows[d].prns) for d in ("GPS_L2C_CM", "GLO_L2P")]
+    exc, cfg = _lane_transfer_node(
+        signals=sigs,
+        exempt="5940-6626,7982-8144",
+        flags=["--epl-from-prompt", "--nav-symbols", "GPS_L2C_CM,GLO_L2P"],
+    )
+    check(exc is None, "cx51 generates with L2C CM and L2 P taking symbols (%s)" % exc)
+    if exc is not None:
+        return
+    inj = {}
+    for gpu in (0, 1):
+        for c in cfg["gnss%d_n2dual" % gpu]["commands"]:
+            if c["name"] == "cudaGnssInject":
+                inj.setdefault(c["signal"], c)
+    p, c = inj.get("GLO_L2P", {}), inj.get("GPS_L2C_CM", {})
+    check(
+        p.get("set_nav_symbols_endpoint", "").endswith("glo_l2p_inject/set_nav_symbols")
+        and (p.get("nav_frame_chips"), p.get("nav_symbol_chips")) == (5110, 20440),
+        "GLO_L2P takes symbols, 5110-chip frames, 20440-chip symbols (%s)"
+        % {k: v for k, v in p.items() if k.startswith(("nav", "set_nav"))},
+    )
+    check(
+        "set_nav_symbols_endpoint" in c
+        and "nav_frame_chips" not in c
+        and "nav_symbol_chips" not in c,
+        "GPS_L2C_CM takes symbols at one per code period (no length keys)",
+    )
+
+
 def test_psi_synth_needs_epl():
     """--psi-synth is refused without --epl-from-prompt, before anything is probed."""
     with fleet(FakeFleet(None)) as fake:

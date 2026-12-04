@@ -102,7 +102,9 @@ common:
     # the chains named take them on <chain>inject/set_nav_symbols and wipe them from the replica
     # (gnssTrackChain.hpp); their brokers need dr-nav-symbols. B3I's endpoint waits idle for the
     # gx10's B3I time marks. Needs a binary with the wipe (builds/fleet-ccd212f26-cu135).
-    nav-symbols: "GPS_L2C_CM,BDS_B2B_I,BDS_B3I_NH"
+    # GLO_L2P: the 4 ms P symbols of the data satellites (the pilots stream constant runs), on
+    # the waveform path; needs a binary with the waveform-path wipe (kv/l2p-symwipe).
+    nav-symbols: "GPS_L2C_CM,BDS_B2B_I,BDS_B3I_NH,GLO_L2P"
     # Every GPU's voltage copy holds each frame until it is 0.5 s old, so those symbols (~0.2-0.4 s
     # old at the relay) arrive first; host buffers +12 frames (~13.6 GB/node). Every node at once:
     # the fleet trim waits one window for a late node. Restart the broker after the cycle.

@@ -960,6 +960,9 @@ chains:
     # own behaviour is known); a slot's lobe is ~52 channels, three or four per instance, so it
     # can be turned on later.
         spectrum-endpoints: null
+    # The streamed data symbols' index on every seed, counted in 1 ms primary periods; the node
+    # turns it into the 4 ms P symbols the gx10 streams (gnssTrackChain.hpp nav_frame_chips).
+        dr-nav-symbols: true
         dll-combiners: fleet
 
   # -- 1561.098 MHz: bds_b1i --
