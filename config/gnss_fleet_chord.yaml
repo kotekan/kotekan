@@ -596,6 +596,11 @@ common:
 # here and the taps come from the node configs, so after a change (a `fleet` row's included)
 # cycle the nodes before the broker and the taps lead the law.
 #
+# psi-synth (default true) lets the chain's injector synthesize its replicas from Psi tables
+# under the generator's --psi-synth. A Psi table spans one period of the code (the shortest
+# above the PFB span), so a chain whose code has no short period sets it false and takes the Phi
+# gather: GnssCudaDespread refuses a table over 64 MiB per slot or 512 MiB per engine.
+#
 # The telemetry rows are a wire capacity, not a PRN list: GnssTelemPack compacts rows onto the
 # PRNs despread in the window, and over the capacity it ships the lowest-numbered and drops the
 # rest (its overflow WARN names the first dropped). They are per chain because the constellations
@@ -940,6 +945,9 @@ chains:
       telem-rows: 14
       proj-sys: R
       shared-ref-band: l2p
+      # The 1 s m-sequence has no shorter period: a Psi table would be the whole code (~490 MB
+      # per slot at 6 channels), so the injector takes the Phi gather (~1 ms per frame more GPU).
+      psi-synth: false
 
 nodes:
     # THE FLEET LIST: every host that runs the GNSS branch, and nothing else names one.

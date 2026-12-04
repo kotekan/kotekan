@@ -137,6 +137,15 @@ def test_malformed_rows():
     )
 
 
+def test_psi_synth():
+    t = repo()
+    off = [r.key for r in t if not r.psi_synth]
+    check(off == ["glo_l2p"], "psi-synth defaults to true; only glo_l2p turns it off (%s)" % off)
+    t[1] = t[1]._replace(psi_synth="no")
+    bad = " | ".join(ct.validate(t))
+    check("psi-synth must be true or false" in bad, "a psi-synth that is not a bool is refused")
+
+
 def test_dll_spacing_drift():
     t = repo()
     want = {r.key: r.dll_spacing_chips for r in t}

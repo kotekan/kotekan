@@ -2474,6 +2474,40 @@ def test_taps_take_the_tables_dll_spacing():
     )
 
 
+def test_psi_synth_follows_the_row():
+    """Under --psi-synth each chain's injector takes psi_synth from its row: glo_l2p's (no
+    short code period) is false and every other chain's true. --inject-host keeps the value in
+    each chain's row, so the host's other rows are unchanged."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    rows = gnss_chain_table.load()
+    want = {r.key: r.psi_synth for r in rows}
+    signals = ["%s:%s" % (r.descriptor, r.prns) for r in rows[1:]]
+    flags = ["--epl-from-prompt", "--psi-synth"]
+    for extra in ([], ["--fold-epl", "--gpu-rows", "--inject-host"]):
+        exc, cfg = _lane_transfer_node(
+            signals=signals, exempt="5940-6626,7982-8144", flags=flags + extra
+        )
+        check(exc is None, "cx51 generates with %s (%s)" % (flags + extra, exc))
+        if exc is not None:
+            continue
+        got, hosts = {}, []
+        for gpu in (0, 1):
+            for c in cfg["gnss%d_n2dual" % gpu]["commands"]:
+                if c["name"] != "cudaGnssInject":
+                    continue
+                if "chains" in c and "psi_synth" in c:
+                    hosts.append(gpu)
+                for r in (c.get("chains") or {"": c}).values():
+                    got[g.broker_chain_name(r["signal"])] = r.get("psi_synth")
+        check(
+            got == want and got.get("glo_l2p") is False and not hosts,
+            "%s: each injector's psi_synth is its row's, glo_l2p's false (%s)"
+            % (" ".join(flags + extra), {k: v for k, v in got.items() if v is not True}),
+        )
+
+
 _ARR4 = {"live_element_ranges": [[0, 1], [64, 65]]}
 
 

@@ -30,7 +30,7 @@ STACK_TARGET = os.path.join(
 ChainRow = collections.namedtuple(
     "ChainRow",
     "id key descriptor prns primary dll_spacing_chips record_cp_mod_chips telem_rows "
-    "proj_sys shared_ref_band",
+    "proj_sys shared_ref_band psi_synth",
 )
 #: Row keys in the manifest, and their defaults (None: required).
 KEYS = {
@@ -44,8 +44,9 @@ KEYS = {
     "telem-rows": None,
     "proj-sys": None,
     "shared-ref-band": None,
+    "psi-synth": True,
 }
-OPTIONAL = ("primary", "record-cp-mod-chips")
+OPTIONAL = ("primary", "record-cp-mod-chips", "psi-synth")
 PROJ_SYS = ("G", "E", "C", "R")
 #: The dll-spacing-chips that asks for the spacing derived from the fleet's channels of the
 #: chain (gnss_fleet.Fleet.dll_spacing), as `fleet` asks for derived endpoints in the chains
@@ -92,6 +93,7 @@ def rows(man):
                 telem_rows=v["telem-rows"],
                 proj_sys=v["proj-sys"],
                 shared_ref_band=v["shared-ref-band"],
+                psi_synth=v["psi-synth"],
             )
         )
     return out
@@ -171,6 +173,8 @@ def validate(table, descriptors=None):
             bad.append("%s: proj-sys must be one of %s" % (at, " ".join(PROJ_SYS)))
         if not (isinstance(r.shared_ref_band, str) and r.shared_ref_band):
             bad.append("%s: shared-ref-band must be a band name" % at)
+        if not isinstance(r.psi_synth, bool):
+            bad.append("%s: psi-synth must be true or false" % at)
     return bad
 
 

@@ -1640,8 +1640,10 @@ def build_n2dual_branch(cfg, node, gpu, chan_idx, freq_ids, args, spds, chain=No
                     # The E/L lanes as rotations of the prompt, one chip walk per hop
                     # (lanes_per_slot_for).
                     **({"epl_from_prompt": True} if args.epl_from_prompt else {}),
-                    # Replicas from code-phase tables, fused with the pack (--psi-synth).
-                    **({"psi_synth": True} if args.psi_synth else {}),
+                    # Replicas from code-phase tables, fused with the pack (--psi-synth), on
+                    # the chains whose row allows it: a Psi table spans one period of the code,
+                    # so a code with no short one (GLO_L2P) takes the Phi gather instead.
+                    **({"psi_synth": row.psi_synth} if args.psi_synth else {}),
                     "f_offset_hz": carrier_hz,
                     **(
                         {"prn_freq_offset_hz": chain["prn_df"]}
@@ -2127,6 +2129,7 @@ INJECT_ROW_KEYS = (
     "set_prns_endpoint",
 )
 INJECT_ROW_OPTIONAL_KEYS = (
+    "psi_synth",
     "prn_freq_offset_hz",
     "trim_endpoint",
     "set_nav_symbols_endpoint",
@@ -4368,7 +4371,8 @@ def main():
     ap.add_argument(
         "--psi-synth",
         action="store_true",
-        help="cudaGnssChordTrack psi_synth on every chain: replica synthesis from per-PRN "
+        help="cudaGnssChordTrack psi_synth on every chain whose row allows it (psi-synth, default "
+        "true): replica synthesis from per-PRN "
         "code-phase tables over the full PFB span, fused with the N^2 pack (one launch per "
         "record instead of gnss_waveform + gnss_pack44; lib/cuda/cudaGnssPsiSynth.hpp). "
         "Requires --epl-from-prompt. The replica carries +1.1%% more energy than the "
