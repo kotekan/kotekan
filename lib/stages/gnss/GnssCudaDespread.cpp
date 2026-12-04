@@ -936,8 +936,58 @@ void GnssCudaDespread::set_epl_from_prompt() {
     _impl->epl_rot = true;
 }
 
+/// Largest Psi tables set_psi_synth accepts, as float2: per PRN slot, and summed over the
+/// engine's slots. The largest flown at 2026-12-04 is GLO_L2OC_P_OC's, 3.1 MiB per slot on a
+/// GPU holding two of its channels (~44 MiB for 14 slots).
+static constexpr double PSI_SLOT_MAX_BYTES = 64.0 * 1048576.0;
+static constexpr double PSI_ENGINE_MAX_BYTES = 512.0 * 1048576.0;
+/// The largest |Doppler| / carrier the bound is checked at (+-60 kHz at L band).
+static constexpr double PSI_MAX_DOPPLER_FRAC = 5e-5;
+
 void GnssCudaDespread::set_psi_synth(double refresh_hz) {
     Impl& im = *_impl;
+    // A Psi table spans one primary period of the code, the shortest one above the PFB span. A
+    // code with no shorter period (GLO_L2P's 1 s m-sequence) would need a table as long as the
+    // code, hundreds of MB per slot: refuse it here, at startup, rather than at the first build.
+    // The span moves with Doppler, so the period is taken at both ends of the range.
+    double total = 0.0;
+    for (int p = 0; p < im.n_prn; ++p) {
+        double slot = 0.0;
+        long P = 0;
+        int G = 0;
+        for (double d : {-PSI_MAX_DOPPLER_FRAC, PSI_MAX_DOPPLER_FRAC}) {
+            const double cps = im.bank.eff_chip_rate() / im.fs * (1.0 + d);
+            const int n_full = (int)std::ceil((double)(im.Lf - 1) * cps) + 2;
+            const int g = gnss_cuda::psi_grid_for(1.0 / cps);
+            const long q =
+                gnss_cuda::psi_primary_period(im.bank.full_code(p).data(), im.code_len, n_full);
+            const double b = (double)im.n_chan * g * q * sizeof(float2);
+            if (q <= 0 || b > slot) {
+                slot = b;
+                P = q;
+                G = g;
+            }
+            if (q <= 0)
+                break;
+        }
+        if (P <= 0 || slot > PSI_SLOT_MAX_BYTES)
+            throw std::runtime_error(
+                "GnssCudaDespread: PRN slot " + std::to_string(p) + ": its Psi table would be "
+                + std::to_string(im.n_chan) + " channels x " + std::to_string(G) + " x "
+                + std::to_string(P) + " chips (the code's primary period, of "
+                + std::to_string(im.code_len) + "), " + std::to_string((long)(slot / 1048576.0))
+                + " MiB, over the " + std::to_string((long)(PSI_SLOT_MAX_BYTES / 1048576.0))
+                + " MiB limit: run this chain without psi_synth");
+        total += slot;
+    }
+    if (total > PSI_ENGINE_MAX_BYTES)
+        throw std::runtime_error("GnssCudaDespread: Psi tables of " + std::to_string(im.n_prn)
+                                 + " slots would take " + std::to_string((long)(total / 1048576.0))
+                                 + " MiB, over the "
+                                 + std::to_string((long)(PSI_ENGINE_MAX_BYTES / 1048576.0))
+                                 + " MiB limit: run this chain without psi_synth");
+    INFO_NON_OO("GnssCudaDespread: Psi tables up to {:.1f} MiB over {:d} slots (float2)",
+                total / 1048576.0, im.n_prn);
     im.psi_on = true;
     im.psi_refresh_hz = refresh_hz;
     INFO_NON_OO("GnssCudaDespread: Psi synthesis ARMED (table refresh {:g} Hz, {:s} tables, "

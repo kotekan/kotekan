@@ -25,6 +25,8 @@
 #include <cstring>
 #include <cuda_runtime.h>
 #include <numeric>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 using cf = std::complex<float>;
@@ -792,6 +794,30 @@ int main(int argc, char** argv) {
 
         cudaFree(d_deq);
         cudaFree(d_scale);
+    }
+
+    // --- set_psi_synth's table bound: GLO_L2P's 1 s m-sequence has no period below its length,
+    // so its Psi table would be the whole code and set_psi_synth refuses it; L1 C/A's 1023-chip
+    // period passes.
+    for (const char* name : {"GLO_L2P", "GPS_L1CA"}) {
+        const double pfs = 20.0e6;
+        const int pN = 10;
+        gnss::ChannelizedReplicaBank pbank(*gnss::signal_by_name(name), pfs, 5.0e6, pN, taps,
+                                           dsp::window_from_string("hamming"), {1, 2});
+        std::vector<int> pids((size_t)pN);
+        std::iota(pids.begin(), pids.end(), 0);
+        GnssCudaDespread pgpu(pbank, 2, pids, 1000, pfs);
+        bool refused = false;
+        try {
+            pgpu.set_psi_synth();
+        } catch (const std::runtime_error& e) {
+            refused = true;
+            printf("psi bound %s: %s\n", name, e.what());
+        }
+        const bool ok = refused == (std::string(name) == "GLO_L2P");
+        printf("psi bound %s: %s (%s)\n", name, refused ? "refused" : "accepted",
+               ok ? "PASS" : "FAIL");
+        pass &= ok;
     }
 
     // --- Throughput bench: GnssCudaDespread::despread_batch (upload_window, one batched launch and

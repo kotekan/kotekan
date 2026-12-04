@@ -140,6 +140,10 @@ public:
     /// frames; a swapped slot (set_prn) goes through the same. A table past the refresh band
     /// keeps serving while its replacement builds, up to twice the band, so a refresh never
     /// darkens a slot.
+    ///
+    /// Throws std::runtime_error if a slot's table would be over 64 MiB, or the engine's over
+    /// 512 MiB: a table spans one primary period of the code, so a code with no short period
+    /// (GLO_L2P) needs the Phi path.
     void set_psi_synth(double refresh_hz = 30.0);
 
     /// Under @ref set_psi_synth: may PRN slot @p p be despread this record at this Doppler?
