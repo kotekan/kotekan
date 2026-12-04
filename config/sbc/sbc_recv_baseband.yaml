@@ -1,0 +1,100 @@
+---
+#
+# sbc_recv_baseband.yaml
+#
+# Runs on the capture node (panoseti). bufferRecv takes the voltage frames from the SBC
+# (sbc_send.yaml) into a ring buffer; basebandReadout keeps the ring mostly full and, on
+# POST /baseband, copies the requested time range out one frequency per frame; BasebandWriter
+# writes those dumps to raw files. Same frame layout and stage chain as config/chord/pathfinder.j2
+# and recv_baseband.j2, at small sizes.
+#
+type: config
+log_level: INFO
+
+samples_per_data_set: 1024
+num_local_freq: 4
+num_elements: 16
+baseband_samples_per_frame: 4096
+# Ring: 1024 frames of 64 KiB hold about 5 s of data.
+ring_depth: 1024
+ring_margin: 16
+output_depth: 64
+
+telescope:
+    log_level: ERROR
+    name: CHORDTelescope
+    sampling_rate_MHz: 3200.0
+    fft_length: 16384
+    nyquist_zone: 1
+    min_science_freq_MHz: 150
+    max_science_freq_MHz: 1599.8046875
+    origin_itrs_lat_deg: 49.32075144444
+    origin_itrs_lon_deg: -119.62081125
+    dish_coelev_deg: -27.3
+    grid_x_axis: [1.0, 0.0, 0.0]
+    grid_y_axis: [0.0, 1.0, 0.0]
+    dish_elev_axis: [1.0, 0.0, 0.0]
+    dish_vert_axis: [0.0, 0.0, 1.0]
+    require_gps: false
+    eop_updatable_config: /earth_rotation_data
+    dish_grid_size_x: 8
+    dish_grid_size_y: 2
+    num_polarizations: 2
+    num_dishes: 8
+    dish_inputs: []
+
+earth_rotation_data:
+    kotekan_update_endpoint: json
+    earth_orientation_parameter_table:
+        - t_inst_ns: 0
+          delta_UT1_inst: 0.1
+          xp_as: -0.5
+          yp_as: 0.6
+
+main_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 2 * ring_depth
+
+baseband_pool:
+    kotekan_metadata_pool: BasebandMetadata
+    num_metadata_objects: 2 * output_depth
+
+# The ring. peek_hold: basebandReadout holds its frames long after the producer has released them.
+host_voltage_buffer:
+    kotekan_buffer: ndarray
+    peek_hold: true
+    num_frames: ring_depth
+    value_type: int4x2_swapped_withoffset
+    extents: [samples_per_data_set, num_local_freq, 2, num_elements / 2]
+    dimnames: ["T", "F", "P", "D"]
+    metadata_pool: main_pool
+
+# One frequency per frame, named in the frame's BasebandMetadata.
+baseband_output_buffer:
+    kotekan_buffer: ndarray
+    num_frames: output_depth
+    value_type: int4x2_swapped_withoffset
+    extents: [1, baseband_samples_per_frame, 2, num_elements / 2]
+    dimnames: ["F", "T", "P", "D"]
+    metadata_pool: baseband_pool
+
+recv_voltage:
+    kotekan_stage: bufferRecv
+    use_frame_desc: true
+    buf: host_voltage_buffer
+    listen_port: 11050
+    drop_frames: true
+
+baseband:
+    max_dump_samples: 16384
+    num_frames_buffer: ring_depth - ring_margin
+    readout:
+        kotekan_stage: basebandReadout
+        in_buf: host_voltage_buffer
+        out_buf: baseband_output_buffer
+
+write_baseband:
+    kotekan_stage: BasebandWriter
+    in_buf: baseband_output_buffer
+    root_path: /tmp/sbc_baseband
+    samples_per_data_set: baseband_samples_per_frame

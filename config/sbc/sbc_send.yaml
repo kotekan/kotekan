@@ -1,0 +1,81 @@
+---
+#
+# sbc_send.yaml
+#
+# Runs on an SBC. testDataGen makes baseband-format voltage frames and bufferSend streams them to
+# the capture node (sbc_recv_baseband.yaml) over TCP. Sizes are small: frame_size = 64 KiB.
+#
+type: config
+log_level: INFO
+
+# Same frame layout as the CHORD host_voltage_buffer: [T, F, P, D] int4x2_swapped_withoffset.
+samples_per_data_set: 1024
+num_local_freq: 4
+num_elements: 16
+buffer_depth: 16
+
+telescope:
+    log_level: ERROR
+    name: CHORDTelescope
+    sampling_rate_MHz: 3200.0
+    fft_length: 16384
+    nyquist_zone: 1
+    min_science_freq_MHz: 150
+    max_science_freq_MHz: 1599.8046875
+    origin_itrs_lat_deg: 49.32075144444
+    origin_itrs_lon_deg: -119.62081125
+    dish_coelev_deg: -27.3
+    grid_x_axis: [1.0, 0.0, 0.0]
+    grid_y_axis: [0.0, 1.0, 0.0]
+    dish_elev_axis: [1.0, 0.0, 0.0]
+    dish_vert_axis: [0.0, 0.0, 1.0]
+    require_gps: false
+    eop_updatable_config: /earth_rotation_data
+    dish_grid_size_x: 8
+    dish_grid_size_y: 2
+    num_polarizations: 2
+    num_dishes: 8
+    dish_inputs: []
+
+earth_rotation_data:
+    kotekan_update_endpoint: json
+    earth_orientation_parameter_table:
+        - t_inst_ns: 0
+          delta_UT1_inst: 0.1
+          xp_as: -0.5
+          yp_as: 0.6
+
+main_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 8 * buffer_depth
+
+voltage_buffer:
+    kotekan_buffer: ndarray
+    num_frames: buffer_depth
+    value_type: int4x2_swapped_withoffset
+    extents: [samples_per_data_set, num_local_freq, 2, num_elements / 2]
+    dimnames: ["T", "F", "P", "D"]
+    metadata_pool: main_pool
+
+gen_voltage:
+    kotekan_stage: testDataGen
+    log_level: WARN
+    type: random
+    seed: 1
+    out_buf: voltage_buffer
+    name: E
+    array_shape: [samples_per_data_set, num_local_freq, 2, num_elements / 2]
+    dim_name: ["T", "F", "P", "D"]
+    samples_per_data_set: samples_per_data_set
+    num_local_freq: num_local_freq
+    manual_freq_ids: [100, 101, 102, 103]
+    wait: true
+
+send_voltage:
+    kotekan_stage: bufferSend
+    use_frame_desc: true
+    buf: voltage_buffer
+    server_ip: 192.168.88.1
+    server_port: 11050
+    reconnect_time: 2
+    drop_frames: true
