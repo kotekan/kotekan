@@ -215,6 +215,9 @@ inline bool iceBoardStandard::advance_frame(uint64_t new_seq, bool first_time) {
     get_chord_metadata(out_buf, out_frame_id)->set_stream_id(encoded_id);
     get_chord_metadata(out_buf, out_frame_id)->set_dataset_id(fpga_dataset);
 
+    // The zeroSamples stage adds the lost samples of the frame to this count
+    get_chord_metadata(out_buf, out_frame_id)->set_lost_timesamples(0);
+
     return true;
 }
 
