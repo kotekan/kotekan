@@ -41,17 +41,17 @@
  *     @buffer_metadata GnssChanMetadata
  *
  * @conf sample_rate, freq, carrier_hz, channel_hz, min_freq_id, max_freq_id  As GnssMirrorBand's.
- * @conf frame0_utc   Double (default: the telescope's time of sample 0, from /gps_time). UTC of
- *                    sample 0, seconds, as the tracker that measures the phases labels them.
  * @conf integration_frames Int (default 62). Frames per result.
  * @conf max_model_age_s Double (default 2). A model further than this from a frame is not used.
  *
  * @par REST
- * POST `<unique_name>/set_phase`: [{prn, utc, cycles, hz, hz_per_s}], each satellite's carrier
- * phase relative to freq, as a tracker on the same samples measures it: `cycles` at `utc`,
- * advancing at `hz` (the carrier offset from freq, e.g. 2.6e6 + Doppler) changing at `hz_per_s`.
- * A model replaces the satellite's last one. GET `<unique_name>/get_status`: the last result,
- * {utc, frames, min_freq_id, prns: [{prn, frames, rho: [[re, im] per channel]}]}.
+ * POST `<unique_name>/set_phase`: [{prn, t, cycles, hz, hz_per_s}], each satellite's carrier
+ * phase relative to freq, as a tracker on the same samples measures it: `cycles` at `t` seconds
+ * from sample 0 (sample_seq / sample_rate), advancing at `hz` (the carrier offset from freq,
+ * e.g. 2.6e6 + Doppler) changing at `hz_per_s`. Times are relative to sample 0 because an
+ * absolute UTC double resolves only ~0.24 us. A model replaces the satellite's last one.
+ * GET `<unique_name>/get_status`: the last result, {t (its start), frames, min_freq_id,
+ * samples_per_frame, prns: [{prn, frames, rho: [[re, im] per channel]}]}.
  */
 class GnssMirrorCheck : public kotekan::Stage {
 public:
@@ -62,7 +62,7 @@ public:
 
 private:
     struct Model {
-        double utc, cycles, hz, hz_per_s;
+        double t, cycles, hz, hz_per_s;
     };
     struct Sum {
         std::vector<std::complex<double>> corr;
@@ -75,21 +75,21 @@ private:
     /// Add one frame of products to the sum of every satellite with a model near the frame.
     void add_frame(int64_t seq, const std::complex<float>* mirror,
                    const std::complex<float>* direct);
-    void publish(double utc);
+    void publish(double t);
 
     Buffer* _mirror_buf;
     Buffer* _direct_buf;
     std::unique_ptr<gnss::MirrorBand> _band;
     size_t _blocks, _n_chan, _samples; ///< blocks, channels and samples per channel per frame
     int _min_freq_id;
-    double _sample_rate, _frame0_utc, _max_age_s;
+    double _sample_rate, _max_age_s;
     int _integration_frames;
 
     std::vector<std::complex<float>> _prod, _rot;
     std::vector<double> _pow;
     std::map<int, Sum> _sums;
     int _frames = 0;
-    double _utc_start = 0;
+    double _t_start = 0;
 
     std::mutex _m; ///< guards _models and _status
     std::map<int, Model> _models;

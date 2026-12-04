@@ -2,7 +2,6 @@
 
 #include "GnssChanMetadata.hpp" // for get_gnss_chan_metadata, metadata_is_gnss_chan
 #include "StageFactory.hpp"     // for REGISTER_KOTEKAN_STAGE
-#include "Telescope.hpp"        // for Telescope
 #include "kotekanLogging.hpp"   // for FATAL_ERROR
 
 #include <cmath>      // for fabs, M_PI
@@ -54,14 +53,6 @@ GnssMirrorCheck::GnssMirrorCheck(Config& config, const std::string& unique_name,
         return;
     }
 
-    // As the GNSS stages take it: the config's value, else the telescope's time of sample 0.
-    _frame0_utc = config.get_default<double>(unique_name, "frame0_utc", 0.0);
-    if (_frame0_utc <= 0 && Telescope::instance().gps_time_enabled())
-        _frame0_utc = Telescope::instance().to_time_ns(0) * 1e-9;
-    if (_frame0_utc <= 0) {
-        FATAL_ERROR("GnssMirrorCheck[{:s}]: no frame0_utc and no /gps_time", unique_name);
-        return;
-    }
     _integration_frames = config.get_default<int>(unique_name, "integration_frames", 62);
     _max_age_s = config.get_default<double>(unique_name, "max_model_age_s", 2.0);
     _prod.resize(_n_chan * _samples);
@@ -105,9 +96,11 @@ void GnssMirrorCheck::main_thread() {
 }
 
 void GnssMirrorCheck::add_frame(int64_t seq, const cf* mirror, const cf* direct) {
-    const double t_frame = _frame0_utc + (double)seq / _sample_rate;
+    // Times are seconds from sample 0: as absolute UTC a double resolves only ~0.24 us, a
+    // third of a cycle at a few MHz of baseband carrier.
+    const double t_frame = (double)seq / _sample_rate;
     if (_frames == 0)
-        _utc_start = t_frame;
+        _t_start = t_frame;
     for (size_t c = 0; c < _n_chan; ++c) {
         double p = 0;
         for (size_t k = 0; k < _samples; ++k) {
@@ -125,12 +118,12 @@ void GnssMirrorCheck::add_frame(int64_t seq, const cf* mirror, const cf* direct)
     }
     const size_t n = _band->block_samples(), m = _band->out_per_block();
     for (const auto& [prn, mod] : models) {
-        if (std::fabs(t_frame - mod.utc) > _max_age_s)
+        if (std::fabs(t_frame - mod.t) > _max_age_s)
             continue;
         for (size_t b = 0; b < _blocks; ++b)
             for (size_t j = 0; j < m; ++j) {
                 const double dt =
-                    (t_frame - mod.utc) + ((double)(b * n) + (double)(j * n) / m) / _sample_rate;
+                    (t_frame - mod.t) + ((double)(b * n) + (double)(j * n) / m) / _sample_rate;
                 const double phase = mod.cycles + mod.hz * dt + 0.5 * mod.hz_per_s * dt * dt;
                 const double rot = _band->rotation_cycles(seq + (int64_t)(b * n), j, phase);
                 _rot[b * m + j] = std::polar(1.0f, (float)(-2 * M_PI * rot));
@@ -150,10 +143,10 @@ void GnssMirrorCheck::add_frame(int64_t seq, const cf* mirror, const cf* direct)
         ++s.frames;
     }
     if (++_frames >= _integration_frames)
-        publish(_utc_start);
+        publish(_t_start);
 }
 
-void GnssMirrorCheck::publish(double utc) {
+void GnssMirrorCheck::publish(double t) {
     nlohmann::json prns = nlohmann::json::array();
     for (const auto& [prn, s] : _sums) {
         nlohmann::json rho = nlohmann::json::array();
@@ -163,7 +156,7 @@ void GnssMirrorCheck::publish(double utc) {
         }
         prns.push_back({{"prn", prn}, {"frames", s.frames}, {"rho", rho}});
     }
-    nlohmann::json status = {{"utc", utc},
+    nlohmann::json status = {{"t", t},
                              {"frames", _frames},
                              {"min_freq_id", _min_freq_id},
                              {"samples_per_frame", _samples},
@@ -182,7 +175,7 @@ void GnssMirrorCheck::set_phase_callback(kotekan::connectionInstance& conn,
         std::lock_guard<std::mutex> lk(_m);
         for (const auto& a : request)
             _models[a.at("prn").get<int>()] =
-                Model{a.at("utc").get<double>(), a.at("cycles").get<double>(),
+                Model{a.at("t").get<double>(), a.at("cycles").get<double>(),
                       a.at("hz").get<double>(), a.value("hz_per_s", 0.0)};
     } catch (const std::exception& e) {
         conn.send_error(std::string("bad phase models: ") + e.what(),
