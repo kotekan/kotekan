@@ -28,8 +28,8 @@ namespace {
 
 /// Return why the runtime bundle may not mask, or an empty string when it may.
 /// Every channel with status "calibrated" must carry the mask_qualification record that
-/// pilotproxy's bind-fixed-words writes (qualify-bundle in earlier releases). Pending channels never reach a mask; the control does only
-/// with mask_control, which needs no qualification.
+/// pilotproxy's bind-fixed-words writes (qualify-bundle in earlier releases). Pending channels
+/// never reach a mask; the control does only with mask_control, which needs no qualification.
 std::string mask_unqualified_reason(const std::string& path) {
     std::ifstream stream(path);
     if (!stream)
