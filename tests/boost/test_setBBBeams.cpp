@@ -1,5 +1,6 @@
 #define BOOST_TEST_MODULE "test_setBBBeams"
 
+#include "CHORDTelescope.hpp"        // for CHORDTelescope
 #include "Config.hpp"                // for Config
 #include "Telescope.hpp"             // for Telescope
 #include "buffer.hpp"                // for Buffer
@@ -48,7 +49,8 @@ static json tracking(const target& t) {
 
 // The pointing vector of a target in the GRID frame, for the output frame that starts at `seq`
 static vec3d_t grid_vector(const target& t, std::uint64_t seq) {
-    const Telescope& tel = Telescope::instance();
+    // The cast also links CHORDTelescope's registration from the static library
+    const auto& tel = Telescope::instance().cast<CHORDTelescope>();
     return tel.vec_cirs_ra_dec_to_grid(t.ra, t.dec,
                                        tel.get_EOP_at_time_ns(tel.to_time_ns(seq + lifetime / 2)));
 }

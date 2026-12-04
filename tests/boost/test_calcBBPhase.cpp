@@ -1,5 +1,6 @@
 #define BOOST_TEST_MODULE "test_calcBBPhase"
 
+#include "CHORDTelescope.hpp"        // for CHORDTelescope
 #include "Config.hpp"                // for Config
 #include "NDArray.hpp"               // for NDArray
 #include "StageFactory.hpp"          // for StageFactoryRegistry
@@ -215,7 +216,8 @@ struct harness {
     // Consume phase frame `frame` and compare it with the geometric phases times the weights of
     // `table` (no gains if negative), for the bad feed `bad`
     void check_phase(int frame, int table, int bad, bool second_beam_on = true) {
-        const Telescope& telescope = Telescope::instance();
+        // The cast also links CHORDTelescope's registration from the static library
+        const auto& telescope = Telescope::instance().cast<CHORDTelescope>();
         const std::vector<vec3d_t> feed_pos_m =
             telescope.get_feed_positions_m(num_elements, telescope.fiducial_element_order());
         // The geometry is that of the grid: without it the second beam would test nothing
