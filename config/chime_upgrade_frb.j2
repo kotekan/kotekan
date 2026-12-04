@@ -1879,16 +1879,16 @@ write_failed_vis:
 #    create_single_file: true
 #    input_order: CHIMEBeamformer
 #
-#write_upchan_U16_voltage:
-#    kotekan_stage: hdf5FileWrite
-#    #max_frames: 1
-#    log_level: warn
-#    use_compression: false
-#    base_dir: frb_beams
-#    in_buf: host_upchan_U16_voltage_buffer
-#    file_name: host_upchan_U16_voltage_buffer
-#    create_single_file: true
-#    input_order: CHIMEBeamformer
+write_upchan_U16_voltage:
+    kotekan_stage: hdf5FileWrite
+    #max_frames: 1
+    log_level: warn
+    use_compression: false
+    base_dir: frb_beams
+    in_buf: host_upchan_U16_voltage_buffer
+    file_name: host_upchan_U16_voltage_buffer
+    create_single_file: true
+    input_order: CHIMEBeamformer
 
 write_frb2:
     kotekan_stage: hdf5FileWrite
