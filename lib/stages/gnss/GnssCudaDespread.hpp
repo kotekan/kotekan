@@ -88,11 +88,13 @@ public:
         long long nav_frame = -1;
         const guowang::Gw1202NavPages* nav_pages = nullptr;
         /// Streamed data signs (TrackChain's set_nav_symbols), used without nav_pages: nav[k]
-        /// is the sign of the k-th code period from this record's first, as
-        /// gnss_cuda::PsiJob::nav. psi_synth only.
+        /// is the sign of the k-th data symbol from this record's first. Under psi_synth a
+        /// symbol is one code period (gnss_cuda::PsiJob::nav); on the waveform path it is
+        /// nav_symbol_chips long (combined chips; 0 = one code period).
         static constexpr int NAV_N = 16;
         std::array<int8_t, NAV_N> nav{};
         bool nav_on = false;
+        double nav_symbol_chips = 0.0;
     };
 
     /// Despread every spec's E/P/L in one kernel launch, against the uploaded window, and wait

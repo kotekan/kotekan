@@ -23,6 +23,9 @@
  */
 namespace gnss_cuda {
 
+/// Entries of DespreadJob::nav: data symbols one window can span.
+constexpr int DESPREAD_NAV_N = 16;
+
 /// One PRN's correlator quad: everything that varies within a batch. Carries its own device Phi
 /// table pointers and filter span, so one launch can mix PRNs from different Doppler buckets.
 ///
@@ -82,6 +85,12 @@ struct DespreadJob {
     /// cudaGnssDespreadTest.cpp), and a field inserted earlier would shift every later
     /// initializer.
     int d_first = 0;
+    /// Streamed data signs on the waveform path (launch_waveform): nav[k] is the sign of the
+    /// k-th data symbol from the window's first, applied to the hop's carrier phasor, and symbol
+    /// k + 1 starts at hop nav_edge[k]. nav_n = 0 applies none.
+    int nav_n = 0;
+    int nav_edge[DESPREAD_NAV_N - 1] = {};
+    int8_t nav[DESPREAD_NAV_N] = {};
 };
 
 /// Batch-shared geometry.

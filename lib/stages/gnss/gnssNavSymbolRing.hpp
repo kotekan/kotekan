@@ -8,6 +8,7 @@
 #define GNSS_NAV_SYMBOL_RING_HPP
 
 #include <algorithm> // for fill
+#include <cmath>     // for floor, llround
 #include <cstddef>   // for size_t
 #include <cstdint>   // for int64_t, int8_t, uint32_t
 #include <vector>    // for vector
@@ -66,6 +67,22 @@ private:
     uint32_t stream = 0;
     bool have_stream = false;
 };
+
+/// The streamed data symbol at a hop, as NavSymbolRing keys it. A seed's @c frame_at_ref counts
+/// @c frame_chips units up to its ref_hop, where the code phase is @c phase_ref (in [0, code
+/// length)); @c phase_now is the hop's phase from the same start. All in combined chips. A symbol
+/// is @c symbol_chips, a multiple of @c frame_chips, and a code period starts on a symbol. With
+/// one frame and one symbol per code period (L2C CM, B2b-I) this is frame_at_ref plus the whole
+/// periods since. -1 for a negative index.
+inline int64_t nav_symbol_index(int64_t frame_at_ref, double frame_chips, double symbol_chips,
+                                double phase_ref, double phase_now) {
+    const int64_t per = std::llround(symbol_chips / frame_chips);
+    const int64_t f0 = frame_at_ref - (int64_t)std::floor(phase_ref / frame_chips);
+    if (f0 < 0 || per < 1)
+        return -1;
+    const int64_t a = f0 / per, r = f0 - a * per;
+    return a + (int64_t)std::floor(((double)r * frame_chips + phase_now) / symbol_chips);
+}
 
 } // namespace gnss
 

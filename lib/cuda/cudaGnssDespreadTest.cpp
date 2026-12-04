@@ -17,6 +17,7 @@
 #include "gnssChannelizedReplica.hpp"
 #include "gnssSignal.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -427,6 +428,59 @@ int main(int argc, char** argv) {
             printf("CHORD split (waveform + NxM) vs fused despread, N=1: corr %.3e (< %.0e) "
                    "energy %.3e (exact) %s\n",
                    cmax, CORR_TOL, emax, split_ok ? "OK" : "FAIL");
+
+            // --- Streamed data signs on the waveform path: job 0 carries three symbols, the
+            // middle one negative; its wave rows must be the unsigned ones negated over exactly
+            // the middle symbol's hops, and every other job and every energy unchanged.
+            {
+                std::vector<gnss_cuda::DespreadJob> nj = jobs;
+                const int e1 = n_hops / 3, e2 = 2 * n_hops / 3;
+                nj[0].nav_n = 3;
+                nj[0].nav_edge[0] = e1;
+                nj[0].nav_edge[1] = e2;
+                nj[0].nav[0] = 1;
+                nj[0].nav[1] = -1;
+                nj[0].nav[2] = 1;
+                gnss_cuda::DespreadJob* d_nj = nullptr;
+                float2* d_nwave = nullptr;
+                double* d_nen = nullptr;
+                const size_t nw = (size_t)3 * n_spec * n_chan * n_hops;
+                CK(cudaMalloc(&d_nj, nj.size() * sizeof(gnss_cuda::DespreadJob)));
+                CK(cudaMalloc(&d_nwave, nw * sizeof(float2)));
+                CK(cudaMalloc(&d_nen, (size_t)4 * n_spec * n_chan * sizeof(double)));
+                CK(cudaMemcpy(d_nj, nj.data(), nj.size() * sizeof(gnss_cuda::DespreadJob),
+                              cudaMemcpyHostToDevice));
+                CK(gnss_cuda::launch_waveform(d_code, d_nj, n_spec, n_chan, p, nullptr, d_nwave,
+                                              d_nen, 0));
+                CK(cudaDeviceSynchronize());
+                std::vector<float2> w0(nw), w1(nw);
+                std::vector<double> en((size_t)4 * n_spec * n_chan);
+                CK(cudaMemcpy(w0.data(), d_wave, nw * sizeof(float2), cudaMemcpyDeviceToHost));
+                CK(cudaMemcpy(w1.data(), d_nwave, nw * sizeof(float2), cudaMemcpyDeviceToHost));
+                CK(cudaMemcpy(en.data(), d_nen, en.size() * sizeof(double),
+                              cudaMemcpyDeviceToHost));
+                long bad = 0, flipped = 0;
+                for (int b = 0; b < n_spec; ++b)
+                    for (int t = 0; t < 3; ++t)
+                        for (int c = 0; c < n_chan; ++c)
+                            for (int m = 0; m < n_hops; ++m) {
+                                const size_t k = ((size_t)(3 * b + t) * n_chan + c) * n_hops + m;
+                                const float sg = (b == 0 && m >= e1 && m < e2) ? -1.f : 1.f;
+                                if (w1[k].x != sg * w0[k].x || w1[k].y != sg * w0[k].y)
+                                    ++bad;
+                                else if (sg < 0.f && (w0[k].x != 0.f || w0[k].y != 0.f))
+                                    ++flipped;
+                            }
+                const bool en_ok = std::equal(en.begin(), en.end(), ne.begin());
+                const bool nav_ok = bad == 0 && flipped > 0 && en_ok;
+                printf("waveform data signs: %ld samples differ from +-the unsigned wave, %ld "
+                       "flipped, energies %s: %s\n",
+                       bad, flipped, en_ok ? "equal" : "DIFFER", nav_ok ? "OK" : "FAIL");
+                pass &= nav_ok;
+                cudaFree(d_nj);
+                cudaFree(d_nwave);
+                cudaFree(d_nen);
+            }
 
             // --- E/L from the prompt (launch_waveform's rot) vs the fused kernel's own E/L ---
             // Row 0 (the prompt - ds trial) is the prompt rotated by +2 pi (f_c - f_car)

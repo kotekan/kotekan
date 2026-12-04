@@ -30,6 +30,8 @@ using gnss_cuda::cmulf;
 /// DATA (with ROT): also the data component's prompt, from @p code2 at @p jobs2's code offset
 /// and length, gathered in the same chip walk (chip_gather3); @p wave2 and @p energy2 are laid
 /// out as @p wave and @p energy, and only their prompt rows are synthesised.
+/// A job's streamed data signs (DespreadJob::nav) multiply each hop's carrier phasor; not with
+/// DATA, whose pair carries no data signs.
 template<int MAXT, class PHI = float2, bool ROT = false, bool IMAGE_A = true, bool DATA = false>
 __global__ __launch_bounds__(MAXT) void
 gnss_waveform_kernel(const int8_t* __restrict__ code,
@@ -98,7 +100,14 @@ gnss_waveform_kernel(const int8_t* __restrict__ code,
         // cross-record estimators (deep fold, ADR, spectrum window sum) integrate.
         int chip0[3];
         float phi[3];
-        const float2 pa = gnss_cuda::hop_phase<ROT ? 1 : 3>(hp, mh, chip0, phi);
+        float2 pa = gnss_cuda::hop_phase<ROT ? 1 : 3>(hp, mh, chip0, phi);
+        if (!DATA && job.nav_n > 0) {
+            int k = 0;
+            while (k < job.nav_n - 1 && mh >= job.nav_edge[k])
+                ++k;
+            if (job.nav[k] < 0)
+                pa = make_float2(-pa.x, -pa.y);
+        }
         const float2 pb = make_float2(pa.x, -pa.y);
         const bool in_head = (mh < job.m_head);
 

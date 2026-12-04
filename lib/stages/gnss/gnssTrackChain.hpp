@@ -86,8 +86,14 @@ namespace gnss {
  *                       symbols streamed from another receiver, a JSON array of {prn, sym0,
  *                       signs, stream_id}: signs a string of '+' and '-', sym0 the first's index
  *                       as gnss::NavSymbolRing keys it. A seed's nav_frame_at_ref is then that
- *                       index for the code period at its ref_hop, and a record whose periods
- *                       are all held has their signs wiped from its replica (psi_synth only).
+ *                       index for the code period at its ref_hop, and a record whose symbols
+ *                       are all held has their signs wiped from its replica.
+ * @conf nav_frame_chips  Int, default the code length. Component chips per unit of a seed's
+ *                       nav_frame_at_ref: the broker counts its primary periods (GLO_L2P: 1 ms,
+ *                       5110 chips, of the 1 s code).
+ * @conf nav_symbol_chips Int, default nav_frame_chips. Component chips per streamed symbol
+ *                       (GLO_L2P: 4 ms, 20440). A multiple of nav_frame_chips that divides the
+ *                       code length; under psi_synth, the code length.
  *
  * A pilot with a per-PRN overlay its descriptor does not tile (gnss::prn_overlay: GPS_L1C_P,
  * BDS_B1C_P) needs no stream: under psi_synth a seed's nav_frame_at_ref indexes the overlay,
@@ -309,6 +315,8 @@ public:
 private:
     /// The paths of its endpoints, from its config.
     std::string _seed_ep, _set_trim_ep, _get_prns_ep, _set_prns_ep, _set_nav_ep;
+    /// Component chips per unit of a seed's nav_frame_at_ref, and per streamed symbol.
+    long nav_frame_chips = 0, nav_symbol_chips = 0;
     /// Streamed data symbols per PRN, written by set_nav_symbols, read by record_specs.
     std::mutex nav_mtx;
     std::map<int, gnss::NavSymbolRing> nav_rings;

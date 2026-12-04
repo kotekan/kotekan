@@ -29,6 +29,8 @@
 
 static_assert(GnssCudaDespread::Spec::NAV_N == gnss_cuda::PSI_NAV_N,
               "Spec::nav must match PsiJob::nav");
+static_assert(GnssCudaDespread::Spec::NAV_N == gnss_cuda::DESPREAD_NAV_N,
+              "Spec::nav must match DespreadJob::nav");
 
 namespace {
 void ck(cudaError_t e, const char* what) {
@@ -785,6 +787,24 @@ struct GnssCudaDespread::Impl {
                 n_chips,
                 m_head,
                 d_first};
+            // Streamed data signs on the waveform path: symbol k + 1 starts at the first hop whose
+            // prompt code phase (cp_ref plus the hop advance, as the kernel's hop_phase) reaches
+            // the next multiple of the symbol length. The Psi path takes them per code period.
+            if (sp.nav_on && !psi_on) {
+                const double P = sp.nav_symbol_chips > 0.0 ? sp.nav_symbol_chips : (double)code_len;
+                const double C0 = h_jobs[i].cp_ref;
+                const double adv = (double)bank.fft_len() * cps;
+                double edge = (std::floor(C0 / P) + 1.0) * P;
+                int n = 0;
+                for (; n < gnss_cuda::DESPREAD_NAV_N - 1; ++n, edge += P) {
+                    const int m = (int)std::ceil((edge - C0) / adv);
+                    if (m >= n_hops)
+                        break;
+                    h_jobs[i].nav_edge[n] = std::max(m, 0);
+                }
+                h_jobs[i].nav_n = n + 1;
+                std::copy(sp.nav.begin(), sp.nav.begin() + n + 1, h_jobs[i].nav);
+            }
             // Record what the kernel is given, read back from the job (see last_ang0).
             last_ang0[(size_t)sp.p] = h_jobs[i].ang0;
             last_phi_ddop[(size_t)sp.p] = sp.doppler_hz - table_doppler;
@@ -1135,6 +1155,9 @@ bool GnssCudaDespread::enqueue_batch_nm_pair(
     for (size_t i = 0; i < specs.size(); ++i)
         if (specs[i].p != data_specs[i].p)
             return false;
+    for (const Spec& s : specs)
+        if (s.nav_on)
+            throw std::runtime_error("GnssCudaDespread: streamed data signs on a pilot/data pair");
     if (specs.empty())
         return true;
     const int n_spec = (int)specs.size();
