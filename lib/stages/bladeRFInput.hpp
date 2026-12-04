@@ -80,7 +80,8 @@
  * @conf   ref_in_freq     Float (default 0). Frequency of a reference on the REF IN
  *                         port, in MHz. Above 0, the VCTCXO is phase-locked to it; the stage
  *                         stops kotekan if it does not lock at startup, and logs an ERROR if
- *                         the lock is lost later. 0 leaves the VCTCXO free running.
+ *                         the lock is lost later. 0 turns the PLL off, so the VCTCXO runs
+ *                         free.
  * @conf   num_buffers     Int (default 64). libbladeRF sync-interface buffers.
  * @conf   buffer_size     Int (default 32768). Samples per libbladeRF buffer, and per read.
  * @conf   num_transfers   Int (default 32). USB transfers in flight; less than
