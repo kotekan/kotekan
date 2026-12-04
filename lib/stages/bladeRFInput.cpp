@@ -604,7 +604,6 @@ void bladeRFInput::stream() {
     auto next_drop_report = std::chrono::steady_clock::now();
     auto next_pll_check = next_drop_report + std::chrono::seconds(1);
     uint64_t n_dropped = 0, reported_dropped = 0, n_discont = 0;
-    bool pll_locked = true;
 
     std::vector<int8_t> chunk(BYTES_PER_SAMPLE * _buffer_size);
     bool have_timestamp = false;
@@ -763,15 +762,10 @@ void bladeRFInput::stream() {
             // A failed read says nothing about the lock.
             if (bladerf_get_pll_lock_state(dev, &locked) == 0) {
                 pll_metric->set(locked ? 1 : 0);
-                if (locked != pll_locked) {
-                    if (locked)
-                        INFO("The VCTCXO is locked to the reference again.");
-                    else
-                        ERROR(
-                            "The VCTCXO lost lock to the {:.3f} MHz reference; the sample clock is "
-                            "free running.",
-                            _ref_in_freq / 1e6);
-                    pll_locked = locked;
+                if (!locked) {
+                    FATAL_ERROR("The VCTCXO lost lock to the {:.3f} MHz reference on REF IN.",
+                                _ref_in_freq / 1e6);
+                    return;
                 }
             }
             next_pll_check = now + std::chrono::seconds(1);
