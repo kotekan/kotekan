@@ -30,6 +30,8 @@
 #                              manager, with no sudo (see below)
 #         GNSS_NODE_USER       the account the root-started unit runs kotekan as (default
 #                              kotekan, as the stock kotekan.service; root for the old way)
+#         GNSS_START_WAIT_N    polls of :12048 per start attempt, 2-4 s each (default 100);
+#                              raise it for a config whose buffers take minutes to allocate
 #
 # Needs an interactive sudo on the target, so it uses `ssh -t` and prompts per node (`status`
 # and GNSS_AS_USER=1 need neither).
@@ -42,6 +44,8 @@ K=$GNSS_CHECKOUT
 KOTEKAN_SRC=$(gnss_kotekan_src "$K")   # the kotekan tree: build/ and lib/stages/gnss
 export KOTEKAN_SRC                      # for gen_fleet.py, which renders kotekan's templates
 BIN=${GNSS_BIN:-$KOTEKAN_SRC/build/kotekan/kotekan}
+WAIT_N=${GNSS_START_WAIT_N:-100}
+case "$WAIT_N" in ''|*[!0-9]*) echo "node_up: GNSS_START_WAIT_N must be a count" >&2; exit 2;; esac
 N=${1:?usage: node_up.sh <node> [up|down|restart|status]}
 ACT=${2:-up}
 # GNSS_CFG / GNSS_LOG run a node on a one-off config (profiling, a test) without editing
@@ -346,7 +350,7 @@ REMOTE_START_VERIFY="for attempt in 1 2 3; do \
       $SUDO $SCTL stop gnss-node 2>/dev/null || true; sleep 1; \
       $REMOTE_UP || { echo \"node_up: systemd-run failed on attempt \$attempt -- retrying\"; continue; }; \
       ok=0; \
-      for i in \$(seq 1 100); do \
+      for i in \$(seq 1 $WAIT_N); do \
         if curl -sf -m 2 -o /dev/null http://localhost:12048/telescope/time0_ns 2>/dev/null; \
           then ok=1; break; fi; \
         $SCTL is-active gnss-node 2>/dev/null | grep -qE '^activ' || break; \
