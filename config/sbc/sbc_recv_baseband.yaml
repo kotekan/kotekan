@@ -11,14 +11,16 @@
 type: config
 log_level: INFO
 
-samples_per_data_set: 1024
-num_local_freq: 4
-num_elements: 16
-baseband_samples_per_frame: 4096
-# Ring: 1024 frames of 64 KiB hold about 5 s of data.
-ring_depth: 1024
+cpu_affinity: [0, 1, 2, 3, 4, 5, 6, 7]
+
+samples_per_data_set: 128
+num_local_freq: 1
+num_elements: 128
+baseband_samples_per_frame: 128
+# Ring: 8192 frames of 16 KiB hold about 5 s of data.
+ring_depth: 8192
 ring_margin: 16
-output_depth: 64
+output_depth: 256
 
 telescope:
     log_level: ERROR
@@ -38,9 +40,9 @@ telescope:
     require_gps: false
     eop_updatable_config: /earth_rotation_data
     dish_grid_size_x: 8
-    dish_grid_size_y: 2
+    dish_grid_size_y: 8
     num_polarizations: 2
-    num_dishes: 8
+    num_dishes: 64
     dish_inputs: []
 
 earth_rotation_data:

@@ -3,15 +3,17 @@
 # sbc_send.yaml
 #
 # Runs on an SBC. testDataGen makes baseband-format voltage frames and bufferSend streams them to
-# the capture node (sbc_recv_baseband.yaml) over TCP. Sizes are small: frame_size = 64 KiB.
+# the capture node (sbc_recv_baseband.yaml) over TCP. Frames are 16 KiB (128 samples x 1 freq x 2 pol x 64 dishes), about 200 Mbit/s.
 #
 type: config
 log_level: INFO
 
+cpu_affinity: [4, 5, 6, 7]
+
 # Same frame layout as the CHORD host_voltage_buffer: [T, F, P, D] int4x2_swapped_withoffset.
-samples_per_data_set: 1024
-num_local_freq: 4
-num_elements: 16
+samples_per_data_set: 128
+num_local_freq: 1
+num_elements: 128
 buffer_depth: 16
 
 telescope:
@@ -32,9 +34,9 @@ telescope:
     require_gps: false
     eop_updatable_config: /earth_rotation_data
     dish_grid_size_x: 8
-    dish_grid_size_y: 2
+    dish_grid_size_y: 8
     num_polarizations: 2
-    num_dishes: 8
+    num_dishes: 64
     dish_inputs: []
 
 earth_rotation_data:
@@ -60,15 +62,16 @@ voltage_buffer:
 gen_voltage:
     kotekan_stage: testDataGen
     log_level: WARN
-    type: random
+    type: random_signed_offset
     seed: 1
     out_buf: voltage_buffer
     name: E
-    array_shape: [samples_per_data_set, num_local_freq, 2, num_elements / 2]
+    array_shape: [128, 1, 2, 64]   # literal: testDataGen does not evaluate expressions in lists
     dim_name: ["T", "F", "P", "D"]
-    samples_per_data_set: samples_per_data_set
-    num_local_freq: num_local_freq
-    manual_freq_ids: [100, 101, 102, 103]
+    dim_scaling: [1, 1, 1, 1]
+    samples_per_data_set: 128
+    num_local_freq: 1
+    manual_freq_ids: [100]
     wait: true
 
 send_voltage:
