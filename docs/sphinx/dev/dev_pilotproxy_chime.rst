@@ -29,10 +29,10 @@ support identity stops the pipeline. Failure recovery and pairwise masking are
 not covered by this stage.
 
 Profiles marked ``archive_review_only`` are refused for active fine
-evaluation, even when their arithmetic fields have status ``calibrated``. A
-permanent reject-all binding bypasses detector evaluation and is accepted for
-these profiles. Such candidate thresholds are for archive review only, and
-telescope use requires qualified thresholds.
+evaluation, even when they have status ``calibrated``. The candidate builder of
+earlier PilotProxy releases wrote that mark, and current bundles do not carry
+it. A permanent reject-all binding bypasses detector evaluation and is accepted
+for these profiles.
 
 Validation
 ----------
