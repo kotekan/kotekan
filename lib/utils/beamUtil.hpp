@@ -61,6 +61,7 @@ struct TrackingBBBeam {
     uint64_t id;         /// Beam ID
     double ra_cirs_deg;  /// Right Ascension of beam target in CIRS coordinates, in degrees.
     double dec_cirs_deg; /// Declination of beam target in CIRS coordinates, in degrees.
+    bool active = true;  /// False if the beam is switched off. Optional in JSON.
 };
 
 /**
