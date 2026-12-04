@@ -135,7 +135,7 @@ def test_truncated_frames_or_missing_timing_are_rejected(tmp_path, data):
 @pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
 @pytest.mark.parametrize(
     "fault",
-    [None, "mask", "powers", "timing", "missing", "uncalibrated", "no_receiver"],
+    [None, "mask", "stat", "timing", "missing", "uncalibrated", "no_receiver"],
 )
 def test_verifier_cli_checks_capture_products(
     tmp_path, monkeypatch, capsys, channel_key, fault
@@ -145,7 +145,7 @@ def test_verifier_cli_checks_capture_products(
     reference = Mock(
         return_value=(
             np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
-            np.zeros((verifier.NUM_FREQ, 3), dtype=np.uint64),
+            np.zeros((verifier.NUM_FREQ, 2), dtype=np.uint64),
             np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
         )
     )
@@ -177,20 +177,20 @@ def test_verifier_cli_checks_capture_products(
         raw_frame(payload=bytes([0x88]) * voltage_size)
     )
     masks = bytearray(verifier.NUM_FREQ)
-    powers = bytearray(verifier.NUM_FREQ * 3 * 8)
+    stats = bytearray(verifier.NUM_FREQ * 2 * 8)
     if fault == "mask":
         masks[0] = 1
-    if fault == "powers":
-        powers[0] = 1
+    if fault == "stat":
+        stats[0] = 1
     (tmp_path / "dtv_mask_0.raw").write_bytes(
         raw_frame(downsampling=4 * verifier.BLOCK_SAMPLES, payload=masks)
     )
     if fault != "missing":
-        (tmp_path / "dtv_powers_0.raw").write_bytes(
+        (tmp_path / "dtv_stat_0.raw").write_bytes(
             raw_frame(
                 sequence=0 if fault == "timing" else 557056,
                 downsampling=4 * verifier.BLOCK_SAMPLES,
-                payload=powers,
+                payload=stats,
             )
         )
     monkeypatch.setattr(
@@ -244,7 +244,7 @@ def test_default_chord_template_leaves_detector_disabled():
     config = yaml.safe_load(env.get_template("chord.j2").render())
     assert "run_dtv_detector" not in config
     assert "host_dtv_mask_buffer" not in config
-    assert "host_dtv_powers_buffer" not in config
+    assert "host_dtv_stat_buffer" not in config
 
 
 def test_pathfinder_sends_what_recv_expects():
@@ -336,7 +336,7 @@ def test_dtv_diagnostics_preserve_per_frame_metadata(apply_mask):
             dtv_enabled=not apply_mask, dtv_apply_mask=apply_mask
         )
     )
-    for name in ("write_dtv_mask", "write_dtv_powers"):
+    for name in ("write_dtv_mask", "write_dtv_stat"):
         assert config["write_data"][name]["create_single_file"] is False
 
 
@@ -355,7 +355,7 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
     assert detector["num_cuda_streams"] == 5
     commands = [(c["name"], c["cuda_stream"]) for c in detector["commands"]]
     assert commands[:2] == [("cudaPilotProxyDetector", 3), ("cudaSyncOutput", 4)]
-    assert commands[2:] == [("cudaOutputData", 4)] * 4
+    assert commands[2:] == [("cudaOutputData", 4)] * 3
 
     # Every other stage keeps the default streams 0 to 2, so 3 and 4 are free.
     def stream_keys(node, path=""):

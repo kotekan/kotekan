@@ -625,7 +625,7 @@ BOOST_AUTO_TEST_CASE(v3_reject_statistic_descriptor) {
                 meta->set_dimension_name(1, "W");
                 break;
             case 2:
-                meta->set_name("dtv_powers");
+                meta->set_name("dtv_mask");
                 break;
         }
         BOOST_CHECK_THROW(p.stage->main_thread(), FatalError);

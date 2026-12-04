@@ -14,8 +14,7 @@ The eight upstream files are:
 - `config.h`: window length and kernel settings.
 - `pilotproxy_detector.h` and `pilotproxy_detector.cu`: the C API and CUDA implementation.
 - `pilotproxy_reference.h` and `pilotproxy_reference.cpp`: CPU references for
-  packed dot products, row sums, fine power spectra and the frame powers formed
-  from them.
+  packed dot products, row sums and fine power spectra.
 - `fxfft256_ref.c` and `fxfft_master_twiddle.h`: the fixed-point FFT reference.
   Define `FXFFT256_REF_NO_MAIN` to build the transform without its file harness.
   `pilotproxy_reference.cpp` compiles it with internal linkage, so a test may

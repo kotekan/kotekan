@@ -5,7 +5,7 @@ and PILOTPROXY_TEST_BUNDLE. PILOTPROXY_SOAK_FRAMES (at least 8) also enables
 the full-size CHORD and CHIME cases described in dev_pilotproxy_testing.rst.
 
 Those cases repeat four voltage frames with two polarizations and full-rate
-fine support. Every mask, power, and support output is checked against its
+fine support. Every mask, statistic, and support output is checked against its
 CPU reference. The timeout of each pipeline is 1800 seconds unless
 PILOTPROXY_SOAK_TIMEOUT_SECONDS is set. The calibration is synthetic and applies
 only to these tests.
@@ -140,10 +140,10 @@ class Pipeline:
         masks = reference.read_raw_frames(
             str(self.directory / "out/dtv_mask_*.raw"), num_freq
         )
-        powers = reference.read_raw_frames(
-            str(self.directory / "out/dtv_powers_*.raw"), num_freq * 3 * 8
+        stats = reference.read_raw_frames(
+            str(self.directory / "out/dtv_stat_*.raw"), num_freq * 2 * 8
         )
-        assert (len(voltage), len(masks), len(powers)) == (
+        assert (len(voltage), len(masks), len(stats)) == (
             seed_count,
             num_blocks,
             num_blocks,
@@ -153,7 +153,7 @@ class Pipeline:
         products = [
             (voltage, downsample, num_times),
             (masks, block_samples * downsample, block_samples),
-            (powers, block_samples * downsample, block_samples),
+            (stats, block_samples * downsample, block_samples),
         ]
         if fine_support:
             support = reference.read_raw_frames(
@@ -179,15 +179,15 @@ class Pipeline:
             )
             for block in blocks
         ]
-        for index, (mask, power) in enumerate(zip(masks, powers)):
+        for index, (mask, stat) in enumerate(zip(masks, stats)):
             want = expected[index % len(expected)]
-            want_mask, want_power = want[:2]
+            want_mask, want_stat = want[:2]
             np.testing.assert_array_equal(
                 mask.payload, want_mask, err_msg=f"block {index} mask"
             )
-            got_power = power.payload.view("<u8").reshape(num_freq, 3)
+            got_stat = stat.payload.view("<u8").reshape(num_freq, 2)
             np.testing.assert_array_equal(
-                got_power, want_power, err_msg=f"block {index} powers"
+                got_stat, want_stat, err_msg=f"block {index} stat"
             )
             if fine_support:
                 got_support = support[index].payload.view("<i4").reshape(num_freq, 2)
@@ -206,7 +206,7 @@ def add_output(pipeline, product, frame_size):
     """Add an optional detector output and a raw writer for it."""
     config = pipeline.config
     name = f"dtv_{product}"
-    config[f"host_{name}_buffer"] = copy.deepcopy(config["host_dtv_powers_buffer"])
+    config[f"host_{name}_buffer"] = copy.deepcopy(config["host_dtv_stat_buffer"])
     config[f"host_{name}_buffer"]["frame_size"] = frame_size
     gpu = config["run_dtv_detector"]["gpu_0"]
     gpu["out_buffers"][f"host_{name}"] = f"host_{name}_buffer"
@@ -253,13 +253,10 @@ def test_control_channel_is_recorded_and_masked_only_with_mask_control(
     assert code == 0, output[-12000:]
     out = pipeline.directory / "out"
     masks = reference.read_raw_frames(str(out / "dtv_mask_*.raw"), num_freq)
-    powers = reference.read_raw_frames(str(out / "dtv_powers_*.raw"), num_freq * 24)
     supports = reference.read_raw_frames(
         str(out / "dtv_fine_support_*.raw"), num_freq * 8
     )
     mask = np.array([frame.payload.view("i1") for frame in masks])
-    power = np.array([frame.payload.view("<u8") for frame in powers])
-    power = power.reshape(len(powers), num_freq, 3)
     support = np.array([frame.payload.view("<i4") for frame in supports])
     support = support.reshape(len(supports), num_freq, 2)
     control = ids.index(profiles[0]["receiver_channel_id"])
@@ -268,7 +265,6 @@ def test_control_channel_is_recorded_and_masked_only_with_mask_control(
         for p in profiles[1:]
         if p["receiver_channel_id"] in ids
     ]
-    assert power[:, control].any()
     if mask_control:
         # at multiplier 1 the control fires and gets rank support, as the pilots do
         assert mask[:, control].any()
@@ -306,7 +302,7 @@ def test_bad_feed_mask_zeroes_flagged_inputs(pipeline, lifetime_blocks):
         "ring_buffer_size": "buffer_depth * num_polarizations * num_dishes",
         "metadata_pool": "main_pool",
     }
-    # elements alternate between all good and all bad, so a stale element shows in the powers
+    # elements alternate between all good and all bad, so a stale element shows in the masks and statistics
     config["gen_bf_mask"] = {
         "kotekan_stage": "testDataGen",
         "out_buf": "host_bf_mask_buffer",
@@ -433,11 +429,11 @@ def test_production_geometry_soak(
         meta_time_downsample_factor=1,
     )
     pipeline.config["dump_voltage"]["exit_after_n_files"] = 4
-    for product in ("mask", "powers"):
+    for product in ("mask", "stat"):
         pipeline.config[f"dump_dtv_{product}"]["exit_after_n_files"] = frames
     config = pipeline.config
     config["host_dtv_fine_support_buffer"] = copy.deepcopy(
-        config["host_dtv_powers_buffer"]
+        config["host_dtv_stat_buffer"]
     )
     config["host_dtv_fine_support_buffer"]["frame_size"] = num_freq * 2 * 4
     gpu = config["run_dtv_detector"]["gpu_0"]
@@ -493,10 +489,10 @@ def test_receiver_geometry_against_cpu(pipeline, reverse, frame_blocks):
     config["num_times"] = samples
     pipeline.generator["array_shape"][0] = samples
     blocks = config["num_gen_frames"] * samples // pipeline.block_samples
-    for product in ("mask", "powers"):
+    for product in ("mask", "stat"):
         config[f"dump_dtv_{product}"]["exit_after_n_files"] = blocks
     config["host_dtv_fine_support_buffer"] = copy.deepcopy(
-        config["host_dtv_powers_buffer"]
+        config["host_dtv_stat_buffer"]
     )
     config["host_dtv_fine_support_buffer"]["frame_size"] = config["num_local_freq"] * 8
     gpu = config["run_dtv_detector"]["gpu_0"]

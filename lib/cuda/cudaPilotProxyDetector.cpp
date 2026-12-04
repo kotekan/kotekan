@@ -545,7 +545,7 @@ private:
  * Reads packed [T, F, P, D] voltages and binds local coarse-frequency IDs
  * to pilot_profiles.json and weights.bin from a PilotProxy runtime bundle.
  * The bindings are fixed for the run, and a change of frequency order stops the stage.
- * Frequencies without a pilot entry produce zero mask and power outputs.
+ * Frequencies without a pilot entry produce a zero mask.
  *
  * Each detector block is packed into stream-major rows. Packing removes the
  * offset-binary encoding and reverses each window when the bundle requests it.
@@ -560,9 +560,7 @@ private:
  * DtvRfiMask applies the word with pilotproxy_v3_keep (external/pilotproxy/pilotproxy_decision.h).
  * A v3 channel's dtv_mask row stays 0 and its fine support (-1,-1).
  *
- * dtv_mask holds one byte per frequency (1 = reject). dtv_powers holds the target,
- * lower-reference, and upper-reference frame powers as uint64, each the sum of the
- * 256 fine powers of that term.
+ * dtv_mask holds one byte per frequency (1 = reject).
  * The detector handles are created with the command. At first-frame binding, each bound
  * handle is set to the stream of this command with SetStream, so the packer, the detector
  * kernels, and the mask fold are stream-ordered with the pipeline.
@@ -582,13 +580,6 @@ private:
  *   @gpu_mem_type      @c int8
  *   @gpu_mem_dim_name  [@c T][@c F]
  *   @gpu_mem_shape     [@c 1][@c num_frequencies]
- *   @gpu_mem_metadata  @c chordMetadata
- * @gpu_mem Output DTV frame powers
- *   @gpu_mem_buffer    @c standard
- *   @gpu_mem_quantity  @c dtv_powers
- *   @gpu_mem_type      @c uint64
- *   @gpu_mem_dim_name  [@c T][@c F][@c W]
- *   @gpu_mem_shape     [@c 1][@c num_frequencies][@c 3]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Output fine decision v3 statistic
  *   @gpu_mem_buffer    @c standard
@@ -625,8 +616,6 @@ private:
  *                                  buffer (default "voltage").
  * @conf dtv_mask_name              String. Base name of the mask output
  *                                  buffer (default "dtv_mask").
- * @conf dtv_powers_name            String. Base name of the powers output
- *                                  buffer (default "dtv_powers").
  * @conf dtv_stat_name              String. Base name of the statistic output (default
  *                                  "dtv_stat"). Rows [n_peak, d_rho] for fine_decision_v3
  *                                  channels. A row the detector did not evaluate (another
@@ -668,7 +657,7 @@ private:
  *                                  control is decided in DtvRfiMask, whose mask_control applies.
  * @conf enabled_updatable_config   Optional block with `enabled` and `valid_at_time_ns`.
  *                                  First block at or after that time; 0 selects the next block.
- *                                  While off, mask/powers are 0, support is (-1,-1) and the
+ *                                  While off, the mask is 0, support is (-1,-1) and the
  *                                  statistic is [0, 2^64-1].
  */
 class cudaPilotProxyDetector : public cudaCommand {
@@ -707,7 +696,6 @@ private:
     // Kotekan buffer names
     const std::string voltage_name;
     const std::string dtv_mask_name;
-    const std::string dtv_powers_name;
     const std::string dtv_stat_name;
     const std::string dtv_fine_support_name; // empty: no fine-support output
     const std::string dtv_fine_powers_name;  // empty: no fine-power output
@@ -723,7 +711,6 @@ private:
     // Buffers
     NDArrayRingBuffer<kotekan::int4x2_swapped_withoffset_t, 4> voltage;
     NDArrayBuffer<std::int8_t, 2> dtv_mask;
-    NDArrayBuffer<std::uint64_t, 3> dtv_powers;
     NDArrayBuffer<std::uint64_t, 3> dtv_stat;
     std::unique_ptr<NDArrayBuffer<std::int32_t, 3>> dtv_fine_support;
     std::unique_ptr<NDArrayRingBuffer<std::int8_t, 3>> bf_mask;
@@ -765,7 +752,6 @@ cudaPilotProxyDetector::cudaPilotProxyDetector(kotekan::Config& config,
     // Buffer names
     voltage_name(config.get_default<std::string>(unique_name, "voltage_name", "voltage")),
     dtv_mask_name(config.get_default<std::string>(unique_name, "dtv_mask_name", "dtv_mask")),
-    dtv_powers_name(config.get_default<std::string>(unique_name, "dtv_powers_name", "dtv_powers")),
     dtv_stat_name(config.get_default<std::string>(unique_name, "dtv_stat_name", "dtv_stat")),
     dtv_fine_support_name(
         config.get_default<std::string>(unique_name, "dtv_fine_support_name", "")),
@@ -788,9 +774,6 @@ cudaPilotProxyDetector::cudaPilotProxyDetector(kotekan::Config& config,
     // The output time scaling comes from the input metadata in execute().
     dtv_mask(dtv_mask_name, "dtv_mask", std::array<std::ptrdiff_t, 2>{1, num_frequencies},
              std::array<std::string, 2>{"T", "F"}, std::array<std::ptrdiff_t, 2>{1, 1}, *this),
-    dtv_powers(dtv_powers_name, "dtv_powers", std::array<std::ptrdiff_t, 3>{1, num_frequencies, 3},
-               std::array<std::string, 3>{"T", "F", "W"}, std::array<std::ptrdiff_t, 3>{1, 1, 1},
-               *this),
     dtv_stat(dtv_stat_name, "dtv_stat", std::array<std::ptrdiff_t, 3>{1, num_frequencies, 2},
              std::array<std::string, 3>{"T", "F", "S"}, std::array<std::ptrdiff_t, 3>{1, 1, 1},
              *this)
@@ -819,7 +802,6 @@ cudaPilotProxyDetector::cudaPilotProxyDetector(kotekan::Config& config,
 
     voltage.register_consumer();
     dtv_mask.register_producer();
-    dtv_powers.register_producer();
     dtv_stat.register_producer();
     if (!dtv_fine_support_name.empty()) {
         dtv_fine_support = std::make_unique<NDArrayBuffer<std::int32_t, 3>>(
@@ -1049,13 +1031,11 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
 
     // Recover the absolute FPGA sequence and scale the singleton time axis by the block period.
     dtv_mask.set_metadata(in_metadata);
-    dtv_powers.set_metadata(in_metadata);
     dtv_stat.set_metadata(in_metadata);
     const std::ptrdiff_t block_start_sample = voltage.get_read_valid().begin();
     const std::int64_t block_seq = in_metadata->get_fpga_seq_num()
                                    + block_start_sample * in_metadata->get_time_downsampling_fpga();
-    for (const auto& metadata :
-         {dtv_mask.get_metadata(), dtv_powers.get_metadata(), dtv_stat.get_metadata()}) {
+    for (const auto& metadata : {dtv_mask.get_metadata(), dtv_stat.get_metadata()}) {
         metadata->set_fpga_seq_num(block_seq);
         metadata->set_time_downsampling_fpga(in_metadata->get_time_downsampling_fpga()
                                              * samples_per_detector_frame);
@@ -1087,7 +1067,6 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
     }
 
     std::int8_t* const mask_memory = dtv_mask.get_ndarray().data();
-    std::uint64_t* const powers_memory = dtv_powers.get_ndarray().data();
     std::uint64_t* const stat_memory = dtv_stat.get_ndarray().data();
     const cudaStream_t kotekan_stream = device.getStream(cuda_stream_id);
     std::int32_t* const support_memory =
@@ -1095,12 +1074,9 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
     std::uint64_t* const fine_powers_memory =
         dtv_fine_powers ? dtv_fine_powers->get_ndarray().data() : nullptr;
 
-    // Non-pilot channels and disabled nodes report zero masks and powers.
+    // Non-pilot channels and disabled nodes report zero masks.
     CHECK_CUDA_ERROR(cudaMemsetAsync(
         mask_memory, 0, std::size_t(num_frequencies) * sizeof(std::int8_t), kotekan_stream));
-    CHECK_CUDA_ERROR(cudaMemsetAsync(powers_memory, 0,
-                                     std::size_t(num_frequencies) * 3 * sizeof(std::uint64_t),
-                                     kotekan_stream));
     constexpr std::size_t fine_row_bytes = 3 * 256 * sizeof(std::uint64_t);
     if (fine_powers_memory)
         CHECK_CUDA_ERROR(cudaMemsetAsync(fine_powers_memory, 0,
@@ -1179,14 +1155,12 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
             ring_size, ring_pos, detector_window_samples, state.time_reverse_windows, stream_good,
             kotekan_stream);
         const std::int8_t* const weights = state.weights_for(profile);
-        unsigned long long* const channel_powers =
-            reinterpret_cast<unsigned long long*>(powers_memory + 3 * channel.freq_index);
         if (profile.decision_v3) {
             // the statistic of every v3 channel, the control too: DtvRfiMask decides
             state.core->Compute_FineStatV3_U64(
                 profile.detector_handle, weights, state.fine_power_scratch,
                 reinterpret_cast<unsigned long long*>(stat_memory + 2 * channel.freq_index),
-                channel_powers, nullptr);
+                nullptr);
             if (const char* error = state.core->LastError(); error != nullptr && error[0] != '\0')
                 FATAL_ERROR("PilotProxy fine statistic failed for physical channel {:d}: {:s}",
                             profile.physical_channel, error);
@@ -1196,7 +1170,7 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
                                                  cudaMemcpyDeviceToDevice, kotekan_stream));
             continue;
         }
-        // fine CFAR decision, with the frame powers saved for validation
+        // fine CFAR decision
         // without mask_control the control row keeps support (-1,-1), so DtvRfiMask never
         // clears channel 37
         const auto with_support = profile.decision_v2
@@ -1210,12 +1184,12 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
                          profile.designated_half_width, profile.bulk_mask_words.data(),
                          profile.cfar_rank, profile.multiplier_q16, state.fine_power_scratch,
                          state.mask_i32_scratch, support_memory + 2 * channel.freq_index,
-                         support_memory + 2 * channel.freq_index + 1, channel_powers, nullptr);
+                         support_memory + 2 * channel.freq_index + 1, nullptr);
         } else {
             without_support(profile.detector_handle, weights, profile.anchor_bin,
                             profile.designated_half_width, profile.bulk_mask_words.data(),
                             profile.cfar_rank, profile.multiplier_q16, state.fine_power_scratch,
-                            state.mask_i32_scratch, channel_powers, nullptr);
+                            state.mask_i32_scratch, nullptr);
         }
         if (const char* error = state.core->LastError(); error != nullptr && error[0] != '\0')
             FATAL_ERROR("PilotProxy fine detector failed for physical channel {:d}: {:s}",

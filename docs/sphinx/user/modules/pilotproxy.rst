@@ -29,12 +29,10 @@ Components
     windows and passed to the detector core. ``detector_window_samples``
     selects 64 samples per window for CHORD or 128 for CHIME. For each local
     frequency and block, the command writes ``dtv_mask`` (``int8[1, F]``, 1
-    rejects the block), ``dtv_powers`` (``uint64[1, F, 3]``, the target and the
-    two reference frame powers, each the sum of the 256 fine powers of that
-    term), ``dtv_stat`` (``uint64[1, F, 2]``, the pair ``[n_peak, d_rho]`` of
+    rejects the block), ``dtv_stat`` (``uint64[1, F, 2]``, the pair ``[n_peak, d_rho]`` of
     each fine_decision_v3 channel and ``[0, 2^64-1]`` elsewhere), and optionally ``dtv_fine_support`` (``int32[1, F, 2]``, described
     below) and ``dtv_fine_powers`` (``uint64[1, R, 3, 256]``, the fine powers
-    behind each decision). Frequencies without a bound profile get zero masks and powers. The
+    behind each decision). Frequencies without a bound profile get zero masks. The
     detector sums every input in the ring, unless ``bf_mask_name`` names the bad
     feed mask ring, and a flagged input is then packed as zero. When the bundle
     records ``summed_inputs``, the detector logs a warning while the count of
@@ -318,7 +316,7 @@ Monitoring
   each pilot, a ``reject-all limit`` line for each permanently masked ID, or a
   ``detector DISABLED`` line. These lines should be checked against the node's
   frequency map.
-* ``output_chord.j2`` writes ``dtv_mask`` and ``dtv_powers``, and with
+* ``output_chord.j2`` writes ``dtv_mask`` and ``dtv_stat``, and with
   ``dtv_apply_mask`` it also writes ``dtv_RFImask``. The ``RfiMaskSum`` counts
   then cover the DTV rejections as well.
 * A bundle profile with the status ``control`` (channel 37, which has no DTV) is
