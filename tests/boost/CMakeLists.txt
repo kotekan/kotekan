@@ -158,6 +158,15 @@ target_include_directories(test_gnss_channelized_despread PRIVATE ../../lib/stag
 # coarse-correlation workspace needs fftwf. FFTW_FOUND is set by FeatureMath.cmake before this
 # subdirectory.
 if(FFTW_FOUND)
+    # A band and its mirror about a carrier on a fixed channel grid (GnssMirrorBand): compile
+    # the source directly.
+    add_executable(test_gnss_mirror_band test_gnss_mirror_band.cpp
+                                         ../../lib/stages/gnss/gnssMirrorBand.cpp)
+    target_include_directories(test_gnss_mirror_band PRIVATE ../../lib/stages
+                                                             ../../lib/stages/gnss)
+    target_include_directories(test_gnss_mirror_band SYSTEM PRIVATE ${FFTW_INCLUDES})
+    target_link_libraries(test_gnss_mirror_band PRIVATE ${FFTW_LIBRARIES})
+
     add_executable(
         test_gnss_channelized_acquire
         test_gnss_channelized_acquire.cpp
