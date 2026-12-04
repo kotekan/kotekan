@@ -9,9 +9,12 @@
 #include "fftwPlannerLock.hpp" // for fftw_planner_mutex
 #include "kotekanLogging.hpp"  // for DEBUG, FATAL_ERROR
 #include "pfbPrototype.hpp"    // for pfb_prototype, pfb_push, pfb_fold, pfb_window_from_string
+#include "DataType.hpp"        // for int4x2_swapped_withoffset_t
+#include "prometheusMetrics.hpp" // for Metrics, Counter
 
 #include "fmt.hpp" // for compile_string_to_view
 
+#include <cmath>      // for nearbyintf
 #include <complex>    // for complex
 #include <exception>  // for exception
 #include <functional> // for bind, function
@@ -23,6 +26,8 @@
 using kotekan::bufferContainer;
 using kotekan::Config;
 using kotekan::Stage;
+using kotekan::int4x2_swapped_withoffset_t;
+using kotekan::prometheus::Metrics;
 
 REGISTER_KOTEKAN_STAGE(fftwEngine);
 
@@ -62,14 +67,62 @@ fftwEngine::fftwEngine(Config& config, const std::string& unique_name,
                     _spectrum_length);
         return;
     }
-    // A transform reads 4 * spectrum_length bytes of int16 in either mode and writes
-    // spectrum_length fftwf_complex bins, so an output frame is twice the input frame.
-    const size_t transform_bytes = 4 * (size_t)_spectrum_length;
+    const std::string input_format = config.get_default<std::string>(unique_name, "input_format", "int16");
+    if (input_format == "int16") {
+        _in_format = InFormat::Int16;
+        _in_bytes = 2;
+    } else if (input_format == "int8") {
+        _in_format = InFormat::Int8;
+        _in_bytes = 1;
+    } else if (input_format == "uint8") {
+        _in_format = InFormat::Uint8;
+        _in_bytes = 1;
+    } else {
+        FATAL_ERROR("fftwEngine: unknown input_format '{:s}'; expected int16, int8 or uint8.",
+                    input_format);
+        return;
+    }
+    const std::string output_format =
+        config.get_default<std::string>(unique_name, "output_format", "cfloat32");
+    if (output_format == "cfloat32") {
+        _out_int4 = false;
+    } else if (output_format == "int4x2_swapped_withoffset") {
+        _out_int4 = true;
+    } else {
+        FATAL_ERROR("fftwEngine: unknown output_format '{:s}'; expected cfloat32 or "
+                    "int4x2_swapped_withoffset.",
+                    output_format);
+        return;
+    }
+    if (_out_int4) {
+        // One gain per output bin: the spectrum is multiplied by it, rounded and clipped to [-7, 7].
+        const float g = config.get_default<float>(unique_name, "quant_gain", 1.0f);
+        _gains.assign(_spectrum_length, g);
+        if (config.exists(unique_name, "channel_gains")) {
+            auto cg = config.get<std::vector<float>>(unique_name, "channel_gains");
+            if ((int)cg.size() != _spectrum_length) {
+                FATAL_ERROR("fftwEngine: channel_gains has {:d} entries, need spectrum_length = "
+                            "{:d}.",
+                            (int)cg.size(), _spectrum_length);
+                return;
+            }
+            for (int i = 0; i < _spectrum_length; i++)
+                _gains[i] *= cg[i];
+        }
+    }
+
+    // A transform reads (2 or 1) * spectrum_length * bytes-per-sample (real) or one complex sample
+    // per bin (complex) and writes spectrum_length bins of 8 bytes (cfloat32) or 1 byte (int4+4).
+    const size_t transform_bytes =
+        (_real_input ? 2 : 2) * (size_t)_spectrum_length * (size_t)_in_bytes;
+    const size_t out_bin_bytes = _out_int4 ? 1 : sizeof(fftwf_complex);
+    const size_t transforms = in_buf->frame_size / transform_bytes;
     if (in_buf->frame_size % transform_bytes != 0
-        || out_buf->frame_size != 2 * in_buf->frame_size) {
+        || out_buf->frame_size != transforms * _spectrum_length * out_bin_bytes) {
         FATAL_ERROR("fftwEngine: in_buf frames ({:d} B) must hold whole transforms of {:d} B, "
-                    "and out_buf frames ({:d} B) must be twice their size.",
-                    in_buf->frame_size, transform_bytes, out_buf->frame_size);
+                    "and out_buf frames must be {:d} B per transform (got {:d} B total).",
+                    in_buf->frame_size, transform_bytes, _spectrum_length * out_bin_bytes,
+                    out_buf->frame_size);
         return;
     }
 
@@ -128,47 +181,87 @@ void fftwEngine::main_thread() {
     frame_in = 0;
     frame_out = 0;
 
-    constexpr int BYTES_PER_SAMPLE = 2; // int16_t
+    auto& clipped = Metrics::instance().add_counter("kotekan_fftw_requant_clipped_total", unique_name);
+    auto& quantized = Metrics::instance().add_counter("kotekan_fftw_requant_values_total", unique_name);
+    uint64_t n_clipped = 0, n_values = 0;
+    std::vector<fftwf_complex> shifted(_spectrum_length);
+
+    // Sample j of the input frame as float.
+    auto sample = [this](const void* base, size_t j) -> float {
+        switch (_in_format) {
+            case InFormat::Int16:
+                return (float)((const int16_t*)base)[j];
+            case InFormat::Int8:
+                return (float)((const int8_t*)base)[j];
+            default:
+                return (float)((const uint8_t*)base)[j] - 128.0f;
+        }
+    };
+    auto q4 = [&](float v, float g) -> int8_t {
+        float r = nearbyintf(v * g);
+        n_values++;
+        if (r > 7.0f) {
+            n_clipped++;
+            return 7;
+        }
+        if (r < -7.0f) {
+            n_clipped++;
+            return -7;
+        }
+        return (int8_t)r;
+    };
+    // Write bins [0, n) of the (already ordered) spectrum `bins` to the output frame.
+    auto emit = [&](uint8_t*& out, const fftwf_complex* bins) {
+        if (!_out_int4) {
+            memcpy(out, bins, sizeof(fftwf_complex) * _spectrum_length);
+            out += sizeof(fftwf_complex) * _spectrum_length;
+            return;
+        }
+        for (int i = 0; i < _spectrum_length; i++) {
+            // CHIME convention: imaginary in the low nibble, real in the high nibble.
+            int4x2_swapped_withoffset_t v(q4(bins[i][1], _gains[i]), q4(bins[i][0], _gains[i]));
+            out[i] = v.val;
+        }
+        out += _spectrum_length;
+    };
 
     while (!stop_thread) {
-        int16_t* in_local = (int16_t*)in_buf->wait_for_full_frame(unique_name, frame_in);
+        const void* in_local = in_buf->wait_for_full_frame(unique_name, frame_in);
         if (in_local == nullptr)
             break;
-        fftwf_complex* out_local =
-            (fftwf_complex*)out_buf->wait_for_empty_frame(unique_name, frame_out);
+        uint8_t* out_local = out_buf->wait_for_empty_frame(unique_name, frame_out);
         if (out_local == nullptr)
             break;
 
-        const int samples_per_input_frame = in_buf->frame_size / BYTES_PER_SAMPLE;
+        const int samples_per_input_frame = in_buf->frame_size / _in_bytes;
 
         if (_real_input) {
             const int fft_len = _spectrum_length * 2;
             for (int j = 0; j < samples_per_input_frame; j += fft_len) {
-                DEBUG("Running real FFT, {:d}", in_local[j]);
+                DEBUG("Running real FFT, {:f}", sample(in_local, j));
                 if (_num_taps > 1) {
                     for (int i = 0; i < fft_len; i++) {
-                        _block_real[i] = (float)in_local[i + j] / _spectrum_length;
+                        _block_real[i] = sample(in_local, i + j) / _spectrum_length;
                     }
                     pfb_push(_hist_real.data(), _block_real.data(), fft_len, _num_taps);
                     pfb_fold(_hist_real.data(), _proto.data(), fft_len, _num_taps, real_samples);
                 } else {
                     for (int i = 0; i < fft_len; i++) {
-                        real_samples[i] = (float)in_local[i + j] / _spectrum_length;
+                        real_samples[i] = sample(in_local, i + j) / _spectrum_length;
                     }
                 }
                 fftwf_execute(fft_plan);
                 // r2c gives fft_len/2+1 = _spectrum_length+1 bins; we drop Nyquist.
-                memcpy(out_local, spectrum, sizeof(fftwf_complex) * _spectrum_length);
-                out_local += _spectrum_length;
+                emit(out_local, spectrum);
             }
         } else {
             // Complex IQ: each input sample is an int16 pair, so step by 2*_spectrum_length ints.
             for (int j = 0; j < samples_per_input_frame / 2; j += _spectrum_length) {
-                DEBUG("Running complex FFT, {:d}", in_local[2 * j]);
+                DEBUG("Running complex FFT, {:f}", sample(in_local, 2 * j));
                 if (_num_taps > 1) {
                     for (int i = 0; i < _spectrum_length; i++) {
                         _block_complex[i] =
-                            std::complex<float>(in_local[2 * (i + j)], in_local[2 * (i + j) + 1]);
+                            std::complex<float>(sample(in_local, 2 * (i + j)), sample(in_local, 2 * (i + j) + 1));
                     }
                     pfb_push(_hist_complex.data(), _block_complex.data(), _spectrum_length,
                              _num_taps);
@@ -177,22 +270,27 @@ void fftwEngine::main_thread() {
                              reinterpret_cast<std::complex<float>*>(complex_samples));
                 } else {
                     for (int i = 0; i < _spectrum_length; i++) {
-                        complex_samples[i][0] = in_local[2 * (i + j)];
-                        complex_samples[i][1] = in_local[2 * (i + j) + 1];
+                        complex_samples[i][0] = sample(in_local, 2 * (i + j));
+                        complex_samples[i][1] = sample(in_local, 2 * (i + j) + 1);
                     }
                 }
                 fftwf_execute(fft_plan);
                 // Shift DC into the centre.
-                memcpy(out_local, spectrum + _spectrum_length / 2,
+                memcpy(shifted.data(), spectrum + _spectrum_length / 2,
                        sizeof(fftwf_complex) * _spectrum_length / 2);
-                memcpy(out_local + _spectrum_length / 2, spectrum,
+                memcpy(shifted.data() + _spectrum_length / 2, spectrum,
                        sizeof(fftwf_complex) * _spectrum_length / 2);
-                out_local += _spectrum_length;
+                emit(out_local, shifted.data());
             }
         }
 
         in_buf->mark_frame_empty(unique_name, frame_in);
         out_buf->mark_frame_full(unique_name, frame_out);
+        if (_out_int4) {
+            clipped.inc(n_clipped);
+            quantized.inc(n_values);
+            n_clipped = n_values = 0;
+        }
         frame_in = (frame_in + 1) % in_buf->num_frames;
         frame_out = (frame_out + 1) % out_buf->num_frames;
     }

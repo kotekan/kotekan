@@ -63,6 +63,18 @@
  * @conf   spectrum_length  Int (default 128). Number of complex bins per output spectrum;
  *                          even for complex input.
  * @conf   input_type       String (default "complex"). One of "complex" or "real".
+ * @conf   input_format    String (default "int16"). Sample format: "int16", "int8", or "uint8"
+ *                          (offset binary, 128 is zero).
+ * @conf   output_format   String (default "cfloat32"). "int4x2_swapped_withoffset" requantizes each
+ *                          bin to 4+4-bit complex (CHIME convention: offset by 8, imaginary in the low
+ *                          nibble, real in the high nibble) as round(gain * value) clipped to
+ *                          [-7, 7] (-8 is left free as the invalid marker). out_buf frames are then
+ *                          one byte per bin. Clipped fraction is exported as
+ *                          kotekan_fftw_requant_clipped_total / _values_total.
+ * @conf   quant_gain      Float (default 1). Overall gain before requantization. Note the stage
+ *                          divides input samples by spectrum_length first.
+ * @conf   channel_gains   Float array of spectrum_length (optional). Per-bin gain, multiplied by
+ *                          quant_gain.
  * @conf   num_taps         Int (default 1). Polyphase taps per channel; 1 is the plain FFT.
  * @conf   pfb_window       String (default "hamming"). Prototype window when num_taps > 1:
  *                          "rect", "hann", "hamming" or "blackman".
@@ -91,6 +103,14 @@ private:
     int _spectrum_length;
     /// Whether the input is real or complex.
     bool _real_input;
+    /// Input sample format and its size in bytes.
+    enum class InFormat { Int16, Int8, Uint8 };
+    InFormat _in_format;
+    int _in_bytes;
+    /// Output is requantized to 4+4-bit complex instead of cfloat32.
+    bool _out_int4;
+    /// Per-output-bin gain applied before requantization (empty unless @c _out_int4).
+    std::vector<float> _gains;
 
     /// FFTW work buffers; @c real_samples is used in real mode, @c complex_samples in complex mode.
     float* real_samples;
