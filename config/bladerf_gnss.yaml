@@ -1630,3 +1630,44 @@ fleet_trim:
     trim_state_file: /home/lwlab/gnss/bladerf/fleet_trim_state.json
     trim_state_max_age_s: 300.0
     post_threads: 4
+# ---- Mirror channels about GPS L2 on CHORD's channel grid (GnssMirrorBand) ----
+# Freq_ids 6180-6390 (1207.0-1248.0 MHz) span the P(Y) spectrum to its second nulls. Each mirror
+# channel, rotated for one satellite, is a replica of its P(Y) and M in that channel.
+# GnssMirrorCheck correlates the replicas with the receiver's own channels, phase models from
+# l2c_combine (python/scripts/gnss/mirror_phase.py). The valve keeps a slow mirror path from
+# holding input_buf: it drops frames instead.
+mirror_in_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 4
+    frame_size: frame_samples * 2
+mirror_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 4
+    frame_size: 211 * 3125 * 8
+mirror_direct_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 4
+    frame_size: 211 * 3125 * 8
+mirror_valve:
+    kotekan_stage: Valve
+    in_buf: input_buf
+    out_buf: mirror_in_buf
+mirror:
+    freq: 1225.
+    carrier_hz: 1227.6e6
+    channel_hz: 195312.5
+    min_freq_id: 6180
+    max_freq_id: 6390
+    band:
+        kotekan_stage: GnssMirrorBand
+        in_buf: mirror_in_buf
+        out_buf: mirror_buf
+        direct_buf: mirror_direct_buf
+        fftw_wisdom: /home/lwlab/gnss/bladerf/fftwf_wisdom_gx10
+    check:
+        kotekan_stage: GnssMirrorCheck
+        mirror_buf: mirror_buf
+        direct_buf: mirror_direct_buf
