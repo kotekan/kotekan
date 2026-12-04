@@ -44,6 +44,7 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
     _rec_dt = (double)_rec_samples / fs;
     _sample_rate = fs;
     _symbol_chips = config.get_default<double>(unique_name, "symbol_chips", 0.0);
+    _min_snr_db = config.get_default<double>(unique_name, "min_snr_db", -1e9);
     if (_symbol_chips > 0.0) {
         if (_pilot_buf || periods != 1)
             FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_chips needs no pilot_buf and "
@@ -189,7 +190,7 @@ void GnssNavSymbols::emit_symbols() {
             const long long n = std::min({t.n_sym - _sent_n[(size_t)p], (long long)t.sym.size(),
                                           (long long)gnss::NAV_SYM_MAX});
             _sent_n[(size_t)p] = t.n_sym;
-            if (_prn[(size_t)p] <= 0 || n <= 0)
+            if (_prn[(size_t)p] <= 0 || n <= 0 || t.snr_db() < _min_snr_db)
                 continue;
             gnss::NavSymRow r{};
             r.prn = _prn[(size_t)p];
@@ -244,6 +245,7 @@ void GnssNavSymbols::get_status_callback(kotekan::connectionInstance& conn) {
                             {"n_sym", t.n_sym},
                             {"n_restart", t.n_restart},
                             {"t0", t.t0},
+                            {"t_last", t.t_last},
                             {"stream_id", std::llround(t.t0 * 1000.0)},
                             {"snr_db", t.snr_db()},
                             {"residual_deg", t.residual_rad * 180.0 / M_PI},

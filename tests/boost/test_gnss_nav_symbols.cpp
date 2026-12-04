@@ -371,6 +371,10 @@ BOOST_AUTO_TEST_CASE(dropped_edges_keep_the_stream) {
             // symbol j + 1.
             const int j = (int)std::lround(((keep.t0 - 1000.0) / REC_DT - sky.edge0) / sym_rec);
             BOOST_CHECK_EQUAL(errors(keep, sky.symbols, j + 1), 0);
+            // The newest decision's start is the edge n_sym - 1 symbols after symbol 0's.
+            BOOST_CHECK_SMALL((keep.t_last - 1000.0) / REC_DT - sky.edge0
+                                  - (double)(j + keep.n_sym - 1) * sym_rec,
+                              1e-6);
             BOOST_CHECK_CLOSE(keep.carrier_hz, 25.0, 1.0);
             if (sym_rec < 4.0)
                 BOOST_CHECK_GT(strict.n_restart, 0);

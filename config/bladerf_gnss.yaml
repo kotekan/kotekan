@@ -1362,6 +1362,9 @@ l2p_symbols:
     symbol_chips: 20440.0
     chip_rate: 5.11e6
     carrier_hz: 1246.0e6
+    # A slot the tracker holds without a signal decides noise (2-6 dB here); locked ones run
+    # 10-24 dB (12-04). Nothing else shows a P stream is a signal, so the quiet ones send nothing.
+    min_snr_db: 10.0
     out_buf: l2p_navsym_buf
 
 b2b_assemble:

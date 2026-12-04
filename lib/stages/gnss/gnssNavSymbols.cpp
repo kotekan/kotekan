@@ -203,6 +203,7 @@ void NavSymbolTrack::end_symbol(const Sym& s) {
 void NavSymbolTrack::decide(double t_start, double proj, double v) {
     if (n_sym == 0)
         t0 = t_start;
+    t_last = t_start;
     sym.push_back(proj >= 0.0 ? 1 : -1);
     soft.push_back((float)v);
     ++n_sym;

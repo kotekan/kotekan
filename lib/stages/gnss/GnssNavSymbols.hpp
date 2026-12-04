@@ -30,12 +30,13 @@
  *
  * @par REST
  * GET `<unique_name>/get_status`: one row per slot with decisions, {prn, n_sym, n_restart, t0,
- * stream_id, snr_db, residual_deg, carrier_hz, data_pilot_db, n_records, n_boundary, nav_obs}
- * (t0 the stream's start, host-labelled UTC, and stream_id it in ms, as out_buf's rows), nav_obs in
- * the combiner's form (bit_export) holding the newest @c symbol_export decisions: {utc_ref, rec_dt,
- * phase: 0, br, bits: [[index, sign]], soft: [10 x value]}, symbol `index` starting at utc_ref +
- * index * br * rec_dt and utc_ref the oldest one's start, and soft each decision's projection in
- * units of the reference's amplitude (NavSymbolTrack::soft), 10x and rounded. The broker's
+ * t_last (the start of symbol n_sym - 1, host-labelled UTC), stream_id, snr_db, residual_deg,
+ * carrier_hz, data_pilot_db, n_records, n_boundary, nav_obs} (t0 the stream's start, host-labelled
+ * UTC, and stream_id it in ms, as out_buf's rows), nav_obs in the combiner's form (bit_export)
+ * holding the newest @c symbol_export decisions: {utc_ref, rec_dt, phase: 0, br, bits: [[index,
+ * sign]], soft: [10 x value]}, symbol `index` starting at utc_ref + index * br * rec_dt and utc_ref
+ * the oldest one's start, and soft each decision's projection in units of the reference's amplitude
+ * (NavSymbolTrack::soft), 10x and rounded. The broker's
  * --cnav-combiner reads it.
  *
  * @buffer pilot_buf (optional) The pilot chain's records (gnssRecord.hpp), one record per
@@ -70,6 +71,10 @@
  *                       nothing to either symbol. data_buf's assembler must reduce the code
  *                       argument mod a multiple of it (record_cp_mod_chips). Needs chip_rate and
  *                       carrier_hz, and periods_per_symbol 1.
+ * @conf min_snr_db      Double (default none). A slot whose decisions' SNR (get_status snr_db)
+ *                       is below it writes nothing to out_buf, and its decisions meanwhile are
+ *                       dropped: with no decoder to show a stream is a signal (GLO_L2P, anchored
+ *                       from geometry), a slot without one must not feed its noise on.
  * @conf chip_rate       Double, with symbol_chips. The code's chip rate, Hz.
  * @conf carrier_hz      Double, with symbol_chips. The signal's nominal carrier, Hz.
  */
@@ -94,6 +99,7 @@ private:
     double _rec_dt;
     double _sample_rate;
     double _symbol_chips = 0.0, _chip_rate = 0.0, _carrier_hz = 0.0;
+    double _min_snr_db;
 
     std::mutex _m; ///< guards _tracks and _prn against get_status
     std::vector<gnss::NavSymbolTrack> _tracks;

@@ -17,10 +17,13 @@ indices with their true signs; every later mark is checked against it, and one t
 replaces it (logged).
 
 GLONASS P's 4 ms symbols (l2p_symbols) carry data no decoder reads, so those streams are
-anchored from geometry instead: GnssNavSymbols puts a stream's symbol 0 on a symbol edge (its
-symbol_chips), whose satellite-clock transmit time, its receive time less the range from the
-broadcast orbit, falls on the symbol grid. An edge further than GEO_MAX_RESID_S from the grid
-(the host clock or the orbit off) is not anchored. Their sign stays open: posted resolved false.
+anchored from geometry instead: GnssNavSymbols puts each symbol's start on a symbol edge (its
+symbol_chips), so the newest decision's (t_last), its receive time less the range from the
+broadcast orbit, falls on the symbol grid in satellite-clock time. The newest rather than symbol
+0: a stream can start on seeds that misplace the millisecond and keep going once the broker
+corrects it, the edge moving a record. A stream is not anchored under GEO_MIN_SNR_DB (noise:
+a slot the tracker holds without a signal), nor with its edge further than GEO_MAX_RESID_S from
+the grid (the host clock or the orbit off). Their sign stays open: posted resolved false.
 
 The index (CHORD's key): floor(t / T_sym), t the satellite clock's transmit time in seconds
 since 1980-01-06 on the system's own scale (GPST, GST = GPST, BDT = GPST - 14 s; GLONASS on
@@ -66,9 +69,11 @@ SLACK = {"BDS_B2B_BCNAV3": 3}
 PERIOD = {"GAL_E5AI_FNAV": 500, "BDS_B2A_BCNAV2": 600, "BDS_B2B_BCNAV3": 1000}
 # symbol stage -> (sys, NSYM sig code, symbol period s) for streams anchored from geometry
 GEO_SOURCES = {"l2p_symbols": ("R", 10, 0.004)}
-GEO_MAX_RESID_S = (
-    1e-3  # an edge's transmit time this far off the symbol grid is not anchored
-)
+# An edge whose transmit time is this far off the symbol grid is not anchored.
+GEO_MAX_RESID_S = 1e-3
+# Nor is a stream under this decision SNR (the symbol stage's snr_db, ~2-5 dB on noise): nothing
+# else shows it is a signal. The stage's min_snr_db holds back its symbols likewise.
+GEO_MIN_SNR_DB = 10.0
 BRDC_RELOAD_S = 900.0
 MIN_CORR = 0.8  # correlation per symbol a mark's symbols must reach
 REPOST_S = 60.0  # every anchor is posted again this often
@@ -173,11 +178,11 @@ def site_ecef(broker_yaml):
 
 
 def geo_anchor(row, recs, rx, sysc, t_sym):
-    """(k, sv, resid_s) for a GnssNavSymbols status row's stream whose symbol 0 starts on a
-    symbol edge at t0: that edge's satellite-clock transmit time, the receive time less the
-    light time from the broadcast orbit, as a symbol index and its distance from the grid; or
-    None without an orbit."""
-    t_rx = ge.gpst_of_utc(float(row["t0"]))
+    """(k, sv, resid_s) for a GnssNavSymbols status row's stream whose newest decision, symbol
+    k = n_sym - 1, starts on a symbol edge at t_last: that edge's satellite-clock transmit time,
+    the receive time less the light time from the broadcast orbit, as a symbol index and its
+    distance from the grid; or None without an orbit."""
+    t_rx = ge.gpst_of_utc(float(row["t_last"]))
     e = ge.best_eph(recs.get((sysc, int(row["prn"])), []), t_rx)
     if e is None:
         return None
@@ -192,7 +197,7 @@ def geo_anchor(row, recs, rx, sysc, t_sym):
         )
         tau = math.dist(p, rx) / ge.C_LIGHT
     q = (t_rx - tau + clk) / t_sym
-    return 0, int(round(q)), (q - round(q)) * t_sym
+    return int(row["n_sym"]) - 1, int(round(q)), (q - round(q)) * t_sym
 
 
 def get_json(url, body=None):
@@ -288,7 +293,11 @@ def run(a):
                 prn, sid = int(r["prn"]), int(r["stream_id"])
                 key = (sig, prn, sid)
                 seen[key] = t
-                if key in anchors:
+                if (
+                    key in anchors
+                    or "t_last" not in r
+                    or float(r.get("snr_db", 0.0)) < GEO_MIN_SNR_DB
+                ):
                     continue
                 got = geo_anchor(r, recs, rx, sysc, t_sym)
                 if got is None:
@@ -298,7 +307,7 @@ def run(a):
                     if key not in off_grid:
                         off_grid.add(key)
                         log(
-                            "%s %s%02d stream %d: NOT anchored, its first edge is %+.3f ms off "
+                            "%s %s%02d stream %d: NOT anchored (yet), its newest edge is %+.3f ms off "
                             "the %g ms grid"
                             % (ep, sysc, prn, sid, resid * 1e3, t_sym * 1e3)
                         )

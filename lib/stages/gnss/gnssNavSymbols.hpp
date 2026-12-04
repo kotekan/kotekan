@@ -70,6 +70,7 @@ public:
     void reset();
 
     double t0 = 0.0;        ///< UTC of the start of symbol 0 of this stream
+    double t_last = 0.0;    ///< UTC of the start of the newest decision, symbol n_sym - 1
     long long n_sym = 0;    ///< symbols decided in this stream
     std::deque<int8_t> sym; ///< the newest decisions, +-1; back() is symbol n_sym - 1
     /// Their projections on the decision axis, in units of the reference's amplitude over a
