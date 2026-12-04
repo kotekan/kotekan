@@ -23,6 +23,7 @@ add_library(
     rawFileRead.cpp
     rawFileWrite.cpp
     waitingForMaxFrames.cpp
+    v4l2Input.cpp
     $<$<BOOL:${ASDF_CXX_FOUND}>:asdfFileRead.cpp>
     $<$<BOOL:${ASDF_CXX_FOUND}>:asdfFileWrite.cpp>
     $<$<BOOL:${GDAL_FOUND}>:gdalFileRead.cpp>

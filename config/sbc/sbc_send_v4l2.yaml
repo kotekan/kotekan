@@ -1,0 +1,85 @@
+---
+#
+# sbc_send.yaml
+#
+# Runs on an SBC. testDataGen makes baseband-format voltage frames and bufferSend streams them to
+# the capture node (sbc_recv_baseband.yaml) over TCP. Frames are 16 KiB (128 samples x 1 freq x 2 pol x 64 dishes), about 200 Mbit/s.
+#
+type: config
+log_level: INFO
+
+cpu_affinity: [4, 5, 6, 7]
+
+# Same frame layout as the CHORD host_voltage_buffer: [T, F, P, D] int4x2_swapped_withoffset.
+samples_per_data_set: 16200
+num_local_freq: 1
+num_elements: 128
+buffer_depth: 16
+
+telescope:
+    log_level: ERROR
+    name: CHORDTelescope
+    sampling_rate_MHz: 3200.0
+    fft_length: 16384
+    nyquist_zone: 1
+    min_science_freq_MHz: 150
+    max_science_freq_MHz: 1599.8046875
+    origin_itrs_lat_deg: 49.32075144444
+    origin_itrs_lon_deg: -119.62081125
+    dish_coelev_deg: -27.3
+    grid_x_axis: [1.0, 0.0, 0.0]
+    grid_y_axis: [0.0, 1.0, 0.0]
+    dish_elev_axis: [1.0, 0.0, 0.0]
+    dish_vert_axis: [0.0, 0.0, 1.0]
+    require_gps: false
+    eop_updatable_config: /earth_rotation_data
+    dish_grid_size_x: 8
+    dish_grid_size_y: 8
+    num_polarizations: 2
+    num_dishes: 64
+    dish_inputs: []
+
+earth_rotation_data:
+    kotekan_update_endpoint: json
+    earth_orientation_parameter_table:
+        - t_inst_ns: 0
+          delta_UT1_inst: 0.1
+          xp_as: -0.5
+          yp_as: 0.6
+
+main_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 8 * buffer_depth
+
+voltage_buffer:
+    kotekan_buffer: ndarray
+    num_frames: buffer_depth
+    value_type: int4x2_swapped_withoffset
+    extents: [samples_per_data_set, num_local_freq, 2, num_elements / 2]
+    dimnames: ["T", "F", "P", "D"]
+    metadata_pool: main_pool
+
+capture_v4l2:
+    kotekan_stage: v4l2Input
+    out_buf: voltage_buffer
+    device: /dev/video0
+    width: 1920
+    height: 1080
+    pixel_format: GREY
+    io_mode: userptr          # zero copy: V4L2 writes straight into the kotekan frames; mmap = one copy
+    num_v4l2_buffers: 4
+    type: int4x2_swapped_withoffset
+    array_shape: [16200, 1, 2, 64]   # 1920*1080 bytes = 16200 samples x 1 freq x 2 pol x 64 dishes
+    dim_name: [T, F, P, D]
+    dim_scaling: [1, 1, 1, 1]
+    num_local_freq: 1
+    manual_freq_ids: [100]
+
+send_voltage:
+    kotekan_stage: bufferSend
+    use_frame_desc: true
+    buf: voltage_buffer
+    server_ip: 192.168.88.1
+    server_port: 11050
+    reconnect_time: 2
+    drop_frames: true
