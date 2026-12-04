@@ -33,22 +33,20 @@
  *
  * The phase of input d for a beam at n is the conjugate of the phase a source at n gives the
  * voltage of that input. In an odd Nyquist zone the voltage has the phase +2π ν n·r_d / c, as
- * measured on the CHORD pathfinder; in an even zone, as on CHIME, the spectrum is mirrored and
- * the voltage has the opposite phase.
+ * measured on the CHORD pathfinder; in an even zone, as on CHIME, the sampled signal is
+ * conjugated, and the voltage has the opposite phase.
  *
  * With the optional `gains` buffer, each phase is multiplied by a weight w from the complex gain
  * g of its input. The gains have an amplitude and a phase, in the convention of the N2 files: the
  * calibrated voltage of an input is g E. The weight is 1/conj(g) = g/|g|^2 times a real factor.
  * It removes the phase of the input and weights the inputs by 1/|g|; with inputs of equal noise,
  * as the F-engine's digital gains make them, that maximizes the signal-to-noise ratio of the
- * beam. The factor is the same for all inputs of a frequency and polarization: an input with
- * the median |g| has |w| = 1/2. No weight is larger than 1, so that a weighted phase fits in
- * int8: an input with less than half the median |g| has |w| = 1. An input whose gain is 0 or not
- * finite has weight 0.
+ * beam. An input with the median |g| of its frequency and polarization has |w| = 1/2. A weight
+ * is limited to 1, so that a weighted phase fits in int8; the limit applies to an input with
+ * less than half the median |g|. An input whose gain is 0 or not finite has weight 0.
  *
  * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
- * frame. A log line gives the first FPGA sample of the first phase matrix made from each gains
- * frame.
+ * frame. For each gains frame, a log line gives the first FPGA sample it applies to.
  *
  * @par Buffers
  * @buffer bb_beam_positions The beam positions, [B][X/Y], float32
@@ -58,6 +56,8 @@
  * @buffer bb_scale          The scale, [F][P][B], int32; written once
  *
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
+ * @conf bb_gain             Double. The beams are bb_gain · Σ w exp(iφ) E, before quantization
+ *                           to int4.
  * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
  *                           given, they are the `coarse_freq` of the first beam position frame
  *                           (setBBBeams copies them from its metadata source).

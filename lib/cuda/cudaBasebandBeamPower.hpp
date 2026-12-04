@@ -3,8 +3,9 @@
 // For each beam, frequency and output time bin: 512 times the mean of |J|^2 over the bin's valid
 // samples of both polarizations, where a sample (time, frequency, polarization) is valid if its
 // bit in the baseband beamformer PL mask is set. With the same valid samples in X and Y that is
-// 256 times the mean of |J_X|^2 + |J_Y|^2. The output is uint16, rounded to nearest, 65535 for
-// larger values, and 0 where no sample of the bin is valid.
+// 256 times the mean of |J_X|^2 + |J_Y|^2. The output is uint16, rounded to nearest, and 0 where
+// no sample of the bin is valid. Beamformer output is within ±7 per component, which gives at
+// most 50176; a larger value would saturate at 65535.
 
 #ifndef CUDA_BASEBAND_BEAM_POWER_HPP
 #define CUDA_BASEBAND_BEAM_POWER_HPP
