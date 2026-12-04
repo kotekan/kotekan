@@ -31,10 +31,15 @@ struct Channel {
     std::vector<cd> v1;        // the updated lanes, [n_upd][n]
     std::vector<cd> x2;        // a probe vector [n]
     std::vector<cd> probes;    // (I - Q Q^H) x for Q unprotected, protected and x = w, x2: [4][n]
+    // version 2: the successive step (lane_inchannel_successive)
+    int32_t n_upd_s = 0;
+    std::vector<int32_t> upd_s; // [K]
+    std::vector<cd> v1s;        // [n_upd_s][n]
+    std::vector<cd> probes_s;   // as probes, for its projector
 };
 
 struct Fixture {
-    int32_t n = 0, n_e = 0, n_pairs = 0;
+    int32_t n = 0, n_e = 0, n_pairs = 0, version = 0;
     double ns = 0, z_min = 0, anchor = 0, t = 0, sign = 0, los[3] = {0, 0, 0};
     std::vector<int32_t> isx, e2a, pairs;
     std::vector<double> pos;
@@ -63,7 +68,8 @@ const Fixture& fixture() {
     const std::vector<char> magic = take<char>(f, 8);
     BOOST_REQUIRE(std::string(magic.begin(), magic.end()) == "LANEINCH");
     const std::vector<int32_t> h = take<int32_t>(f, 6);
-    BOOST_REQUIRE_EQUAL(h[0], 1);
+    BOOST_REQUIRE(h[0] == 1 || h[0] == 2);
+    F.version = h[0];
     F.n_e = h[2];
     F.n_pairs = h[3];
     const int n_ch = h[4];
@@ -104,6 +110,12 @@ const Fixture& fixture() {
         C.v1 = widen(take<std::complex<float>>(f, (size_t)C.n_upd * n));
         C.x2 = take<cd>(f, n);
         C.probes = take<cd>(f, 4 * (size_t)n);
+        if (F.version >= 2) {
+            C.n_upd_s = take<int32_t>(f, 1)[0];
+            C.upd_s = take<int32_t>(f, C.K);
+            C.v1s = widen(take<std::complex<float>>(f, (size_t)C.n_upd_s * n));
+            C.probes_s = take<cd>(f, 4 * (size_t)n);
+        }
         F.ch.push_back(std::move(C));
     }
     F.n = n;
@@ -215,6 +227,171 @@ BOOST_AUTO_TEST_CASE(real_channels_match_offline) {
     BOOST_CHECK_LT(ez, 1e-9);
     BOOST_CHECK_LT(ev, 1e-6);
     BOOST_CHECK_LT(ep, 1e-6);
+}
+
+// Real channels, the successive step (lane_inchannel_successive): z, the lanes measured and their
+// projector with and without Tau A protected, against make_fixture.py's successive() (projector
+// matrices and xpol_test.xlanes on P Rs P: an independent implementation).
+BOOST_AUTO_TEST_CASE(real_channels_successive_match_offline) {
+    const Fixture& F = fixture();
+    BOOST_REQUIRE_GE(F.version, 2);
+    const int n = F.n;
+    gnss_n2proj::XhandBlocks B;
+    B.ns = F.ns;
+    for (int a = 0; a < n; ++a)
+        (F.isx[a] ? B.xi : B.yi).push_back(a);
+    std::vector<cd> ar;
+    gnss_n2proj::XhandLane L;
+    gnss_n2proj::XhandSucc S;
+    double ez = 0.0, ev = 0.0, ep = 0.0;
+    int n_upd = 0;
+    for (const Channel& C : F.ch) {
+        gnss_n2proj::xhand_blocks(n, C.V.data(), C.d.data(), F.n_pairs, F.pairs.data(), C.s.data(),
+                                  B);
+        std::vector<cd> V0(C.lanes);
+        for (int j = 0; j < C.K; ++j) {
+            cd* v = &V0[(size_t)j * n];
+            double e = 0.0;
+            for (int i = 0; i < n; ++i)
+                e += std::norm(v[i]);
+            for (int i = 0; i < n; ++i)
+                v[i] /= std::sqrt(e);
+        }
+        std::vector<cd> V1(V0);
+        std::vector<char> up((size_t)C.K, 0);
+        const int nu = gnss_n2proj::xhand_successive(B, F.anchor * B.mu, F.z_min, n, C.K,
+                                                     C.xfer.data(), V1.data(), up.data(), L, S);
+        BOOST_REQUIRE_EQUAL(nu, C.n_upd_s);
+        int iu = 0;
+        for (int j = 0; j < C.K; ++j) {
+            if (C.xfer[j] == 1)
+                ez = std::max(ez, std::abs(S.z[(size_t)j] - C.z[j]) / C.z[j]);
+            else
+                BOOST_CHECK_LT(S.z[(size_t)j], 0.0);
+            BOOST_REQUIRE_EQUAL((int)up[(size_t)j], C.upd_s[j]);
+            if (!up[(size_t)j])
+                continue;
+            const cd* a = &V1[(size_t)j * n];
+            const cd* b = &C.v1s[(size_t)iu++ * n];
+            cd c(0.0, 0.0);
+            for (int i = 0; i < n; ++i)
+                c += std::conj(b[i]) * a[i];
+            c /= std::abs(c);
+            double e = 0.0;
+            for (int i = 0; i < n; ++i)
+                e = std::max(e, std::abs(a[i] - c * b[i]));
+            ev = std::max(ev, e / max_abs(b, n));
+        }
+        n_upd += iu;
+        const gnss::ProjBasis q0 = basis_of(n, C.K, V0);
+        const int m =
+            gnss_n2proj::protect_dirs(n, q0.k, q0.q.data(), 1, C.w.data(), B.xi, B.yi, ar);
+        std::vector<cd> Vp(V1);
+        for (int j = 0; j < C.K; ++j)
+            if (up[(size_t)j])
+                gnss_n2proj::protect_lane(n, m, ar.data(), &Vp[(size_t)j * n]);
+        const gnss::ProjBasis q1 = basis_of(n, C.K, V1), qp = basis_of(n, C.K, Vp);
+        BOOST_CHECK_EQUAL(q1.k, C.K);
+        BOOST_CHECK_EQUAL(qp.k, C.K);
+        ep = std::max(ep, probe_err(q1, C.w.data(), &C.probes_s[0]));
+        ep = std::max(ep, probe_err(q1, C.x2.data(), &C.probes_s[(size_t)n]));
+        ep = std::max(ep, probe_err(qp, C.w.data(), &C.probes_s[2 * (size_t)n]));
+        ep = std::max(ep, probe_err(qp, C.x2.data(), &C.probes_s[3 * (size_t)n]));
+    }
+    BOOST_TEST_MESSAGE("successive: lanes measured " << n_upd << "; max relative error: z " << ez
+                                                     << ", lanes " << ev << ", projector " << ep);
+    BOOST_CHECK_GT(n_upd, 0);
+    BOOST_CHECK_LT(ez, 1e-9);
+    BOOST_CHECK_LT(ev, 1e-6);
+    BOOST_CHECK_LT(ep, 1e-6);
+}
+
+// A near pass: a faint satellite A whose pointer overlaps a bright neighbour B. Measured from its
+// own pointer alone, A's lane is drawn to B and the projector leaves much of A; measured after B,
+// in the complement of B's halves, it stays on A and the projector removes both.
+BOOST_AUTO_TEST_CASE(successive_keeps_a_faint_lane_on_its_satellite) {
+    const int h = 12, n = 2 * h;
+    std::mt19937 rng(1204);
+    std::normal_distribution<double> g(0.0, 1.0);
+    auto unit = [&](std::vector<cd>& x) {
+        double e = 0.0;
+        for (const cd& y : x)
+            e += std::norm(y);
+        for (cd& y : x)
+            y /= std::sqrt(e);
+    };
+    // circularly polarised: the Y half is the X half turned by 90 degrees (and a per-input phase)
+    auto satellite = [&](const std::vector<cd>& base, double mix) {
+        std::vector<cd> s((size_t)n);
+        for (int a = 0; a < h; ++a) {
+            const cd x = base[(size_t)a] + mix * cd(g(rng), g(rng));
+            s[(size_t)a] = x;
+            s[(size_t)(h + a)] = cd(0.0, 1.0) * x;
+        }
+        unit(s);
+        return s;
+    };
+    std::vector<cd> base((size_t)h);
+    for (cd& x : base)
+        x = cd(g(rng), g(rng));
+    const std::vector<cd> sb = satellite(base, 0.0); // bright B
+    const std::vector<cd> sa = satellite(base, 0.9); // faint A, near B (overlap^2 ~ 0.5)
+    const double lam_a = 1.0, lam_b = 100.0;
+    // the block: both satellites, unit receiver noise on the autos (the model takes it off)
+    std::vector<cd> V((size_t)n * n);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+            V[(size_t)i * n + j] = lam_a * sa[(size_t)i] * std::conj(sa[(size_t)j])
+                                   + lam_b * sb[(size_t)i] * std::conj(sb[(size_t)j])
+                                   + (i == j ? cd(1.0, 0.0) : cd(0.0, 0.0));
+    const std::vector<double> d((size_t)n, 1.0);
+    gnss_n2proj::XhandBlocks B;
+    for (int a = 0; a < n; ++a)
+        (a < h ? B.xi : B.yi).push_back(a);
+    B.ns = 1e8; // a deep integration: both lanes detected
+    gnss_n2proj::xhand_blocks(n, V.data(), d.data(), 0, nullptr, nullptr, B);
+    // carried pointers: each satellite plus a 10 % error
+    std::vector<cd> P0((size_t)2 * n);
+    for (int k = 0; k < 2; ++k) {
+        const std::vector<cd>& s = k == 0 ? sa : sb;
+        std::vector<cd> v((size_t)n);
+        for (int i = 0; i < n; ++i)
+            v[(size_t)i] = s[(size_t)i] + 0.06 * cd(g(rng), g(rng));
+        unit(v);
+        std::copy(v.begin(), v.end(), P0.begin() + (size_t)k * n);
+    }
+    const std::vector<int32_t> xfer = {1, 1};
+    auto left = [&](const std::vector<cd>& lanes, const std::vector<cd>& s) {
+        const gnss::ProjBasis q = basis_of(n, 2, lanes);
+        std::vector<cd> y(s);
+        q.project(y.data());
+        double e = 0.0;
+        for (const cd& x : y)
+            e += std::norm(x);
+        return e;
+    };
+    // each from its own pointer
+    gnss_n2proj::XhandLane L;
+    std::vector<cd> Vi(P0);
+    for (int k = 0; k < 2; ++k) {
+        gnss_n2proj::xhand_z(B, &Vi[(size_t)k * n], L);
+        BOOST_REQUIRE(gnss_n2proj::xhand_update(B, 0.0, L, &Vi[(size_t)k * n]));
+    }
+    // successive
+    gnss_n2proj::XhandSucc S;
+    std::vector<cd> Vs(P0);
+    std::vector<char> up(2, 0);
+    BOOST_REQUIRE_EQUAL(
+        gnss_n2proj::xhand_successive(B, 0.0, 8.0, n, 2, xfer.data(), Vs.data(), up.data(), L, S),
+        2);
+    BOOST_CHECK_GT(S.z[1], S.z[0]); // B is measured first
+    const double ia = left(Vi, sa), sa_left = left(Vs, sa);
+    BOOST_TEST_MESSAGE("A left by the projector: each from its own pointer "
+                       << ia << ", successive " << sa_left << "; B: " << left(Vi, sb) << ", "
+                       << left(Vs, sb));
+    BOOST_CHECK_GT(ia, 1e-3);      // drawn to B: ~1 % of A stays (0.0114 when written)
+    BOOST_CHECK_LT(sa_left, 1e-5); // both satellites removed (~1e-7)
+    BOOST_CHECK_LT(left(Vs, sb), 1e-5);
 }
 
 // The protected source's steering vector, built as the stage builds it (geometry, lane_conj),

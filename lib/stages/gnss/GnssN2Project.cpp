@@ -88,6 +88,8 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     lane_inchannel(config.get_default<bool>(unique_name, "lane_inchannel", false)),
     lane_inchannel_z_min(config.get_default<double>(unique_name, "lane_inchannel_z_min", 8.0)),
     lane_inchannel_anchor(config.get_default<double>(unique_name, "lane_inchannel_anchor", 3.0)),
+    lane_inchannel_successive(
+        config.get_default<bool>(unique_name, "lane_inchannel_successive", true)),
     lane_protect(config.get_default<bool>(unique_name, "lane_protect", false)) {
     if (source != "eigen" && source != "lanes" && source != "lanes+residual")
         FATAL_ERROR("GnssN2Project: source '{:s}' must be eigen, lanes or lanes+residual", source);
@@ -344,9 +346,11 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         inch_k.assign(num_local_freq, 0);
         prot_k.assign(num_local_freq, 0);
         INFO("GnssN2Project: transfers measured in their own channel where z > {:g}, anchored at "
-             "{:g} noise edges; {:d} X and {:d} Y stations, {:d} samples per integration",
-             lane_inchannel_z_min, lane_inchannel_anchor, (int)pol_x.size(), (int)pol_y.size(),
-             sub_integration_ntime);
+             "{:g} noise edges, {:s}; {:d} X and {:d} Y stations, {:d} samples per integration",
+             lane_inchannel_z_min, lane_inchannel_anchor,
+             lane_inchannel_successive ? "strongest first, each in the complement of those before"
+                                       : "each from its own pointer",
+             (int)pol_x.size(), (int)pol_y.size(), sub_integration_ntime);
     }
     if (lane_protect && !(lane_inchannel && fleet_lanes))
         FATAL_ERROR("GnssN2Project: lane_protect needs lane_inchannel and fleet_lanes: the "
@@ -576,6 +580,7 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
     // The basis' lanes in its order, unit norm, each transfer measured where it is detected
     w.xv.resize((size_t)k * n);
     w.xup.assign((size_t)k, 0);
+    w.xf.assign((size_t)k, 0);
     int j = 0, nu = 0;
     for (const LaneCand& c : w.cand) {
         if (c.verdict != 1 || j >= k)
@@ -587,13 +592,18 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
         const double inv = 1.0 / std::sqrt(e);
         for (int i = 0; i < n; ++i)
             v[i] = c.v[(size_t)i] * inv;
-        if (c.xfer == 1 && gnss_n2proj::xhand_z(w.xb, v, w.xl) > lane_inchannel_z_min
+        w.xf[(size_t)j] = c.xfer == 1;
+        if (!lane_inchannel_successive && c.xfer == 1
+            && gnss_n2proj::xhand_z(w.xb, v, w.xl) > lane_inchannel_z_min
             && gnss_n2proj::xhand_update(w.xb, anchor, w.xl, v)) {
             w.xup[(size_t)j] = 1;
             ++nu;
         }
         ++j;
     }
+    if (lane_inchannel_successive)
+        nu = gnss_n2proj::xhand_successive(w.xb, anchor, lane_inchannel_z_min, n, j, w.xf.data(),
+                                           w.xv.data(), w.xup.data(), w.xl, w.xs);
     inch_k[f] = nu;
     w.inch += (uint64_t)nu;
     if (nu == 0)

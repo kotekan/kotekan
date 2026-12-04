@@ -674,14 +674,69 @@ inline void top_eig2(double a, cd b, double c, cd& u0, cd& u1) {
     }
 }
 
+/// lane_inchannel's successive measurement: the halves of the lanes already measured in a channel,
+/// per polarisation, as orthonormal rows (parts apart), so that a later lane is measured in their
+/// complement and cannot be drawn to a brighter neighbour's direction.
+struct XhandDefl {
+    int mx = 0, my = 0;         ///< rows held on X and on Y
+    std::vector<double> xr, xi; ///< [mx][nx]
+    std::vector<double> yr, yi; ///< [my][ny]
+    void clear() {
+        mx = my = 0;
+    }
+};
+
+/// (r, i) -= sum_l q_l (q_l^H (r, i)) over the @p m rows (qr, qi) [m][len], parts apart.
+inline void xhand_deflate(int len, int m, const double* qr, const double* qi, double* r,
+                          double* i) {
+    for (int l = 0; l < m; ++l) {
+        const double* a = qr + (size_t)l * len;
+        const double* b = qi + (size_t)l * len;
+        const cd c = xhand_dot(len, a, b, r, i);
+        for (int t = 0; t < len; ++t) {
+            r[t] -= c.real() * a[t] - c.imag() * b[t];
+            i[t] -= c.real() * b[t] + c.imag() * a[t];
+        }
+    }
+}
+
+/// Append the half (hr, hi) [len] of a measured lane as a row, after taking it off the rows there
+/// (it was measured in their complement, so this only cleans rounding) and normalising; false,
+/// nothing added, if less than 1e-24 of a unit is left.
+inline bool xhand_defl_add(int len, int& m, std::vector<double>& qr, std::vector<double>& qi,
+                           const double* hr, const double* hi) {
+    qr.resize((size_t)(m + 1) * len);
+    qi.resize((size_t)(m + 1) * len);
+    double* r = qr.data() + (size_t)m * len;
+    double* i = qi.data() + (size_t)m * len;
+    std::copy(hr, hr + len, r);
+    std::copy(hi, hi + len, i);
+    xhand_deflate(len, m, qr.data(), qi.data(), r, i);
+    double e = 0.0;
+    for (int t = 0; t < len; ++t)
+        e += r[t] * r[t] + i[t] * i[t];
+    if (!(e > 1e-24))
+        return false;
+    const double inv = 1.0 / std::sqrt(e);
+    for (int t = 0; t < len; ++t) {
+        r[t] *= inv;
+        i[t] *= inv;
+    }
+    ++m;
+    return true;
+}
+
 /// The lane measured from the cross-hand products, after xhand_z(B, v, L) (xpol_test.py xlanes,
 /// one column): l_X = Rs[X][Y] v_Y and l_Y = Rs[Y][X] v_X, each plus @p anchor / sqrt(2) times
 /// v's own half turned to the phase of v_X^H l_X (v_Y^H l_Y), so that a lane with little behind
 /// it stays near the carried one. The halves are then weighted by the top eigenvector w of
 /// B^H Rs B w = lambda B^H B w, B = [l_X 0; 0 l_Y]: the X/Y ratio and phase that capture the most
 /// power in the block. Writes the unit-norm lane B w into @p out ([n]); false, @p out untouched,
-/// if one half vanishes (|l|^2 <= 1e-12 of the other's).
-inline bool xhand_update(const XhandBlocks& B, double anchor, XhandLane& L, cd* out) {
+/// if one half vanishes (|l|^2 <= 1e-12 of the other's). With @p defl, l_Y is taken off its Y rows
+/// (xhand_successive: v and l_X are already in the complement), so the lane is measured on
+/// P Rs P, P the projector off the rows; B lies in P's range, so B^H P Rs P B = B^H Rs B.
+inline bool xhand_update(const XhandBlocks& B, double anchor, XhandLane& L, cd* out,
+                         const XhandDefl* defl = nullptr) {
     const int nx = (int)B.xi.size(), ny = (int)B.yi.size();
     L.lyr.resize(ny);
     L.lyi.resize(ny);
@@ -690,6 +745,8 @@ inline bool xhand_update(const XhandBlocks& B, double anchor, XhandLane& L, cd* 
     // l_Y = Rs[Y][X] v_X = Rs[X][Y]^H v_X
     xhand_mhv(nx, ny, B.xyr.data(), B.xyi.data(), L.vxr.data(), L.vxi.data(), L.lyr.data(),
               L.lyi.data());
+    if (defl)
+        xhand_deflate(ny, defl->my, defl->yr.data(), defl->yi.data(), L.lyr.data(), L.lyi.data());
     const cd py = xhand_dot(ny, L.vyr.data(), L.vyi.data(), L.lyr.data(), L.lyi.data());
     const double mux = anchor / std::sqrt(2.0);
     const cd ax = mux * (std::abs(L.px) > 0.0 ? L.px / std::abs(L.px) : cd(1.0, 0.0));
@@ -725,6 +782,95 @@ inline bool xhand_update(const XhandBlocks& B, double anchor, XhandLane& L, cd* 
     for (int a = 0; a < ny; ++a)
         out[B.yi[a]] = w1 * cd(L.lyr[a], L.lyi[a]);
     return true;
+}
+
+/// xhand_successive's scratch.
+struct XhandSucc {
+    XhandDefl d;
+    std::vector<int> order;
+    std::vector<double> z, hr, hi;
+    std::vector<cd> p;
+};
+
+/// lane_inchannel's step for the @p k lanes of a channel (@p v [k][n], unit norm; @p xfer [k] 1
+/// for a transfer): each transfer's gate statistic z on its own pointer (S.z, -1 for the others),
+/// then the gated ones (z > @p z_min) measured in order of z, strongest first, each from its
+/// pointer taken off the X and Y halves of the lanes measured before it (renormalised), on the
+/// block projected off them, its own halves then joining them (fixtures/lane_refine_1203
+/// defl_test2.py sz8a3). A faint satellite's lane then cannot be drawn to a brighter neighbour's
+/// direction, which the one-step update from each pointer alone allows (the neighbour's power
+/// reaches it through the pointer's sidelobe overlap). A lane with an X or Y half of norm below
+/// 1e-3 left after the deflation keeps its pointer; one whose update fails (xhand_update false)
+/// becomes the deflated pointer. Writes the measured lanes into @p v, 1 into @p up [k] where a lane
+/// changed, and returns their count.
+inline int xhand_successive(const XhandBlocks& B, double anchor, double z_min, int n, int k,
+                            const int32_t* xfer, cd* v, char* up, XhandLane& L, XhandSucc& S) {
+    const int nx = (int)B.xi.size(), ny = (int)B.yi.size();
+    S.z.assign((size_t)k, -1.0);
+    S.order.clear();
+    for (int j = 0; j < k; ++j) {
+        up[j] = 0;
+        if (xfer[j] != 1)
+            continue;
+        S.z[(size_t)j] = xhand_z(B, v + (size_t)j * n, L);
+        if (S.z[(size_t)j] > z_min)
+            S.order.push_back(j);
+    }
+    std::stable_sort(S.order.begin(), S.order.end(),
+                     [&S](int a, int b) { return S.z[(size_t)a] > S.z[(size_t)b]; });
+    S.d.clear();
+    S.p.resize((size_t)n);
+    S.hr.resize((size_t)std::max(nx, ny));
+    S.hi.resize((size_t)std::max(nx, ny));
+    int nu = 0;
+    for (int j : S.order) {
+        cd* vj = v + (size_t)j * n;
+        // the pointer's halves off the rows
+        for (int a = 0; a < nx; ++a) {
+            S.hr[a] = vj[B.xi[a]].real();
+            S.hi[a] = vj[B.xi[a]].imag();
+        }
+        xhand_deflate(nx, S.d.mx, S.d.xr.data(), S.d.xi.data(), S.hr.data(), S.hi.data());
+        double ex = 0.0;
+        for (int a = 0; a < nx; ++a) {
+            S.p[B.xi[a]] = cd(S.hr[a], S.hi[a]);
+            ex += S.hr[a] * S.hr[a] + S.hi[a] * S.hi[a];
+        }
+        for (int a = 0; a < ny; ++a) {
+            S.hr[a] = vj[B.yi[a]].real();
+            S.hi[a] = vj[B.yi[a]].imag();
+        }
+        xhand_deflate(ny, S.d.my, S.d.yr.data(), S.d.yi.data(), S.hr.data(), S.hi.data());
+        double ey = 0.0;
+        for (int a = 0; a < ny; ++a) {
+            S.p[B.yi[a]] = cd(S.hr[a], S.hi[a]);
+            ey += S.hr[a] * S.hr[a] + S.hi[a] * S.hi[a];
+        }
+        if (std::sqrt(ex) < 1e-3 || std::sqrt(ey) < 1e-3)
+            continue;
+        const double inv = 1.0 / std::sqrt(ex + ey);
+        for (int i = 0; i < n; ++i)
+            S.p[(size_t)i] *= inv;
+        // l_X = Rs[X][Y] p_Y off the X rows (p_X^H l_X is unchanged: p_X is in the complement)
+        xhand_z(B, S.p.data(), L);
+        xhand_deflate(nx, S.d.mx, S.d.xr.data(), S.d.xi.data(), L.lxr.data(), L.lxi.data());
+        if (!xhand_update(B, anchor, L, vj, &S.d))
+            std::copy(S.p.begin(), S.p.end(), vj);
+        up[j] = 1;
+        ++nu;
+        // its halves join the rows
+        for (int a = 0; a < nx; ++a) {
+            S.hr[a] = vj[B.xi[a]].real();
+            S.hi[a] = vj[B.xi[a]].imag();
+        }
+        xhand_defl_add(nx, S.d.mx, S.d.xr, S.d.xi, S.hr.data(), S.hi.data());
+        for (int a = 0; a < ny; ++a) {
+            S.hr[a] = vj[B.yi[a]].real();
+            S.hi[a] = vj[B.yi[a]].imag();
+        }
+        xhand_defl_add(ny, S.d.my, S.d.yr, S.d.yi, S.hr.data(), S.hi.data());
+    }
+    return nu;
 }
 
 /// Orthonormalise the @p k rows of @p v ([k][n]) in order into @p q ([k][n]), modified

@@ -6,7 +6,10 @@ offline per-frame fit refine_test.fit), the lanes the node projected, the steeri
 Tau A at the frame time (geometry only, as the node builds it without the instrumental phase
 table), and the results of the offline code on Rs = R - N: the gate z (taua_gate.py),
 xpol_test.xlanes at the anchor, and the projector of refine_test.orth of the lanes with and
-without taua_gate.protect, applied to two probe vectors.
+without taua_gate.protect, applied to two probe vectors. Version 2 adds the successive step
+(lane_inchannel_successive; defl_test2.py sz8a3): the gated lanes strongest first, each on the
+block projected off the X and Y halves of those measured before it, with the same projector
+probes.
 
     make_fixture.py CONFIG DUMP OUT.bin [FREQ_ID ...]     (no FREQ_ID: every channel)
 """
@@ -29,6 +32,48 @@ import xpol_test as XP  # noqa: E402
 Z_MIN, ANCHOR = 8.0, 3.0  # taua_gate.py z8a3
 SIGN = 1.0  # elem_steer_sign
 CH_HZ = 195312.5
+
+
+def successive(Rs, V0, mu, isx, z, gate):
+    """The gated lanes measured strongest first, each from its pointer projected off the X and Y
+    halves of the lanes measured before it (renormalised), with xpol_test.xlanes on P Rs P, P the
+    block-diagonal projector off those halves; a lane whose deflated X or Y half has norm < 1e-3
+    keeps its pointer. Returns the lanes and the mask of those that changed."""
+    n = len(isx)
+    Xi, Yi = np.nonzero(isx)[0], np.nonzero(~isx)[0]
+    rows = {"X": [], "Y": []}
+    V = V0.copy()
+    upd = np.zeros(V0.shape[1], bool)
+
+    def proj(half):
+        idx = Xi if half == "X" else Yi
+        P = np.eye(len(idx), dtype=complex)
+        for q in rows[half]:
+            P -= np.outer(q, q.conj())
+        return idx, P
+
+    for j in sorted(np.nonzero(gate)[0], key=lambda i: -z[i]):
+        (xi_, PX), (yi_, PY) = proj("X"), proj("Y")
+        P = np.zeros((n, n), complex)
+        P[np.ix_(xi_, xi_)], P[np.ix_(yi_, yi_)] = PX, PY
+        p = P @ V0[:, j]
+        if np.linalg.norm(p[Xi]) < 1e-3 or np.linalg.norm(p[Yi]) < 1e-3:
+            continue
+        p = p / np.linalg.norm(p)
+        Vj = V0.copy()
+        Vj[:, j] = p
+        sel = np.zeros(V0.shape[1], bool)
+        sel[j] = True
+        V[:, j] = XP.xlanes(P @ Rs @ P, Vj, mu, isx, sel)[:, j]
+        upd[j] = True
+        for half, idx in (("X", Xi), ("Y", Yi)):
+            h = V[idx, j].copy()
+            for q in rows[half]:
+                h -= q * np.vdot(q, h)
+            e = np.vdot(h, h).real
+            if e > 1e-24:
+                rows[half].append(h / np.sqrt(e))
+    return V, upd
 
 
 def main():
@@ -115,13 +160,28 @@ def main():
         Qp = RT.orth(TG.protect(V1, Qn, w, isx)) if gate.any() else Qn
         x2 = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) / np.sqrt(2)
         probes = [x - Q @ (Q.conj().T @ x) for Q in (Q1, Qp) for x in (w, x2)]
+        Vs, upd_s = successive(Rs, V0, ANCHOR * mu, isx, z, gate)
+        Qs = RT.orth(Vs) if upd_s.any() else Qn
+        Qsp = RT.orth(TG.protect(Vs, Qn, w, isx)) if upd_s.any() else Qn
+        probes_s = [x - Q @ (Q.conj().T @ x) for Q in (Qs, Qsp) for x in (w, x2)]
         resp = [
             np.vdot(w, p).real / np.vdot(w, w - Qn @ (Qn.conj().T @ w)).real
             for p in probes[0::2]
         ]
         print(
-            "fid %d %.3f MHz K %d xfer %d updated %d mu %.4g  Tau A response vs node lanes: %.3f, protected %.3f"
-            % (fid, fid * RT.CH, len(keys), xf.sum(), upd.sum(), mu, resp[0], resp[1])
+            "fid %d %.3f MHz K %d xfer %d updated %d (successive %d) mu %.4g  Tau A response vs node lanes: "
+            "%.3f, protected %.3f"
+            % (
+                fid,
+                fid * RT.CH,
+                len(keys),
+                xf.sum(),
+                upd.sum(),
+                upd_s.sum(),
+                mu,
+                resp[0],
+                resp[1],
+            )
         )
         chans.append(
             dict(
@@ -137,13 +197,16 @@ def main():
                 v1=V1[:, upd].T,
                 x2=x2,
                 probes=np.array(probes),
+                upd_s=upd_s.astype(np.int32),
+                v1s=Vs[:, upd_s].T,
+                probes_s=np.array(probes_s),
             )
         )
     iu = np.triu_indices(n)
     with open(out, "wb") as f:
         f.write(b"LANEINCH")
         f.write(
-            struct.pack("<6i", 1, n, len(ts), len(pairs), len(chans), int(isx.sum()))
+            struct.pack("<6i", 2, n, len(ts), len(pairs), len(chans), int(isx.sum()))
         )
         f.write(struct.pack("<8d", RT.NS, Z_MIN, ANCHOR, t, SIGN, *los))
         f.write(isx.astype(np.int32).tobytes())
@@ -164,6 +227,10 @@ def main():
             f.write(c["v1"].astype(np.complex64).tobytes())
             f.write(c["x2"].astype(np.complex128).tobytes())
             f.write(c["probes"].astype(np.complex128).tobytes())
+            f.write(struct.pack("<i", int(c["upd_s"].sum())))
+            f.write(c["upd_s"].tobytes())
+            f.write(c["v1s"].astype(np.complex64).tobytes())
+            f.write(c["probes_s"].astype(np.complex128).tobytes())
     print("t %.3f los %s: %d channels -> %s" % (t, np.round(los, 4), len(chans), out))
 
 

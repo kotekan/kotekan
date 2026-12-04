@@ -268,6 +268,12 @@
  * Y the rest. A channel whose model is seeded on this frame is left as built. The lane dump
  * records the lanes as carried, the basis record the basis applied; with gpu the basis measured
  * on a frame is applied from the next. lane_inchannel_k per freq_id counts the lanes replaced.
+ * With lane_inchannel_successive (the default) the gated transfers are measured in order of z,
+ * strongest first, each in the complement of the X and Y halves of the lanes measured before it
+ * (gnssN2ProjectMath.hpp xhand_successive): a faint satellite's lane measured on its own pointer
+ * alone is drawn to a brighter neighbour, whose power reaches it through the pointer's sidelobe
+ * overlap (fixtures/lane_refine_1203 defl_test*.py: 11-63% of stepped lanes ended mostly on
+ * another satellite; successive 0-15%, and B3 / E6 cleaned deeper).
  *
  * With lane_protect, set_lanes may also carry "protect": [{"name", "los": [E, N, U], "los_rate":
  * [E, N, U], "t_utc"}, ...], the tracks of bright modelled sources ([] clears them, absent keeps
@@ -280,6 +286,9 @@
  * @conf lane_inchannel        Bool (false). Needs noise_model.
  * @conf lane_inchannel_z_min  Double. The detection threshold on z (8.0).
  * @conf lane_inchannel_anchor Double. The anchor, in noise edges (3.0).
+ * @conf lane_inchannel_successive Bool (true). Measure the gated transfers strongest first, each
+ *                             in the complement of those before it; false: each from its own
+ *                             pointer alone (the first canary's step).
  * @conf lane_protect          Bool (false). Needs lane_inchannel and fleet_lanes.
  *
  * @buffer basis_buf  Optional. The basis record, one frame per input frame, no metadata.
@@ -393,6 +402,8 @@ private:
         gnss_n2proj::XhandLane xl;
         std::vector<cd> xv;    ///< lane_inchannel: the basis' lanes, measured where detected [k][n]
         std::vector<char> xup; ///< ... per lane: replaced
+        std::vector<int32_t> xf;   ///< lane_inchannel_successive: per lane, a transfer
+        gnss_n2proj::XhandSucc xs; ///< ... and its scratch
         std::vector<cd> xw, xa; ///< lane_protect: the sources' directions; protect_dirs' result
         std::vector<double> xo; ///< orth_rows scratch
         uint64_t lane_dup = 0, lane_used = 0, proj = 0, inch = 0;
@@ -497,6 +508,7 @@ private:
     const bool lane_inchannel;
     const double lane_inchannel_z_min;
     const double lane_inchannel_anchor;
+    const bool lane_inchannel_successive;
     const bool lane_protect;
     std::vector<int> pol_x, pol_y; ///< the X and Y stations, positions on the stations axis
     std::vector<int> inch_k;       ///< per channel: lanes measured in the channel this frame

@@ -21,6 +21,9 @@ reproduce. `make_fixture.py` wrote it:
 
 ## Reference
 
+Version 2 (2026-12-04) adds the successive step's lanes and projector probes; the version 1 data
+are unchanged.
+
 The offline code (`fixtures/lane_refine_1203`: `taua_gate.py`, `xpol_test.py`, `refine_test.py`)
 on Rs = R - N with the gate z > 8 and the anchor at 3 noise edges (variant z8a3): z per
 transferred lane, the updated lanes (`xlanes`), and the projector of `orth()` of the lanes with
@@ -35,3 +38,8 @@ int32 freq_id, K, n_updated, 0; complex64 R's upper triangle (row-major, i <= j)
 complex128 s[n_pairs]; int32 xfer[K]; complex64 lanes[K][n] (as dumped); complex128 w[n]; double
 z[K] (-1 where xfer != 1); int32 updated[K]; complex64 updated lanes[n_updated][n]; complex128
 probe[n]; complex128 [4][n]: (I - Q Q^H) x for Q unprotected then protected, x = w then the probe.
+Version 2 then adds, per channel, the successive step (`lane_inchannel_successive`, the gated
+lanes strongest first, each on the block projected off the halves of those measured before it;
+`successive()` in make_fixture.py, after defl_test2.py's sz8a3): int32 n_updated_s; int32
+updated_s[K]; complex64 updated lanes[n_updated_s][n]; complex128 [4][n] as above for its
+projector.
