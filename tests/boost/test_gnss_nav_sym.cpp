@@ -52,3 +52,11 @@ BOOST_AUTO_TEST_CASE(heartbeat) {
     BOOST_CHECK_EQUAL(at<uint16_t>(r, 22), 0);
     BOOST_CHECK_EQUAL(at<uint16_t>(r, 24), 0);
 }
+
+// A stream whose sign is open (GLONASS P: anchored in time, no decoder) goes out unflagged.
+BOOST_AUTO_TEST_CASE(open_sign_unflagged) {
+    const std::vector<int8_t> signs{1, -1, -1, 1};
+    const auto r = gnss::nsym_record(8, 'R', 10, 12, 77, false, 456LL, signs, 1.0, 2.0, 3.0);
+    BOOST_CHECK_EQUAL(at<uint16_t>(r, 22), 0); // flags: not resolved
+    BOOST_CHECK_EQUAL(at<uint16_t>(r, 24), 4); // n
+}

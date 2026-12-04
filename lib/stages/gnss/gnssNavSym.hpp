@@ -36,11 +36,13 @@ inline size_t nav_sym_frame_bytes(int n_prn) {
 }
 
 /// A stream's anchor, from a decoded message: its symbol @c k has satellite-time index @c sv,
-/// and the stream's symbols times @c sign are the transmitted ones (+1 for a 0 bit).
+/// and the stream's symbols times @c sign are the transmitted ones (+1 for a 0 bit). Without
+/// @c resolved the sign is open: the anchor places the stream in time only.
 struct NavSymAnchor {
     int64_t k;
     int64_t sv;
     int sign;
+    bool resolved = true;
 };
 
 /// One NSYM v1 record with its u32 length prefix, little-endian: u32 magic "NSYM", u16

@@ -115,7 +115,8 @@ void GnssNavSymbolSend::read_input(size_t idx) {
                                              {},
                                              row.t_dec,
                                              row.t0 + (double)row.first * row.sym_dt,
-                                             row.sym_dt})
+                                             row.sym_dt,
+                                             a.resolved})
                             .first;
                 for (int i = 0; i < row.n && i < gnss::NAV_SYM_MAX; ++i)
                     o->second.signs.push_back((int8_t)(row.sign[i] * a.sign));
@@ -240,7 +241,7 @@ void GnssNavSymbolSend::main_thread() {
             }
             const auto rec =
                 gnss::nsym_record(_seq, _sys[p.idx], (uint8_t)_sig[p.idx], (uint16_t)p.prn,
-                                  (uint32_t)(p.stream_id & 0xFFFFFFFF), true, p.sym0, p.signs,
+                                  (uint32_t)(p.stream_id & 0xFFFFFFFF), p.resolved, p.sym0, p.signs,
                                   p.t_dec, current_time(), p.rx_utc);
             ok = send_all(rec);
             if (ok) {
@@ -288,7 +289,9 @@ void GnssNavSymbolSend::set_anchors_callback(kotekan::connectionInstance& conn,
             if (sign != 1 && sign != -1)
                 throw std::runtime_error("sign must be +1 or -1");
             _anchors[Key{idx, a.at("prn").get<int>(), a.at("stream_id").get<int64_t>()}] = {
-                gnss::NavSymAnchor{a.at("k").get<int64_t>(), a.at("sv").get<int64_t>(), sign}, now};
+                gnss::NavSymAnchor{a.at("k").get<int64_t>(), a.at("sv").get<int64_t>(), sign,
+                                   a.value("resolved", true)},
+                now};
         }
     } catch (const std::exception& e) {
         conn.send_error(std::string("bad anchors: ") + e.what(),
@@ -320,6 +323,7 @@ void GnssNavSymbolSend::get_status_callback(kotekan::connectionInstance& conn) {
                                {"k", v.first.k},
                                {"sv", v.first.sv},
                                {"sign", v.first.sign},
+                               {"resolved", v.first.resolved},
                                {"idle_s", now - v.second}});
         out["anchors"] = anchors;
         nlohmann::json un = nlohmann::json::array();

@@ -35,7 +35,9 @@
  * key: floor(t / T_sym), t the satellite clock's transmit time in s since 1980-01-06 on the
  * system's own scale) and the stream's sign, which nav_symbol_anchor.py finds from the decoded
  * messages and posts here. Symbol i then goes out as index sv + (i - k) with sign x sign, and
- * the records are flagged resolved. A row of an unanchored stream is dropped.
+ * the records are flagged resolved. An anchor posted with resolved false (GLONASS P, whose
+ * data no decoder reads) places the stream in satellite time but leaves its sign open, and
+ * its records go out unflagged. A row of an unanchored stream is dropped.
  *
  * One reader thread per input takes its frames as they fill and gathers each stream's symbols
  * into a record, which it hands on once the record spans @c batch_s of symbols or its first
@@ -46,9 +48,9 @@
  * the inputs are never held back.
  *
  * @par REST
- * POST `<unique_name>/set_anchors`: [{sig, prn, stream_id, k, sv, sign}], each replacing the
- * anchor of that stream. GET `<unique_name>/get_status`: the connection, counts, the anchors and
- * the streams seen without one.
+ * POST `<unique_name>/set_anchors`: [{sig, prn, stream_id, k, sv, sign, resolved (default
+ * true)}], each replacing the anchor of that stream. GET `<unique_name>/get_status`: the
+ * connection, counts, the anchors and the streams seen without one.
  *
  * @buffer in_bufs GnssNavSymbols out_bufs, one per signal.
  *     @buffer_format gnss::nav_sym_frame_bytes(n_prn) (gnssNavSym.hpp)
@@ -94,6 +96,7 @@ private:
         double t_dec;  ///< when its first symbol was decided
         double rx_utc; ///< its first symbol's start, host-labelled
         double sym_dt; ///< the symbol period on the receive-time grid, s
+        bool resolved; ///< the anchor gave the stream's sign
     };
     /// Queue one record, dropping the oldest past queue_max; called with _m held.
     void enqueue(Pending&& p);
