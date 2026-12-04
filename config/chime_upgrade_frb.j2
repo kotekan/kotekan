@@ -378,7 +378,7 @@ dbg_read_lostsamples_{{ id }}:
 
 
 {% for id in range(0,16) %}   # num_frequencies = 16
-{% if id == 7 %}
+{% if id == 70 %}
 fake_voltages_7:
     kotekan_stage: hdf5FileRead
     input_dir: b0329-data-shifted
@@ -393,7 +393,7 @@ fake_voltages_{{ id }}:
     # set globally
     # samples_per_data_set: samples_per_data_set
     type: const_offset
-    value: 0x88
+    value: 0x8c
     array_shape: [ 1, 16384, 2048 ]
     dim_scaling: [ 1, 1, 1 ]
     dim_name: [ F, T , E ]
