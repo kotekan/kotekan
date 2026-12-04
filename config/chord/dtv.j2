@@ -18,9 +18,8 @@
 {#- make install puts the bundles under <prefix>/etc/kotekan/chord/dtv_bundles; a run may name another. #}
 {% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chord/dtv_bundles/pathfinder-commissioning-e2e90219") %}
 
-# One frame per 8192-sample block: mask, target/lower/upper powers
-# (sums of 256 fine powers), per-frequency fine support, the v3 statistic, and the fine powers of the
-# bound channels (a half binds one or two). NDArrayTimeConcat packs
+# One frame per 8192-sample block: the mask, the per-frequency fine support and the v3
+# statistic. The mask and the statistic are sent: NDArrayTimeConcat packs
 # dtv_blocks_per_frame blocks (~43 s) into one _concat frame, which is sent to the recv
 # node and written there as one file.
 {% for n in numa_halves %}
@@ -100,8 +99,8 @@ run_dtv_detector:
           out_buf: host_dtv_stat
 {% endfor %}
 
-# Blocks missing from a window are rows of 0xFF bytes: -1 masks and fine support,
-# the largest uint64 powers and statistics.
+# Blocks missing from a window are rows of 0xFF bytes: -1 masks and the largest uint64
+# statistics.
 concat_dtv:
 {% for n in numa_halves %}
 {% for p in dtv_sent %}
