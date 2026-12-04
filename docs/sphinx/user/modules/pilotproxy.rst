@@ -78,12 +78,12 @@ RFI mask does. ``DtvRfiMask`` applies the profile's
 ``power_limit_multiplier_q16``, or ``cfar_multiplier_q16`` when there is none.
 A row with ``d_rho = 0`` has no decision and is masked, and a row of
 ``[0, 2^64 - 1]`` was not evaluated and is kept. A v3 channel's ``dtv_mask`` row
-stays 0 and its support ``(-1, -1)``. The knee word ``cfar_multiplier_q16`` is
-the default for a backend that has not set its own. ``dtv_mask_control`` masks
-the v3 control in ``DtvRfiMask``.
+stays 0 and its support ``(-1, -1)``. ``cfar_multiplier_q16`` is the fixed word
+that PilotProxy's ``bind-fixed-words`` binds from the N2 power-spectrum
+tolerance. Another backend sets its own word from the residual it tolerates.
+``dtv_mask_control`` masks the v3 control in ``DtvRfiMask``.
 
-A bundle that an earlier PilotProxy release calibrated with its power-limit test
-gives each ``fine_decision_v3`` channel with no passing power-limit word, or no
+A bundle made with the power-limit test of an earlier PilotProxy release gives each ``fine_decision_v3`` channel with no passing power-limit word, or no
 captures, the reject word 1 as ``power_limit_multiplier_q16``. ``DtvRfiMask`` then keeps
 a block only when ``n_peak * 2^16 <= d_rho``, which noise does not meet, so,
 with the mask on, the channel's pilot frequency is cleared in every evaluated
@@ -108,8 +108,8 @@ Runtime bundle
 ``sha256sums.txt``. These files are exported with the PilotProxy Python tools,
 which are not part of Kotekan. Each profile gives the ATSC channel, the
 receiver ``coarse_freq`` ID that it binds to (``chord_channel_id``), its
-weights, and its fine calibration. The status of the fine calibration is
-``pending_campaign`` (exported, no values), ``calibrated`` (values filled in) or
+weights, and its ``fine_calibration`` block, which holds the word. Its status is
+``pending_campaign`` (exported, no word), ``calibrated`` (word bound) or
 ``control``. Only physical channel 37, the control, can have status ``control``,
 and it must have it unless it is ``pending_campaign``. ``calibrated`` does not mean the channel is qualified for
 masking. Each bundle file and its fields are described in Section 5 of the
@@ -122,8 +122,8 @@ At startup, the bundle's digests are checked as in the PilotProxy validator.
 must match ``weights.bin``. This check requires Kotekan to be built with
 OpenSSL.
 
-The stage also checks the bundle's structure at startup, but the quality of
-the calibration is not checked. Each node that runs the stage loads the bundle
+The stage also checks the bundle's structure at startup, but not whether a word
+suits its channel. Each node that runs the stage loads the bundle
 and creates its detector handles at startup, even when the node has no pilot.
 Channels are bound from the ``coarse_freq`` metadata of the first voltage frame
 and stay fixed for the run, so a new bundle requires a restart.
@@ -163,7 +163,7 @@ The other keys are listed below.
     ``(-1, -1)`` for one of these IDs stops the run instead of counting as a
     pass. The list is enforced by ``DtvRfiMask`` and so applies only with
     ``dtv_apply_mask``. While the mask is on, ``DtvRfiMask`` also requires a
-    test of every calibrated channel of the bundle in the frame, and of the
+    test of every bound channel of the bundle in the frame, and of the
     control with ``mask_control``, unless the frequency is permanently masked:
     under v3 the untested pair ``(0, 2^64 - 1)``, and under v1 and v2 a support
     of ``(-1, -1)``, stops the run. The list adds IDs that must also be present
@@ -300,7 +300,7 @@ it:
   detector error
 * in ``DtvRfiMask``, mismatched timestamps, frequencies, or layouts, a malformed
   support row, or an unevaluated row for a required frequency or, while the
-  mask is on, for a calibrated channel
+  mask is on, for a bound channel
 
 A channel without a word must therefore be removed from the bundle before the
 run starts, or, with ``config/fengine/chord.j2``, listed in

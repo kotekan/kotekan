@@ -349,11 +349,9 @@ def test_bad_feed_mask_zeroes_flagged_inputs(pipeline, lifetime_blocks):
         profile["fine_calibration"]["provenance"]["summed_inputs"] = inputs
     code, output = pipeline.run()
     assert code == 0, output[-12000:]
-    # the all-bad elements are logged against the calibrated count, and the all-good ones clear it
-    assert f"0 inputs are summed but the bundle was calibrated with {inputs}" in output
-    assert (
-        f"{inputs} inputs are summed, within 10% of the calibrated {inputs}" in output
-    )
+    # the all-bad elements are logged against the words' count, and the all-good ones clear it
+    assert f"0 inputs are summed but the words were set for {inputs}" in output
+    assert f"{inputs} inputs are summed, within 10% of the words' {inputs}" in output
 
     masks = reference.read_raw_frames(
         str(pipeline.directory / "out/bf_mask_*.raw"), 2 * num_dishes

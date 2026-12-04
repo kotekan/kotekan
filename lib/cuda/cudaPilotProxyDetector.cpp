@@ -112,13 +112,12 @@ public:
         double pilot_frequency_hz = 0.0;
         std::ptrdiff_t weight_offset_bytes = 0;
         std::ptrdiff_t weight_nbytes = 0;
-        // fine_calibration for the mask epilogue, used only
-        // when status == "calibrated" or "control"
+        // the word is bound: fine_calibration status "calibrated" or "control"
         bool fine_calibrated = false;
         // decided and recorded like a pilot, and masked only with mask_control
         bool control = false;
         bool archive_review_only = false;
-        // inputs summed at calibration, 0 when the bundle does not say
+        // inputs summed when the words were set, 0 when the bundle does not say
         int summed_inputs = 0;
         int anchor_bin = 0;
         int designated_half_width = 0;
@@ -129,8 +128,7 @@ public:
         // fine_decision_v3 writes [n_peak, d_rho], and DtvRfiMask decides
         bool decision_v3 = false;
         std::array<unsigned long long, 4> bulk_mask_words{{0, 0, 0, 0}};
-        void* detector_handle =
-            nullptr; // PilotProxy_Create handle (d_in = d_packed), if calibrated
+        void* detector_handle = nullptr; // PilotProxy_Create handle (d_in = d_packed), if bound
     };
 
     /// A bundle profile bound to a local frequency index at first frame.
@@ -164,7 +162,7 @@ public:
     bool next_enabled = true;
     std::int64_t next_enabled_valid_at_seq = std::numeric_limits<std::int64_t>::max();
 
-    // Summed-input check. A word holds for the inputs summed at calibration, so the live
+    // Summed-input check. A word holds for the inputs it was set for, so the live
     // count is compared with each count the bound channels record.
     std::mutex inputs_mutex;
     std::set<int> calibrated_inputs; // distinct summed_inputs of the bound channels
@@ -551,8 +549,8 @@ private:
  * offset-binary encoding and reverses each window when the bundle requests it.
  * A block is 128 windows of detector_window_samples per stream, which is 8192 samples
  * on CHORD and 16384 on CHIME.
- * Each bound pilot channel uses the fine CFAR mask and must have a calibrated
- * profile, or the stage stops at the first frame. An uncalibrated channel must be
+ * Each bound pilot channel uses the fine CFAR mask and must have its word (status
+ * "calibrated"), or the stage stops at the first frame. A pending_campaign channel must be
  * removed from the bundle or listed in permanent_mask_freq_ids. The profile's
  * decision_version selects the test: fine_decision_v1 ranks the bin ratios, and
  * fine_decision_v2 ranks the reference powers and compares the target powers with it.
@@ -862,7 +860,7 @@ cudaPilotProxyDetector::~cudaPilotProxyDetector() {
         cudaFreeHost(host_stream_good);
 }
 
-// relative difference of the live and calibrated input counts that is logged
+// relative difference of the live input count and the words' count that is logged
 static constexpr double summed_inputs_tolerance = 0.1;
 
 void cudaPilotProxyDetector::check_summed_inputs(const int live) {
@@ -877,11 +875,11 @@ void cudaPilotProxyDetector::check_summed_inputs(const int live) {
     for (const int calibrated : state.calibrated_inputs)
         counts += (counts.empty() ? "" : ", ") + std::to_string(calibrated);
     if (differ && (!state.inputs_differ || state.last_live_inputs < 0))
-        WARN("PilotProxy: {:d} inputs are summed but the bundle was calibrated with {:s}; the "
-             "words assume the calibrated inputs, so recalibrate if this persists",
+        WARN("PilotProxy: {:d} inputs are summed but the words were set for {:s}; set words "
+             "for the new count if this persists",
              live, counts);
     else if (!differ && (state.inputs_differ || state.last_live_inputs < 0))
-        INFO("PilotProxy: {:d} inputs are summed, within {:.0f}% of the calibrated {:s}", live,
+        INFO("PilotProxy: {:d} inputs are summed, within {:.0f}% of the words' {:s}", live,
              100 * summed_inputs_tolerance, counts);
     state.inputs_differ = differ;
     state.last_live_inputs = live;
