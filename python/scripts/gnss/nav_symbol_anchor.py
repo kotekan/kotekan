@@ -19,11 +19,16 @@ replaces it (logged).
 GLONASS P's 4 ms symbols (l2p_symbols) carry data no decoder reads, so those streams are
 anchored from geometry instead: GnssNavSymbols puts each symbol's start on a symbol edge (its
 symbol_chips), so the newest decision's (t_last), its receive time less the range from the
-broadcast orbit, falls on the symbol grid in satellite-clock time. The newest rather than symbol
-0: a stream can start on seeds that misplace the millisecond and keep going once the broker
-corrects it, the edge moving a record. A stream is not anchored under GEO_MIN_SNR_DB (noise:
-a slot the tracker holds without a signal), nor with its edge further than GEO_MAX_RESID_S from
-the grid (the host clock or the orbit off). Their sign stays open: posted resolved false.
+broadcast orbit, falls on the symbol grid in satellite-clock time. The receive time is the host
+label less its offset from GPS time, which bladeRFInput fixes at each start from the system
+clock and which can be several ms (-5 ms on 12-04, more than half a 4 ms symbol): gnss_skytime's
+median over the decoded messages of the last LABEL_WINDOW_S, so the check that the edge falls
+on the grid holds P's code against the other systems' messages. The newest decision rather than
+symbol 0: a stream can start on seeds that misplace the millisecond and keep going once the
+broker corrects it, the edge moving a record. A stream is not anchored under GEO_MIN_SNR_DB
+(noise: a slot the tracker holds without a signal), without LABEL_MIN_MARKS recent marks, or
+with its edge further than GEO_MAX_RESID_S from the grid. Their sign stays open: posted
+resolved false.
 
 The index (CHORD's key): floor(t / T_sym), t the satellite clock's transmit time in seconds
 since 1980-01-06 on the system's own scale (GPST, GST = GPST, BDT = GPST - 14 s; GLONASS on
@@ -32,10 +37,12 @@ GPST, its seconds being UTC's).
 
 import argparse
 import datetime
+import glob
 import json
 import math
 import os
 import re
+import statistics
 import sys
 import time
 import urllib.request
@@ -51,6 +58,7 @@ import galileo_fnav  # noqa: E402
 import galileo_inav  # noqa: E402
 import gnss_brdc_supply  # noqa: E402
 import gnss_ephemeris as ge  # noqa: E402
+import gnss_fix  # noqa: E402
 import gnss_skytime  # noqa: E402
 
 # symbol stage -> (sys, NSYM sig code, symbol period s, timemarks file, the marks' signal),
@@ -74,6 +82,9 @@ GEO_MAX_RESID_S = 1e-3
 # Nor is a stream under this decision SNR (the symbol stage's snr_db, ~2-5 dB on noise): nothing
 # else shows it is a signal. The stage's min_snr_db holds back its symbols likewise.
 GEO_MIN_SNR_DB = 10.0
+# The host label's offset from GPS time: the decoders' marks of this long, at least this many.
+LABEL_WINDOW_S = 120.0
+LABEL_MIN_MARKS = 5
 BRDC_RELOAD_S = 900.0
 MIN_CORR = 0.8  # correlation per symbol a mark's symbols must reach
 REPOST_S = 60.0  # every anchor is posted again this often
@@ -177,12 +188,33 @@ def site_ecef(broker_yaml):
     return ge._ecef_of_llh(lat, lon, alt)
 
 
-def geo_anchor(row, recs, rx, sysc, t_sym):
+def label_offset(marks_dir, orbits, site, now):
+    """(offset s, marks) of the host labels from GPS time (gnss_skytime: positive = late), the
+    median over the decoded messages of the last LABEL_WINDOW_S; offset None with too few.
+    """
+    marks = []
+    for path in glob.glob(os.path.join(marks_dir, "timemarks_*.json")):
+        try:
+            with open(path) as fh:
+                marks += [
+                    m
+                    for m in json.load(fh).get("marks", [])
+                    if m["t_host"] > now - LABEL_WINDOW_S
+                ]
+        except (OSError, ValueError):
+            continue
+    errs = [e for _, _, e in gnss_skytime.measure(marks, orbits, site)]
+    if len(errs) < LABEL_MIN_MARKS:
+        return None, len(errs)
+    return statistics.median(errs), len(errs)
+
+
+def geo_anchor(row, recs, rx, sysc, t_sym, label_s):
     """(k, sv, resid_s) for a GnssNavSymbols status row's stream whose newest decision, symbol
     k = n_sym - 1, starts on a symbol edge at t_last: that edge's satellite-clock transmit time,
-    the receive time less the light time from the broadcast orbit, as a symbol index and its
-    distance from the grid; or None without an orbit."""
-    t_rx = ge.gpst_of_utc(float(row["t_last"]))
+    its receive time (the label less label_s) less the light time from the broadcast orbit, as a
+    symbol index and its distance from the grid; or None without an orbit."""
+    t_rx = ge.gpst_of_utc(float(row["t_last"])) - label_s
     e = ge.best_eph(recs.get((sysc, int(row["prn"])), []), t_rx)
     if e is None:
         return None
@@ -217,7 +249,8 @@ def run(a):
     t_post = 0.0
     marks_cache = {}
     rx = site_ecef(a.broker_yaml)
-    recs, t_brdc = {}, -BRDC_RELOAD_S
+    recs, t_brdc, orbits = {}, -BRDC_RELOAD_S, None
+    label_logged = None
     off_grid = set()  # geometry streams already logged as off the grid
     while True:
         t = time.time()
@@ -278,14 +311,46 @@ def run(a):
         if t - t_brdc >= BRDC_RELOAD_S:
             try:
                 recs = ge.parse_rinex_nav(gnss_brdc_supply.fetch_brdc())
+                orbits = gnss_fix.Orbits(max_age_s=gnss_skytime.HINT_MAX_AGE_S)
                 t_brdc = t
             except Exception as e:  # keep the last orbits; try again next pass
                 log("BRDC: %s" % e)
+        label = None
         for ep, (sysc, sig, t_sym) in GEO_SOURCES.items():
             try:
                 rows = get_json("%s/%s/get_status" % (a.rest_url, ep))
             except (OSError, ValueError) as e:
                 log("%s: %s" % (ep, e))
+                continue
+            want = [
+                r
+                for r in rows
+                if "stream_id" in r
+                and "t_last" in r
+                and float(r.get("snr_db", 0.0)) >= GEO_MIN_SNR_DB
+                and (sig, int(r["prn"]), int(r["stream_id"])) not in anchors
+            ]
+            if want and label is None and orbits is not None:
+                label, n_marks = label_offset(a.marks_dir, orbits, np.array(rx), t)
+                if (
+                    label is None
+                    or label_logged is None
+                    or abs(label - label_logged) > 5e-4
+                ):
+                    log(
+                        "host labels %s GPS time (%d mark(s) in %.0f s)"
+                        % (
+                            (
+                                "unknown against"
+                                if label is None
+                                else "%+.3f ms off" % (label * 1e3)
+                            ),
+                            n_marks,
+                            LABEL_WINDOW_S,
+                        )
+                    )
+                    label_logged = label
+            if label is None:
                 continue
             for r in rows:
                 if "stream_id" not in r:
@@ -299,7 +364,7 @@ def run(a):
                     or float(r.get("snr_db", 0.0)) < GEO_MIN_SNR_DB
                 ):
                     continue
-                got = geo_anchor(r, recs, rx, sysc, t_sym)
+                got = geo_anchor(r, recs, rx, sysc, t_sym, label)
                 if got is None:
                     continue
                 k, sv, resid = got
