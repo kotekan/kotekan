@@ -1526,7 +1526,7 @@ FRB:
               Fmax: upchan_U16_max_channel
             - name: cudaSyncOutput
 
-#{# for debugging only
+### for debugging only
     run_recv_upchan_U16_voltage:
         gpu_0:
             kotekan_stage: cudaProcess
@@ -1546,7 +1546,7 @@ FRB:
               output_size: num_dishes * num_polarizations * (upchan_U16_max_num_channels * factor_upchan_out) * (samples_per_data_set / factor_upchan_out)
               ring_buffer_size: buffer_depth * output_size
               out_buf: host_upchan_U16_voltage_buffer
-#}#
+###
 {%- endif %}
 
     # FRB 1
@@ -1616,10 +1616,12 @@ FRB:
 
         values:
 # direction sine in the normal vector sin(angle-from-zenith-towards-x), equally spaced for CHIME
+{%- for f in range(16) %}
 {%- for ew in range(frb2_num_beams_x) %}
 {%- for ns in range(frb2_num_beams_y) %}
           - {{ sin_achromatic_beam_angles_EW[ew] }}
           - {{ (ns - 127)*1.73205080756888/256 }}
+{%- endfor %}
 {%- endfor %}
 {%- endfor %}
         name: frb2_beam_positions
