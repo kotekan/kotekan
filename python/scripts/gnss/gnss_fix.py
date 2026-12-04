@@ -432,7 +432,7 @@ def main(argv=None):
         if clk_sat is None:
             continue
         T = L / s.chip_rate_hz
-        if s.long.endswith("_MC"):
+        if s.long and s.long.endswith("_MC"):
             # A meander-tiled code is its first half and that half negated, and the data
             # flips the sign anyway: a blind track knows its phase only modulo the half.
             # GLONASS L2OF tracks sat on either 10 ms half (11-24 bootstrap: two of four).
