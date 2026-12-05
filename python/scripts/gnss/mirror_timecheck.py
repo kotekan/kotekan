@@ -9,9 +9,9 @@ correlated with a CL replica generated at the block's GPS times: the satellite t
 time less the model range, troposphere and ionosphere over c, plus the satellite clock, all
 taken from the obs log's rows of --chain at the site the broker uses. The correlation's peak,
 summed in power over the blocks, gives the code's delay against the prediction (lags of 24 ns,
-interpolated): 0 to tens of ns if the stream's times are right, the error itself otherwise. This checks the stream's own
-samples, independent of the trackers' code phases and labels; it shares only the broker's
-range model.
+interpolated): 0 to tens of ns if the stream's times are right, the error itself otherwise. This
+checks the stream's own samples, independent of the trackers' code phases and labels; it shares
+only the broker's range model.
 
 Joining the channels needs the band's shift (GnssMirrorBand get_clock, read live), so the
 records must come from the current clock.

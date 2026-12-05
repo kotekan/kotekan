@@ -20,11 +20,12 @@ offset_ns ns, advancing at hz (about twice the Doppler) changing at hz_per_s. Th
 --server as MPHS records and to the check stage's set_phase, with --null-hz copies of the
 --null-prns strongest satellites (PRN + 1000, their rotation that many Hz off) as nulls there.
 
-MPHS v1, little-endian: u32 length (excluding itself), u32 magic "MPHS", u16 version, u16
-flags (0), u32 seq (per connection), u8 sys ('G'), u8 sig (1, L2C: the carrier tracked), u16
-prn, u32 arc_id, i64 gpst_s, i64 sample0, i32 offset_ns, i64 cycles_int, f64 cycles_frac, f64
-hz, f64 hz_per_s, f64 t_out (host UTC sent), f32 fit_rms_cycles, f32 fit_span_s. prn 0 is a
-heartbeat, sent after 1 s without a model.
+MPHS v1, little-endian and packed, 92 bytes, each field at its byte offset: 0 u32 length
+(88, excluding itself), 4 u32 magic "MPHS", 8 u16 version, 10 u16 flags (0), 12 u32 seq (per
+connection), 16 u8 sys ('G'), 17 u8 sig (1, L2C: the carrier tracked), 18 u16 prn, 20 u32
+arc_id, 24 i64 gpst_s, 32 i64 sample0, 40 i32 offset_ns, 44 i64 cycles_int, 52 f64
+cycles_frac, 60 f64 hz, 68 f64 hz_per_s, 76 f64 t_out (host UTC sent), 84 f32 fit_rms_cycles,
+88 f32 fit_span_s. prn 0 is a heartbeat, sent after 1 s without a model.
 
 Each result the check stage publishes is appended to --out and summarized per satellite: the
 magnitude of rho summed over the GPS L2 P(Y) main lobe (carrier +- 10.23 MHz, the L2C lobe
