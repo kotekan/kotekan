@@ -9,6 +9,7 @@
 #include "fmt.hpp" // for compile_string_to_view, format
 
 #include <algorithm>         // for min
+#include <cmath>             // for floor
 #include <errno.h>           // for errno
 #include <fcntl.h>           // for open, O_RDWR, O_NONBLOCK
 #include <functional>        // for bind
@@ -71,7 +72,7 @@ v4l2Input::v4l2Input(Config& config, const std::string& unique_name,
     _dv_timings = config.get_default<std::string>(unique_name, "dv_timings", "");
     if (!_dv_timings.empty() && _dv_timings != "query")
         throw std::invalid_argument("v4l2Input: 'dv_timings' must be \"query\" or empty");
-    _fps = config.get_default<int>(unique_name, "fps", 0);
+    _fps = config.get_default<double>(unique_name, "fps", 0.0);
     _io_mode = config.get_default<std::string>(unique_name, "io_mode", "userptr");
     if (_io_mode != "userptr" && _io_mode != "mmap")
         throw std::invalid_argument("v4l2Input: 'io_mode' must be 'userptr' or 'mmap'");
@@ -180,13 +181,26 @@ void v4l2Input::open_device() {
         v4l2_streamparm sp;
         memset(&sp, 0, sizeof sp);
         sp.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        sp.parm.capture.timeperframe.numerator = 1;
-        sp.parm.capture.timeperframe.denominator = _fps;
+        sp.parm.capture.timeperframe.numerator = 1000;
+        sp.parm.capture.timeperframe.denominator = (uint32_t)(_fps * 1000.0 + 0.5);
         if (xioctl(fd, VIDIOC_S_PARM, &sp) < 0)
             WARN("VIDIOC_S_PARM failed: {:s}", strerror(errno));
-        else
-            INFO("Frame rate: {:d}/{:d} s per frame", sp.parm.capture.timeperframe.numerator,
-                 sp.parm.capture.timeperframe.denominator);
+        // Read back what the driver actually does (S_PARM may be ignored, as on vivid's HDMI input).
+        memset(&sp, 0, sizeof sp);
+        sp.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        double actual = 0;
+        if (xioctl(fd, VIDIOC_G_PARM, &sp) == 0 && sp.parm.capture.timeperframe.numerator > 0)
+            actual = (double)sp.parm.capture.timeperframe.denominator
+                     / sp.parm.capture.timeperframe.numerator;
+        if (actual > 0 && actual > _fps * 1.01) {
+            _soft_fps = _fps;
+            INFO("Driver frame rate is {:.3f} fps; skipping frames in software to deliver {:.3f} fps",
+                 actual, _fps);
+        } else if (actual > 0 && actual < _fps * 0.99) {
+            WARN("Driver frame rate is {:.3f} fps, below the requested {:.3f}", actual, _fps);
+        } else {
+            INFO("Driver frame rate {:.3f} fps (requested {:.3f})", actual, _fps);
+        }
     }
 
     v4l2_requestbuffers rb;
@@ -296,13 +310,31 @@ void v4l2Input::main_thread() {
     }
 }
 
+// Software frame-rate cap: emit a frame iff fewer have been emitted than floor(elapsed * fps) + 1, where elapsed is
+// the driver timestamp since the first dequeued frame. Spreads the skipped frames evenly.
+bool v4l2Input::keep_frame(const timeval& ts) {
+    if (_soft_fps <= 0)
+        return true;
+    const double t = (double)ts.tv_sec + 1e-6 * (double)ts.tv_usec;
+    if (_soft_emitted == 0 && _soft_t0 == 0)
+        _soft_t0 = t;
+    if ((double)_soft_emitted < std::floor((t - _soft_t0) * _soft_fps + 1e-9) + 1.0) {
+        _soft_emitted++;
+        return true;
+    }
+    return false;
+}
+
 // Zero copy: the kotekan frames themselves are the V4L2 buffers.
 void v4l2Input::run_userptr() {
     auto& produced = Metrics::instance().add_counter("kotekan_v4l2input_frames_total", unique_name);
     auto& dropped =
         Metrics::instance().add_counter("kotekan_v4l2input_dropped_frames_total", unique_name);
+    auto& decimated =
+        Metrics::instance().add_counter("kotekan_v4l2input_decimated_frames_total", unique_name);
 
     std::vector<int> frame_of(_num_v4l2_buffers, -1);
+    std::vector<uint8_t*> ptr_of(_num_v4l2_buffers, nullptr);
     int next_frame = 0; // frame_id of the next empty frame to hand to the driver
     auto queue = [&](int index) -> bool {
         uint8_t* p = buf->wait_for_empty_frame(unique_name, next_frame);
@@ -319,6 +351,7 @@ void v4l2Input::run_userptr() {
         if (xioctl(fd, VIDIOC_QBUF, &b) < 0)
             FATAL_ERROR("v4l2Input: VIDIOC_QBUF(userptr) failed: {:s}", strerror(errno));
         frame_of[index] = next_frame;
+        ptr_of[index] = p;
         next_frame = (next_frame + 1) % buf->num_frames;
         return true;
     };
@@ -356,6 +389,24 @@ void v4l2Input::run_userptr() {
                 continue;
             FATAL_ERROR("v4l2Input: VIDIOC_DQBUF failed: {:s}", strerror(errno));
         }
+        if (!keep_frame(b.timestamp)) {
+            // Under the fps cap: hand the same kotekan frame straight back to the driver, deliver nothing.
+            decimated.inc();
+            if (!first && b.sequence > expected_seq)
+                dropped.inc(b.sequence - expected_seq);
+            first = false;
+            expected_seq = b.sequence + 1;
+            v4l2_buffer rq;
+            memset(&rq, 0, sizeof rq);
+            rq.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            rq.memory = V4L2_MEMORY_USERPTR;
+            rq.index = b.index;
+            rq.m.userptr = (unsigned long)ptr_of[b.index];
+            rq.length = buf->frame_size;
+            if (xioctl(fd, VIDIOC_QBUF, &rq) < 0)
+                FATAL_ERROR("v4l2Input: VIDIOC_QBUF(userptr) failed: {:s}", strerror(errno));
+            continue;
+        }
         int frame_id = frame_of[b.index];
         if (b.bytesused != buf->frame_size)
             WARN("Short frame: {:d} of {:d} bytes", b.bytesused, buf->frame_size);
@@ -388,6 +439,8 @@ void v4l2Input::run_mmap() {
     auto& produced = Metrics::instance().add_counter("kotekan_v4l2input_frames_total", unique_name);
     auto& dropped =
         Metrics::instance().add_counter("kotekan_v4l2input_dropped_frames_total", unique_name);
+    auto& decimated =
+        Metrics::instance().add_counter("kotekan_v4l2input_decimated_frames_total", unique_name);
 
     for (int i = 0; i < _num_v4l2_buffers; i++) {
         v4l2_buffer b;
@@ -436,6 +489,12 @@ void v4l2Input::run_mmap() {
         first = false;
         expected_seq = b.sequence + 1;
 
+        if (!keep_frame(b.timestamp)) {
+            decimated.inc();
+            if (xioctl(fd, VIDIOC_QBUF, &b) < 0)
+                FATAL_ERROR("v4l2Input: VIDIOC_QBUF(mmap) failed: {:s}", strerror(errno));
+            continue;
+        }
         uint8_t* dst = buf->wait_for_empty_frame(unique_name, frame_id);
         if (dst == nullptr)
             break;

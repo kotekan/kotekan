@@ -14,7 +14,8 @@
 
 #include <stddef.h> // for size_t
 #include <stdint.h> // for uint32_t
-#include <string>   // for string
+#include <string> // for string
+#include <sys/time.h> // for timeval
 #include <vector>   // for vector
 
 /**
@@ -57,7 +58,13 @@
  * @conf   dv_timings       String (default ""). "query" runs VIDIOC_QUERY_DV_TIMINGS and applies the
  *                          result with VIDIOC_S_DV_TIMINGS (HDMI-style inputs, e.g. vivid's HDMI
  *                          input); empty leaves the timings alone.
- * @conf   fps              Int (default 0). Frame rate to request with VIDIOC_S_PARM; 0 leaves it.
+ * @conf   fps              Float (default 0). Frame rate to deliver; 0 leaves the device's own rate. The stage
+ *                          asks the driver with VIDIOC_S_PARM and reads back what it granted. If the driver
+ *                          stays faster than @c fps (e.g. vivid's HDMI input is fixed at its DV timings' rate),
+ *                          the stage skips frames evenly in software to hit @c fps on average; skipped frames are
+ *                          counted in kotekan_v4l2input_decimated_frames_total (not as drops) and the delivered
+ *                          frames keep their driver sequence numbers, so the sequence has deliberate gaps.
+ *                          Use it to keep the stream under what the link carries.
  * @conf   io_mode          String (default "userptr"). "userptr" (zero copy) or "mmap" (one copy).
  * @conf   num_v4l2_buffers Int (default 4). V4L2 buffers in flight; must be less than the number
  *                          of frames in @c out_buf for @c userptr.
@@ -111,7 +118,13 @@ private:
     std::string _io_mode;
     int _input;
     std::string _dv_timings;
-    int _fps;
+    double _fps;
+    /// Software decimation target (frames/s); 0 when the driver already delivers @c _fps or @c _fps is 0.
+    double _soft_fps = 0;
+    double _soft_t0 = 0;
+    uint64_t _soft_emitted = 0;
+    /// True if the frame with driver timestamp @p ts is to be delivered under the @c fps cap.
+    bool keep_frame(const timeval& ts);
     int _num_v4l2_buffers;
     std::vector<int> _array_shape;
     std::vector<std::string> _dim_name;
