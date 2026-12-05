@@ -36,6 +36,7 @@ add_library(
     cudaGnssChordDespread.cu
     cudaGnssPsiSynth.cu
     cudaGnssN2Gather.cu
+    cudaGnssMirrorPack.cu
     cudaGnssBeamDump.cpp
     cudaGnssBeamDumpKernel.cu
     cudaGnssN2Project.cpp

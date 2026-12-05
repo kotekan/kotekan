@@ -219,6 +219,7 @@ if(FFTW_FOUND)
         # CUDA header), so it is compiled with its CUDA users.
         target_sources(
             kotekan_stages PRIVATE gnss/cudaGnssChordTrack.cpp gnss/cudaGnssInject.cpp
+                                   gnss/cudaGnssMirrorInject.cpp
                                    gnss/cudaGnssTrack.cpp gnss/gnssPsiTable.cpp
                                    gnss/gnssTrackChain.cpp)
     endif()
