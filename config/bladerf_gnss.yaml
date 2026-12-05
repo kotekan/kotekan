@@ -1661,6 +1661,9 @@ mirror:
     channel_hz: 195312.5
     min_freq_id: 6180
     max_freq_id: 6390
+    # CHORD's channel-sample grid, ns past an even GPS second: (frame0 in GPS ns + its receiver
+    # clock) mod 5120. 790 for the F-engine start of 12-03; it moves at every start.
+    grid_offset_ns: 790
     band:
         kotekan_stage: GnssMirrorBand
         in_buf: mirror_in_buf
@@ -1671,3 +1674,9 @@ mirror:
         kotekan_stage: GnssMirrorCheck
         mirror_buf: mirror_buf
         direct_buf: mirror_direct_buf
+    send:
+        kotekan_stage: GnssMirrorSend
+        in_buf: mirror_buf
+        # local only for now: mirror_sink.py
+        server_ip: 127.0.0.1
+        server_port: 12090
