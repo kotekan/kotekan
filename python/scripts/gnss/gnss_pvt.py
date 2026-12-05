@@ -431,7 +431,7 @@ def measurements_from_obs(globs, max_age_s, t_now, smooth_s=90.0):
                             continue
                         t = d.get("t")
                         sysid, prn, fr = d.get("sys"), d.get("prn"), d.get("band")
-                        res, az, el = d.get("code_resid_m"), d.get("az"), d.get("el")
+                        res, az, el = code_resid_meas_m(d), d.get("az"), d.get("el")
                         if (
                             t is None
                             or sysid is None
@@ -573,7 +573,7 @@ def rows_from_obs(globs, t0, t1, sysid, every_s=10.0):
                             d = json.loads(line)
                         except ValueError:
                             continue
-                        t, res = d.get("t"), d.get("code_resid_m")
+                        t, res = d.get("t"), code_resid_meas_m(d)
                         if d.get("sys") != sysid or t is None or res is None:
                             continue
                         if (

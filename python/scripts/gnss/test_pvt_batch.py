@@ -124,6 +124,7 @@ class TestBatch(unittest.TestCase):
                                 "az": 10.0,
                                 "el": 40.0,
                                 "code_resid_m": res,
+                                "code_resid_sign": "meas-model",
                                 "code_len": 2046,
                                 "chip_rate_hz": 2.046e6,
                             }
@@ -134,6 +135,19 @@ class TestBatch(unittest.TestCase):
                 [os.path.join(d, "*.jsonl")], 900.0, 1100.0, "W"
             )
         self.assertEqual([round(r["resid_m"] - L / 2) for r in rows], [-10, 10, -5])
+
+    def test_rows_old_sign(self):
+        # rows without code_resid_sign were written as model minus measured
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "gw_1202_x.jsonl")
+            with open(p, "w") as f:
+                for i, mark in enumerate(({}, {"code_resid_sign": "meas-model"})):
+                    row = {"t": 1000.0 + 20 * i, "sys": "W", "prn": 7}
+                    row.update(band="gw_1202", az=10.0, el=40.0, code_resid_m=5.0)
+                    row.update(mark)
+                    f.write(json.dumps(row) + "\n")
+            rows = gnss_pvt.rows_from_obs([p], 900.0, 1100.0, "W")
+        self.assertEqual([r["resid_m"] for r in rows], [-5.0, 5.0])
 
     def test_rows_window_in_large_log(self):
         with tempfile.TemporaryDirectory() as d:
