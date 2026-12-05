@@ -276,6 +276,13 @@ if(FFTW_FOUND)
     target_compile_definitions(gnss_chain_replay PRIVATE REPLAY_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 
     # The row contract of the GNSS host stages and their REST registration.
+    # GnssMirrorLanes on a GPU half's shared tiles and control arrays.
+    add_executable(test_gnss_mirror_lanes test_gnss_mirror_lanes.cpp)
+    target_link_libraries(test_gnss_mirror_lanes PRIVATE libexternal kotekan_stages kotekan_libs
+                                                         kotekan_utils kotekan_core kotekan_metadata)
+    target_include_directories(test_gnss_mirror_lanes PRIVATE ../../lib/stages
+                                                              ../../lib/stages/gnss)
+
     add_executable(test_gnss_host_rows test_gnss_host_rows.cpp)
     target_link_libraries(test_gnss_host_rows PRIVATE libexternal kotekan_stages kotekan_libs
                                                       kotekan_utils kotekan_core kotekan_metadata)

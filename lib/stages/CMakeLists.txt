@@ -206,6 +206,7 @@ if(FFTW_FOUND)
                 gnss/GnssChannelizedSearch.cpp
                 gnss/GnssChordVoltageTap.cpp
                 gnss/GnssN2RecordAssemble.cpp
+                gnss/GnssMirrorLanes.cpp
                 gnss/gnssEplAssemble.cpp
                 gnss/GnssGpuRecordAssemble.cpp
                 gnss/gnssRecordChain.cpp
