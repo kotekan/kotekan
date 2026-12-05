@@ -114,7 +114,7 @@ public:
         std::ptrdiff_t weight_nbytes = 0;
         // the word is bound: fine_calibration status "calibrated" or "control"
         bool fine_calibrated = false;
-        // decided and recorded like a pilot, and masked only with mask_control
+        // decided like a pilot, and masked only with mask_control
         bool control = false;
         bool archive_review_only = false;
         // inputs summed when the words were set, 0 when the bundle does not say

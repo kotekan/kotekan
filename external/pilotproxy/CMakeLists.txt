@@ -35,8 +35,7 @@ set(PILOTPROXY_C_FUNCTIONS
     pilotproxy_ref_unpack_complex_i4
     pilotproxy_ref_complex_mul_conj
     pilotproxy_ref_row_sums_i32
-    pilotproxy_ref_fine_powers_u64
-    pilotproxy_ref_powers_from_fine_u64)
+    pilotproxy_ref_fine_powers_u64)
 foreach(window 64 128)
     set(_target pilotproxy_k${window})
     list(TRANSFORM PILOTPROXY_C_FUNCTIONS REPLACE "^(.+)$" "\\1=${_target}_\\1" OUTPUT_VARIABLE
