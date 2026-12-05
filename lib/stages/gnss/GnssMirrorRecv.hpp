@@ -43,7 +43,9 @@
  *                      2026-12-04).
  * @conf leap_s         Int (default 18). GPS - UTC, s.
  * @conf frame0_unix_ns Int (default 0: the telescope's). Sample 0's UTC Unix time, ns.
- * @conf grid_tol_ns    Int (default 200). Largest accepted distance of a record from the grid.
+ * @conf grid_tol_ns    Int (default 50). Largest accepted distance of a record from the grid.
+ *                      The sender places its samples to ~10 ns; a tau 5000 ns off reads as
+ *                      -120 ns (mod 5120), so a wider gate would pass a wrong tau.
  * @conf capacity_log2  Int (default 18). The board keeps 2^capacity_log2 hops (1.34 s).
  * @conf reconnect_time Double (default 5). Seconds between connection attempts.
  * @conf recv_timeout_s Double (default 5). A connection silent this long is closed.
@@ -54,6 +56,8 @@
  * the grid's offset_ns past the even GPS seconds against the records', the last residual,
  * newest_hop, and the satellites with models.
  * POST `<unique_name>/set_tau`: {"tau_ns": N}, a new receiver clock; the board starts empty.
+ * tau +- 5120 ns keeps the grid and moves every template by one hop: the whole-hop part of tau,
+ * which no phase slope across channels can see, is found by trying those at commissioning.
  */
 class GnssMirrorRecv : public kotekan::Stage {
 public:

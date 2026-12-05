@@ -38,7 +38,7 @@ GnssMirrorRecv::GnssMirrorRecv(Config& config, const std::string& unique_name,
     _tau_ns = config.get<int64_t>(unique_name, "tau_ns");
     _leap_s = config.get_default<int>(unique_name, "leap_s", 18);
     _frame0_unix_ns = config.get_default<int64_t>(unique_name, "frame0_unix_ns", 0);
-    _tol_ns = config.get_default<int64_t>(unique_name, "grid_tol_ns", 200);
+    _tol_ns = config.get_default<int64_t>(unique_name, "grid_tol_ns", 50);
     _cap_log2 = config.get_default<int>(unique_name, "capacity_log2", 18);
     _reconnect_s = config.get_default<double>(unique_name, "reconnect_time", 5.0);
     _timeout_s = config.get_default<double>(unique_name, "recv_timeout_s", 5.0);
