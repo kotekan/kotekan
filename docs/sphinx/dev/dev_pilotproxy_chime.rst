@@ -44,11 +44,10 @@ integration fixture, the bundle is copied and its fine calibration is replaced
 with synthetic test thresholds, so the source bundle is never changed.
 
 For either geometry, ``tests/test_pilotproxy_integration.py`` is run with
-``-k 'receiver_geometry or receiver_namespace or archive_review'``. These tests
-compare the masks, v3 statistics, and fine support with integer CPU references,
-and they cover window reversal, blocks that cross input frames, ring reuse,
-namespace refusal, and candidate refusal. The rest of the CHORD integration
-suite applies to 64-sample bundles.
+``-k receiver_geometry``. This test compares the masks, v3 statistics, fine
+powers, and fine support with integer CPU references, and it covers window
+reversal, blocks that cross input frames, and ring reuse. The rest of the CHORD
+integration suite applies to 64-sample bundles.
 
 With a CHIME bundle and ``PILOTPROXY_SOAK_FRAMES`` set,
 ``-k production_geometry_soak`` runs the full CHIME detector geometry. A run of

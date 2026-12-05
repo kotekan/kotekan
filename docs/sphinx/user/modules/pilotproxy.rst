@@ -32,7 +32,8 @@ Components
     rejects the block), ``dtv_stat`` (``uint64[1, F, 2]``, the pair ``[n_peak, d_rho]`` of
     each fine_decision_v3 channel and ``[0, 2^64-1]`` elsewhere), and optionally ``dtv_fine_support`` (``int32[1, F, 2]``, described
     below) and ``dtv_fine_powers`` (``uint64[1, R, 3, 256]``, the fine powers
-    behind each decision). Frequencies without a bound profile get zero masks. The
+    behind each decision, with bound channel i in row i; ``dtv_fine_powers_rows``
+    sets R, and no template enables this output). Frequencies without a bound profile get zero masks. The
     detector sums every input in the ring, unless ``bf_mask_name`` names the bad
     feed mask ring, and a flagged input is then packed as zero. When the bundle
     records ``summed_inputs``, the detector logs a warning while the count of
@@ -136,7 +137,7 @@ Configuration
 below is true. Both switches default to false.
 
 ``dtv_enabled: true`` (record only)
-    The detector runs, and its mask, powers and ``dtv_stat`` are written to
+    The detector runs, and its mask and ``dtv_stat`` are written to
     HDF5; the decision of a v3 channel is in ``dtv_stat``. n2k still
     reads the SK mask, so the visibilities do not change.
 
@@ -231,9 +232,8 @@ the file. The frames are in arrival order, and frame *n* is rows
 ``frame_metadata/FPGA_SEQ_NUM`` gives the start of its window (see
 :ref:`hdf5_frames_format`). The windows are aligned in
 ``fpga_seq_num``, so the halves' frames cover the same time spans. A block
-missing from a window is a row of ``0xFF`` bytes: ``-1`` for the mask and fine
-support, and the largest ``uint64`` for the powers, fine powers and both values
-of ``dtv_stat``. A reader treats such a ``dtv_stat`` row as missing; it is not a
+missing from a window is a row of ``0xFF`` bytes: ``-1`` for the mask and the
+largest ``uint64`` for both values of ``dtv_stat``. A reader treats such a ``dtv_stat`` row as missing; it is not a
 statistic to pass to ``pilotproxy_v3_keep``.
 
 POST ``{"enabled": true, "valid_at_time_ns": t}`` to ``/dtv_mask_enabled`` to
@@ -320,9 +320,10 @@ Monitoring
   ``dtv_apply_mask`` it also writes ``dtv_RFImask``. The ``RfiMaskSum`` counts
   then cover the DTV rejections as well.
 * A bundle profile with the status ``control`` (channel 37, which has no DTV) is
-  decided and recorded like a pilot, and its mask stays zero. Its fine support
+  decided like a pilot, and its mask stays zero. Its fine support
   stays ``(-1, -1)``, so ``DtvRfiMask`` never clears it. Only channel 37 can
-  have this status. With the
+  have this status. A v3 control has its statistic in ``dtv_stat``; a v1 or v2
+  control is recorded only in ``dtv_fine_powers``. With the
   detector's ``mask_control`` set (``dtv_mask_control`` in
   ``config/chord/dtv.j2`` and ``config/fengine/include/dtv_chord.j2``), the
   control is masked like a pilot, so its false alarms show what the mask does
