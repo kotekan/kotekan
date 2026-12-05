@@ -101,6 +101,13 @@ add_executable(test_gnss_mirror_feed test_gnss_mirror_feed.cpp
                                      ../../lib/stages/gnss/gnssMirrorRecord.cpp)
 target_include_directories(test_gnss_mirror_feed PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# A mirror row's frame plan, pack and control block, through assemble_epl.
+add_executable(test_gnss_mirror_pack test_gnss_mirror_pack.cpp
+                                     ../../lib/stages/gnss/gnssMirrorRecord.cpp
+                                     ../../lib/stages/gnss/gnssEplAssemble.cpp)
+target_include_directories(test_gnss_mirror_pack PRIVATE ../../lib/stages ../../lib/stages/gnss)
+target_link_libraries(test_gnss_mirror_pack PRIVATE libexternal kotekan_core kotekan_utils)
+
 # Streamed data symbols per PRN, keyed by absolute symbol index: header-only.
 add_executable(test_gnss_nav_symbol_ring test_gnss_nav_symbol_ring.cpp)
 target_include_directories(test_gnss_nav_symbol_ring PRIVATE ../../lib/stages ../../lib/stages/gnss)
