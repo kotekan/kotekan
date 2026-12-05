@@ -46,6 +46,11 @@ void bufferStatus::main_thread() {
     auto& full_frames_counter =
         metrics.add_gauge("kotekan_bufferstatus_full_frames_total", unique_name, {"buffer_name"});
 
+    // Cumulative number of frames the buffer's producer has marked full (Buffer::get_frames_arrived).
+    auto& arrived_counter = metrics.add_counter("kotekan_bufferstatus_frames_arrived_total",
+                                                unique_name, {"buffer_name"});
+    std::map<std::string, uint64_t> last_arrived;
+
     double last_print_time = current_time();
 
     while (!stop_thread) {
@@ -62,6 +67,9 @@ void bufferStatus::main_thread() {
             std::string buffer_name = buf_entry.first;
             full_frames_counter.labels({buffer_name}).set(num_full_frames);
             frames_counter.labels({buffer_name}).set(buf->num_frames);
+            const uint64_t arrived = buf->get_frames_arrived();
+            arrived_counter.labels({buffer_name}).inc(arrived - last_arrived[buffer_name]);
+            last_arrived[buffer_name] = arrived;
         }
 
         if ((now - last_print_time) > ((double)time_delay / 1000000.0)) {

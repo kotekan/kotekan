@@ -32,6 +32,10 @@
  *         The number of full frames for a given buffer
  * @metric kotekan_bufferstatus_frames_total
  *         The total number of frames in a given buffer (buffer depth)
+ * @metric kotekan_bufferstatus_frames_arrived_total
+ *         Cumulative number of frames the buffer's producer has marked full (a counter; use
+ *         rate() for the frame rate, and compare with a sender's dropped-frame counter for a
+ *         drop fraction)
  *
  * @author Jacob Taylor, Andre Renard
  */
