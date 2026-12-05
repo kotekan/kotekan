@@ -61,6 +61,7 @@ MirrorBand::MirrorBand(double sample_rate, double lo_hz, double carrier_hz, doub
         }
     }
     _scale = 1.0f / std::sqrt((float)_n * (float)_m);
+    _ramp.assign(_m, 1.0f);
 
     std::lock_guard<std::mutex> lock(fftw_planner_mutex());
     _in = fftwf_alloc_complex(_n);
@@ -117,12 +118,8 @@ void MirrorBand::set_shift(double samples) {
     if (!(samples >= 0) || samples >= (double)_n / (double)_m)
         throw std::invalid_argument("MirrorBand: the shift must be in [0, one channel sample)");
     _shift = samples;
-    _ramp.clear();
-    if (samples == 0)
-        return;
     // Bin j from a channel's centre turns by j * samples / _n cycles; position q of a channel's
     // bins holds j = q, or q - _m past the middle (as the constructor lays them out).
-    _ramp.resize(_m);
     const int64_t m = (int64_t)_m, mh = m / 2;
     for (int64_t q = 0; q < m; ++q) {
         const int64_t j = q < m - mh ? q : q - m;
@@ -133,15 +130,14 @@ void MirrorBand::set_shift(double samples) {
 void MirrorBand::transform(const std::vector<int>& src, bool conj, std::complex<float>* dst,
                            size_t stride) {
     const float im = conj ? -_scale : _scale;
-    for (size_t b = 0; b < src.size(); ++b) {
-        _bins[b][0] = _scale * _spec[src[b]][0];
-        _bins[b][1] = im * _spec[src[b]][1];
-    }
-    if (!_ramp.empty()) {
-        auto* bins = reinterpret_cast<std::complex<float>*>(_bins);
-        for (size_t b = 0; b < src.size(); ++b)
-            bins[b] *= _ramp[b % _m];
-    }
+    for (size_t i = 0; i < _n_chan; ++i)
+        for (size_t q = 0; q < _m; ++q) {
+            const size_t b = i * _m + q;
+            const float re = _scale * _spec[src[b]][0], ii = im * _spec[src[b]][1];
+            const float c = _ramp[q].real(), s = _ramp[q].imag();
+            _bins[b][0] = re * c - ii * s;
+            _bins[b][1] = re * s + ii * c;
+        }
     fftwf_execute(_inv);
     // fftwf_complex has the layout of std::complex<float> (FFTW manual, 4.1.1).
     for (size_t i = 0; i < _n_chan; ++i)

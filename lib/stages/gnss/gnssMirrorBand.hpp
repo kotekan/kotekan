@@ -100,7 +100,7 @@ private:
     std::vector<int> _direct_src, _mirror_src; ///< per channel, the source bin of each output bin
     float _scale;
     double _shift = 0;
-    std::vector<std::complex<float>> _ramp; ///< per output bin, the shift's phase; empty at 0
+    std::vector<std::complex<float>> _ramp; ///< per bin of a channel, the shift's phase
     fftwf_complex* _in = nullptr;
     fftwf_complex* _spec = nullptr;
     fftwf_complex* _bins = nullptr;
