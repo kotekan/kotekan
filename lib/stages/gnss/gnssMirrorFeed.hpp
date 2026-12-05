@@ -27,6 +27,8 @@
 #include <cmath>     // for floor
 #include <cstdint>   // for int64_t, uint8_t, uint16_t, uint32_t, int32_t
 #include <cstring>   // for memcpy
+#include <map>       // for map
+#include <mutex>     // for mutex, lock_guard
 #include <string>    // for string
 #include <vector>    // for vector
 
@@ -309,17 +311,23 @@ public:
         return (last - first + 1) * (int64_t)_fids.size();
     }
 
-    /// Codes of hops [hop0, hop0 + n) into @p out [chan][n]; MISSING where there is none.
-    /// Returns the hops present (on every kept channel the record carried).
-    int64_t fill(int64_t hop0, int n, uint8_t* out) const {
+    /// Codes of hops [hop0, hop0 + n) of channels @p fids into @p out [fid][n]; MISSING where
+    /// there is none and for a channel not kept. Returns the hops a record covered.
+    int64_t fill(const std::vector<int>& fids, int64_t hop0, int n, uint8_t* out) const {
+        std::vector<int> idx(fids.size(), -1);
+        for (size_t j = 0; j < fids.size(); ++j)
+            for (size_t i = 0; i < _fids.size(); ++i)
+                if (_fids[i] == fids[j])
+                    idx[j] = (int)i;
         int64_t present = 0;
         for (int k = 0; k < n; ++k) {
             const int64_t hop = hop0 + k;
             const size_t s = (size_t)(hop & (_cap - 1));
-            const bool ok = _tag[s] == hop;
+            const bool ok = _cap > 0 && _tag[s] == hop;
             present += ok;
-            for (size_t i = 0; i < _fids.size(); ++i)
-                out[i * (size_t)n + k] = ok ? _codes[i * (size_t)_cap + s] : MISSING;
+            for (size_t j = 0; j < fids.size(); ++j)
+                out[j * (size_t)n + k] =
+                    ok && idx[j] >= 0 ? _codes[(size_t)idx[j] * (size_t)_cap + s] : MISSING;
         }
         return present;
     }
@@ -330,6 +338,68 @@ private:
     std::vector<int64_t> _tag;
     std::vector<uint8_t> _codes;
     int64_t _newest = INT64_MIN;
+};
+
+/**
+ * @class Board
+ * @brief The process-wide mirror state: GnssMirrorRecv writes the grid, the channels and the
+ *        phase models; each GPU half's injector reads its channels and the models per frame.
+ *        One mutex.
+ */
+class Board {
+public:
+    static Board& instance() {
+        static Board b;
+        return b;
+    }
+    /// The receiver's grid and channels; until then fill() reads MISSING.
+    void configure(const Grid& g, std::vector<int> fids, int capacity_log2) {
+        std::lock_guard<std::mutex> lk(_m);
+        _grid = g;
+        _store = Store(std::move(fids), capacity_log2);
+        _models.clear();
+    }
+    Grid grid() const {
+        std::lock_guard<std::mutex> lk(_m);
+        return _grid;
+    }
+    int64_t insert(const uint8_t* rec, const MirrHead& h, int64_t tol_ns, std::string* why,
+                   int64_t* resid) {
+        std::lock_guard<std::mutex> lk(_m);
+        return _store.insert(rec, h, _grid, tol_ns, why, resid);
+    }
+    int64_t newest_hop() const {
+        std::lock_guard<std::mutex> lk(_m);
+        return _store.newest_hop();
+    }
+    int64_t fill(const std::vector<int>& fids, int64_t hop0, int n, uint8_t* out) const {
+        std::lock_guard<std::mutex> lk(_m);
+        return _store.fill(fids, hop0, n, out);
+    }
+    /// A satellite's newest model; a heartbeat (prn 0) is not kept.
+    void set_model(const Model& m) {
+        if (m.prn == 0)
+            return;
+        std::lock_guard<std::mutex> lk(_m);
+        _models[m.prn] = m;
+    }
+    /// The models within @p max_age_s of GPS time @p t_ns.
+    std::vector<Model> models_at(int64_t t_ns, double max_age_s) const {
+        std::lock_guard<std::mutex> lk(_m);
+        std::vector<Model> out;
+        for (const auto& kv : _models) {
+            const double age = (double)(t_ns - kv.second.t_ns()) * 1e-9;
+            if (age <= max_age_s && age >= -max_age_s)
+                out.push_back(kv.second);
+        }
+        return out;
+    }
+
+private:
+    mutable std::mutex _m;
+    Grid _grid;
+    Store _store;
+    std::map<int, Model> _models;
 };
 
 } // namespace mirror

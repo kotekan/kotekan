@@ -192,11 +192,12 @@ BOOST_AUTO_TEST_CASE(store) {
     BOOST_CHECK_EQUAL(s.newest_hop(), h0 + 6249);
 
     std::vector<uint8_t> out(3 * 4000);
-    BOOST_CHECK_EQUAL(s.fill(h0 + 3000, 4000, out.data()), 3250); // 3000..6249 of 3000..6999
-    BOOST_CHECK_EQUAL(out[0], (1 + 3 * 3000) % 16);               // fid 6181 = column 1
-    BOOST_CHECK_EQUAL(out[200], (1 + 3 * 75) % 16);               // r2's sample 75
-    BOOST_CHECK_EQUAL(out[4000 + 200], (3 + 3 * 75) % 16);        // fid 6183
-    BOOST_CHECK_EQUAL(out[2 * 4000 + 200], MISSING);              // fid 6500: not in the record
+    BOOST_CHECK_EQUAL(s.fill(s.fids(), h0 + 3000, 4000, out.data()),
+                      3250);                               // 3000..6249 of 3000..6999
+    BOOST_CHECK_EQUAL(out[0], (1 + 3 * 3000) % 16);        // fid 6181 = column 1
+    BOOST_CHECK_EQUAL(out[200], (1 + 3 * 75) % 16);        // r2's sample 75
+    BOOST_CHECK_EQUAL(out[4000 + 200], (3 + 3 * 75) % 16); // fid 6183
+    BOOST_CHECK_EQUAL(out[2 * 4000 + 200], MISSING);       // fid 6500: not in the record
     BOOST_CHECK_EQUAL(out[3249], (1 + 3 * 3124) % 16);
     BOOST_CHECK_EQUAL(out[3250], MISSING); // past the newest record
 
@@ -204,8 +205,8 @@ BOOST_AUTO_TEST_CASE(store) {
     auto r3 = record(g.gpst_of_hop(h0 + 16384), 6180, 5, 3125);
     BOOST_REQUIRE_EQUAL(parse_mirr(r3.data(), r3.size(), h), "");
     BOOST_CHECK_EQUAL(s.insert(r3.data(), h, g, 100, &why), 3 * 3125);
-    BOOST_CHECK_EQUAL(s.fill(h0, 3125, out.data()), 0);
-    BOOST_CHECK_EQUAL(s.fill(h0 + 16384, 3125, out.data()), 3125);
+    BOOST_CHECK_EQUAL(s.fill(s.fids(), h0, 3125, out.data()), 0);
+    BOOST_CHECK_EQUAL(s.fill(s.fids(), h0 + 16384, 3125, out.data()), 3125);
 
     // a record 300 ns off our grid (a new F-engine start, a wrong tau) is refused
     auto r4 = record(g.gpst_of_hop(h0 + 20000) + 300, 6180, 5, 3125);
@@ -223,7 +224,42 @@ BOOST_AUTO_TEST_CASE(store) {
     auto r5 = record(g.gpst_of_hop(h0 + 3000), 6180, 5, 3125);
     BOOST_REQUIRE_EQUAL(parse_mirr(r5.data(), r5.size(), h), "");
     BOOST_CHECK_EQUAL(s.insert(r5.data(), h, g, 100, &why), 3 * 3000);
-    BOOST_CHECK_EQUAL(s.fill(h0 + 19508, 1, out.data()), 1);
+    BOOST_CHECK_EQUAL(s.fill(s.fids(), h0 + 19508, 1, out.data()), 1);
     BOOST_CHECK_EQUAL(out[0], (1 + 3 * 3124) % 16);
-    BOOST_CHECK_EQUAL(s.fill(h0 + 3125, 3000, out.data()), 3000);
+    BOOST_CHECK_EQUAL(s.fill(s.fids(), h0 + 3125, 3000, out.data()), 3000);
+}
+
+// The board serves a GPU half its own channels in its own order, and the satellites' models
+// near a frame; a heartbeat is not a model.
+BOOST_AUTO_TEST_CASE(board) {
+    const Grid g = Grid::from_unix(FRAME0_UNIX_NS, LEAP_S, TAU_NS);
+    Board b;
+    std::vector<uint8_t> out(2 * 10);
+    BOOST_CHECK_EQUAL(b.fill({6183, 6181}, 0, 10, out.data()), 0); // not configured
+    b.configure(g, {6181, 6183, 6185}, 14);
+    const int64_t h0 = 3'000'000;
+    auto r = record(g.gpst_of_hop(h0), 6180, 5, 3125);
+    MirrHead h;
+    BOOST_REQUIRE_EQUAL(parse_mirr(r.data(), r.size(), h), "");
+    std::string why;
+    int64_t resid = 1;
+    BOOST_CHECK_EQUAL(b.insert(r.data(), h, 100, &why, &resid), 3 * 3125);
+    BOOST_CHECK_EQUAL(resid, 0);
+    BOOST_CHECK_EQUAL(b.newest_hop(), h0 + 3124);
+    BOOST_CHECK_EQUAL(b.fill({6183, 6181}, h0 + 5, 10, out.data()), 10);
+    BOOST_CHECK_EQUAL(out[0], (3 + 3 * 5) % 16);
+    BOOST_CHECK_EQUAL(out[10], (1 + 3 * 5) % 16);
+    BOOST_CHECK_EQUAL(b.fill({6185, 6190}, h0, 10, out.data()), 10);
+    BOOST_CHECK_EQUAL(out[0], MISSING);  // 6185 is past the record's 6180..6184
+    BOOST_CHECK_EQUAL(out[10], MISSING); // 6190 is not kept
+
+    Model m;
+    m.prn = 17;
+    m.gpst_s = g.gpst_of_hop(h0) / 2'000'000'000 * 2;
+    m.offset_ns = 790;
+    b.set_model(m);
+    Model hb;
+    b.set_model(hb); // prn 0
+    BOOST_CHECK_EQUAL(b.models_at(m.t_ns() + 1'500'000'000, 2.0).size(), 1u);
+    BOOST_CHECK_EQUAL(b.models_at(m.t_ns() + 2'500'000'000, 2.0).size(), 0u);
 }
