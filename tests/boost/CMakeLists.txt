@@ -91,6 +91,23 @@ target_include_directories(test_gnss_nav_symbols PRIVATE ../../lib/stages ../../
 add_executable(test_gnss_nav_sym test_gnss_nav_sym.cpp ../../lib/stages/gnss/gnssNavSym.cpp)
 target_include_directories(test_gnss_nav_sym PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The mirror stream's MIRR records (GnssMirrorSend): compile the source directly.
+add_executable(test_gnss_mirror_record test_gnss_mirror_record.cpp
+                                       ../../lib/stages/gnss/gnssMirrorRecord.cpp)
+target_include_directories(test_gnss_mirror_record PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
+# The CHORD end of the mirror stream: records, the sample grid, rotations, the store.
+add_executable(test_gnss_mirror_feed test_gnss_mirror_feed.cpp
+                                     ../../lib/stages/gnss/gnssMirrorRecord.cpp)
+target_include_directories(test_gnss_mirror_feed PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
+# A mirror row's frame plan, pack and control block, through assemble_epl.
+add_executable(test_gnss_mirror_pack test_gnss_mirror_pack.cpp
+                                     ../../lib/stages/gnss/gnssMirrorRecord.cpp
+                                     ../../lib/stages/gnss/gnssEplAssemble.cpp)
+target_include_directories(test_gnss_mirror_pack PRIVATE ../../lib/stages ../../lib/stages/gnss)
+target_link_libraries(test_gnss_mirror_pack PRIVATE libexternal kotekan_core kotekan_utils)
+
 # Streamed data symbols per PRN, keyed by absolute symbol index: header-only.
 add_executable(test_gnss_nav_symbol_ring test_gnss_nav_symbol_ring.cpp)
 target_include_directories(test_gnss_nav_symbol_ring PRIVATE ../../lib/stages ../../lib/stages/gnss)
@@ -259,6 +276,13 @@ if(FFTW_FOUND)
     target_compile_definitions(gnss_chain_replay PRIVATE REPLAY_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 
     # The row contract of the GNSS host stages and their REST registration.
+    # GnssMirrorLanes on a GPU half's shared tiles and control arrays.
+    add_executable(test_gnss_mirror_lanes test_gnss_mirror_lanes.cpp)
+    target_link_libraries(test_gnss_mirror_lanes PRIVATE libexternal kotekan_stages kotekan_libs
+                                                         kotekan_utils kotekan_core kotekan_metadata)
+    target_include_directories(test_gnss_mirror_lanes PRIVATE ../../lib/stages
+                                                              ../../lib/stages/gnss)
+
     add_executable(test_gnss_host_rows test_gnss_host_rows.cpp)
     target_link_libraries(test_gnss_host_rows PRIVATE libexternal kotekan_stages kotekan_libs
                                                       kotekan_utils kotekan_core kotekan_metadata)

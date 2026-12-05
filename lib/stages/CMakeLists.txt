@@ -73,6 +73,8 @@ add_library(
     gnss/gnssNavSymbols.cpp
     gnss/GnssNavSymbolSend.cpp
     gnss/gnssNavSym.cpp
+    gnss/gnssMirrorRecord.cpp
+    gnss/GnssMirrorRecv.cpp
     # The tracker -> broker telemetry transport, outside the FFTW block: the gather half runs on
     # the broker host, which has no F-engine, GPU or FFTW.
     gnss/GnssTelemPack.cpp
@@ -204,6 +206,7 @@ if(FFTW_FOUND)
                 gnss/GnssChannelizedSearch.cpp
                 gnss/GnssChordVoltageTap.cpp
                 gnss/GnssN2RecordAssemble.cpp
+                gnss/GnssMirrorLanes.cpp
                 gnss/gnssEplAssemble.cpp
                 gnss/GnssGpuRecordAssemble.cpp
                 gnss/gnssRecordChain.cpp
@@ -216,6 +219,7 @@ if(FFTW_FOUND)
         # CUDA header), so it is compiled with its CUDA users.
         target_sources(
             kotekan_stages PRIVATE gnss/cudaGnssChordTrack.cpp gnss/cudaGnssInject.cpp
+                                   gnss/cudaGnssMirrorInject.cpp
                                    gnss/cudaGnssTrack.cpp gnss/gnssPsiTable.cpp
                                    gnss/gnssTrackChain.cpp)
     endif()
