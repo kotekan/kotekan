@@ -91,6 +91,16 @@ target_include_directories(test_gnss_nav_symbols PRIVATE ../../lib/stages ../../
 add_executable(test_gnss_nav_sym test_gnss_nav_sym.cpp ../../lib/stages/gnss/gnssNavSym.cpp)
 target_include_directories(test_gnss_nav_sym PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The mirror stream's MIRR records (GnssMirrorSend): compile the source directly.
+add_executable(test_gnss_mirror_record test_gnss_mirror_record.cpp
+                                       ../../lib/stages/gnss/gnssMirrorRecord.cpp)
+target_include_directories(test_gnss_mirror_record PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
+# The CHORD end of the mirror stream: records, the sample grid, rotations, the store.
+add_executable(test_gnss_mirror_feed test_gnss_mirror_feed.cpp
+                                     ../../lib/stages/gnss/gnssMirrorRecord.cpp)
+target_include_directories(test_gnss_mirror_feed PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # Streamed data symbols per PRN, keyed by absolute symbol index: header-only.
 add_executable(test_gnss_nav_symbol_ring test_gnss_nav_symbol_ring.cpp)
 target_include_directories(test_gnss_nav_symbol_ring PRIVATE ../../lib/stages ../../lib/stages/gnss)
