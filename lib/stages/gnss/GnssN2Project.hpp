@@ -59,7 +59,15 @@
  * spread component's eigenvalue in mean autos and its energy fraction (the trigger); pr0,
  * component 0's participation ratio; null_db, the strongest spread component left after
  * projection relative to the first projected one (a second ProjSubspace tracks the projected
- * matrix).
+ * matrix every frame and is solved on the frame before each gauge update, as are the lanes'
+ * Rayleigh quotients lane_rq_{conj,raw}_db).
+ *
+ * Timing. kotekan_gnss_n2project_frame_ms is the mean time from a frame's arrival to its last
+ * channel. kotekan_gnss_n2project_phase_ms{phase} splits it, ms per frame over the same frames:
+ * `serial`, the stage thread's time outside the channel loop; `loop`, the loop's wall time; the
+ * loop's phases (Phase), thread time summed over the workers; and `loop_cpu`, the workers' CPU
+ * time in the loop's channels, which falls short of the phases' sum by the time they were
+ * blocked or descheduled there.
  *
  * @buffer in_buf   int32 n2k_correlation [Tc][F][blocks][16][16][2] (host_correlation_buffer);
  *                  with gpu, cudaGnssN2Project's live-block frames
@@ -348,6 +356,7 @@ private:
     const int num_workers;
 
     gnss_n2proj::Layout layout;
+    std::vector<uint32_t> xtab; ///< extract_table(layout, stations)
     gnss::ProjSubspace sub; ///< the raw live block's subspace
     gnss::ProjSubspace nul; ///< the projected block's (for null_db)
     std::vector<int> k_cur, on;
@@ -393,10 +402,31 @@ private:
         double los[3] = {0.0, 0.0, 0.0}, los_rate[3] = {0.0, 0.0, 0.0};
         std::string owner;
     };
+    /// The channel loop's phases, as kotekan_gnss_n2project_phase_ms labels them.
+    enum Phase {
+        PH_EXTRACT,   ///< extract: the raw block, its mean auto, the model as applied
+        PH_RANK,      ///< rank: rank_step
+        PH_BOARD,     ///< board: the board's entries copied out, its lock included
+        PH_SELECT,    ///< select: carry, re-steer, rank keys, order, fleet lanes, lane_rq
+        PH_ORTH,      ///< gram_schmidt: the candidates into the basis, lane_probe
+        PH_XBLOCKS,   ///< xhand_blocks: lane_inchannel's blocks
+        PH_STEP,      ///< step: the gate statistics and the measured lanes
+        PH_PROTECT,   ///< protect
+        PH_REORTH,    ///< reorth: the basis from the measured lanes
+        PH_RECORD,    ///< record: rounding, the dump slot, the basis slot
+        PH_PROJECT,   ///< project: the CPU path's projection and write-back
+        PH_EIGEN,     ///< eigen: the eigen path
+        PH_PROJECTED, ///< projected_block: the GPU's block, its mean auto, model_update
+        PH_NULL,      ///< null: null_db's tracker
+        N_PHASE
+    };
+    static constexpr const char* PHASE_NAME[N_PHASE] = {
+        "extract", "rank",   "board",  "select",  "gram_schmidt", "xhand_blocks",    "step",
+        "protect", "reorth", "record", "project", "eigen",        "projected_block", "null"};
     /// One worker's scratch for the channel loop, and its counts for the frame.
     struct Scratch {
         std::vector<cd> V, W, M, q, X, Y;
-        gnss::ProjBasis lanes; ///< the channel's lane basis, rebuilt every frame
+        gnss_n2proj::LaneBasis lanes; ///< the channel's lane basis, rebuilt every frame
         gnss::ProjBasis probe; ///< lane_probe: the lane basis continued past the cap
         std::vector<LaneCand> cand;
         size_t cand_n_local = 0; ///< build_lanes: the board's candidates (the fleet's follow)
@@ -415,7 +445,13 @@ private:
         std::vector<cd> xw, xa; ///< lane_protect: the sources' directions; protect_dirs' result
         std::vector<double> xo; ///< orth_rows scratch
         uint64_t lane_dup = 0, lane_used = 0, proj = 0, inch = 0;
+        /// Since the last gauge update: the thread's time in each phase of the channel loop and
+        /// its CPU time in the loop's channels, s; and the running phase's start.
+        double ph[N_PHASE] = {};
+        double cpu_s = 0.0, t_lap = 0.0;
     };
+    /// Charge the time since @p w's last lap to @p phase.
+    static void lap(Scratch& w, Phase phase);
     std::vector<Scratch> work; ///< per worker
     /// Read the board for local channel f, build `w.lanes` from the fresh, coherent entries in
     /// power order, then the fleet lanes that cover the channel; with @p diag also the two

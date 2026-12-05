@@ -578,3 +578,40 @@ the brute force, model_update settling on E[V]'s modelled entries under moving b
 --config ...` (each path's every frame is P (V - N) P + N of its raw frame and its own record);
 `cpu_batch/run_n2accum_gnssproject_noise.yaml` (N2Accumulate's version 2 record). Generator
 `--n2-project-noise-model` in gnss-broker.
+
+## 9. The host's CPU after the in-channel step (2026-12-05)
+
+**Measured.** The stage's per-channel work replayed on a cx43 every-frame lane dump (53 live
+channels, 112 stations, 36 lanes kept and 4.5 measured per channel; native and full deflation,
+two protected sources), one cf06 core (Xeon Gold 5416S at 3.97 GHz), ms per frame; bench
+`~/gnss/fixtures/proj_opt_1205/proj_bench.cpp`:
+
+| phase | kv/chord-gnss 048a2fa8c | with deflate_rows and extract_table |
+|---|---|---|
+| in-channel step (gate statistics, measured lanes) | 7.05 | 5.16 |
+| Gram-Schmidt of the candidates | 4.79 | 1.79 |
+| basis from the measured lanes (orth_rows) | 1.65 | 1.35 |
+| extract, raw and projected block | 1.53 | 1.23 |
+| protect | 0.80 | 0.80 |
+| cross-hand blocks | 0.68 | 0.71 |
+| rank_step | 0.64 | 0.64 |
+| null_db (push 0.32, solve every 4th frame 0.43) | 0.76 | 0.75 |
+| lane_rq every 4th frame | 0.24 | 0.24 |
+| board copy, order, record, model | 0.70 | 0.68 |
+| total | 18.84 | 13.35 |
+
+Three threads: 8.5 -> 6.0 ms a frame on a hyperthread pair and one core (the nodes' layout),
+6.1 -> 4.3 ms on three cores. The row-at-a-time Gram-Schmidt kept every dot product a scalar
+reduction; `extract` paid a divide and a modulo per entry. `null_db`'s solve and `lane_rq` now run
+once per gauge update, not every fourth frame (about 0.6 ms less in the table's units).
+
+**Not explained.** Production 2026-12-05 02:20Z: `frame_ms` 26.6-29.5 on three workers, which
+are two physical cores (`n2-project-cpus` 15+47+11: 15 and 47 are siblings and run at 2.0 GHz,
+11 alone at 2.8 GHz); thread CPU 70 % (stage thread) and 84 % (workers, libgomp's spin after the
+loop included), system time near zero, 8-10 voluntary context switches a frame per thread. The
+replay scaled to that layout and clock gives 14-17 ms.
+
+**Gauges.** `kotekan_gnss_n2project_phase_ms{phase}` splits `frame_ms`: `serial`, `loop`, the
+loop's phases (GnssN2Project.hpp `Phase`) as thread time summed over the workers, and `loop_cpu`,
+their CPU time in the loop's channels (short of the phases' sum by the time they were blocked or
+descheduled). `board` includes the wait for the ProjBoard's lock.

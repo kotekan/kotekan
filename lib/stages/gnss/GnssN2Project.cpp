@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime> // for clock_gettime, timespec
 #include <map>
 #include <memory>
 #include <set>
@@ -40,7 +41,25 @@ std::string lane_sat(const std::string& owner) {
         return owner;
     return owner.substr(a + 1, b - a - 1) + owner.substr(l + 5);
 }
+
+double steady_s() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+/// The calling thread's CPU time, s.
+double thread_cpu_s() {
+    timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
+}
 } // namespace
+
+void GnssN2Project::lap(Scratch& w, Phase phase) {
+    const double t = steady_s();
+    w.ph[phase] += t - w.t_lap;
+    w.t_lap = t;
+}
 
 GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
                              bufferContainer& buffer_container) :
@@ -369,6 +388,7 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     if (lane_protect && !(lane_inchannel && fleet_lanes))
         FATAL_ERROR("GnssN2Project: lane_protect needs lane_inchannel and fleet_lanes: the "
                     "protected sources arrive at set_lanes");
+    xtab = gnss_n2proj::extract_table(layout, stations);
     work.resize((size_t)num_workers);
     for (Scratch& w : work) {
         if (use_lanes)
@@ -391,7 +411,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
                                double t_utc, bool diag, bool dump, bool probe) {
     const int n = (int)stations.size();
     const double f_hz = freq_id * 195312.5;
-    gnss::ProjBasis& lanes = w.lanes;
+    gnss_n2proj::LaneBasis& lanes = w.lanes;
     std::vector<LaneCand>& cand = w.cand;
     lanes.clear();
     cand.clear();
@@ -426,6 +446,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
                 c.v[(size_t)a] = lane_conj ? std::conj(x) : x;
             }
         });
+    lap(w, PH_BOARD);
     // lane_inst_phase: a transfer its publisher did not carry (published before the table and
     // delays reached InstCarryBoard) is carried here from the channel it was measured on, as
     // build_fleet carries the relay's lanes.
@@ -511,6 +532,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
         fleet_k[f] = held_k[f] = 0;
         if (probe)
             lane_sats[f] = lane_demand[f] = lane_sats_cut[f] = 0;
+        lap(w, PH_SELECT);
         return 0;
     }
     if (diag) {
@@ -542,6 +564,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             lane_rq_raw_db[f] = lane_conj ? as_other : as_conf;
         }
     }
+    lap(w, PH_SELECT);
     int kf = 0, kh = 0;
     size_t i_cut = cand.size();
     for (size_t i = 0; i < cand.size(); ++i) {
@@ -565,6 +588,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
     held_k[f] = kh;
     if (probe)
         probe_lanes(w, f, i_cut);
+    lap(w, PH_ORTH);
     return lanes.k;
 }
 
@@ -587,9 +611,10 @@ void GnssN2Project::probe_lanes(Scratch& w, int f, size_t i_cut) {
 
 void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
     const int n = (int)stations.size();
-    gnss::ProjBasis& lanes = w.lanes;
+    gnss_n2proj::LaneBasis& lanes = w.lanes;
     const int k = lanes.k;
     gnss_n2proj::xhand_blocks(n, V, w.nd.data(), nm_n, nm_pairs.data(), w.ns.data(), w.xb);
+    lap(w, PH_XBLOCKS);
     const double anchor = lane_inchannel_anchor * w.xb.mu;
     // The basis' lanes in its order, unit norm, each transfer measured where it is detected
     w.xv.resize((size_t)k * n);
@@ -624,6 +649,7 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
                                            w.xv.data(), w.xup.data(), w.xl, w.xs);
     inch_k[f] = nu;
     w.inch += (uint64_t)nu;
+    lap(w, PH_STEP);
     if (nu == 0)
         return;
     if (protect_on) {
@@ -641,9 +667,11 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
                     gnss_n2proj::protect_lane(n, m, w.xa.data(), &w.xv[(size_t)l * n]);
             prot_k[f] = m;
         }
+        lap(w, PH_PROTECT);
     }
     lanes.k = gnss_n2proj::orth_rows(n, k, w.xv.data(), gnss_n2proj::XHAND_ORTH_MIN, lanes.q.data(),
                                      w.xo);
+    lap(w, PH_REORTH);
 }
 
 void GnssN2Project::dump_channel(uint8_t* slot, const Scratch& w, int f, const cd* V) const {
@@ -1118,6 +1146,8 @@ void GnssN2Project::main_thread() {
         "kotekan_gnss_n2project_lane_dump_dropped_total", unique_name);
     auto& g_frame_ms =
         Metrics::instance().add_gauge("kotekan_gnss_n2project_frame_ms", unique_name);
+    auto& g_phase =
+        Metrics::instance().add_gauge("kotekan_gnss_n2project_phase_ms", unique_name, {"phase"});
     auto& c_basis_drop =
         Metrics::instance().add_counter("kotekan_gnss_n2project_basis_dropped_total", unique_name);
     if (gpu)
@@ -1135,7 +1165,7 @@ void GnssN2Project::main_thread() {
     int dump_id = 0;
     int basis_id = 0;
     // The time from the empty output frame to the frame's end, per metric period and in all
-    double busy_s = 0.0, busy_all_s = 0.0;
+    double busy_s = 0.0, busy_all_s = 0.0, loop_s = 0.0;
     int busy_frames = 0;
 
     while (!stop_thread) {
@@ -1238,6 +1268,9 @@ void GnssN2Project::main_thread() {
         const double dt_int = dt / n_integrations;
         const double nm_alpha = noise_model ? 1.0 - std::exp(-dt_int / noise_model_tau_s) : 0.0;
         const bool solve_now = (frame_count % (uint64_t)solve_every) == 0;
+        // The frame the gauges are updated after: null_db and the lanes' Rayleigh quotients
+        // are evaluated on it alone.
+        const bool gauge_now = since_metric + dt >= metric_period_s;
         const double now_s =
             std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
                 .count();
@@ -1324,6 +1357,7 @@ void GnssN2Project::main_thread() {
 
         // lane_probe: one channel per frame, in turn.
         const int probe_ch = lane_probe ? (int)(frame_count % (uint64_t)num_local_freq) : -1;
+        const double t_loop = steady_s();
         // The channels are independent: the workers take them in turn, each copying its
         // channels of the frame before writing them; the integrations of a channel stay in order.
 #pragma omp parallel for schedule(dynamic) num_threads(num_workers)
@@ -1333,15 +1367,19 @@ void GnssN2Project::main_thread() {
 #else
             Scratch& w = work[0];
 #endif
+            const double cpu0 = thread_cpu_s();
+            w.t_lap = steady_s();
             for (int t = 0; t < n_integrations; ++t) {
                 const size_t off = (size_t)t * per_int + (size_t)f * per_freq;
-                if (!gpu)
+                if (!gpu) {
                     std::memcpy(out + off, in + off, per_freq * sizeof(int32_t));
+                    lap(w, PH_PROJECT);
+                }
                 // A channel neither written nor on the eigen path costs nothing.
                 if (!live_ch[f] && !eigen_ch[f])
                     continue;
                 const int32_t* fin = in + off;
-                gnss_n2proj::extract(layout, fin, stations, w.V.data());
+                gnss_n2proj::extract(xtab.data(), fin, n, w.V.data());
                 mean_auto[f] = gnss_n2proj::mean_auto(n, w.V.data());
                 auto_raw[f] = mean_auto[f];
                 // The noise model as applied this frame: seeded from the first raw block, and
@@ -1365,6 +1403,7 @@ void GnssN2Project::main_thread() {
                     for (int p = 0; p < nm_n; ++p)
                         w.ns[p] = cd(std::complex<float>(ns[p]));
                 }
+                lap(w, PH_EXTRACT);
                 // #190: the known directions first, on the live channels (the only ones a
                 // chain publishes for); what follows sees the residual.
                 int kl = 0;
@@ -1375,12 +1414,13 @@ void GnssN2Project::main_thread() {
                         gnss_n2proj::rank_step(
                             n, LANE_RANK_MODES, w.V.data(), &rank_uk[un * f], &rank_un[un * f],
                             &rank_s[(size_t)LANE_RANK_MODES * LANE_RANK_MODES * f], w.rank_y);
+                        lap(w, PH_RANK);
                     }
                     // With gpu the basis is applied from the next frame on: turned to its time.
                     const double t_int = t_frame <= 0.0 ? 0.0
                                          : gpu ? t_frame + 1.5 * samples_per_data_set * tick_s
                                                : t_frame + (t + 0.5) * dt_int;
-                    kl = build_lanes(w, f, freq_ids[f], w.V.data(), now_s, t_int, solve_now, dump_f,
+                    kl = build_lanes(w, f, freq_ids[f], w.V.data(), now_s, t_int, gauge_now, dump_f,
                                      t == 0 && f == probe_ch);
                     if (lane_inchannel) {
                         inch_k[f] = prot_k[f] = 0;
@@ -1394,6 +1434,7 @@ void GnssN2Project::main_thread() {
                     if (dump_f)
                         dump_channel(dump + 64 + (size_t)live_slot[f] * dump_slot_bytes, w, f,
                                      w.V.data());
+                    lap(w, PH_RECORD);
                     if (kl > 0 && !gpu) {
                         if (nm)
                             gnss_n2proj::model_add(n, nm_n, nm_pairs.data(), w.nd.data(),
@@ -1402,6 +1443,7 @@ void GnssN2Project::main_thread() {
                         if (nm)
                             gnss_n2proj::model_add(n, nm_n, nm_pairs.data(), w.nd.data(),
                                                    w.ns.data(), 1.0, w.V.data());
+                        lap(w, PH_PROJECT);
                     }
                 }
                 lane_k[f] = kl;
@@ -1459,6 +1501,7 @@ void GnssN2Project::main_thread() {
                     gnss_n2proj::round_to_float(w.q.data(), (size_t)k * n);
                     gnss_n2proj::project(n, k, w.q.data(), w.V.data(), w.W, w.M);
                 }
+                lap(w, PH_EIGEN);
                 // At most one of kl and k is nonzero: lanes+residual has no basis record.
                 if (basis && live_ch[f])
                     write_basis_slot(
@@ -1466,10 +1509,11 @@ void GnssN2Project::main_thread() {
                             + ((size_t)t * live_slots + live_slot[f]) * basis_slot_bytes,
                         freq_ids[f], kl > 0 ? kl : k, kl > 0 ? w.lanes.q.data() : w.q.data(),
                         nm ? w.nd.data() : nullptr, nm ? w.ns.data() : nullptr);
+                lap(w, PH_RECORD);
                 // With gpu, the GPU's projected block, projected with the basis it applied.
                 const bool projected = gpu ? k_app[f] > 0 : (k > 0 || kl > 0);
                 if (gpu && projected)
-                    gnss_n2proj::extract(layout, proj + off, stations, w.V.data());
+                    gnss_n2proj::extract(xtab.data(), proj + off, n, w.V.data());
                 auto_proj[f] = projected ? gnss_n2proj::mean_auto(n, w.V.data()) : auto_raw[f];
                 // The model learns from the block it was applied to. With gpu that block was
                 // projected with the previous frame's basis; this frame's stands in for it in
@@ -1477,10 +1521,11 @@ void GnssN2Project::main_thread() {
                 if (nm)
                     gnss_n2proj::model_update(n, projected ? kl : 0, w.lanes.q.data(), nm_n,
                                               nm_pairs.data(), w.V.data(), nm_alpha, nd, ns, w.pd);
+                lap(w, PH_PROJECTED);
                 if (projected) {
                     if (eigen_ch[f])
                         nul.push_cov(f, w.V.data(), dt_int);
-                    if (eigen_ch[f] && solve_now) {
+                    if (eigen_ch[f] && gauge_now) {
                         const int kn = nul.solve(f, 2);
                         double l1 = 0.0;
                         for (int j = 0; j < kn; ++j) {
@@ -1504,6 +1549,7 @@ void GnssN2Project::main_thread() {
                         null_db[f] =
                             (l0 > 0.0) ? 10.0 * std::log10(std::max(l1, 1e-12 * l0) / l0) : 0.0;
                     }
+                    lap(w, PH_NULL);
                     if (live_ch[f] && !gpu) {
                         int32_t* fout = out + off;
                         gnss_n2proj::writeback(layout, fout, stations, w.V.data());
@@ -1515,13 +1561,16 @@ void GnssN2Project::main_thread() {
                             gnss_n2proj::writeback_cross(layout, fout, stations, others,
                                                          w.X.data());
                         }
+                        lap(w, PH_PROJECT);
                     }
                     ++w.proj;
                 } else {
                     null_db[f] = 0.0;
                 }
             }
+            w.cpu_s += thread_cpu_s() - cpu0;
         }
+        loop_s += steady_s() - t_loop;
         for (Scratch& w : work) {
             lane_used += w.lane_used;
             lane_dup += w.lane_dup;
@@ -1549,7 +1598,24 @@ void GnssN2Project::main_thread() {
         if (since_metric >= metric_period_s) {
             since_metric = 0.0;
             g_frame_ms.set(1e3 * busy_s / busy_frames);
-            busy_s = 0.0;
+            const double per_frame = 1e3 / busy_frames;
+            double cpu = 0.0;
+            for (int p = 0; p < N_PHASE; ++p) {
+                double sum = 0.0;
+                for (Scratch& w : work) {
+                    sum += w.ph[p];
+                    w.ph[p] = 0.0;
+                }
+                g_phase.labels({PHASE_NAME[p]}).set(sum * per_frame);
+            }
+            for (Scratch& w : work) {
+                cpu += w.cpu_s;
+                w.cpu_s = 0.0;
+            }
+            g_phase.labels({"loop_cpu"}).set(cpu * per_frame);
+            g_phase.labels({"loop"}).set(loop_s * per_frame);
+            g_phase.labels({"serial"}).set((busy_s - loop_s) * per_frame);
+            busy_s = loop_s = 0.0;
             busy_frames = 0;
             for (int f = 0; f < num_local_freq; ++f) {
                 if (!live_ch[f] && !eigen_ch[f])
