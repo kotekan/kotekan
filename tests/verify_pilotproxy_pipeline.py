@@ -182,16 +182,21 @@ def expected_row_projections(real, imag, weights_packed):
     return np.stack(projections)
 
 
-def synthetic_calibration(bundle):
+def synthetic_calibration(bundle, v3=True):
     """Write a synthetic fine calibration into every bundle profile.
 
     The anchors alternate between an even and an odd fine bin, and the decision
     version cycles v1, v1, v2, v3 over the profiles (v3 has no anchor or bulk).
-    The bulk is every second bin more than two fine bins from the anchor, so the designated set and one independent bin on
-    each side are excluded. Physical channel 37 keeps
-    the status ``control``, as the detector requires. The calibration is for
-    tests only.
+    Without ``v3``, or in a bundle without ``receiver_channel_id_namespace``,
+    which the detector requires for v3, the cycle is v1, v1, v2, v2.
+    The bulk is every second bin more than two fine bins from the anchor, so the
+    designated set and one independent bin on each side are excluded. Physical
+    channel 37 keeps the status ``control``, as the detector requires. The
+    calibration is for tests only.
     """
+    last = "fine_decision_v2"
+    if v3 and "receiver_channel_id_namespace" in bundle:
+        last = "fine_decision_v3"
     for index, row in enumerate(bundle["profiles"]):
         anchor, half_width = (254 if index % 2 == 0 else 1), 2
         excluded = {(anchor + offset) % 256 for offset in range(-2, 3)}
@@ -203,7 +208,7 @@ def synthetic_calibration(bundle):
             "fine_decision_v1",
             "fine_decision_v1",
             "fine_decision_v2",
-            "fine_decision_v3",
+            last,
         )[index % 4]
         geometry = {
             "anchor_bin": anchor,
@@ -274,12 +279,13 @@ def seal_bundle(bundle_dir, pilot_profiles):
 def expected_products(
     block_bytes, freq_ids, bundle, weight_bank, *, num_dishes=NUM_DISHES
 ):
-    """Reference masks, v3 statistics and rank support for one detector block.
+    """Reference masks, v3 statistics, rank support and fine powers for one detector block.
 
     The fine decisions are computed with the fixed-point Python FFT and the
     integer references of PilotProxy. No GPU output is used to construct the
     expected products. A row the detector does not evaluate for v3 holds
-    [0, 2^64 - 1].
+    [0, 2^64 - 1]. The fine powers [F, 3, 256] are zero for a frequency
+    without a profile.
     """
     from pilot_proxy.fine_decision import (
         FINE_DECISION_V3_VERSION,
@@ -299,6 +305,7 @@ def expected_products(
     stats[:, 1] = np.iinfo(np.uint64).max
     masks = np.zeros(len(freq_ids), dtype=np.uint8)
     support = np.full((len(freq_ids), 2), -1, dtype=np.int32)
+    fine_powers = np.zeros((len(freq_ids), 3, 256), dtype=np.uint64)
     for index, freq_id in enumerate(freq_ids):
         profile = profiles.get(freq_id)
         if profile is None:
@@ -315,6 +322,7 @@ def expected_products(
         )
         projections = expected_row_projections(real, imag, weights)
         fine = fine_power_fx(projections, num_streams=NUM_POL * num_dishes)
+        fine_powers[index] = fine
         calibration = profile["fine_calibration"]
         if calibration["status"] not in ("calibrated", "control"):
             raise ValueError(
@@ -335,11 +343,11 @@ def expected_products(
             multiplier_q16=calibration["cfar_multiplier_q16"],
         )
         if calibration["status"] == "control":
-            # decided and recorded, with no mask and no support
+            # decided, with no mask and no support
             continue
         masks[index] = decision.mask
         support[index] = (int(decision.valid), decision.n_bulk)
-    return masks, stats, support
+    return masks, stats, support, fine_powers
 
 
 def main():
@@ -419,7 +427,7 @@ def main():
             .tolist()
         )
         try:
-            want_masks, want_block_stats, _ = expected_products(
+            want_masks, want_block_stats, _, _ = expected_products(
                 block_bytes, FREQ_IDS, pilot_profiles, weight_bank
             )
         except ValueError as exc:
