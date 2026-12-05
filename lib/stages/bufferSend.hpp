@@ -138,8 +138,6 @@ private:
      * it does not include the number of frames dropped because the server is down.
      */
     kotekan::prometheus::Counter& dropped_frame_counter;
-    /// Frames taken from the buffer, whether sent or dropped (the denominator for drop %).
-    kotekan::prometheus::Counter& frames_counter;
 
     /// Set to true if there is an active connection
     std::atomic<bool> connected;
