@@ -383,3 +383,93 @@ BOOST_AUTO_TEST_CASE(model_update_settles_on_the_expected_block) {
     BOOST_CHECK_LT(ed, 2e-3);
     BOOST_CHECK_LT(es, 2e-3);
 }
+
+// deflate_rows (four rows a pass, blocks of eight) is Gram-Schmidt's step against orthonormal
+// rows, one row at a time, for any row count, vector length and stride.
+BOOST_AUTO_TEST_CASE(deflate_rows_matches_row_by_row) {
+    for (int len : {5, 56, 111, 112})
+        for (int m : {0, 1, 3, 4, 5, 8, 11}) {
+            if (m > len)
+                continue;
+            const gnss::ProjBasis B = basis(len, m);
+            const size_t stride = (size_t)len + 9;
+            std::vector<double> qr(m * stride + 1, 0.0), qi(m * stride + 1, 0.0), r(len), i(len);
+            for (int l = 0; l < m; ++l)
+                for (int c = 0; c < len; ++c) {
+                    qr[l * stride + c] = B.q[(size_t)l * len + c].real();
+                    qi[l * stride + c] = B.q[(size_t)l * len + c].imag();
+                }
+            std::vector<cd> x(len);
+            for (int c = 0; c < len; ++c) {
+                x[c] = cd(g(rng), g(rng));
+                r[c] = x[c].real();
+                i[c] = x[c].imag();
+            }
+            gnss_n2proj::deflate_rows(len, m, stride, qr.data(), qi.data(), r.data(), i.data());
+            B.project(x.data());
+            for (int c = 0; c < len; ++c)
+                BOOST_CHECK_SMALL(std::abs(cd(r[c], i[c]) - x[c]), 1e-12);
+        }
+}
+
+// LaneBasis keeps and drops the candidates ProjBasis does, with the same fractions, and its rows
+// are ProjBasis's: independent directions, repeats, near repeats and a candidate inside the span.
+BOOST_AUTO_TEST_CASE(lane_basis_is_proj_basis) {
+    const int n = 111, kmax = 40;
+    std::vector<std::vector<cd>> cand;
+    for (int j = 0; j < 60; ++j) {
+        std::vector<cd> v(n);
+        for (auto& x : v)
+            x = cd(g(rng), g(rng));
+        if (j % 5 == 3) // a repeat of an earlier one, scaled and turned
+            for (int c = 0; c < n; ++c)
+                v[c] = cand[(size_t)j / 2][c] * cd(0.3, -1.7);
+        if (j % 5 == 4) // a near repeat: 20 % or 40 % of its energy new
+            for (int c = 0; c < n; ++c)
+                v[c] = cand[(size_t)j / 3][c] + (j % 2 ? 0.5 : 0.8) * v[c];
+        if (j == 31) // inside the span of three
+            for (int c = 0; c < n; ++c)
+                v[c] = cand[0][c] - 2.0 * cand[1][c] + cd(0, 1) * cand[2][c];
+        cand.push_back(v);
+    }
+    gnss::ProjBasis A;
+    gnss_n2proj::LaneBasis L;
+    A.init(n, kmax);
+    L.init(n, kmax);
+    int dropped = 0;
+    for (const auto& v : cand) {
+        double fa = 0.0, fl = 0.0;
+        const bool ka = A.add(v.data(), 0.1, &fa), kl = L.add(v.data(), 0.1, &fl);
+        BOOST_CHECK_EQUAL(ka, kl);
+        BOOST_CHECK_SMALL(fa - fl, 1e-12);
+        dropped += !ka;
+    }
+    BOOST_CHECK_EQUAL(A.k, kmax); // the cap was reached, and candidates were dropped on the way
+    BOOST_CHECK_GT(dropped, 10);
+    BOOST_REQUIRE_EQUAL(L.k, A.k);
+    for (size_t e = 0; e < (size_t)A.k * n; ++e)
+        BOOST_CHECK_SMALL(std::abs(A.q[e] - L.q[e]), 1e-11);
+    // the basis is rebuilt from clear()
+    L.clear();
+    BOOST_CHECK(L.add(cand[7].data(), 0.1));
+    double e = 0.0;
+    for (int c = 0; c < n; ++c)
+        e += std::norm(L.q[(size_t)c]);
+    BOOST_CHECK_CLOSE(e, 1.0, 1e-10);
+}
+
+// extract() through extract_table() reads the same block.
+BOOST_AUTO_TEST_CASE(extract_by_table) {
+    gnss_n2proj::Layout L;
+    std::vector<int32_t> f(L.per_freq());
+    for (auto& x : f)
+        x = (int32_t)(1000.0 * g(rng));
+    const std::vector<int> st = {0, 2, 3, 15, 16, 17, 63, 64, 66, 100, 126, 127};
+    const int n = (int)st.size();
+    std::vector<cd> V((size_t)n * n), T((size_t)n * n);
+    gnss_n2proj::extract(L, f.data(), st, V.data());
+    const std::vector<uint32_t> tab = gnss_n2proj::extract_table(L, st);
+    BOOST_REQUIRE_EQUAL(tab.size(), (size_t)n * (n + 1) / 2);
+    gnss_n2proj::extract(tab.data(), f.data(), n, T.data());
+    BOOST_CHECK(V == T);
+}

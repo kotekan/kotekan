@@ -92,6 +92,32 @@ inline void extract(const Layout& L, const int32_t* f, const std::vector<int>& s
         }
 }
 
+/// The word offset of every entry extract() reads, the lower triangle row by row: fixed for a
+/// layout and its stations, so the stage builds it once.
+inline std::vector<uint32_t> extract_table(const Layout& L, const std::vector<int>& st) {
+    std::vector<uint32_t> tab;
+    tab.reserve(st.size() * (st.size() + 1) / 2);
+    for (size_t a = 0; a < st.size(); ++a)
+        for (size_t b = 0; b <= a; ++b)
+            tab.push_back((uint32_t)L.idx(st[a], st[b]));
+    return tab;
+}
+
+/// extract() with the offsets from extract_table() (@p n stations).
+inline void extract(const uint32_t* tab, const int32_t* f, int n, cd* V) {
+    for (int a = 0; a < n; ++a) {
+        cd* row = V + (size_t)a * n;
+        for (int b = 0; b <= a; ++b) {
+            const uint32_t k = *tab++;
+            row[b] = cd((double)f[k], (double)f[k + 1]);
+        }
+    }
+    // from b = a: extract() leaves the conjugate on the diagonal too (its imaginary part is 0)
+    for (int a = 0; a < n; ++a)
+        for (int b = a; b < n; ++b)
+            V[(size_t)a * n + b] = std::conj(V[(size_t)b * n + a]);
+}
+
 inline int32_t to_i32(double x) {
     const double r = std::nearbyint(x);
     if (r > 2147483647.0)
@@ -117,6 +143,70 @@ inline void writeback(const Layout& L, int32_t* f, const std::vector<int>& st, c
 /// operations (GCC and clang). Read and written through casts of any double* (unaligned,
 /// aliasing double), never passed to or returned from a function, so no ABI depends on them.
 typedef double v8d __attribute__((vector_size(64), aligned(8), __may_alias__));
+
+/// deflate_rows' pass over @p NB rows: their coefficients q_l^H x from one sweep of x = (r, i),
+/// then one update of x.
+template<int NB>
+inline void deflate_block(int len, size_t stride, const double* qr, const double* qi, double* r,
+                          double* i) {
+    constexpr int B = 8;
+    const int lv = len / B * B;
+    v8d sr[NB] = {}, si[NB] = {};
+    for (int c = 0; c < lv; c += B) {
+        const v8d u = *(const v8d*)(r + c), w = *(const v8d*)(i + c);
+        for (int t = 0; t < NB; ++t) {
+            const v8d x = *(const v8d*)(qr + t * stride + c),
+                      y = *(const v8d*)(qi + t * stride + c);
+            sr[t] += x * u + y * w;
+            si[t] += x * w - y * u;
+        }
+    }
+    double dr[NB], di[NB];
+    for (int t = 0; t < NB; ++t) {
+        const double* a = qr + t * stride;
+        const double* b = qi + t * stride;
+        dr[t] = di[t] = 0.0;
+        for (int e = 0; e < B; ++e) {
+            dr[t] += sr[t][e];
+            di[t] += si[t][e];
+        }
+        for (int c = lv; c < len; ++c) {
+            dr[t] += a[c] * r[c] + b[c] * i[c];
+            di[t] += a[c] * i[c] - b[c] * r[c];
+        }
+    }
+    for (int c = 0; c < lv; c += B) {
+        v8d u = *(const v8d*)(r + c), w = *(const v8d*)(i + c);
+        for (int t = 0; t < NB; ++t) {
+            const v8d x = *(const v8d*)(qr + t * stride + c),
+                      y = *(const v8d*)(qi + t * stride + c);
+            u -= x * dr[t] - y * di[t];
+            w -= x * di[t] + y * dr[t];
+        }
+        *(v8d*)(r + c) = u;
+        *(v8d*)(i + c) = w;
+    }
+    for (int c = lv; c < len; ++c)
+        for (int t = 0; t < NB; ++t) {
+            const double x = qr[t * stride + c], y = qi[t * stride + c];
+            r[c] -= x * dr[t] - y * di[t];
+            i[c] -= x * di[t] + y * dr[t];
+        }
+}
+
+/// x -= sum_l q_l (q_l^H x) for x = (r, i) [len] and the @p m ORTHONORMAL rows (qr, qi)
+/// [m][stride], real and imaginary parts apart: Gram-Schmidt's step against a basis. Four rows a
+/// pass (classical within the four, modified from pass to pass: the same to rounding for
+/// orthonormal rows), each pass whole blocks of eight with the sums kept in registers, so there
+/// is no reduction for the compiler to keep in order and no dependence from one row to the next.
+inline void deflate_rows(int len, int m, size_t stride, const double* qr, const double* qi,
+                         double* r, double* i) {
+    int l = 0;
+    for (; l + 4 <= m; l += 4)
+        deflate_block<4>(len, stride, qr + l * stride, qi + l * stride, r, i);
+    for (; l < m; ++l)
+        deflate_block<1>(len, stride, qr + l * stride, qi + l * stride, r, i);
+}
 
 /// V <- (I - Q Q^H) V (I - Q Q^H) in place for Hermitian V, Q = k orthonormal columns given
 /// row-wise as q[j * n + i] (ProjSubspace's layout). With W = V Q, M = Q^H W and Q^H V = W^H
@@ -605,8 +695,21 @@ inline void xhand_mhv(int rows, int cols, const double* mr, const double* mi, co
 /// sum conj(x) y over @p len entries, parts apart.
 inline cd xhand_dot(int len, const double* xr, const double* xi, const double* yr,
                     const double* yi) {
+    constexpr int B = 8;
+    const int lv = len / B * B;
+    v8d vr = {}, vi = {};
+    for (int c = 0; c < lv; c += B) {
+        const v8d a = *(const v8d*)(xr + c), b = *(const v8d*)(xi + c);
+        const v8d u = *(const v8d*)(yr + c), w = *(const v8d*)(yi + c);
+        vr += a * u + b * w;
+        vi += a * w - b * u;
+    }
     double sr = 0.0, si = 0.0;
-    for (int i = 0; i < len; ++i) {
+    for (int e = 0; e < B; ++e) {
+        sr += vr[e];
+        si += vi[e];
+    }
+    for (int i = lv; i < len; ++i) {
         sr += xr[i] * yr[i] + xi[i] * yi[i];
         si += xr[i] * yi[i] - xi[i] * yr[i];
     }
@@ -686,18 +789,11 @@ struct XhandDefl {
     }
 };
 
-/// (r, i) -= sum_l q_l (q_l^H (r, i)) over the @p m rows (qr, qi) [m][len], parts apart.
+/// (r, i) -= sum_l q_l (q_l^H (r, i)) over the @p m orthonormal rows (qr, qi) [m][len], parts
+/// apart.
 inline void xhand_deflate(int len, int m, const double* qr, const double* qi, double* r,
                           double* i) {
-    for (int l = 0; l < m; ++l) {
-        const double* a = qr + (size_t)l * len;
-        const double* b = qi + (size_t)l * len;
-        const cd c = xhand_dot(len, a, b, r, i);
-        for (int t = 0; t < len; ++t) {
-            r[t] -= c.real() * a[t] - c.imag() * b[t];
-            i[t] -= c.real() * b[t] + c.imag() * a[t];
-        }
-    }
+    deflate_rows(len, m, (size_t)len, qr, qi, r, i);
 }
 
 /// Append the half (hr, hi) [len] of a measured lane as a row, after taking it off the rows there
@@ -1081,10 +1177,10 @@ inline int xhand_successive_full(const XhandBlocks& B, double anchor, double z_m
     return nu;
 }
 
-/// Orthonormalise the @p k rows of @p v ([k][n]) in order into @p q ([k][n]), modified
-/// Gram-Schmidt; a row with less than @p min_frac of its energy outside the rows kept before it
+/// Orthonormalise the @p k rows of @p v ([k][n]) in order into @p q ([k][n]), Gram-Schmidt
+/// (deflate_rows); a row with less than @p min_frac of its energy outside the rows kept before it
 /// is dropped (ProjBasis::add's test). Returns the rows kept. The work is done on real and
-/// imaginary parts held apart in @p W, in blocks of eight, so the dot products vectorise.
+/// imaginary parts held apart in @p W, padded to whole blocks of eight.
 inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vector<double>& W) {
     constexpr int B = 8;
     const int np = (n + B - 1) / B * B;
@@ -1103,27 +1199,7 @@ inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vec
         }
         if (!(e_in > 0.0))
             continue;
-        for (int l = 0; l < m; ++l) {
-            const double* a = qr + (size_t)l * np;
-            const double* b = qi + (size_t)l * np;
-            v8d sr = {}, si = {};
-            for (int c = 0; c < np; c += B) {
-                const v8d x = *(const v8d*)(a + c), y = *(const v8d*)(b + c);
-                const v8d u = *(const v8d*)(rr + c), w = *(const v8d*)(ri + c);
-                sr += x * u + y * w;
-                si += x * w - y * u;
-            }
-            double dr = 0.0, di = 0.0;
-            for (int t = 0; t < B; ++t) {
-                dr += sr[t];
-                di += si[t];
-            }
-            for (int c = 0; c < np; c += B) {
-                const v8d x = *(const v8d*)(a + c), y = *(const v8d*)(b + c);
-                *(v8d*)(rr + c) = *(const v8d*)(rr + c) - (x * dr - y * di);
-                *(v8d*)(ri + c) = *(const v8d*)(ri + c) - (x * di + y * dr);
-            }
-        }
+        deflate_rows(np, m, (size_t)np, qr, qi, rr, ri);
         double e = 0.0;
         for (int i = 0; i < n; ++i)
             e += rr[i] * rr[i] + ri[i] * ri[i];
@@ -1139,6 +1215,72 @@ inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vec
     }
     return m;
 }
+
+/// A channel's lane basis, built a candidate at a time by gnss::ProjBasis::add's rule, on
+/// deflate_rows: the rows are kept twice, real and imaginary parts apart for the Gram-Schmidt
+/// step (padded to whole blocks of eight) and as @c q, [kmax][n] row-major, for everything that
+/// reads a basis. A caller may overwrite @c q and @c k (orth_rows after the in-channel update);
+/// the parts are then stale until clear().
+struct LaneBasis {
+    int n = 0, kmax = 0, k = 0;
+    std::vector<cd> q;
+
+    void init(int n_elem, int k_max) {
+        n = n_elem;
+        kmax = std::max(0, k_max);
+        k = 0;
+        np = ((size_t)n + 7) / 8 * 8;
+        q.assign((size_t)kmax * n, cd(0.0, 0.0));
+        qr.assign((size_t)kmax * np, 0.0); // the pads past n stay zero
+        qi.assign((size_t)kmax * np, 0.0);
+        rr.assign(np, 0.0);
+        ri.assign(np, 0.0);
+    }
+    void clear() {
+        k = 0;
+    }
+    /// Gram-Schmidt @p v ([n]) into the basis; a candidate with less than @p min_new_frac of
+    /// its energy outside the span is dropped. Returns true if a row was added. With
+    /// @p new_frac, the fraction of the energy found outside the span (-1 if the candidate was
+    /// not tested: the basis is full or the candidate is zero).
+    bool add(const cd* v, double min_new_frac = 0.5, double* new_frac = nullptr) {
+        if (new_frac)
+            *new_frac = -1.0;
+        if (k >= kmax || n <= 0)
+            return false;
+        double e_in = 0.0;
+        for (int i = 0; i < n; ++i) {
+            rr[i] = v[i].real();
+            ri[i] = v[i].imag();
+            e_in += rr[i] * rr[i] + ri[i] * ri[i];
+        }
+        if (!(e_in > 0.0))
+            return false;
+        deflate_rows((int)np, k, np, qr.data(), qi.data(), rr.data(), ri.data());
+        double e_out = 0.0;
+        for (int i = 0; i < n; ++i)
+            e_out += rr[i] * rr[i] + ri[i] * ri[i];
+        if (new_frac)
+            *new_frac = e_out / e_in;
+        if (e_out < min_new_frac * e_in)
+            return false;
+        const double inv = 1.0 / std::sqrt(e_out);
+        double* a = &qr[(size_t)k * np];
+        double* b = &qi[(size_t)k * np];
+        cd* row = &q[(size_t)k * n];
+        for (int i = 0; i < n; ++i) {
+            a[i] = rr[i] * inv;
+            b[i] = ri[i] * inv;
+            row[i] = cd(a[i], b[i]);
+        }
+        ++k;
+        return true;
+    }
+
+private:
+    size_t np = 0;                      ///< n padded to whole blocks of eight
+    std::vector<double> qr, qi, rr, ri; ///< the rows [kmax][np], and the candidate
+};
 
 /// v <- v - A A^H v for the @p m orthonormal rows of @p ar ([m][n]).
 inline void protect_lane(int n, int m, const cd* ar, cd* v) {
