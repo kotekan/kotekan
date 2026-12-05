@@ -5,8 +5,8 @@ MPHS records, each on its own port, checked and timed.
 For MIRR it checks each record's layout, that its first sample follows on from the last
 record's, and its scales; for MPHS, the layout and each model's time. Every --every-s it prints
 per stream the records, rate, gaps and lag: arrival (host UTC as GPS time) less the GPS time of
-the record's last sample (MIRR) or of the model (MPHS). --dump-s writes that many seconds of
-MIRR records, as received, to --dump.
+the record's last sample (MIRR) or of the model (MPHS). --dump-s writes the first that many
+seconds of MIRR records, as received, to --dump.
 
     mirror_sink.py [--mirr-port 12090] [--mphs-port 12091] [--dump FILE --dump-s S]
 """
@@ -123,8 +123,12 @@ def mirr(rec, t, stats, state, dump=None):
             scales.max(),
         )
     state["next"], state["seq"] = first + n_samp * PERIOD_NS, seq
-    if dump is not None and dump["until"] > t:
-        dump["fh"].write(struct.pack("<I", len(rec)) + rec)
+    if dump is not None:
+        if dump["until"] is None:
+            dump["until"] = t + dump["s"]
+        if t < dump["until"]:
+            dump["fh"].write(struct.pack("<I", len(rec)) + rec)
+            dump["fh"].flush()
 
 
 def mphs(rec, t, stats, state):
@@ -155,7 +159,7 @@ def main():
 
     dump = None
     if a.dump and a.dump_s > 0:
-        dump = {"fh": open(a.dump, "wb"), "until": now_gps() + a.dump_s}
+        dump = {"fh": open(a.dump, "wb"), "s": a.dump_s, "until": None}
     sm, sp = Stats("MIRR"), Stats("MPHS")
     threading.Thread(
         target=serve,
