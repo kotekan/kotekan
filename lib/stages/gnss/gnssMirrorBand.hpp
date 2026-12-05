@@ -33,7 +33,8 @@ namespace gnss {
  * samples, one every 1 / channel_hz, so block k gives channel samples at input samples
  * (k + m / out_per_block()) * block_samples(), m = 0 ... out_per_block() - 1. Each block is a
  * circular transform of its own samples. The mirror channel's bins are the conjugates of the
- * bins reflected about carrier_hz. White input keeps its rms in every channel.
+ * bins reflected about carrier_hz. White input keeps its rms in every channel. set_shift() moves
+ * every output sample later by a fraction of a channel sample, to put it on another grid.
  *
  * The geometry must be exact: channel_hz a rational multiple of sample_rate, every channel
  * centre and 2 (carrier_hz - lo_hz) whole bins from lo_hz, and every channel and its mirror
@@ -72,11 +73,24 @@ public:
                  size_t stride);
 
     /**
+     * Output sample m of a block starting at input sample s0 is taken at input sample
+     * s0 + @p samples + m * block_samples() / out_per_block(), each channel still mixed down
+     * from its centre at that sample's time. @p samples is in [0, block_samples() /
+     * out_per_block()); the block's last @p samples wrap round from its start.
+     */
+    void set_shift(double samples);
+    double shift() const {
+        return _shift;
+    }
+
+    /**
      * The rotation, in cycles, that turns mirror output sample @p m of a block starting at
      * absolute input sample @p block_start into a replica of a satellite whose carrier phase
      * at that sample's time is @p phase_cycles (relative to lo_hz, as a tracker on these
-     * samples measures it): 2 * phase_cycles less the reflection's own advance. block_start
-     * must be a multiple of block_samples() for the result to be absolute.
+     * samples measures it): 2 * phase_cycles less the reflection's own advance, which is
+     * 2 (carrier_hz - lo_hz) times the sample's time from sample 0. So the rotation is twice the
+     * carrier's phase relative to carrier_hz. block_start must be a multiple of block_samples()
+     * for the result to be absolute.
      */
     double rotation_cycles(int64_t block_start, size_t m, double phase_cycles) const;
 
@@ -85,6 +99,8 @@ private:
     int64_t _refl;                             ///< 2 (carrier_hz - lo_hz) in bins
     std::vector<int> _direct_src, _mirror_src; ///< per channel, the source bin of each output bin
     float _scale;
+    double _shift = 0;
+    std::vector<std::complex<float>> _ramp; ///< per output bin, the shift's phase; empty at 0
     fftwf_complex* _in = nullptr;
     fftwf_complex* _spec = nullptr;
     fftwf_complex* _bins = nullptr;

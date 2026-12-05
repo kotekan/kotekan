@@ -4,7 +4,7 @@
 
 #include <algorithm>                         // for clamp
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK, BOOST_AUTO_TEST_CASE
-#include <cmath>                             // for floor, llround, sqrt
+#include <cmath>                             // for floor, llround, remainder, sqrt
 #include <complex>                           // for complex, polar, abs, conj
 #include <random>                            // for mt19937, normal_distribution
 #include <stdexcept>                         // for invalid_argument
@@ -79,7 +79,7 @@ cd rho(const MirrorBand& band, const Channels& c, int freq_id, double doppler) {
     double pow = 0;
     for (size_t b = 0; b < BLOCKS; ++b)
         for (size_t j = 0; j < m; ++j) {
-            const double t = (b * n + j * (double)n / m) / FS;
+            const double t = (b * n + band.shift() + j * (double)n / m) / FS;
             const double rot =
                 band.rotation_cycles((int64_t)(b * n), j, carrier_cycles(t, doppler));
             const cd d = c.direct[i * c.stride + b * m + j];
@@ -167,4 +167,40 @@ BOOST_AUTO_TEST_CASE(balanced_pair_cancels) {
     MirrorBand band(FS, LO, L2, CH, ID0, ID1, "");
     const auto c = run(band, sky(BLOCKS * band.block_samples(), 3.0, 3.0, 20.0, 4));
     BOOST_CHECK(std::abs(rho_near(band, c, DOPPLER)) < 0.03);
+}
+
+// A shift of d input samples takes each output sample d samples later, still mixed down from
+// the channel centre at its own time: a tone j bins from the centre turns by j d / n cycles.
+BOOST_AUTO_TEST_CASE(shift_delays_a_tone) {
+    MirrorBand band(FS, LO, L2, CH, ID0, ID1, "");
+    const size_t n = band.block_samples(), m = band.out_per_block();
+    const int64_t j0 = 7, k0 = std::llround((NEAR * CH - LO) / (FS / n)) + j0;
+    std::vector<int8_t> iq(2 * BLOCKS * n);
+    for (size_t s = 0; s < BLOCKS * n; ++s) {
+        const cd v = std::polar(50.0, 2 * M_PI * (double)((k0 * (int64_t)s) % (int64_t)n) / n);
+        iq[2 * s] = (int8_t)std::llround(v.real());
+        iq[2 * s + 1] = (int8_t)std::llround(v.imag());
+    }
+    const auto c0 = run(band, iq);
+    const double d = 40.25;
+    band.set_shift(d);
+    const auto c1 = run(band, iq);
+    const size_t i = (size_t)(NEAR - ID0);
+    cd turn = 0;
+    for (size_t k = 0; k < c0.stride; ++k)
+        turn += cd(c1.direct[i * c0.stride + k]) * std::conj(cd(c0.direct[i * c0.stride + k]));
+    const double want = 2 * M_PI * (double)j0 * d / (double)n;
+    BOOST_CHECK_SMALL(std::remainder(std::arg(turn) - want, 2 * M_PI), 1e-3);
+    BOOST_CHECK_THROW(band.set_shift((double)n / m), std::invalid_argument);
+}
+
+// Shifted, the mirror still correlates once the rotation counts the shift.
+BOOST_AUTO_TEST_CASE(shifted_code_correlates) {
+    MirrorBand band(FS, LO, L2, CH, ID0, ID1, "");
+    band.set_shift(60.5);
+    const auto c = run(band, sky(BLOCKS * band.block_samples(), 3.0, 0, 20.0, 2));
+    const cd near = rho_near(band, c, DOPPLER);
+    BOOST_TEST_MESSAGE("shifted, in phase: rho near the carrier " << near);
+    BOOST_CHECK(near.real() > 0.10 && near.real() < 0.18);
+    BOOST_CHECK(std::abs(near.imag()) < 0.03);
 }

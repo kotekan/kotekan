@@ -2,7 +2,7 @@
 
 #include "fftwPlannerLock.hpp" // for fftw_planner_mutex
 
-#include <cmath>     // for llround, fabs, floor, sqrt
+#include <cmath>     // for llround, fabs, floor, sqrt, M_PI
 #include <cstring>   // for memcpy
 #include <mutex>     // for lock_guard
 #include <numeric>   // for gcd
@@ -113,12 +113,34 @@ void MirrorBand::process(const int8_t* iq, std::complex<float>* mirror, std::com
         transform(_direct_src, false, direct, stride);
 }
 
+void MirrorBand::set_shift(double samples) {
+    if (!(samples >= 0) || samples >= (double)_n / (double)_m)
+        throw std::invalid_argument("MirrorBand: the shift must be in [0, one channel sample)");
+    _shift = samples;
+    _ramp.clear();
+    if (samples == 0)
+        return;
+    // Bin j from a channel's centre turns by j * samples / _n cycles; position q of a channel's
+    // bins holds j = q, or q - _m past the middle (as the constructor lays them out).
+    _ramp.resize(_m);
+    const int64_t m = (int64_t)_m, mh = m / 2;
+    for (int64_t q = 0; q < m; ++q) {
+        const int64_t j = q < m - mh ? q : q - m;
+        _ramp[q] = std::polar(1.0f, (float)(2 * M_PI * (double)j * samples / (double)_n));
+    }
+}
+
 void MirrorBand::transform(const std::vector<int>& src, bool conj, std::complex<float>* dst,
                            size_t stride) {
     const float im = conj ? -_scale : _scale;
     for (size_t b = 0; b < src.size(); ++b) {
         _bins[b][0] = _scale * _spec[src[b]][0];
         _bins[b][1] = im * _spec[src[b]][1];
+    }
+    if (!_ramp.empty()) {
+        auto* bins = reinterpret_cast<std::complex<float>*>(_bins);
+        for (size_t b = 0; b < src.size(); ++b)
+            bins[b] *= _ramp[b % _m];
     }
     fftwf_execute(_inv);
     // fftwf_complex has the layout of std::complex<float> (FFTW manual, 4.1.1).
@@ -129,10 +151,11 @@ void MirrorBand::transform(const std::vector<int>& src, bool conj, std::complex<
 
 double MirrorBand::rotation_cycles(int64_t block_start, size_t m, double phase_cycles) const {
     // The reflection mixes by _refl bins per input sample: _refl * s / _n cycles at input sample
-    // s, here s = block_start + m * _n / _m, kept exact in integers.
+    // s, here s = block_start + shift + m * _n / _m, the whole samples kept exact in integers.
     const int64_t n = (int64_t)_n, mm = (int64_t)_m;
     const double advance = (double)((_refl * (block_start % n)) % n) / (double)n
-                           + (double)((_refl * (int64_t)m) % mm) / (double)mm;
+                           + (double)((_refl * (int64_t)m) % mm) / (double)mm
+                           + (double)_refl * _shift / (double)n;
     const double r = 2.0 * phase_cycles - advance;
     return r - std::floor(r);
 }
