@@ -28,8 +28,8 @@ namespace {
 
 /// Return why the runtime bundle may not mask, or an empty string when it may.
 /// Every channel with status "calibrated" must carry the mask_qualification record that
-/// pilotproxy's qualify-bundle writes. Pending channels never reach a mask; the control does only
-/// with mask_control, which needs no qualification.
+/// pilotproxy's bind-fixed-words writes (qualify-bundle in earlier releases). Pending channels
+/// never reach a mask; the control does only with mask_control, which needs no qualification.
 std::string mask_unqualified_reason(const std::string& path) {
     std::ifstream stream(path);
     if (!stream)
@@ -69,7 +69,7 @@ struct V3Channel {
 };
 
 /// Return the fine_decision_v3 channels of a bundle by receiver_channel_id. N2 takes the
-/// power-limit word where calibration wrote one, and the default word otherwise.
+/// power_limit_multiplier_q16 where an older bundle carries one, and cfar_multiplier_q16 otherwise.
 std::map<int, V3Channel> v3_channels(const std::string& path) {
     std::map<int, V3Channel> result;
     std::ifstream stream(path);
@@ -107,7 +107,8 @@ std::map<int, V3Channel> v3_channels(const std::string& path) {
     return result;
 }
 
-/// Return the receiver ID of every calibrated channel and of the control of a bundle, with whether
+/// Return the receiver ID of every bound channel (status "calibrated") and of the control of a
+/// bundle, with whether
 /// it is the control. A row without receiver_channel_id takes the legacy CHORD key
 /// chord_channel_id, and a row with neither is skipped.
 std::map<int, bool> calibrated_channels(const std::string& path) {
@@ -179,12 +180,12 @@ std::map<int, bool> calibrated_channels(const std::string& path) {
  *          in [0,CHORD_META_MAX_FREQ) that must have an evaluated fine decision (default []).
  *          Requires fine_support_buf when nonempty. Both lists must be disjoint and
  *          contain only IDs in the input frequency assignment. While the mask is on, every
- *          calibrated channel of the bundle in the frame, and the control with mask_control,
+ *          bound channel of the bundle in the frame, and the control with mask_control,
  *          must also be evaluated unless it is permanently masked; under v1 and v2 this is
  *          read from fine_support_buf.
  * @conf    pilot_profiles_path String. pilot_profiles.json of the detector's runtime bundle.
- *          The mask can be on only when every calibrated channel in it carries the
- *          mask_qualification record of pilotproxy's qualify-bundle. Otherwise the stage
+ *          The mask can be on only when every bound channel in it carries the
+ *          mask_qualification record of pilotproxy's bind-fixed-words. Otherwise the stage
  *          refuses to start with the mask on, and a POST that switches it on stops Kotekan.
  * @conf    mask_control Bool. Reject the fine_decision_v3 control (channel 37) like a pilot,
  *          so its false alarms show what the mask does without DTV (default false).
@@ -389,7 +390,7 @@ public:
                 const bool permanent_freq =
                     std::find(permanent.begin(), permanent.end(), freq[f]) != permanent.end();
                 // a row this stage decides must have been tested while the mask is on: a required
-                // frequency, a calibrated channel, and the control with mask_control, unless the
+                // frequency, a bound channel, and the control with mask_control, unless the
                 // frequency is permanently masked
                 const auto bound = calibrated.find(freq[f]);
                 const bool must_test =

@@ -4,8 +4,8 @@
 The raw array layouts and frequency IDs match config/tests/verify_pilotproxy_pipeline.yaml,
 and the timing is read from the frame metadata. The channel
 bindings, preprocessing, weights, and fine calibration are read from the runtime
-bundle. The frame powers (the sums of the fine powers) and the fine masks are
-computed with the matching PilotProxy reference package.
+bundle. The fine masks and the fine decision v3 statistics are computed with the
+matching PilotProxy reference package.
 
 Usage:
     python3 tests/verify_pilotproxy_pipeline.py --calibrate \
@@ -95,7 +95,7 @@ def read_raw_frames(pattern, frame_size):
     return frames
 
 
-def validate_frames(voltage, masks, powers, expected_input_frames):
+def validate_frames(voltage, masks, stats, expected_input_frames):
     """Require a complete capture with matching absolute frame identities."""
     frames_per_block = BLOCK_SAMPLES // NUM_TIMES
     if (
@@ -105,14 +105,14 @@ def validate_frames(voltage, masks, powers, expected_input_frames):
     ):
         raise ValueError("input frame count must contain whole detector blocks")
     num_blocks = expected_input_frames // frames_per_block
-    if (len(voltage), len(masks), len(powers)) != (
+    if (len(voltage), len(masks), len(stats)) != (
         expected_input_frames,
         num_blocks,
         num_blocks,
     ):
         raise ValueError(
             f"expected {expected_input_frames} voltage / {num_blocks} mask / "
-            f"{num_blocks} power frames; got {len(voltage)} / {len(masks)} / {len(powers)}"
+            f"{num_blocks} stat frames; got {len(voltage)} / {len(masks)} / {len(stats)}"
         )
     start = voltage[0].fpga_seq_num
     downsampling = voltage[0].time_downsampling_fpga
@@ -122,7 +122,7 @@ def validate_frames(voltage, masks, powers, expected_input_frames):
             or frame.time_downsampling_fpga != downsampling
         ):
             raise ValueError(f"voltage frame {index}: discontinuous FPGA timing")
-    for name, frames in (("mask", masks), ("power", powers)):
+    for name, frames in (("mask", masks), ("stat", stats)):
         for block, frame in enumerate(frames):
             expected_sequence = start + block * BLOCK_SAMPLES * downsampling
             if (
@@ -182,16 +182,21 @@ def expected_row_projections(real, imag, weights_packed):
     return np.stack(projections)
 
 
-def synthetic_calibration(bundle):
+def synthetic_calibration(bundle, v3=True):
     """Write a synthetic fine calibration into every bundle profile.
 
     The anchors alternate between an even and an odd fine bin, and the decision
-    version alternates in pairs of profiles. The bulk is every second bin more than
-    two fine bins from the anchor, so the designated set and one independent bin on
-    each side are excluded. Physical channel 37 keeps
-    the status ``control``, as the detector requires. The calibration is for
-    tests only.
+    version cycles v1, v1, v2, v3 over the profiles (v3 has no anchor or bulk).
+    Without ``v3``, or in a bundle without ``receiver_channel_id_namespace``,
+    which the detector requires for v3, the cycle is v1, v1, v2, v2.
+    The bulk is every second bin more than two fine bins from the anchor, so the
+    designated set and one independent bin on each side are excluded. Physical
+    channel 37 keeps the status ``control``, as the detector requires. The
+    calibration is for tests only.
     """
+    last = "fine_decision_v2"
+    if v3 and "receiver_channel_id_namespace" in bundle:
+        last = "fine_decision_v3"
     for index, row in enumerate(bundle["profiles"]):
         anchor, half_width = (254 if index % 2 == 0 else 1), 2
         excluded = {(anchor + offset) % 256 for offset in range(-2, 3)}
@@ -199,16 +204,23 @@ def synthetic_calibration(bundle):
         words = [
             sum(1 << (b % 64) for b in bulk if b // 64 == word) for word in range(4)
         ]
-        row["fine_calibration"] = {
-            "status": "control" if row.get("physical_channel") == 37 else "calibrated",
-            "decision_version": (
-                "fine_decision_v2" if index % 4 >= 2 else "fine_decision_v1"
-            ),
+        version = (
+            "fine_decision_v1",
+            "fine_decision_v1",
+            "fine_decision_v2",
+            last,
+        )[index % 4]
+        geometry = {
             "anchor_bin": anchor,
             "designated_half_width": half_width,
             "cfar_rank": len(bulk) // 2,
-            "cfar_multiplier_q16": (1 << 14) if index % 2 == 0 else (4 << 16),
             "bulk_mask_words_hex": [f"0x{word:016x}" for word in words],
+        }
+        row["fine_calibration"] = {
+            "status": "control" if row.get("physical_channel") == 37 else "calibrated",
+            "decision_version": version,
+            **({} if version == "fine_decision_v3" else geometry),
+            "cfar_multiplier_q16": (1 << 14) if index % 2 == 0 else (4 << 16),
             "provenance": {
                 "note": "Synthetic test calibration; not for deployment.",
                 # lets DtvRfiMask switch the mask on in the tests
@@ -267,13 +279,19 @@ def seal_bundle(bundle_dir, pilot_profiles):
 def expected_products(
     block_bytes, freq_ids, bundle, weight_bank, *, num_dishes=NUM_DISHES
 ):
-    """Reference masks, frame powers and rank support for one detector block.
+    """Reference masks, v3 statistics, rank support and fine powers for one detector block.
 
     The fine decisions are computed with the fixed-point Python FFT and the
-    integer CFAR reference of PilotProxy. No GPU output is used to construct the
-    expected products.
+    integer references of PilotProxy. No GPU output is used to construct the
+    expected products. A row the detector does not evaluate for v3 holds
+    [0, 2^64 - 1]. The fine powers [F, 3, 256] are zero for a frequency
+    without a profile.
     """
-    from pilot_proxy.fine_decision import decision_functions
+    from pilot_proxy.fine_decision import (
+        FINE_DECISION_V3_VERSION,
+        decision_functions,
+        fine_stat_v3,
+    )
     from pilot_proxy.fxfft import fine_power_fx
 
     profiles = {
@@ -283,9 +301,11 @@ def expected_products(
     reverse = bundle["input_preprocessing"][
         "time_reverse_detector_windows_before_kernel"
     ]
-    powers = np.zeros((len(freq_ids), 3), dtype=np.uint64)
+    stats = np.zeros((len(freq_ids), 2), dtype=np.uint64)
+    stats[:, 1] = np.iinfo(np.uint64).max
     masks = np.zeros(len(freq_ids), dtype=np.uint8)
     support = np.full((len(freq_ids), 2), -1, dtype=np.int32)
+    fine_powers = np.zeros((len(freq_ids), 3, 256), dtype=np.uint64)
     for index, freq_id in enumerate(freq_ids):
         profile = profiles.get(freq_id)
         if profile is None:
@@ -302,12 +322,17 @@ def expected_products(
         )
         projections = expected_row_projections(real, imag, weights)
         fine = fine_power_fx(projections, num_streams=NUM_POL * num_dishes)
-        powers[index] = fine.sum(axis=1, dtype=np.uint64)
+        fine_powers[index] = fine
         calibration = profile["fine_calibration"]
         if calibration["status"] not in ("calibrated", "control"):
             raise ValueError(
                 f"physical channel {profile['physical_channel']} is not calibrated"
             )
+        if calibration["decision_version"] == FINE_DECISION_V3_VERSION:
+            # the detector writes the statistic of every v3 row and leaves its mask 0
+            stat = fine_stat_v3(fine)
+            stats[index] = (stat.n_peak, stat.d_rho)
+            continue
         decide, _ = decision_functions(calibration["decision_version"])
         decision = decide(
             fine,
@@ -318,11 +343,11 @@ def expected_products(
             multiplier_q16=calibration["cfar_multiplier_q16"],
         )
         if calibration["status"] == "control":
-            # decided and recorded, with no mask and no support
+            # decided, with no mask and no support
             continue
         masks[index] = decision.mask
         support[index] = (int(decision.valid), decision.n_bulk)
-    return masks, powers, support
+    return masks, stats, support, fine_powers
 
 
 def main():
@@ -376,10 +401,10 @@ def main():
             os.path.join(args.dump_dir, "voltage_*.raw"), voltage_size
         )
         masks = read_raw_frames(os.path.join(args.dump_dir, "dtv_mask_*.raw"), NUM_FREQ)
-        powers = read_raw_frames(
-            os.path.join(args.dump_dir, "dtv_powers_*.raw"), NUM_FREQ * 3 * 8
+        stats = read_raw_frames(
+            os.path.join(args.dump_dir, "dtv_stat_*.raw"), NUM_FREQ * 2 * 8
         )
-        num_blocks = validate_frames(voltage, masks, powers, args.num_input_frames)
+        num_blocks = validate_frames(voltage, masks, stats, args.num_input_frames)
     except (OSError, ValueError) as exc:
         print(f"FAIL: {exc}")
         return 1
@@ -396,13 +421,13 @@ def main():
             ]
         )
         got_mask = masks[block].payload
-        got_powers = (
-            np.frombuffer(powers[block].payload.tobytes(), dtype="<u8")
-            .reshape(NUM_FREQ, 3)
+        got_stats = (
+            np.frombuffer(stats[block].payload.tobytes(), dtype="<u8")
+            .reshape(NUM_FREQ, 2)
             .tolist()
         )
         try:
-            want_masks, want_block_powers, _ = expected_products(
+            want_masks, want_block_stats, _, _ = expected_products(
                 block_bytes, FREQ_IDS, pilot_profiles, weight_bank
             )
         except ValueError as exc:
@@ -410,20 +435,20 @@ def main():
             return 1
         for f, freq_id in enumerate(FREQ_IDS):
             profile = profiles_by_id.get(freq_id)
-            want_powers = want_block_powers[f].tolist()
+            want_stat = want_block_stats[f].tolist()
             want_mask = int(want_masks[f])
-            ok_powers = got_powers[f] == want_powers
+            ok_stat = got_stats[f] == want_stat
             ok_mask = int(got_mask[f]) == want_mask
-            status = "ok" if (ok_powers and ok_mask) else "MISMATCH"
+            status = "ok" if (ok_stat and ok_mask) else "MISMATCH"
             label = (
                 f"pilot ch {profile['physical_channel']}" if profile else "non-pilot"
             )
             print(
                 f"block {block} f={f} (freq_id {freq_id}, {label}): "
-                f"mask got={int(got_mask[f])} want={want_mask}; powers "
-                f"got={got_powers[f]} want={want_powers} -> {status}"
+                f"mask got={int(got_mask[f])} want={want_mask}; stat "
+                f"got={got_stats[f]} want={want_stat} -> {status}"
             )
-            if not (ok_powers and ok_mask):
+            if not (ok_stat and ok_mask):
                 failures += 1
 
     if failures:
