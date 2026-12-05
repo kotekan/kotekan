@@ -75,7 +75,8 @@ def setup_pipeline(
 ):
     T = num_times
     pipeline = Pipeline(tmp_path, runtime)
-    pipeline.calibrate()
+    # v1 and v2 only: DtvRfiMask has no stat_buf here, which a bundle with v3 channels needs
+    pipeline.calibrate(v3=False)
     freq_ids = pipeline.generator["manual_freq_ids"]
     if reject_finite:
         # Keep this synthetic threshold separate from the archive-review bundle.

@@ -147,6 +147,7 @@ def test_verifier_cli_checks_capture_products(
             np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
             np.zeros((verifier.NUM_FREQ, 2), dtype=np.uint64),
             np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
+            np.zeros((verifier.NUM_FREQ, 3, 256), dtype=np.uint64),
         )
     )
     if fault == "uncalibrated":
