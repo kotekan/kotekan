@@ -43,8 +43,9 @@ CHORD bundle is exported, and the tests are run:
 
 An exported development bundle is for testing only and is not calibrated.
 
-In the integration tests, every mask, frame power, and FPGA timestamp is
-compared with the CPU reference, using a synthetic calibration.
+In the integration tests, every mask, v3 statistic, fine power, and FPGA
+timestamp is compared with the CPU reference, using a synthetic calibration
+that has ``fine_decision_v1``, ``v2`` and ``v3`` profiles.
 
 For a sustained workload, the larger geometries are enabled after the soft and
 hard locked-memory limits of the test process are checked (``ulimit -Sl`` and
@@ -78,14 +79,15 @@ detector ring, so packet reception, the upstream transpose, and the live
 correlator are not covered.
 
 At every block, the full-rate fine-support product is compared with the
-independent CPU reference, along with the masks, frame powers, and FPGA
-timing. Unbound frequencies must keep the ``[-1, -1]`` support sentinel.
+independent CPU reference, along with the masks, v3 statistics, fine powers,
+and FPGA timing. Unbound frequencies must keep the ``[-1, -1]`` support
+sentinel.
 
 Each 2048-frame CHORD case passes 768 GiB of voltage through a four-frame
 ring, and each CHIME case passes 1024 GiB. Only the four repeated seed voltage
-frames are saved, together with every mask, power, and support output. Each
-case needs 3 GiB of scratch space, and failed fixtures should be kept until
-they are reviewed. By default, each pipeline has a timeout of 1800 seconds. A
+frames are saved, together with every mask, statistic, fine-power, and support
+output. Each case needs 3 GiB of scratch space, and failed fixtures should be
+kept until they are reviewed. By default, each pipeline has a timeout of 1800 seconds. A
 first run with ``PILOTPROXY_SOAK_FRAMES=8`` checks the local allocation and
 geometry before a sustained run.
 

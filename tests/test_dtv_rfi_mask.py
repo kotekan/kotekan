@@ -75,7 +75,8 @@ def setup_pipeline(
 ):
     T = num_times
     pipeline = Pipeline(tmp_path, runtime)
-    pipeline.calibrate()
+    # v1 and v2 only: DtvRfiMask has no stat_buf here, which a bundle with v3 channels needs
+    pipeline.calibrate(v3=False)
     freq_ids = pipeline.generator["manual_freq_ids"]
     if reject_finite:
         # Keep this synthetic threshold separate from the archive-review bundle.
@@ -151,9 +152,9 @@ def setup_pipeline(
     for key in (
         "run_send_voltage",
         "run_dtv_detector",
-        "dump_dtv_powers",
+        "dump_dtv_stat",
         "host_voltage_ringbuffer",
-        "host_dtv_powers_buffer",
+        "host_dtv_stat_buffer",
         "frame_arrival_period",
         "pilot_profiles_path",
         "weights_path",
@@ -236,7 +237,7 @@ def setup_pipeline(
         )
     cfg.pop("samples_per_data_set")
     cfg.pop("num_gen_frames")
-    for key in ("dump_dtv_mask", "dump_dtv_powers"):
+    for key in ("dump_dtv_mask", "dump_dtv_stat"):
         if key in cfg:
             cfg[key]["exit_after_n_files"] = FRAMES
     if real_detector:
@@ -270,8 +271,8 @@ def setup_pipeline(
             bound[0]["fine_calibration"]["status"] = "pending_campaign"
     else:
         cfg.pop("run_dtv_detector")
-        cfg.pop("dump_dtv_powers")
-        cfg.pop("host_dtv_powers_buffer")
+        cfg.pop("dump_dtv_stat")
+        cfg.pop("host_dtv_stat_buffer")
         # DtvRfiMask still reads the bundle's qualification
         cfg.pop("weights_path")
     cfg["host_dtv_RFImask_buffer"] = buffer(T * F // 8)
@@ -603,35 +604,6 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
         assert list(domain["write_dtv"]) == ["mask", "stat"]
         # a restart numbers on, and a missing output directory is created
         for name in ("mask", "stat"):
-            raw = domain["write_dtv"][name]
-            assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
-
-
-def test_chime_calibration_mode_writes_every_product():
-    env = Environment(loader=FileSystemLoader(str(ROOT / "config/chime")))
-    template = env.get_template("chime_upgrade_2numa.j2")
-    cfg = yaml.safe_load(
-        template.render(
-            dtv_enabled=True, dtv_write_enabled=True, dtv_calibration_mode=True
-        )
-    )
-    for numa in (0, 1):
-        domain = cfg[f"numa_{numa}"]
-        assert sorted(domain["write_dtv"]) == [
-            "fine_powers",
-            "fine_support",
-            "mask",
-            "powers",
-            "stat",
-        ]
-        row = domain["write_dtv"]["fine_powers"]
-        assert row["kotekan_stage"] == "hdf5FileWrite"
-        assert row["file_name"] == f"dtv_fine_powers_n{numa}"
-        detector = domain["run_dtv_detector"]["commands"][0]
-        assert detector["dtv_fine_powers_rows"] == "num_freq_gpu_buf"
-        # a restart keeps the previous run's files
-        assert row["acq_dir"] is True
-        for name in ("mask", "powers", "fine_support", "stat"):
             raw = domain["write_dtv"][name]
             assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
 

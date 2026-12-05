@@ -2,7 +2,7 @@
 
 # PilotProxy DTV detector for CHORD (docs/sphinx/user/modules/pilotproxy.rst).
 # Local coarse_freq IDs are bound to the chord_channel_id entries of the runtime
-# bundle, and non-pilot channels emit zero mask and power products.
+# bundle, and non-pilot channels emit a zero mask.
 # One 8192-sample block is 41.94304 ms at the CHORD sample rate of 195.3125 kHz.
 # It holds 128 detector windows of 64 samples and is aligned with one n2k integration.
 # Every cudaProcess on a GPU shares one set of CUDA streams. The F-engine and
@@ -24,16 +24,6 @@ host_dtv_mask_buffer:
     quantity_name: "dtv_mask"
     dimnames: ["T", "F"]
     dimscalings: [8192, 1]
-    metadata_pool: main_pool
-
-host_dtv_powers_buffer:
-    kotekan_buffer: ndarray
-    num_frames: buffer_depth
-    value_type: uint64
-    extents: [1, num_frequencies, 3]
-    quantity_name: "dtv_powers"
-    dimnames: ["T", "F", "W"]
-    dimscalings: [8192, 1, 1]
     metadata_pool: main_pool
 
 host_dtv_fine_support_buffer:
@@ -70,7 +60,6 @@ run_dtv_detector:
             host_voltage_ringbuffer: host_voltage_ringbuffer
         out_buffers:
             host_dtv_mask: host_dtv_mask_buffer
-            host_dtv_powers: host_dtv_powers_buffer
             host_dtv_fine_support: host_dtv_fine_support_buffer
             host_dtv_stat: host_dtv_stat_buffer
         commands:
@@ -79,7 +68,6 @@ run_dtv_detector:
           voltage_name: voltage
           detector_window_samples: 64
           dtv_mask_name: dtv_mask
-          dtv_powers_name: dtv_powers
           dtv_fine_support_name: dtv_fine_support
           dtv_stat_name: dtv_stat
           permanent_mask_freq_ids: {{ dtv_permanent_mask_freq_ids|default([]) }}
@@ -92,10 +80,6 @@ run_dtv_detector:
           cuda_stream: 4
           gpu_mem: dtv_mask_buffer
           out_buf: host_dtv_mask
-        - name: cudaOutputData
-          cuda_stream: 4
-          gpu_mem: dtv_powers_buffer
-          out_buf: host_dtv_powers
         - name: cudaOutputData
           cuda_stream: 4
           gpu_mem: dtv_fine_support_buffer
@@ -125,7 +109,7 @@ host_dtv_RFImask_ringbuffer:
 
 run_combine_dtv_mask:
     kotekan_stage: DtvRfiMask
-    # the mask is refused unless every calibrated channel of the bundle is qualified
+    # the mask is refused unless every bound channel of the bundle is qualified
     pilot_profiles_path: {{ dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") }}/pilot_profiles.json
     num_local_freq: num_frequencies
     rfi_buf: host_rfi_RFImask_buffer

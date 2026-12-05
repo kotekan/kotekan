@@ -29,7 +29,7 @@ prefix_host_rank: true
 {% include "include/upchan_chord.j2" %}
 {% include "include/frb_chord.j2" %}
 
-# DTV pilot detector. Requires calibrated weights for each local pilot channel.
+# DTV pilot detector. Requires a bound word for each local pilot channel.
 # See include/dtv_chord.j2 and docs/sphinx/user/modules/pilotproxy.rst.
 {% if dtv_enabled|default(false) or dtv_apply_mask|default(false) %}
 {% include "include/dtv_chord.j2" %}
