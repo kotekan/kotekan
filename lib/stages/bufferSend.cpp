@@ -42,7 +42,9 @@ bufferSend::bufferSend(Config& config, const std::string& unique_name,
                        bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&bufferSend::main_thread, this)),
     dropped_frame_counter(
-        Metrics::instance().add_counter("kotekan_buffer_send_dropped_frame_count", unique_name)) {
+        Metrics::instance().add_counter("kotekan_buffer_send_dropped_frame_count", unique_name)),
+    frames_counter(
+        Metrics::instance().add_counter("kotekan_buffer_send_frames_total", unique_name)) {
 
     buf = get_buffer("buf");
     // Every frame is sent with its metadata object; bufferRecv cannot accept a frame without one.
@@ -96,6 +98,7 @@ void bufferSend::main_thread() {
         if (frame == nullptr)
             break;
 
+        frames_counter.inc();
         uint32_t num_full_frames = buf->get_num_full_frames();
 
         if (drop_frames && (float)num_full_frames / (float)buf->num_frames > drop_threshold) {
