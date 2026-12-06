@@ -10,6 +10,7 @@
 #include "gnssGpuChain.hpp"      // for FrameHdr, PrnCtl
 #include "gnssHostRows.hpp"      // for RestVerb, RestQuery
 #include "gnssLaneDirection.hpp" // for LaneDirection, InstDelay (#190)
+#include "gnssPolCombine.hpp"    // for PolCombine
 #include "gnssProjSubspace.hpp"
 #include "gnssRecRows.hpp"   // for RecRow
 #include "gnssSharedPin.hpp" // for ReseedState
@@ -129,8 +130,8 @@ private:
     /// geometry steered, every satellite sees the same per-element instrument, but only within
     /// a polarisation: between a dish's two feeds the phase is direction dependent. So the
     /// model is one per-element gain per pol (_g_shared, each half normalised to sum|g| = 1, a
-    /// slow consensus of the per-PRN shadow cals) plus one complex inter-pol coefficient per
-    /// PRN (_pol_c, a fast EMA). A bright satellite captures a per-PRN learner in seconds but
+    /// slow consensus of the per-PRN shadow cals) plus the two pols' weights per PRN (_pol, a
+    /// fast EMA, gnssPolCombine.hpp). A bright satellite captures a per-PRN learner in seconds but
     /// barely moves the consensus. Shared implies held (_elem_adapt = false): the live weights
     /// are rebuilt from the model every record.
     std::atomic<bool> _elem_shared{false};
@@ -141,7 +142,7 @@ private:
     /// While no shadow qualifies the model holds.
     double _elem_shared_learn_coh_min = 0.0;
     bool shadow_held(size_t q) const;
-    double _elem_pol_tau_s = 3.0;                ///< per-PRN inter-pol coefficient EMA, s
+    double _elem_pol_tau_s = 3.0;                ///< per-PRN inter-pol weights' EMA, s
     std::vector<std::complex<double>> _g_shared; ///< [n_elem]: pol-0 half then pol-1 half
     bool _g_shared_warm = false;
     uint8_t _g_shared_collapsed = 0; ///< last consensus refused (one element > 50%)
@@ -216,18 +217,18 @@ private:
     double _pending_fleet_slew_deg_s = -1.0;
     int64_t _pending_fleet_ref_frame0 = -1;
     void fleet_ref_apply_pending();
-    /// The weights in force for every PRN (pol 1 scaled by its _pol_c): the model, blended
-    /// toward F's shape in shape mode by _shape_mix, which ramps over _shape_ramp_s.
+    /// The weights in force for every PRN (each pol scaled by the PRN's _pol weight): the model,
+    /// blended toward F's shape in shape mode by _shape_mix, which ramps over _shape_ramp_s.
     std::vector<std::complex<double>> _g_apply;
     double _shape_mix = 0.0;
     double _shape_ramp_s = 60.0;
     double _shape_t = 0.0;
     void shared_apply(double now_s);
     bool shared_frozen(double now_s);
-    std::vector<std::complex<double>> _pol_num; ///< per PRN: EMA of B1 conj(B0)
-    std::vector<double> _pol_den;               ///< per PRN: EMA of |B0|^2
-    std::vector<double> _pol_warmth;            ///< per PRN: -> 1 with _elem_pol_tau_s
-    std::vector<std::complex<double>> _pol_c;   ///< per PRN: the coefficient in force (diagnostic)
+    std::vector<gnss::PolCombine> _pol; ///< per PRN: the two pols' weights
+    /// Per PRN: the gauge of the weights this record was combined with (1 unless the shared
+    /// model's are in force); the record's rotation carries it.
+    std::vector<std::complex<double>> _pol_gauge;
     std::vector<std::complex<double>> _w_scratch; ///< [n_elem] held weights being built
     void shared_reset_prn(size_t p);
     void shared_consensus(double now_s);
@@ -273,7 +274,7 @@ private:
         int64_t w0 = -1, w1 = -1;           ///< wstart of the first/last record in it
         std::vector<double> re, im, energy; ///< [n_prn * n_chan]
         std::vector<int> nrec;              ///< [n_prn]
-        /// [n_prn] _phi[p] at the window's first record, published so a consumer can put
+        /// [n_prn] REC_PHI0 at the window's first record, published so a consumer can put
         /// windows on one phase reference; and the count of fresh acquisitions (reanchored == 1)
         /// in the window, across which no constant relates its records.
         std::vector<double> phi0;
@@ -305,7 +306,7 @@ private:
     bool _cube_on = false;
     int _cube_bins = 0; ///< subband bins: one per channel
 
-    /// The incoherent sum is the beam; the coherent sum (terms rotated by `rot`) keeps the arc
+    /// The incoherent sum is the beam; the coherent sum (terms rotated by the NCO) keeps the arc
     /// for calibration, phased-array maps and delay. Its phase reference _phi[p] resets on a
     /// fresh acquisition and steps on a re-pin, so phi0 is published with it. Do not reference
     /// each window to its own first record instead: that gives every window its own arbitrary
@@ -317,7 +318,7 @@ private:
         int64_t idx = -1;                   ///< window index, or -1 for an unused slot
         int64_t w0 = -1, w1 = -1;           ///< wstart of the first/last record in it
         double utc0 = 0.0;                  ///< UTC of sample 0 as stamped on its records
-        std::vector<double> coh_re, coh_im; ///< [n_prn * n_bin * n_elem] SUM A_e,c * rot
+        std::vector<double> coh_re, coh_im; ///< [n_prn * n_bin * n_elem] SUM A_e,c * rot_nco
         std::vector<double> incoh;          ///< [n_prn * n_bin * n_elem] SUM |A_e,c|^2
         std::vector<double> w;              ///< [n_prn * n_bin] (record, channel) term count
         std::vector<double> energy;         ///< [n_prn * n_bin] SUM replica energy

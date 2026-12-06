@@ -144,13 +144,16 @@ constexpr int REC_SKY_IM = 25;    ///< half of the elements derotated by the pha
 constexpr int REC_ANG0 = 26;
 
 /// The comb's phase reference, radians in [-pi, pi]: the assembler's carrier NCO phase
-/// `_phi[p]` at this record, i.e. the rotation `exp(-i*phi0)` applied to slots 3/4 and to every
-/// comb column. The NCO's zero is set at each instance's fresh acquisition, so phi0 differs
-/// arbitrarily between instances: multiply by `exp(+i*phi0)` to return to the replica's own
-/// reference (anchored at absolute sample 0, common to all instances) before combining
-/// instances within a record. The rotation stays in the export because it removes the carrier
-/// trim and the re-pin phase steps, keeping values continuous from record to record, so do not
-/// undo it across records. The /get_spectrum windows and the beam cube publish the same phi0.
+/// `_phi[p]` at this record plus, under the shared element model, the gauge of the inter-pol
+/// weights (gnssPolCombine.hpp), i.e. the rotation `exp(-i*phi0)` applied to slots 3/4 and to
+/// every comb column. The NCO's zero is set at each instance's fresh acquisition and the gauge
+/// depends on the path since then, so phi0 differs arbitrarily between instances: multiply by
+/// `exp(+i*phi0)` to return to the replica's own reference (anchored at absolute sample 0,
+/// common to all instances) and the pol-0 convention before combining instances within a
+/// record. The rotation stays in the export because it removes the carrier trim, the re-pin
+/// phase steps and the pol-0 sub-beam's phase swings at its nulls, keeping values continuous
+/// from record to record, so do not undo it across records. The /get_spectrum windows publish
+/// the same phi0; the beam cube, whose elements are not combined, the NCO's part alone.
 constexpr int REC_PHI0 = 28;
 
 /// Bright-satellite projection cost on this record (gnss::RecordChain::proj_slot_diag): the
@@ -340,7 +343,8 @@ constexpr int CHAN_L_ENERGY = 8;
 ///                                 the receiver has one bufferRecv for the whole fleet, so the
 ///                                 node has to be in the frame.
 ///   then, all arrays sized by the max (zero-padded), in order:
-///     double  phi0[max_prn]                  -- @ref REC_PHI0 at the window's first record
+///     double  phi0[max_prn]                  -- the NCO phase (@ref REC_PHI0 without the
+///                                               inter-pol gauge) at the window's first record
 ///     int32   freq_id_lo[max_bins], freq_id_hi[max_bins]
 ///     int32   prn[max_prn], n_rec[max_prn], n_reanchor[max_prn]
 ///     float   w[max_prn][max_bins]           -- (record, channel) term count

@@ -181,10 +181,8 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         _anchor_warned.assign((size_t)n, 0);
         _g_shared.assign((size_t)_n_elements, std::complex<double>(0.0, 0.0));
         _g_apply = _g_shared;
-        _pol_num.assign((size_t)n, std::complex<double>(0.0, 0.0));
-        _pol_den.assign((size_t)n, 0.0);
-        _pol_warmth.assign((size_t)n, 0.0);
-        _pol_c.assign((size_t)n, std::complex<double>(0.0, 0.0));
+        _pol.assign((size_t)n, gnss::PolCombine());
+        _pol_gauge.assign((size_t)n, std::complex<double>(1.0, 0.0));
         _w_scratch.assign((size_t)_n_elements, std::complex<double>(0.0, 0.0));
     }
     // #190 lane directions (see the header): off by default; the generator's
@@ -1182,6 +1180,7 @@ int64_t RecordChain::assemble_record(int r, float* out) {
             // repeat at the re-anchor rate.
             // Shared model: this record's weights come from the model as it stood
             // (causal), installed as held weights so combine/combine_split run unchanged.
+            _pol_gauge[p] = std::complex<double>(1.0, 0.0);
             if (_elem_shared.load())
                 shared_hold(p);
             if (ec.warm()) {
@@ -1313,12 +1312,21 @@ int64_t RecordChain::assemble_record(int r, float* out) {
             _phi_cyc[p] += 0.5 * (_fnco_prev[p] + c.f_nco) * dt;
         }
         _fnco_prev[p] = c.f_nco; // after the charge: the next midpoint uses it
-        const std::complex<double> rot = std::polar(1.0, -_phi[p]);
+        // The record's rotation is the NCO's and, under the shared model, the inter-pol
+        // weights' gauge (gnssPolCombine.hpp): as exported, the prompt follows the continuous
+        // carrier from record to record.
+        const std::complex<double> rot_nco = std::polar(1.0, -_phi[p]);
+        const std::complex<double> gauge = (_elem_sum && (size_t)p < _pol_gauge.size())
+                                               ? _pol_gauge[p]
+                                               : std::complex<double>(1.0, 0.0);
+        const std::complex<double> rot = rot_nco * std::conj(gauge);
+        const double phi_rot = std::remainder(_phi[p] + std::arg(gauge), 2.0 * M_PI);
         // Publish the rotation's phase (gnss::REC_PHI0): `rot` is applied to slots 3/4
         // and every comb column, and _phi[p] has an arbitrary per-instance origin, so a
-        // consumer needs it to put instances on one common reference. The spectrum and
-        // cube windows publish the same as phi0.
-        rec[gnss::REC_PHI0] = (float)_phi[p];
+        // consumer needs it to put instances on one common reference. The spectrum
+        // windows publish the same as phi0; the cube's elements are not combined, so it
+        // keeps the NCO's rotation and publishes _phi[p].
+        rec[gnss::REC_PHI0] = (float)phi_rot;
         const std::complex<double> g_corr = g3[1] * rot;
         rec[3] = (float)g_corr.real();
         rec[4] = (float)g_corr.imag();
@@ -1335,18 +1343,18 @@ int64_t RecordChain::assemble_record(int r, float* out) {
             const size_t prow = (size_t)(c.job0 + 1) * n_chan;
             std::lock_guard<std::mutex> lk(_spec_mtx);
             SpecWindow& W = spec_window_for(wstart);
-            // Publish the phase reference rather than subtract it. The rotation is
-            // exp(-i*_phi[p]); _phi[p] has an arbitrary per-instance origin, is zeroed
+            // Publish the phase reference rather than subtract it. The rotation is `rot`,
+            // exp(-i*phi_rot); _phi[p] has an arbitrary per-instance origin, is zeroed
             // only when the arc breaks, and takes each re-pin step so that the derotated
             // prompt stays continuous. A window's sum is exp(-i*phi0) * sum_r
-            // G_r*exp(-i*dphi_r), with phi0 = _phi[p] at the window's first record, so a
+            // G_r*exp(-i*dphi_r), with phi0 = phi_rot at the window's first record, so a
             // consumer can rotate any two windows onto a common reference. Referencing
             // each window to its own first record instead would give every window its own
             // arbitrary constant. The accumulator itself is needed: without it the prompt
             // winds with the residual carrier across the window (1 Hz is 6.6 rad over
             // 1.05 s).
             if (W.nrec[p] == 0)
-                W.phi0[p] = _phi[p];
+                W.phi0[p] = phi_rot;
             // n_reanchor counts only fresh acquisitions (reanchored 1), which reset _phi
             // mid-window where no constant can undo it; consumers drop those windows.
             // Re-pins (3) were folded into _phi above and keep the window
@@ -1390,10 +1398,10 @@ int64_t RecordChain::assemble_record(int r, float* out) {
             // Beam cube (see the header): the (subband bin x element) prompt, taken from
             // `corr` before either collapse (the element blocks sum over channels, the
             // comb over elements). Both sums are kept: the incoherent one is the beam (no
-            // phase model); the coherent one cannot be reconstructed afterwards. `rot` is
-            // the same per-record rotation as the prompt and the spectrum, and its origin
-            // _phi[p] is published as phi0. Each channel is normalised by its own replica
-            // energy, A_e = G_e/E_c for every element (one replica is correlated against
+            // phase model); the coherent one cannot be reconstructed afterwards. The
+            // rotation is the NCO's (rot_nco: no element combine, so no inter-pol gauge), and
+            // its origin _phi[p] is published as phi0. Each channel is normalised by its own
+            // replica energy, A_e = G_e/E_c for every element (one replica is correlated against
             // all of them), so antenna ratios stay comparable; a zero-energy channel is
             // skipped.
             if (_cube_on) {
@@ -1421,10 +1429,10 @@ int64_t RecordChain::assemble_record(int r, float* out) {
                         const std::complex<double> v =
                             std::complex<double>(corr[2 * (b + el)] * inv,
                                                  corr[2 * (b + el) + 1] * inv)
-                            * rot;
+                            * rot_nco;
                         C.coh_re[k0 + el] += v.real();
                         C.coh_im[k0 + el] += v.imag();
-                        // |v|^2 == |A|^2: rot is unit modulus, so the incoherent sum
+                        // |v|^2 == |A|^2: rot_nco is unit modulus, so the incoherent sum
                         // ignores the rotation and survives a broken arc.
                         C.incoh[k0 + el] += std::norm(v);
                     }
@@ -1900,12 +1908,8 @@ void RecordChain::set_elem_sum_shared_callback(kotekan::connectionInstance& conn
 }
 
 void RecordChain::shared_reset_prn(size_t p) {
-    if (p >= _pol_num.size())
-        return;
-    _pol_num[p] = std::complex<double>(0.0, 0.0);
-    _pol_den[p] = 0.0;
-    _pol_warmth[p] = 0.0;
-    _pol_c[p] = std::complex<double>(0.0, 0.0);
+    if (p < _pol.size())
+        _pol[p] = gnss::PolCombine();
 }
 
 void RecordChain::shared_reseed_idle(double now_s) {
@@ -2313,9 +2317,8 @@ bool RecordChain::shared_frozen(double now_s) {
 
 void RecordChain::shared_hold(size_t p) {
     // Install this PRN's weights from the model. Until a model exists the PRN rides its shadow
-    // learner's weights (outside a transit freeze, see below); until its inter-pol coefficient
-    // is warm it combines pol 0 alone (coherent from the first record, 3 dB short of both pols).
-    using cd = std::complex<double>;
+    // learner's weights (outside a transit freeze, see below); until its inter-pol weights are
+    // warm it combines pol 0 alone (coherent from the first record, 3 dB short of both pols).
     const int n = _n_elements;
     if (p >= _cal.size())
         return;
@@ -2336,15 +2339,17 @@ void RecordChain::shared_hold(size_t p) {
             ec.hold(sh.weights().data(), n);
         return;
     }
+    // The weights go in in the pol-0 convention; the record's rotation carries the rest
+    // (gnssPolCombine.hpp).
     const int h = (n % 2 == 0) ? n / 2 : n;
+    const gnss::PolCombine& pc = _pol[p];
+    _pol_gauge[p] = pc.gauge();
+    const double a0 = std::abs(pc.w0);
+    const std::complex<double> c1 = pc.w1 * std::conj(_pol_gauge[p]);
     for (int e = 0; e < h; ++e)
-        _w_scratch[(size_t)e] = _g_apply[(size_t)e];
-    cd c(0.0, 0.0);
-    if (h < n && _pol_warmth[p] > 0.95 && _pol_den[p] > 0.0)
-        c = _pol_num[p] / _pol_den[p];
-    _pol_c[p] = c;
+        _w_scratch[(size_t)e] = a0 * _g_apply[(size_t)e];
     for (int e = h; e < n; ++e)
-        _w_scratch[(size_t)e] = c * _g_apply[(size_t)e];
+        _w_scratch[(size_t)e] = c1 * _g_apply[(size_t)e];
     ec.hold(_w_scratch.data(), n);
 }
 
@@ -2366,17 +2371,17 @@ void RecordChain::shared_apply(double now_s) {
 }
 
 void RecordChain::shared_pol_update(size_t p, const std::complex<double>* g_prompt, double dt_s) {
-    // The inter-pol coefficient from this record's two sub-beams: B0 = pol-0 weights dotted with
-    // the prompt, B1 = pol-1 likewise; c = <B1 conj(B0)> / <|B0|^2>. Each sub-beam has the
-    // half-array's gain, so a bright satellite's leakage is rejected here as in the beam
-    // itself, which makes one number per PRN safe to learn where a per-element vector is not.
+    // The inter-pol weights from this record's two sub-beams: B0 = pol-0 weights dotted with
+    // the prompt, B1 = pol-1 likewise (gnssPolCombine.hpp). Each sub-beam has the half-array's
+    // gain, so a bright satellite's leakage is rejected here as in the beam itself, which makes
+    // two numbers per PRN safe to learn where a per-element vector is not.
     using cd = std::complex<double>;
     const int n = _n_elements;
-    if (!_g_shared_warm || p >= _pol_num.size() || n < 2 || (n % 2) != 0 || !(dt_s > 0.0))
+    if (!_g_shared_warm || p >= _pol.size() || n < 2 || (n % 2) != 0 || !(dt_s > 0.0))
         return;
-    // Transit: hold every coefficient too. The sub-beams reject leakage by the half-array's
-    // gain, but a boresight transit is 20-30 dB above a weak satellite and the coefficient's
-    // EMA (elem_sum_pol_tau_s) is short.
+    // Transit: hold every PRN's weights too. The sub-beams reject leakage by the half-array's
+    // gain, but a boresight transit is 20-30 dB above a weak satellite and the weights' EMA
+    // (elem_sum_pol_tau_s) is short.
     if (shared_frozen(_clock_s()))
         return;
     const int h = n / 2;
@@ -2385,10 +2390,7 @@ void RecordChain::shared_pol_update(size_t p, const std::complex<double>* g_prom
         b0 += std::conj(_g_apply[(size_t)e]) * g_prompt[e];
     for (int e = h; e < n; ++e)
         b1 += std::conj(_g_apply[(size_t)e]) * g_prompt[e];
-    const double alpha = std::min(0.25, 1.0 - std::exp(-dt_s / _elem_pol_tau_s));
-    _pol_num[p] += alpha * (b1 * std::conj(b0) - _pol_num[p]);
-    _pol_den[p] += alpha * (std::norm(b0) - _pol_den[p]);
-    _pol_warmth[p] += alpha * (1.0 - _pol_warmth[p]);
+    _pol[p].update(b0, b1, std::min(0.25, 1.0 - std::exp(-dt_s / _elem_pol_tau_s)));
 }
 
 nlohmann::json RecordChain::get_elem_cal() {
@@ -2447,8 +2449,10 @@ nlohmann::json RecordChain::get_elem_cal() {
                               {"shadow_warm", _cal_shadow[p].warm()},
                               {"held", shadow_held(p)},
                               {"sim", _cal_sim[p]},
-                              {"pol_c", {_pol_c[p].real(), _pol_c[p].imag()}},
-                              {"pol_warm", p < _pol_warmth.size() && _pol_warmth[p] > 0.95}};
+                              {"pol_warm", p < _pol.size() && _pol[p].warm()}};
+        if (p < _pol.size())
+            row["pol_w"] = {{_pol[p].w0.real(), _pol[p].w0.imag()},
+                            {_pol[p].w1.real(), _pol[p].w1.imag()}};
         if (_proj_ready && p < _cal_proj.size()) {
             row["proj_warm"] = _cal_proj[p].warm();
             row["cap_plain"] = _cap_plain[p];

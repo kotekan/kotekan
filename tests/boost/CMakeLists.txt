@@ -116,6 +116,10 @@ target_include_directories(test_gnss_nav_symbol_ring PRIVATE ../../lib/stages ..
 add_executable(test_gnss_shared_pin test_gnss_shared_pin.cpp)
 target_include_directories(test_gnss_shared_pin PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The per-PRN weights that combine the two polarisations' sub-beams: header-only.
+add_executable(test_gnss_pol_combine test_gnss_pol_combine.cpp)
+target_include_directories(test_gnss_pol_combine PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # #190: a tracked satellite's direction from its own steered prompt row (EMA): header-only.
 add_executable(test_gnss_lane_direction test_gnss_lane_direction.cpp)
 target_include_directories(test_gnss_lane_direction PRIVATE ../../lib/stages ../../lib/stages/gnss)
