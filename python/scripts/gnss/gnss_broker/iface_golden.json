@@ -816,6 +816,21 @@
     "tdm_phase": 0,
     "time_multiplexed": false
    },
+   "CS_1176": {
+    "boc_m": 0,
+    "boc_n": 0,
+    "carrier_hz": "1176450000",
+    "chip_rate_hz": "2046000",
+    "code_length": 2046,
+    "code_period_s": "0.001",
+    "half_bandwidth_hz": "2046000",
+    "mod": "BPSK",
+    "occupied_hi_hz": "1178496000",
+    "occupied_lo_hz": "1174404000",
+    "secondary_length": 0,
+    "tdm_phase": 0,
+    "time_multiplexed": false
+   },
    "GAL_E1B": {
     "boc_m": 1,
     "boc_n": 1,

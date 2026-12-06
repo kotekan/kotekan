@@ -721,6 +721,18 @@ chains:
       proj-sys: G
       shared-ref-band: "1202"
 
+    # 1176.45 MHz: CentiSpace-1 Group 05 (12-06, gx10): two 1 ms B1I-family codes per satellite
+    # in quadrature, each its own PRN (G2 shift + 1), on the TLE table (no BRDC). 1000 and 1001
+    # are codes no satellite carries: the chain's dark noise probes.
+    - id: 21
+      key: cs_1176
+      descriptor: CS_1176
+      prns: 53,1368,239,1696,456,1965,462,1524,1437,226,1000,1001
+      dll-spacing-chips: 0.5
+      telem-rows: 14
+      proj-sys: G
+      shared-ref-band: "cs1176"
+
     # 1248.06 MHz: GLONASS L2OC-p, the CDMA pilot on L2 (BOC(1,1) under a data/pilot TDM;
     # the code table carries both, half its chips zero), with the shared 50-chip OC2 baked
     # into a 1 s code (GLO_L2OC_P_OC): a 10.49 ms record straddles a 20 ms period half the
