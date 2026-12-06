@@ -22,6 +22,36 @@ constexpr int B1I_PHASE3[63] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 
 } // namespace
 
+std::array<int8_t, B1I_CODE_LENGTH> generate_b1i_g2shift_code(int shift) {
+    if (shift < 0 || shift >= B1I_G2_PERIOD)
+        throw std::out_of_range("generate_b1i_g2shift_code: shift must be 0..2046, got "
+                                + std::to_string(shift));
+    int g1[11], g2[11];
+    for (int i = 0; i < 11; ++i) {
+        const int bit = ((10 - i) % 2 == 1) ? 1 : 0; // "01010101010", as generate_b1i_code
+        g1[10 - i] = bit;
+        g2[10 - i] = bit;
+    }
+    // One full G2 period of its output stage, then the code reads it shift chips ahead.
+    int g2seq[B1I_G2_PERIOD];
+    for (int k = 0; k < B1I_G2_PERIOD; ++k) {
+        g2seq[k] = g2[0];
+        const int fb2 = g2[0] ^ g2[2] ^ g2[3] ^ g2[6] ^ g2[7] ^ g2[8] ^ g2[9] ^ g2[10];
+        for (int i = 0; i < 10; ++i)
+            g2[i] = g2[i + 1];
+        g2[10] = fb2;
+    }
+    std::array<int8_t, B1I_CODE_LENGTH> out{};
+    for (int k = 0; k < B1I_CODE_LENGTH; ++k) {
+        out[(size_t)k] = (g1[0] ^ g2seq[(k + shift) % B1I_G2_PERIOD]) ? -1 : 1;
+        const int fb1 = g1[0] ^ g1[1] ^ g1[2] ^ g1[3] ^ g1[4] ^ g1[10];
+        for (int i = 0; i < 10; ++i)
+            g1[i] = g1[i + 1];
+        g1[10] = fb1;
+    }
+    return out;
+}
+
 std::array<int8_t, B1I_CODE_LENGTH> generate_b1i_code(int prn) {
     if (prn < 1 || prn > 63)
         throw std::out_of_range("generate_b1i_code: PRN must be 1..63, got " + std::to_string(prn));

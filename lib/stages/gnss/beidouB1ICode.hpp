@@ -31,6 +31,15 @@ constexpr int B1I_NH_LENGTH = 20;
 /// B1I ranging code (PRN 1..63) as +-1 chips.
 std::array<int8_t, B1I_CODE_LENGTH> generate_b1i_code(int prn);
 
+constexpr int B1I_G2_PERIOD = 2047; ///< the G2 m-sequence's period, so its distinct shifts
+
+/// The B1I-family Gold code with G2 advanced by @p shift chips (0..2046): chip k is
+/// G1[k] XOR G2[(k + shift) mod 2047], both registers from 01010101010 and each sequence its
+/// register's output stage, as +-1 chips (logic 0 -> +1). Every B1I PRN is one such shift (the
+/// ICD's phase-selection taps pick it: PRN 56 is shift 1964, PRN 59 shift 1523), and the other
+/// shifts are the family CentiSpace-1 uses at 1176.45 MHz (CS_1176).
+std::array<int8_t, B1I_CODE_LENGTH> generate_b1i_g2shift_code(int shift);
+
 /// The 20-chip NH secondary of the D1 message (00000100110101001110), shared by every
 /// satellite; one chip per 1 ms primary period. B3I carries the same sequence (B3I_NH20).
 extern const std::array<int8_t, B1I_NH_LENGTH> B1I_NH20;
