@@ -359,13 +359,13 @@ e5ai_rec_buf:
 
 # CentiSpace-1 (1176.45 MHz, 2.046 Mcps): two 1 ms codes of the B1I Gold family per satellite,
 # in quadrature at one code phase, both pilots (12-06 captures). Each code is its own PRN, the B1I
-# G2 shift + 1, on its satellite's TLE; 1000 and 1001 are codes no satellite carries, dark noise
-# probes. The broker hints the visible satellites from the TLE table.
+# G2 shift + 1, on its satellite's TLE; 1000, 1001 and 1002 are codes no satellite carries, dark
+# noise probes (presence needs three). The broker hints the visible satellites from the TLE table.
 cs_search:
     kotekan_stage: GnssChannelizedSearch
     in_buf: search_buf
     signal: CS_1176
-    prns: &cs_prns [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 1000, 1001]
+    prns: &cs_prns [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 1000, 1001, 25, 1365, 1002]
     f_offset: -48.55e6
     n_channels: 64
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
@@ -387,17 +387,17 @@ cs_search:
     acquire_threads: 2
     cpu_affinity: [10, 11, 12, 13, 19]
 # CentiSpace-1 (1176.45 MHz, on L5's lobe): DFT bins 37 to 41, frame positions 5 to 9, the main
-# lobe. gnss_gpu::frame_bytes(12 PRNs, 5 channels, 4 rows, 1 element).
+# lobe. gnss_gpu::frame_bytes(15 PRNs, 5 channels, 4 rows, 1 element).
 cs_epl_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 8
-    frame_size: 113840
+    frame_size: 142256
 cs_rec_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 64
-    frame_size: 12 * 44 * 4 + 12 * 5 * 9 * 4
+    frame_size: 15 * 44 * 4 + 15 * 5 * 9 * 4
 
 # GuoWang (1202.025 MHz, 22.975 MHz below the LO): DFT bins 50 to 54, frame positions 18 to 22,
 # the main lobe and part of the first sidelobes. gnss_gpu::frame_bytes(69 PRNs, 5 channels, 4 rows,
@@ -1170,7 +1170,7 @@ cs_assemble:
 cs_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [cs_rec_buf]
-    n_prn: 12
+    n_prn: 15
     integration_length: 200
     record_export: 64
 # GuoWang's high-rate channel: the data half of every 2 ms frame is a second code cyclically
@@ -1617,8 +1617,8 @@ telem_pack:
         cs:
             in_buf: cs_rec_buf
             chain: cs_1176
-            n_prn: 12
-            max_prn: 12
+            n_prn: 15
+            max_prn: 15
             n_chan: 5
             channel_ids: [37, 38, 39, 40, 41]
         b3i:

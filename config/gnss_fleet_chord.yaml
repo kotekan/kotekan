@@ -722,12 +722,12 @@ chains:
       shared-ref-band: "1202"
 
     # 1176.45 MHz: CentiSpace-1 Group 05 (12-06, gx10): two 1 ms B1I-family codes per satellite
-    # in quadrature, each its own PRN (G2 shift + 1), on the TLE table (no BRDC). 1000 and 1001
-    # are codes no satellite carries: the chain's dark noise probes.
-    - id: 21
+    # in quadrature, each its own PRN (G2 shift + 1), on the TLE table (no BRDC). 1000, 1001 and
+    # 1002 are codes no satellite carries: the chain's dark noise probes.
+    - id: 23
       key: cs_1176
       descriptor: CS_1176
-      prns: 53,1368,239,1696,456,1965,462,1524,1437,226,1000,1001
+      prns: 53,1368,239,1696,456,1965,462,1524,1437,226,1000,1001,25,1365,1002
       dll-spacing-chips: 0.5
       telem-rows: 14
       proj-sys: G
