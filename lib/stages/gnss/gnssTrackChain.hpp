@@ -88,6 +88,12 @@ namespace gnss {
  *                       as gnss::NavSymbolRing keys it. A seed's nav_frame_at_ref is then that
  *                       index for the code period at its ref_hop, and a record whose periods
  *                       are all held has their signs wiped from its replica (psi_synth only).
+ *
+ * A pilot with a per-PRN overlay its descriptor does not tile (gnss::prn_overlay: GPS_L1C_P,
+ * BDS_B1C_P) needs no stream: under psi_synth a seed's nav_frame_at_ref indexes the overlay,
+ * and every record of that seed carries the overlay's signs for its periods. A seed without
+ * the index is despread as the bare primary, each record's sign then the overlay's. Such a
+ * signal takes no set_nav_symbols_endpoint.
  */
 class TrackChain : public kotekan::kotekanLogging {
 public:
@@ -306,6 +312,10 @@ private:
     /// Streamed data symbols per PRN, written by set_nav_symbols, read by record_specs.
     std::mutex nav_mtx;
     std::map<int, gnss::NavSymbolRing> nav_rings;
+    /// The signal has a per-PRN overlay (gnss::prn_overlay), and each PRN's, made at its first
+    /// record. record_specs only (the GPU thread).
+    bool _has_prn_overlay = false;
+    std::map<int, std::vector<int8_t>> _prn_overlays;
 };
 
 } // namespace gnss

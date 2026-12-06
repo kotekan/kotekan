@@ -407,6 +407,28 @@ private:
 /// the primary does not hold it: its overlay slot carries only shared codes.
 std::vector<int8_t> prn_secondary(const std::string& name, int prn);
 
+/// The per-PRN overlay (+-1 per primary period) of a pilot whose 18 s overlay no descriptor
+/// tiles into the code: GPS_L1C_P's L1CO and BDS_B1C_P's secondary, 1800 periods each, the
+/// first on a multiple of 18 s of the system's time (GPST, BDT). Empty for any other signal
+/// and for a PRN the signal does not define. A tracker applies it per code period
+/// (TrackChain, by the seed's nav_frame_at_ref); the search does not use it.
+std::vector<int8_t> prn_overlay(const std::string& name, int prn);
+
+/// The signs of @p n consecutive code periods from absolute period index @p first (periods of
+/// the system's time since its epoch) under overlay @p ov, into @p out. False, and nothing
+/// written, for an empty overlay.
+inline bool prn_overlay_signs(const std::vector<int8_t>& ov, long long first, int n, int8_t* out) {
+    const long long len = (long long)ov.size();
+    if (len == 0)
+        return false;
+    long long i = first % len;
+    if (i < 0)
+        i += len;
+    for (int k = 0; k < n; ++k, i = (i + 1 == len) ? 0 : i + 1)
+        out[k] = ov[(size_t)i];
+    return true;
+}
+
 } // namespace gnss
 
 #endif // GNSS_CHANNELIZED_REPLICA_HPP

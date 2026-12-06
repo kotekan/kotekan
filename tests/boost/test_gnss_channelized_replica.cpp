@@ -1,5 +1,6 @@
 #define BOOST_TEST_MODULE "test_gnss_channelized_replica"
 
+#include "beidouB1CCode.hpp"           // for generate_b1cp_secondary (overlay reference)
 #include "beidouB2aCode.hpp"           // for b2ap_secondary (baked-CS reference)
 #include "beidouB2aCode.hpp"           // for b2ad_secondary
 #include "dspPfbPrototype.hpp"         // for Window
@@ -10,6 +11,7 @@
 #include "gnssChannelizedDespread.hpp" // for channelized_despread
 #include "gnssChannelizedReplica.hpp"  // for ChannelizedReplicaBank
 #include "gnssSignal.hpp"              // for signal_by_name
+#include "gpsL1CCode.hpp"              // for generate_l1co_code (overlay reference)
 #include "gpsL2CCode.hpp"              // for generate_l2cm_code, generate_l2cl_code
 #include "gpsL5Code.hpp"               // for L5_NH20, L5_NH10 (overlay references)
 #include "pfbPrototype.hpp"            // for fftwEngine's pfb_prototype, pfb_push, pfb_fold
@@ -964,4 +966,52 @@ BOOST_AUTO_TEST_CASE(qzss_l2c_is_the_l2c_code_of_the_qzss_prns) {
     }
     BOOST_CHECK(gnss::prn_map_error(*cm, {194, 195, 196, 199, 200, 193}).empty());
     BOOST_CHECK_EQUAL(gnss::prn_map_error(*cm, {194, 3}), "PRN 3 at slot 1 is outside 193..202");
+}
+
+// The 18 s pilot overlays no descriptor tiles: prn_overlay is each generator's, per PRN, and
+// empty for a signal whose secondary is shared or tiled and for a PRN outside the tables.
+BOOST_AUTO_TEST_CASE(prn_overlay_is_the_pilots_own_overlay) {
+    for (int prn : {1, 4, 18, 32}) {
+        const auto ov = gnss::prn_overlay("GPS_L1C_P", prn);
+        const auto ref = gps::generate_l1co_code(prn);
+        BOOST_REQUIRE_EQUAL(ov.size(), (size_t)gps::L1CO_LENGTH);
+        BOOST_CHECK(std::equal(ov.begin(), ov.end(), ref.begin()));
+    }
+    for (int prn : {19, 30, 46, 63}) {
+        const auto ov = gnss::prn_overlay("BDS_B1C_P", prn);
+        BOOST_REQUIRE_EQUAL(ov.size(), (size_t)beidou::B1C_SECONDARY_LENGTH);
+        BOOST_CHECK(ov == beidou::generate_b1cp_secondary(prn));
+    }
+    BOOST_CHECK(gnss::prn_overlay("GPS_L1C_P", 4) != gnss::prn_overlay("GPS_L1C_P", 18));
+    for (const char* name : {"GPS_L1C_D", "BDS_B1C_D", "GPS_L2C_CL", "GAL_E5A_Q", "GPS_L5_Q"})
+        BOOST_CHECK_MESSAGE(gnss::prn_overlay(name, 4).empty(), name << " has an overlay");
+    for (int prn : {0, 33, 64})
+        BOOST_CHECK(gnss::prn_overlay("GPS_L1C_P", prn).empty());
+    for (int prn : {0, 64, 193})
+        BOOST_CHECK(gnss::prn_overlay("BDS_B1C_P", prn).empty());
+}
+
+// prn_overlay_signs reads consecutive periods from an absolute index: the overlay repeats every
+// length periods, so an index of whole 18 s frames lands on its start, the read wraps, and an
+// index before the epoch counts back from the end.
+BOOST_AUTO_TEST_CASE(prn_overlay_signs_index_the_overlay_modulo_its_length) {
+    const auto ov = gnss::prn_overlay("BDS_B1C_P", 27);
+    const long long n = (long long)ov.size();
+    int8_t out[16];
+    // 2026-12-06 in 10 ms periods since the GPS epoch is ~1.48e11: 82'000'000 whole frames.
+    const long long frames = 82'000'000LL;
+    BOOST_REQUIRE(gnss::prn_overlay_signs(ov, frames * n, 16, out));
+    for (int k = 0; k < 16; ++k)
+        BOOST_CHECK_EQUAL(out[k], ov[(size_t)k]);
+    BOOST_REQUIRE(gnss::prn_overlay_signs(ov, frames * n + n - 2, 5, out));
+    BOOST_CHECK_EQUAL(out[0], ov[(size_t)(n - 2)]);
+    BOOST_CHECK_EQUAL(out[1], ov[(size_t)(n - 1)]);
+    BOOST_CHECK_EQUAL(out[2], ov[0]);
+    BOOST_CHECK_EQUAL(out[4], ov[2]);
+    BOOST_REQUIRE(gnss::prn_overlay_signs(ov, -1, 2, out));
+    BOOST_CHECK_EQUAL(out[0], ov[(size_t)(n - 1)]);
+    BOOST_CHECK_EQUAL(out[1], ov[0]);
+    out[0] = 7;
+    BOOST_CHECK(!gnss::prn_overlay_signs({}, 5, 1, out));
+    BOOST_CHECK_EQUAL(out[0], 7);
 }

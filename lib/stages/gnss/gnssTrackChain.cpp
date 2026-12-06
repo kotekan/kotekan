@@ -216,6 +216,15 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
     _get_prns_ep = config.get<std::string>(cfg_path, "get_prns_endpoint");
     _set_prns_ep = config.get<std::string>(cfg_path, "set_prns_endpoint");
     _set_nav_ep = config.get_default<std::string>(cfg_path, "set_nav_symbols_endpoint", "");
+    _has_prn_overlay = !prns.empty() && !gnss::prn_overlay(sig->name, prns[0]).empty();
+    if (_has_prn_overlay && !_set_nav_ep.empty())
+        FATAL_ERROR("cudaGnssChordTrack: {:s} carries its own overlay and takes no "
+                    "set_nav_symbols_endpoint ({:s})",
+                    sig->name, _set_nav_ep);
+    if (_has_prn_overlay)
+        INFO_NON_OO("cudaGnssChordTrack: {:s}: per-PRN overlay applied to the records of a seed "
+                    "that carries nav_frame_at_ref{:s}",
+                    sig->name, psi_synth ? "" : " -- NOT without psi_synth");
     INFO_NON_OO("cudaGnssChordTrack: {:d} PRN x {:d} chan x {:d} elem, {:d} hops/record "
                 "({:d} rec/frame), seeds on {:s}",
                 n_prn, n_chan, n_elem, hops_per_record, n_rec, _seed_ep);
@@ -305,10 +314,11 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             sp.nav_frame =
                 sd.nav_frame_at_ref
                 + (long long)std::floor(pr.phase_now / (double)replica->eff_code_length());
-        } else if (sd.nav_frame_at_ref >= 0 && psi_synth && !_set_nav_ep.empty()) {
+        } else if (sd.nav_frame_at_ref >= 0 && psi_synth
+                   && (_has_prn_overlay || !_set_nav_ep.empty())) {
             // Streamed data symbols: the periods of this record's first and last hops (the
             // kernel's wrap count, at each hop's newest sample) and those between, all held, or
-            // no wipe. The table repeats its last entry.
+            // no wipe. The table repeats its last entry. A per-PRN overlay holds every period.
             const double L = (double)replica->eff_code_length();
             const gnss::SeedPropagation pe =
                 gnss::propagate_seed(*replica, ss, hop0 + hops_per_record - 1, sample_rate,
@@ -316,10 +326,21 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             const long long q0 = (long long)std::floor(pr.phase_now / L);
             const long long n_span = (long long)std::floor(pe.phase_now / L) - q0 + 1;
             if (n_span >= 1 && n_span <= GnssCudaDespread::Spec::NAV_N) {
-                std::lock_guard<std::mutex> lk(nav_mtx);
-                const auto it = nav_rings.find(prns[(size_t)p]);
-                if (it != nav_rings.end()
-                    && it->second.get(sd.nav_frame_at_ref + q0, (int)n_span, sp.nav.data())) {
+                bool held;
+                if (_has_prn_overlay) {
+                    const int prn = prns[(size_t)p];
+                    auto it = _prn_overlays.find(prn);
+                    if (it == _prn_overlays.end())
+                        it = _prn_overlays.emplace(prn, gnss::prn_overlay(sig->name, prn)).first;
+                    held = gnss::prn_overlay_signs(it->second, sd.nav_frame_at_ref + q0,
+                                                   (int)n_span, sp.nav.data());
+                } else {
+                    std::lock_guard<std::mutex> lk(nav_mtx);
+                    const auto it = nav_rings.find(prns[(size_t)p]);
+                    held = it != nav_rings.end()
+                           && it->second.get(sd.nav_frame_at_ref + q0, (int)n_span, sp.nav.data());
+                }
+                if (held) {
                     std::fill(sp.nav.begin() + n_span, sp.nav.end(), sp.nav[n_span - 1]);
                     sp.nav_on = true;
                 }

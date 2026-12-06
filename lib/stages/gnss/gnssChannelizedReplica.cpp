@@ -325,6 +325,20 @@ std::vector<int8_t> prn_secondary(const std::string& name, int prn) {
     return {};
 }
 
+std::vector<int8_t> prn_overlay(const std::string& name, int prn) {
+    try {
+        if (name == "GPS_L1C_P") {
+            auto s = gps::generate_l1co_code(prn);
+            return std::vector<int8_t>(s.begin(), s.end());
+        }
+        if (name == "BDS_B1C_P")
+            return beidou::generate_b1cp_secondary(prn);
+    } catch (const std::out_of_range&) {
+        // a PRN outside the signal's tables has no overlay
+    }
+    return {};
+}
+
 ChannelizedReplicaBank::ChannelizedReplicaBank(const SignalDescriptor& sig, double sample_rate,
                                                double f_offset, int spectrum_length, int num_taps,
                                                dsp::Window window, const std::vector<int>& prns,
