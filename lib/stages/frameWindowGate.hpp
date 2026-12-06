@@ -45,7 +45,10 @@
  *
  * The gate publishes its window on the process-wide gnss::FrameWindowBoard, so a stage upstream
  * of it (cudaGnssBeamDump) can ask whether the frame it is about to produce would pass, and
- * skip the work the gate would drop.
+ * skip the work the gate would drop. It also tags each frame it passes there with the number of
+ * its window, so a rawFileWrite on an output starts a new file with each window. A window opens
+ * at the first frame inside it after a frame outside it; a re-arm that keeps the current frame
+ * inside the window, as an extension does, continues it.
  *
  * @par Buffers
  * @buffer in_bufs   Input frames, consumed in lockstep.
