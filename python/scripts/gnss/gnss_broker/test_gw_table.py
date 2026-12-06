@@ -103,6 +103,17 @@ class TestStore(unittest.TestCase):
         os.remove(self.path)
         self.assertEqual(sorted(_sky(st, 100.0)), [21])
 
+    def test_a_centispace_table_is_keyed_and_predicted_as_x(self):
+        _write(self.path, TABLE, 1000.0)
+        st = sky.gw_store(ge, self.path, sys="X")
+        self.assertEqual(sorted(st["eph"]), [("X", p) for p in (11, 12, 13, 14)])
+        t = T0 + timedelta(seconds=100.0)
+        got = sky.brdc_predict(st, LAT, LON, ALT, "X", 1, t, 1176.45e6)
+        self.assertEqual(sorted(got), [11, 12, 13, 14])
+        self.assertEqual(got[11][4], -1e-5)
+        t = T0 + timedelta(seconds=450.0)
+        self.assertEqual(sky.brdc_predict(st, LAT, LON, ALT, "X", 1, t, 1176.45e6), {})
+
     def test_a_missing_table_predicts_nothing_until_it_lands(self):
         st = sky.gw_store(ge, self.path)
         self.assertEqual(st["eph"], {})
@@ -156,6 +167,12 @@ class TestDeadReckon(unittest.TestCase):
         self.assertEqual(c.dr_state["seeded"], set())
         self.assertEqual(c.dr_state["pin"], {})
         self.assertEqual(c.hold.low_hits, {20: 2})
+
+    def test_centispace_seeds_drop_between_passes(self):
+        c = _ctx({"eph": {}}, {})
+        c.args.dr_constellation = "X"
+        dr.stage_dead_reckon(c)
+        self.assertEqual(sorted(c.seeds), [20])
 
     def test_seeds_stay_during_a_pass_and_on_brdc_chains(self):
         c = _ctx({"eph": {}}, {11: (0.0,) * 9})

@@ -44,6 +44,7 @@ import gnss_atmos
 from gnss_ephemeris import (
     C_LIGHT,
     gpst_of_utc,
+    TLE_SYS,
     load_gw_table,
     parse_rinex_nav,
     predict_all,
@@ -212,10 +213,10 @@ def main():
     ap.add_argument(
         "--sys",
         default="G",
-        choices=("G", "E", "C", "R", "S", "J", "W"),
+        choices=("G", "E", "C", "R", "S", "J", "W", "X"),
         help="RINEX constellation letter of the chain's satellites: selects their BRDC "
-        "records for the geometry and is written as each row's sys (W, GuoWang, has no "
-        "BRDC: its geometry comes from --gw-table)",
+        "records for the geometry and is written as each row's sys (W, GuoWang, and X, "
+        "CentiSpace-1, have no BRDC: their geometry comes from --gw-table)",
     )
     ap.add_argument(
         "--gw-table",
@@ -423,17 +424,19 @@ def main():
                 )
             except Exception:
                 cache_newer = False
-        if args.sys == "W":
+        if args.sys in TLE_SYS:
+            # Only records from the satellites' own broadcast (source "nav", GuoWang's decoded
+            # pages) give geometry; TLE-only records, all of CentiSpace's, give none.
             try:
                 m = os.path.getmtime(args.gw_table)
                 if m != eph_mtime:
                     eph = {
                         k: [r for r in v if r.get("source") == "nav"]
-                        for k, v in load_gw_table(args.gw_table).items()
+                        for k, v in load_gw_table(args.gw_table, sys=args.sys).items()
                     }
                     eph_mtime = m
             except (OSError, ValueError, KeyError, TypeError) as e:
-                print("GuoWang table unreadable (%s)" % e, file=sys.stderr)
+                print("%s table unreadable (%s)" % (args.sys, e), file=sys.stderr)
         elif eph is None or now - eph_t > 7200 or stale_geom or cache_newer:
             try:
                 # Read-only (gnss_brdc_supply.cached_brdc): the broker is the nav cache's one

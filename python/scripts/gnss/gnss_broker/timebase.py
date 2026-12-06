@@ -26,6 +26,7 @@ withhold geometry while it stands; observe() logs at most once a minute.
 """
 import math
 
+from gnss_broker.signals import TLE_SYS
 from gnss_broker.transport import now_utc_s
 
 
@@ -140,7 +141,7 @@ def observe(ctx, log_rl):
     gw_1202 alone raised the verdict, and with gps_l5's locked satellites unsearched nothing
     cleared it). --no-timebase-vote keeps a chain out the same way."""
     if (
-        ctx.alm_sys == "W"
+        ctx.alm_sys in TLE_SYS
         or ctx.args.almanac_source != "brdc"
         or getattr(ctx.args, "no_timebase_vote", False)
     ):

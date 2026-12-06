@@ -30,7 +30,7 @@ import re
 from . import iface
 
 # name prefix -> the single-letter constellation the broker and RINEX both use
-# (W: GuoWang, no RINEX letter; transit_windows.py uses it too)
+# (W: GuoWang and X: CentiSpace-1, neither with a RINEX letter; transit_windows.py uses W too)
 _SYS = {
     "GPS": "G",
     "GAL": "E",
@@ -39,9 +39,15 @@ _SYS = {
     "SBAS": "S",
     "QZSS": "J",
     "GW": "W",
-    # CentiSpace-1 shares W: each chain keeps its own W store from its own --gw-table.
-    "CS": "W",
+    # CentiSpace-1 has its own letter: a TLE-table constellation like GuoWang (TLE_SYS),
+    # its store from its own --gw-table.
+    "CS": "X",
 }
+
+# Constellations with no broadcast ephemeris, whose orbits and clocks come from a TLE table
+# (--gw-table, gnss_ephemeris.load_gw_table): GuoWang and CentiSpace-1. GuoWang's own extras
+# (its nav pages, CSK relays, boresight transits, bootstrap) stay keyed on W alone.
+TLE_SYS = ("W", "X")
 
 
 def _load_descriptors(doc=None):

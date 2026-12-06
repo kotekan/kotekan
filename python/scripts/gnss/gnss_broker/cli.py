@@ -902,9 +902,9 @@ def build_parser(description):
     ap.add_argument(
         "--constellation",
         default=None,
-        choices=("G", "E", "C", "R", "W"),
+        choices=("G", "E", "C", "R", "W", "X"),
         help="constellation the almanac predicts: G, E, C or R (one multi-system BRDC "
-        "file covers all of them), or W (GuoWang, from --gw-table). Unset: "
+        "file covers all of them), or W (GuoWang) or X (CentiSpace-1), from --gw-table. Unset: "
         "--dr-constellation; --signal sets it. For C, the IGS registry's block types "
         "(--signal-capability) decide which satellites carry the signal; without a "
         "registry decision, PRNs below 19 (BDS-2) are left out.",
@@ -2383,7 +2383,7 @@ def build_parser(description):
     ap.add_argument(
         "--dr-constellation",
         default="G",
-        choices=("G", "E", "C", "R", "W"),
+        choices=("G", "E", "C", "R", "W", "X"),
         help="this chain's constellation as a RINEX letter: the system the dead-reckon "
         "model predicts, the key of its satellites in the receiver-wide joint state, "
         "and the almanac's when --constellation is unset. C also makes --dr-min-prn "

@@ -55,7 +55,12 @@ OMEGA_E = {
     "R": 7.292115e-5,
     "S": 7.2921151467e-5,
     "W": 7.2921151467e-5,  # GuoWang: TLE tables in ITRS (load_gw_table)
+    "X": 7.2921151467e-5,  # CentiSpace-1: TLE tables in ITRS (load_gw_table)
 }
+# Constellations with no broadcast ephemeris, carried by TLE tables (load_gw_table): GuoWang (W)
+# and CentiSpace-1 (X). Their records interpolate a table, keep a constant clock, carry no
+# group delay and exist only during a pass.
+TLE_SYS = ("W", "X")
 # RINEX numbers QZSS satellites Jnn = PRN - 192 (J09 = PRN 201, QZS-7). The records are keyed by
 # the PRN, the number the L5 code table and the chains use, as SBAS is.
 QZSS_PRN_OFFSET = 192
@@ -545,8 +550,8 @@ def glonass_state(e, t_gpst):
     return tuple(s[:3]), tuple(s[3:])
 
 
-def load_gw_table(path, transits=False):
-    """GuoWang (no broadcast ephemeris, #227): {("W", prn): [record, ...]} from the table
+def load_gw_table(path, transits=False, sys="W"):
+    """GuoWang (no broadcast ephemeris, #227): {(sys, prn): [record, ...]} from the table
     scripts/gnss/site/gw_ephem_table.py writes, one record per satellite pass segment: ITRS
     position and velocity on a regular grid (t0_gpst, dt), from the satellite's TLE (SGP4,
     propagated off the broker; the broker interpolates). prn = the satellite's G2' phase + 1.
@@ -556,15 +561,18 @@ def load_gw_table(path, transits=False):
 
     With `transits`, the table's "transits" instead: every satellite's passes near the
     boresight, code known or not, keyed ("W", catalogue number) and with no clock. They are
-    geometry for the transit sky (sky.transit_sky) only."""
+    geometry for the transit sky (sky.transit_sky) only.
+
+    `sys` is the constellation the table is for: W (GuoWang) or X (CentiSpace-1, the same table
+    format from the same script, theta from its own pass fits); TLE_SYS lists both."""
     import json
 
     with open(path) as fh:
         doc = json.load(fh)
     out = {}
     for r in doc.get("transits" if transits else "records", []):
-        r = dict(r, sys="W", health=0)
-        out.setdefault(("W", int(r["catnum" if transits else "prn"])), []).append(r)
+        r = dict(r, sys=sys, health=0)
+        out.setdefault((sys, int(r["catnum" if transits else "prn"])), []).append(r)
     return out
 
 
@@ -600,7 +608,7 @@ def sat_pos_clk(e, t_gpst):
     """ICD propagation -> ECEF position (m), velocity (m/s), clock offset (s): Kepler for
     G/E/C, the integrated state vector for R, the interpolated TLE table for W (GuoWang).
     t_gpst = seconds since the GPS epoch (continuous, no week rollover)."""
-    if e["sys"] == "W":
+    if e["sys"] in TLE_SYS:
         pos, vel = _gw_state(e, t_gpst)
         return pos, vel, float(e.get("clk_s", 0.0))
     if e["sys"] == "S":
@@ -702,7 +710,7 @@ def group_delay_s(e, signal, dcb=None):
         return 0.0
     sig = str(signal).lower()
     sysc = e.get("sys")
-    if sysc == "W":
+    if sysc in TLE_SYS:
         return 0.0  # no clock model, no group delay (load_gw_table)
     if sysc == "R":
         if "l3" in sig:
@@ -790,7 +798,7 @@ def group_delay_s(e, signal, dcb=None):
 
 
 def _pos_only(e, t_gpst):
-    if e["sys"] == "W":
+    if e["sys"] in TLE_SYS:
         return _gw_state(e, t_gpst)[0]
     if e["sys"] == "S":
         return sbas_state(e, t_gpst)[0]
@@ -901,7 +909,7 @@ def best_eph(records, t_gpst, max_age=14400.0):
     Of several equally near, the first in `records`. A GuoWang table record (load_gw_table) is
     valid only inside its segment, so for those the covering segment is taken and max_age does
     not apply."""
-    if records and records[0].get("sys") == "W":
+    if records and records[0].get("sys") in TLE_SYS:
         cand = [e for e in records if e["t0_gpst"] <= t_gpst <= e["t1_gpst"]]
         return min(cand, key=lambda e: abs(t_gpst - e["toe_gpst"])) if cand else None
     if not isinstance(records, EphRecords):
@@ -964,9 +972,9 @@ def _sat_geometry(e, rx, lat, lon, t, mask_deg):
     b = (px * rx[1] - py * rx[0]) / rng
     rr = a / (1.0 + (a - OMEGA_E[e["sys"]] * b) / C_LIGHT)
     range_acc = None
-    if e["sys"] == "W":
+    if e["sys"] in TLE_SYS:
         # LEO: the range acceleration (~30 m/s^2 near the beam) moves the code epoch by a
-        # chip in a few seconds, so cp_predicted carries the range quadratically for W.
+        # chip in a few seconds, so cp_predicted carries the range quadratically for W and X.
         r_m, r_p = (
             _range_m(e, rx, lat, lon, t - 1.0),
             _range_m(e, rx, lat, lon, t + 1.0),
@@ -1095,12 +1103,12 @@ def predict_all(
                 else 0.0
             ),
         )
-        if e["sys"] == "W":
+        if e["sys"] in TLE_SYS:
             out[key]["range_acc_mps2"] = range_acc
         # How well the record knows the clock: a GuoWang TLE record's library theta to
         # microseconds, the sender's own broadcast bias to tens of nanoseconds, a pointing
         # record (POINTING_MARK) not at all.
-        if e["sys"] == "W" or "clk_sigma_s" in e:
+        if e["sys"] in TLE_SYS or "clk_sigma_s" in e:
             out[key]["clk_sigma_s"] = float(e.get("clk_sigma_s", 0.0))
         if unhealthy:
             out[key]["unhealthy"] = True

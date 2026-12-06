@@ -515,17 +515,19 @@ def main(argv=None, rx=None, publisher=None):
         if not gating:
             _log("--almanac needs --lat/--lon; disabling")
             args.almanac = False
-    if args.almanac and alm_sys == "W":
-        # GuoWang broadcasts no ephemeris: the table (--gw-table) is its only orbit source,
-        # with no BRDC or TLE fallback. The store is shared by path, like the BRDC one by day.
+    if args.almanac and alm_sys in signals.TLE_SYS:
+        # GuoWang and CentiSpace broadcast no ephemeris: the table (--gw-table) is their only
+        # orbit source, with no BRDC or TLE fallback. The store is shared by path, like the
+        # BRDC one by day.
         import gnss_ephemeris as _alm_eph_mod
 
         brdc_alm = rx.brdc(
-            ("gw", args.gw_table), lambda: _sky.gw_store(_alm_eph_mod, args.gw_table)
+            ("gw", args.gw_table),
+            lambda: _sky.gw_store(_alm_eph_mod, args.gw_table, sys=alm_sys),
         )
         _log(
-            "almanac: GuoWang table %s (%d W prns) @ (%.4f, %.4f)"
-            % (args.gw_table, len(brdc_alm["eph"]), args.lat, args.lon)
+            "almanac: %s table %s (%d prns) @ (%.4f, %.4f)"
+            % (alm_sys, args.gw_table, len(brdc_alm["eph"]), args.lat, args.lon)
         )
     elif args.almanac and args.almanac_source == "brdc":
         try:

@@ -10,6 +10,7 @@ import re
 import threading
 from datetime import timedelta
 
+from .signals import TLE_SYS
 from .transport import _log, _log_rl, _now
 
 C_LIGHT = 299792458.0  # m/s
@@ -129,7 +130,7 @@ def brdc_predict(
     lock = state.setdefault("lock", threading.Lock())
     if lock.acquire(blocking=state["eph"] is None):
         try:
-            if sysc == "W":
+            if sysc in TLE_SYS:
                 gw_refresh(state, now)
             elif state["eph"] is None or (
                 now - state["eph_t"] > gate and now >= state.get("eph_retry_t", 0.0)
@@ -210,7 +211,7 @@ def brdc_predict(
             t_utc.timestamp(),
             bool(v.get("unhealthy")),
         )
-    if sysc == "W":
+    if sysc in TLE_SYS:
         # A GuoWang satellite is in the table only during its pass (load_gw_table), so an
         # empty sky between passes is the table, not a collapse: never bridge it.
         return out
@@ -309,11 +310,12 @@ def _eph_refresh(state, ge, now, t_utc):
         )
 
 
-def gw_store(ge, path):
-    """The almanac store of a GuoWang chain (constellation W), in brdc_predict's layout: the
-    table at `path` (gnss_ephemeris.load_gw_table) in place of BRDC. An unreadable or missing
-    file leaves the store empty until gw_refresh reads one."""
-    state = {"mod": ge, "eph": {}, "eph_t": 0.0, "gw_path": path}
+def gw_store(ge, path, sys="W"):
+    """The almanac store of a TLE-table chain (constellation W, GuoWang, or X, CentiSpace-1:
+    TLE_SYS), in brdc_predict's layout: the table at `path` (gnss_ephemeris.load_gw_table)
+    in place of BRDC, its records keyed by `sys`. An unreadable or missing file leaves the
+    store empty until gw_refresh reads one."""
+    state = {"mod": ge, "eph": {}, "eph_t": 0.0, "gw_path": path, "gw_sys": sys}
     gw_refresh(state, _now())
     return state
 
@@ -322,13 +324,14 @@ def gw_refresh(state, now):
     """Reload a gw_store's table when its file's mtime changes. A failed read keeps the last
     table, and a file that fails to load is not read again until it changes."""
     path = state["gw_path"]
+    sysc = state.get("gw_sys", "W")
     try:
         mtime = os.stat(path).st_mtime_ns
     except OSError as e:
         _log_rl(
             "gw-table",
-            "gw table: %s unreadable (%s); keeping the last table (%d W prns)"
-            % (path, e, len(state["eph"])),
+            "gw table: %s unreadable (%s); keeping the last table (%d %s prns)"
+            % (path, e, len(state["eph"]), sysc),
             every_s=600.0,
         )
         return
@@ -336,17 +339,17 @@ def gw_refresh(state, now):
         return
     state["gw_mtime"] = mtime
     try:
-        eph = state["mod"].load_gw_table(path)
+        eph = state["mod"].load_gw_table(path, sys=sysc)
     except Exception as e:
         _log(
-            "gw table: %s failed to load (%s); keeping the last table (%d W prns)"
-            % (path, e, len(state["eph"]))
+            "gw table: %s failed to load (%s); keeping the last table (%d %s prns)"
+            % (path, e, len(state["eph"]), sysc)
         )
         return
     state["eph"], state["eph_t"] = eph, now
     _log(
-        "gw table: %s loaded (%d W prns, %d pass segments)"
-        % (path, len(eph), sum(len(v) for v in eph.values()))
+        "gw table: %s loaded (%d %s prns, %d pass segments)"
+        % (path, len(eph), sysc, sum(len(v) for v in eph.values()))
     )
 
 
