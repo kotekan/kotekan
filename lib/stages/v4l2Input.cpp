@@ -13,6 +13,7 @@
 #include <errno.h>           // for errno
 #include <fcntl.h>           // for open, O_RDWR, O_NONBLOCK
 #include <functional>        // for bind
+#include <linux/dma-buf.h>   // for dma_buf_sync, DMA_BUF_IOCTL_SYNC
 #include <linux/videodev2.h> // for v4l2_*, VIDIOC_*
 #include <memory>            // for shared_ptr
 #include <poll.h>            // for poll
@@ -74,14 +75,39 @@ v4l2Input::v4l2Input(Config& config, const std::string& unique_name,
         throw std::invalid_argument("v4l2Input: 'dv_timings' must be \"query\" or empty");
     _fps = config.get_default<double>(unique_name, "fps", 0.0);
     _io_mode = config.get_default<std::string>(unique_name, "io_mode", "userptr");
-    if (_io_mode != "userptr" && _io_mode != "mmap")
-        throw std::invalid_argument("v4l2Input: 'io_mode' must be 'userptr' or 'mmap'");
+    if (_io_mode != "userptr" && _io_mode != "mmap" && _io_mode != "dmabuf")
+        throw std::invalid_argument("v4l2Input: 'io_mode' must be 'userptr', 'dmabuf' or 'mmap'");
     _num_v4l2_buffers = config.get_default<int>(unique_name, "num_v4l2_buffers", 4);
     if (_num_v4l2_buffers < 1)
         throw std::invalid_argument("v4l2Input: 'num_v4l2_buffers' must be >= 1");
-    if (_io_mode == "userptr" && _num_v4l2_buffers >= buf->num_frames)
-        throw std::invalid_argument("v4l2Input: userptr mode needs more frames in out_buf than "
-                                    "'num_v4l2_buffers' (the driver holds that many)");
+    if (_io_mode != "mmap" && _num_v4l2_buffers >= buf->num_frames)
+        throw std::invalid_argument(fmt::format(
+            fmt("v4l2Input: {:s} mode needs more frames in out_buf than 'num_v4l2_buffers' (the "
+                "driver holds that many)"),
+            _io_mode));
+    if (_io_mode == "dmabuf" && buf->get_dmabuf_fd(0) < 0)
+        throw std::invalid_argument("v4l2Input: io_mode dmabuf needs out_buf allocated from a DMA "
+                                    "heap (set 'dma_heap' on the buffer, e.g. \"system\")");
+    _bytesperline = config.get_default<int>(unique_name, "bytesperline", 0);
+
+    // FPGA line layout: each line (row) is an 8-byte little-endian index of its first time sample
+    // followed by line_payload bytes of samples.
+    _line_header = config.get_default<bool>(unique_name, "line_header", false);
+    _line_payload = config.get_default<int>(unique_name, "line_payload", _width - 8);
+    _bytes_per_sample = config.get_default<int>(unique_name, "bytes_per_sample", 2);
+    if (_line_header) {
+        if (_line_payload <= 0 || _line_payload + 8 > _width || _bytes_per_sample <= 0
+            || _line_payload % _bytes_per_sample)
+            throw std::invalid_argument("v4l2Input: need 0 < line_payload <= width - 8 and "
+                                        "line_payload a multiple of bytes_per_sample");
+        _samples_per_line = _line_payload / _bytes_per_sample;
+        _m_bad_lines =
+            &Metrics::instance().add_counter("kotekan_v4l2input_bad_lines_total", unique_name);
+        _m_lost =
+            &Metrics::instance().add_counter("kotekan_v4l2input_lost_samples_total", unique_name);
+        _m_breaks = &Metrics::instance().add_counter("kotekan_v4l2input_sequence_breaks_total",
+                                                     unique_name);
+    }
 
     _type = config.get_default<std::string>(unique_name, "type", "uint8");
     size_t elem_size;
@@ -160,6 +186,7 @@ void v4l2Input::open_device() {
     f.fmt.pix.pixelformat = v4l2_fourcc(_pixel_format[0], _pixel_format[1], _pixel_format[2],
                                         _pixel_format[3]);
     f.fmt.pix.field = V4L2_FIELD_NONE;
+    f.fmt.pix.bytesperline = _bytesperline; // 0: the driver's choice
     if (xioctl(fd, VIDIOC_S_FMT, &f) < 0)
         throw std::runtime_error(
             fmt::format(fmt("v4l2Input: VIDIOC_S_FMT failed: {:s}"), strerror(errno)));
@@ -170,12 +197,21 @@ void v4l2Input::open_device() {
             fmt("v4l2Input: driver changed the format to {:d}x{:d}; requested {:d}x{:d} {:s}"),
             f.fmt.pix.width, f.fmt.pix.height, _width, _height, _pixel_format));
     sizeimage = f.fmt.pix.sizeimage;
+    if (_bytesperline > 0 && (int)f.fmt.pix.bytesperline != _bytesperline)
+        WARN("Driver set bytesperline {:d} instead of the requested {:d}", f.fmt.pix.bytesperline,
+             _bytesperline);
+    _stride = f.fmt.pix.bytesperline;
+    if (_line_header && (size_t)_stride * _height > sizeimage)
+        throw std::runtime_error("v4l2Input: bytesperline x height exceeds the image size");
     if (sizeimage != buf->frame_size)
         throw std::runtime_error(fmt::format(
             fmt("v4l2Input: V4L2 image size {:d} B != out_buf frame size {:d} B"), sizeimage,
             buf->frame_size));
-    INFO("Capture format {:d}x{:d} {:s}, {:d} B per frame, io_mode {:s}", _width, _height,
-         _pixel_format, sizeimage, _io_mode);
+    INFO("Capture format {:d}x{:d} {:s}, {:d} B per line, {:d} B per frame, io_mode {:s}", _width,
+         _height, _pixel_format, _stride, sizeimage, _io_mode);
+    if (_line_header)
+        INFO("Line headers: {:d} payload B = {:d} time samples per line, {:d} per frame",
+             _line_payload, _samples_per_line, (int64_t)_samples_per_line * _height);
 
     if (_fps > 0) {
         v4l2_streamparm sp;
@@ -207,7 +243,7 @@ void v4l2Input::open_device() {
     memset(&rb, 0, sizeof rb);
     rb.count = _num_v4l2_buffers;
     rb.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    rb.memory = _io_mode == "userptr" ? V4L2_MEMORY_USERPTR : V4L2_MEMORY_MMAP;
+    rb.memory = v4l2_memory();
     if (xioctl(fd, VIDIOC_REQBUFS, &rb) < 0)
         throw std::runtime_error(fmt::format(
             fmt("v4l2Input: VIDIOC_REQBUFS({:s}) failed: {:s}"), _io_mode, strerror(errno)));
@@ -251,10 +287,59 @@ void v4l2Input::close_device() {
     v4l2_requestbuffers rb;
     memset(&rb, 0, sizeof rb);
     rb.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    rb.memory = _io_mode == "userptr" ? V4L2_MEMORY_USERPTR : V4L2_MEMORY_MMAP;
+    rb.memory = v4l2_memory();
     xioctl(fd, VIDIOC_REQBUFS, &rb);
     close(fd);
     fd = -1;
+}
+
+uint32_t v4l2Input::v4l2_memory() const {
+    if (_io_mode == "userptr")
+        return V4L2_MEMORY_USERPTR;
+    if (_io_mode == "dmabuf")
+        return V4L2_MEMORY_DMABUF;
+    return V4L2_MEMORY_MMAP;
+}
+
+// Read the 8-byte line headers of a captured frame. The frame's first time-sample index is the
+// value most lines agree on (header[l] - l * samples_per_line, Boyer-Moore majority), so one
+// corrupt header cannot move the frame; lines that disagree are counted as bad.
+v4l2Input::LineCheck v4l2Input::check_lines(int frame_id) {
+    const uint8_t* p = buf->frames[frame_id];
+    int dfd = buf->get_dmabuf_fd(frame_id);
+    if (dfd >= 0) { // make the device's writes visible to the CPU (cached heaps)
+        dma_buf_sync s = {DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+        xioctl(dfd, DMA_BUF_IOCTL_SYNC, &s);
+    }
+    auto base_of = [&](int l) {
+        uint64_t h;
+        memcpy(&h, p + (size_t)l * _stride, 8);
+        return int64_t(h) - int64_t(l) * _samples_per_line;
+    };
+    int64_t cand = 0;
+    int votes = 0;
+    for (int l = 0; l < _height; l++) {
+        int64_t b = base_of(l);
+        if (votes == 0) {
+            cand = b;
+            votes = 1;
+        } else {
+            votes += b == cand ? 1 : -1;
+        }
+    }
+    LineCheck r;
+    r.first = cand;
+    for (int l = 0; l < _height; l++)
+        if (base_of(l) != cand) {
+            if (r.bad_lines == 0)
+                r.first_bad = l;
+            r.bad_lines++;
+        }
+    if (dfd >= 0) {
+        dma_buf_sync s = {DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ};
+        xioctl(dfd, DMA_BUF_IOCTL_SYNC, &s);
+    }
+    return r;
 }
 
 void v4l2Input::fill_metadata(int frame_id, uint64_t frame_count, uint64_t sequence,
@@ -268,7 +353,32 @@ void v4l2Input::fill_metadata(int frame_id, uint64_t frame_count, uint64_t seque
         m->set_array_dimension(d, _array_shape[d], _dim_name[d], _dim_scaling[d]);
     m->set_strides_simple();
 
-    m->set_fpga_seq_num(int64_t(sequence) * _array_shape[0]);
+    if (_line_header) {
+        // Timing comes from the FPGA: the first time-sample index in the frame's line headers.
+        LineCheck lc = check_lines(frame_id);
+        m->set_fpga_seq_num(lc.first);
+        m->set_lost_timesamples(int32_t(lc.bad_lines * _samples_per_line));
+        if (lc.bad_lines) {
+            _m_bad_lines->inc(lc.bad_lines);
+            WARN("Frame {:d} (fpga_seq_num {:d}): {:d} of {:d} line headers out of sequence, first "
+                 "at line {:d}",
+                 frame_count, lc.first, lc.bad_lines, _height, lc.first_bad);
+        }
+        const int64_t per_frame = int64_t(_samples_per_line) * _height;
+        if (_have_last_first && lc.first != _last_first + per_frame) {
+            _m_breaks->inc();
+            int64_t gap = lc.first - (_last_first + per_frame);
+            if (gap > 0)
+                _m_lost->inc(gap);
+            WARN("Sequence break before frame {:d}: fpga_seq_num {:d}, expected {:d} ({:+d} time "
+                 "samples)",
+                 frame_count, lc.first, _last_first + per_frame, gap);
+        }
+        _last_first = lc.first;
+        _have_last_first = true;
+    } else {
+        m->set_fpga_seq_num(int64_t(sequence) * _array_shape[0]);
+    }
     m->set_time_downsampling_fpga(1);
     m->set_frame_counter(frame_count);
 
@@ -300,10 +410,10 @@ void v4l2Input::fill_metadata(int frame_id, uint64_t frame_count, uint64_t seque
 
 void v4l2Input::main_thread() {
     v4l2_buf_type t = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    if (_io_mode == "userptr")
-        run_userptr();
-    else
+    if (_io_mode == "mmap")
         run_mmap();
+    else
+        run_zero_copy();
     if (streaming) {
         xioctl(fd, VIDIOC_STREAMOFF, &t);
         streaming = false;
@@ -325,8 +435,16 @@ bool v4l2Input::keep_frame(const timeval& ts) {
     return false;
 }
 
-// Zero copy: the kotekan frames themselves are the V4L2 buffers.
-void v4l2Input::run_userptr() {
+// Zero copy: the kotekan frames themselves are the V4L2 buffers, handed to the driver by address
+// (userptr) or by dma-buf file descriptor (dmabuf).
+void v4l2Input::run_zero_copy() {
+    const uint32_t mem = v4l2_memory();
+    auto set_mem = [&](v4l2_buffer& b, int frame_id, uint8_t* p) {
+        if (mem == V4L2_MEMORY_DMABUF)
+            b.m.fd = buf->get_dmabuf_fd(frame_id);
+        else
+            b.m.userptr = (unsigned long)p;
+    };
     auto& produced = Metrics::instance().add_counter("kotekan_v4l2input_frames_total", unique_name);
     auto& dropped =
         Metrics::instance().add_counter("kotekan_v4l2input_dropped_frames_total", unique_name);
@@ -344,12 +462,12 @@ void v4l2Input::run_userptr() {
         v4l2_buffer b;
         memset(&b, 0, sizeof b);
         b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        b.memory = V4L2_MEMORY_USERPTR;
+        b.memory = mem;
         b.index = index;
-        b.m.userptr = (unsigned long)p;
+        set_mem(b, next_frame, p);
         b.length = buf->frame_size;
         if (xioctl(fd, VIDIOC_QBUF, &b) < 0)
-            FATAL_ERROR("v4l2Input: VIDIOC_QBUF(userptr) failed: {:s}", strerror(errno));
+            FATAL_ERROR("v4l2Input: VIDIOC_QBUF({:s}) failed: {:s}", _io_mode, strerror(errno));
         frame_of[index] = next_frame;
         ptr_of[index] = p;
         next_frame = (next_frame + 1) % buf->num_frames;
@@ -383,7 +501,7 @@ void v4l2Input::run_userptr() {
         v4l2_buffer b;
         memset(&b, 0, sizeof b);
         b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-        b.memory = V4L2_MEMORY_USERPTR;
+        b.memory = mem;
         if (xioctl(fd, VIDIOC_DQBUF, &b) < 0) {
             if (errno == EAGAIN)
                 continue;
@@ -399,12 +517,12 @@ void v4l2Input::run_userptr() {
             v4l2_buffer rq;
             memset(&rq, 0, sizeof rq);
             rq.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            rq.memory = V4L2_MEMORY_USERPTR;
+            rq.memory = mem;
             rq.index = b.index;
-            rq.m.userptr = (unsigned long)ptr_of[b.index];
+            set_mem(rq, frame_of[b.index], ptr_of[b.index]);
             rq.length = buf->frame_size;
             if (xioctl(fd, VIDIOC_QBUF, &rq) < 0)
-                FATAL_ERROR("v4l2Input: VIDIOC_QBUF(userptr) failed: {:s}", strerror(errno));
+                FATAL_ERROR("v4l2Input: VIDIOC_QBUF({:s}) failed: {:s}", _io_mode, strerror(errno));
             continue;
         }
         int frame_id = frame_of[b.index];

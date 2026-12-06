@@ -118,8 +118,9 @@ GenericBuffer* bufferFactory::new_buffer(const string& type_name, const string& 
         INFO_NON_OO("Creating {:s}Buffer named {:s} with {:d} frames, frame size of {:d} and "
                     "metadata pool {:s} on numa_node {:d}",
                     type_name, name, num_frames, frame_size, metadataPool_name, numa_node);
+        const std::string dma_heap = config.get_default<std::string>(location, "dma_heap", "");
         buf = new Buffer(num_frames, frame_size, pool, name, type_name, numa_node, use_hugepages,
-                         mlock_frames, cpu_affinity, zero_new_frames, zero_value);
+                         mlock_frames, cpu_affinity, zero_new_frames, zero_value, dma_heap);
 
         // Set frame descriptor if one was created
         if (frame_desc) {
