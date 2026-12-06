@@ -357,6 +357,48 @@ e5ai_rec_buf:
     num_frames: 64
     frame_size: 36 * 44 * 4
 
+# CentiSpace-1 (1176.45 MHz, 2.046 Mcps): two 1 ms codes of the B1I Gold family per satellite,
+# in quadrature at one code phase, both pilots (12-06 captures). Each code is its own PRN, the B1I
+# G2 shift + 1, on its satellite's TLE; 1000 and 1001 are codes no satellite carries, dark noise
+# probes. The broker hints the visible satellites from the TLE table.
+cs_search:
+    kotekan_stage: GnssChannelizedSearch
+    in_buf: search_buf
+    signal: CS_1176
+    prns: &cs_prns [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 1000, 1001]
+    f_offset: -48.55e6
+    n_channels: 64
+    channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                  48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+                  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+    # LEO Doppler reaches +-30 kHz; 500 Hz is half the 1 ms window's bin.
+    doppler_min: -40000
+    doppler_max: 40000
+    doppler_step: 500
+    doppler_margin_hz: 40000
+    acquire_windows: 10
+    acquire_snr: 6
+    acquire_fine_step: 2
+    hint_ttl_s: 30
+    refine_span: 4
+    pass_interval_s: 2.0
+    use_cuda_acquire: false
+    acquire_threads: 2
+    cpu_affinity: [10, 11, 12, 13, 19]
+# CentiSpace-1 (1176.45 MHz, on L5's lobe): DFT bins 37 to 41, frame positions 5 to 9, the main
+# lobe. gnss_gpu::frame_bytes(12 PRNs, 5 channels, 4 rows, 1 element).
+cs_epl_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 8
+    frame_size: 113840
+cs_rec_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 64
+    frame_size: 12 * 44 * 4 + 12 * 5 * 9 * 4
+
 # GuoWang (1202.025 MHz, 22.975 MHz below the LO): DFT bins 50 to 54, frame positions 18 to 22,
 # the main lobe and part of the first sidelobes. gnss_gpu::frame_bytes(69 PRNs, 5 channels, 4 rows,
 # 1 element).
@@ -583,6 +625,7 @@ gputrack:
         b2a_epl_buf: b2a_epl_buf
         b2ad_epl_buf: b2ad_epl_buf
         gw_epl_buf: gw_epl_buf
+        cs_epl_buf: cs_epl_buf
         b3i_epl_buf: b3i_epl_buf
         e6_epl_buf: e6_epl_buf
         e6b_epl_buf: e6b_epl_buf
@@ -693,6 +736,22 @@ gputrack:
           set_trim_endpoint: /gw_track/set_trim
           get_prns_endpoint: /gw_track/get_prns
           set_prns_endpoint: /gw_track/set_prns
+        - name: cudaGnssTrack
+          gpu_mem_input: gnss_chan_frame
+          gpu_mem_output: cs_epl
+          cuda_stream: 3
+          # One 1 ms code per PRN; a satellite's two codes are two PRNs on one TLE.
+          signal: CS_1176
+          prns: *cs_prns
+          f_offset_hz: -48.55e6
+          n_channels: 5
+          channel_ids: [37, 38, 39, 40, 41]
+          gnss_local_channels: [5, 6, 7, 8, 9]
+          dll_spacing: 0.5
+          seed_endpoint: /cs_track/set_seeds
+          set_trim_endpoint: /cs_track/set_trim
+          get_prns_endpoint: /cs_track/get_prns
+          set_prns_endpoint: /cs_track/set_prns
         # B3I and E6 on L5's stream (2), L2C on 3, which keeps the two streams near even.
         - name: cudaGnssTrack
           gpu_mem_input: gnss_chan_frame
@@ -938,6 +997,10 @@ gputrack:
           out_buf: gw_epl_buf
           in_buf: q_valve_buf
         - name: cudaOutputData
+          gpu_mem: cs_epl
+          out_buf: cs_epl_buf
+          in_buf: q_valve_buf
+        - name: cudaOutputData
           gpu_mem: b3i_epl
           out_buf: b3i_epl_buf
           in_buf: q_valve_buf
@@ -1096,6 +1159,20 @@ gw_combine:
     record_export: 64
     navwipe_bit_records: 4
     bit_export: true
+cs_assemble:
+    kotekan_stage: GnssGpuRecordAssemble
+    in_buf: cs_epl_buf
+    out_buf: cs_rec_buf
+    prns: *cs_prns
+    chan_export: true
+    channel_ids: [37, 38, 39, 40, 41]
+# Both codes are pilots: no data wipe.
+cs_combine:
+    kotekan_stage: GnssCoherentCombiner
+    in_bufs: [cs_rec_buf]
+    n_prn: 12
+    integration_length: 200
+    record_export: 64
 # GuoWang's high-rate channel: the data half of every 2 ms frame is a second code cyclically
 # shifted by 0..63 chips (six bits per frame). Despread at all 64 shifts on the CPU, from the
 # search's channel data under the gw tracker's models, for the slots standing over the median.
@@ -1537,6 +1614,13 @@ telem_pack:
             max_prn: 69
             n_chan: 5
             channel_ids: [50, 51, 52, 53, 54]
+        cs:
+            in_buf: cs_rec_buf
+            chain: cs_1176
+            n_prn: 12
+            max_prn: 12
+            n_chan: 5
+            channel_ids: [37, 38, 39, 40, 41]
         b3i:
             in_buf: b3i_rec_buf
             chain: bds_b3i

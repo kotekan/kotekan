@@ -39,6 +39,8 @@ _SYS = {
     "SBAS": "S",
     "QZSS": "J",
     "GW": "W",
+    # CentiSpace-1 shares W: each chain keeps its own W store from its own --gw-table.
+    "CS": "W",
 }
 
 
@@ -131,6 +133,10 @@ _CHAINS = {
     # phase + 1 (1..2047), and codes are shared between satellites. No broadcast ephemeris: the
     # geometry is the TLE table of scripts/gnss/site/gw_ephem_table.py.
     "gw_1202": ("GW_1202", None, None),
+    # CentiSpace-1 (1176.45 MHz): two 1 ms codes of the B1I Gold family per satellite, in
+    # quadrature, each its own PRN = G2 shift + 1. No broadcast ephemeris: the geometry and the
+    # code epoch (clk_s = -theta) are a TLE table in gw_ephem_table.py's layout.
+    "cs_1176": ("CS_1176", None, None),
 }
 
 # Chains whose satellites are separated by carrier, and the channel spacing (glonassCACode.hpp
@@ -305,6 +311,7 @@ class SignalDef(object):
         "SBAS": "SBAS",
         "QZSS": "QZSS",
         "GW": "GuoWang",
+        "CS": "CentiSpace",
     }
 
     @property
