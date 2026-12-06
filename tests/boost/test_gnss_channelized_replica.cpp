@@ -1,6 +1,7 @@
 #define BOOST_TEST_MODULE "test_gnss_channelized_replica"
 
 #include "beidouB1CCode.hpp"           // for generate_b1cp_secondary (overlay reference)
+#include "beidouB1ICode.hpp"           // for generate_b1i_code, generate_b1i_g2shift_code
 #include "beidouB2aCode.hpp"           // for b2ap_secondary (baked-CS reference)
 #include "beidouB2aCode.hpp"           // for b2ad_secondary
 #include "dspPfbPrototype.hpp"         // for Window
@@ -839,7 +840,8 @@ bool set_prns_takes(const char* signal, int prn) {
 } // namespace
 
 // An SBAS chain takes the SBAS PRNs, 120..158, which its code bank builds, and nothing else: the
-// L5 and C/A tables also hold the GPS PRNs. The other signals keep 1..63 and GW_1202 1..2047.
+// L5 and C/A tables also hold the GPS PRNs. The other signals keep 1..63, and GW_1202 and CS_1176,
+// numbered by code shift, 1..2047.
 BOOST_AUTO_TEST_CASE(set_prns_takes_the_sbas_prns_on_sbas_signals_only) {
     for (const char* name : {"SBAS_L5_I", "SBAS_L5_I_MC", "SBAS_L1", "SBAS_L1_SYM"}) {
         auto bank = make_bank(name, {131});
@@ -864,7 +866,8 @@ BOOST_AUTO_TEST_CASE(set_prns_takes_the_sbas_prns_on_sbas_signals_only) {
         if (name.rfind("SBAS_", 0) == 0 || name.rfind("QZSS_", 0) == 0)
             continue;
         BOOST_CHECK_MESSAGE(gnss::min_prn(*s) == 1, name);
-        BOOST_CHECK_MESSAGE(gnss::max_prn(*s) == (name == "GW_1202" ? 2047 : 63), name);
+        const bool by_shift = name == "GW_1202" || name == "CS_1176";
+        BOOST_CHECK_MESSAGE(gnss::max_prn(*s) == (by_shift ? 2047 : 63), name);
     }
     // A map is refused whole: one PRN out of range, or one PRN in two slots.
     const gnss::SignalDescriptor& l5 = *gnss::signal_by_name("SBAS_L5_I_MC");
@@ -1014,4 +1017,32 @@ BOOST_AUTO_TEST_CASE(prn_overlay_signs_index_the_overlay_modulo_its_length) {
     out[0] = 7;
     BOOST_CHECK(!gnss::prn_overlay_signs({}, 5, 1, out));
     BOOST_CHECK_EQUAL(out[0], 7);
+}
+
+// CentiSpace-1 Group 05 (CS_1176) uses the B1I Gold family by G2 shift. The two anchors the gx10
+// found on the sky are B1I PRNs: shift 1964 is PRN 56 and shift 1523 is PRN 59, so the shift form
+// and the ICD's phase-selection taps give the same chips; the bank's PRN is the shift + 1.
+BOOST_AUTO_TEST_CASE(cs1176_is_the_b1i_family_by_g2_shift) {
+    BOOST_CHECK(beidou::generate_b1i_g2shift_code(1964) == beidou::generate_b1i_code(56));
+    BOOST_CHECK(beidou::generate_b1i_g2shift_code(1523) == beidou::generate_b1i_code(59));
+    // Every B1I PRN is some shift: each of the 63 codes appears once among the 2047.
+    int found = 0;
+    for (int prn = 1; prn <= 63; ++prn) {
+        const auto want = beidou::generate_b1i_code(prn);
+        for (int n = 0; n < beidou::B1I_G2_PERIOD; ++n)
+            if (beidou::generate_b1i_g2shift_code(n) == want) {
+                ++found;
+                break;
+            }
+    }
+    BOOST_CHECK_EQUAL(found, 63);
+    const auto* sig = gnss::signal_by_name("CS_1176");
+    BOOST_REQUIRE(sig != nullptr);
+    BOOST_CHECK_EQUAL(gnss::max_prn(*sig), 2047);
+    BOOST_CHECK_EQUAL(sig->code_length, 2046);
+    for (int prn : {53, 1368, 239, 1696, 1437, 226}) {
+        auto b = make_bank("CS_1176", {prn});
+        BOOST_CHECK_MESSAGE(b.set_prn(0, prn), "CS_1176 has no code for PRN " << prn);
+    }
+    BOOST_CHECK_THROW(beidou::generate_b1i_g2shift_code(2047), std::out_of_range);
 }

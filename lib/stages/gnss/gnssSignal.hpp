@@ -1030,19 +1030,40 @@ inline constexpr SignalDescriptor GW_1202 = {
     /*tdm_phase=*/0,
 };
 
+/// CentiSpace-1 Group 05 at 1176.45 MHz (Beijing Future Navigation's LEO augmentation
+/// satellites, launched 2026; no public ICD): BPSK at 2.046 Mcps, 1 ms codes of the BeiDou B1I
+/// Gold family, read off the sky by the gx10 on 2026-12-06. Each satellite sends two codes at one
+/// code phase, in quadrature and within ~1 dB in power, with no data seen on either: each is
+/// tracked as a pilot in its own slot. PRN = the code's G2 shift + 1, 1..2047 (max_prn), as
+/// GW_1202 numbers its satellites. Code: beidouB1ICode generate_b1i_g2shift_code.
+inline constexpr SignalDescriptor CS_1176 = {
+    "CS_1176",
+    1176.45e6,
+    2.046e6,
+    2046,
+    1e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
 /// Every descriptor a config can name: signal_by_name searches this list, and the gnss interface
 /// document (gnssInterface.hpp) lists it. A descriptor left out compiles, but a node whose config
 /// names it cannot start; test_gnss_interface checks that every descriptor above is here.
 inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
-    &GPS_L1CA,     &GPS_L1C_P,    &GPS_L2C_CM,   &GPS_L2C_CL,    &GPS_L5_I,      &GPS_L5_Q,
-    &GPS_L5_Q_NH,  &GAL_E1C,      &GAL_E1B,      &BDS_B1C_P,     &BDS_B1C_D,     &GAL_E5A_Q,
-    &GAL_E5A_Q_CS, &GAL_E5A_I,    &GAL_E5B_Q_CS, &BDS_B2A_P,     &BDS_B2A_P_CS,  &BDS_B2A_D,
-    &BDS_B2B_I,    &GAL_E5B_Q,    &GAL_E5B_I,    &GPS_L1C_D,     &GAL_E6_C,      &GAL_E6_B,
-    &BDS_B1I,      &BDS_B3I,      &BDS_B3I_NH,   &BDS_B2I,       &GLO_L3OC_P,    &GLO_L3OC_D,
-    &GLO_L2OF,     &GLO_L2OC_P,   &GAL_E6_C_CS,  &GLO_L3OC_P_NH, &GLO_L2OC_P_OC, &SBAS_L5_I,
-    &SBAS_L5_I_MC, &GLO_L2OF_MC,  &GW_1202,      &BDS_B1I_NH,    &GPS_L1CA_BIT,  &SBAS_L1,
-    &SBAS_L1_SYM,  &GAL_E1C_CS,   &GPS_L5_I_NH,  &GAL_E5A_I_CS,  &BDS_B2A_D_CS,  &GAL_E5B_I_CS,
-    &QZSS_L5_Q,    &QZSS_L5_Q_NH, &QZSS_L2C_CM,  &QZSS_L2C_CL,   &GLO_L2P,       &GLO_L2P_MS};
+    &GPS_L1CA,     &GPS_L1C_P,   &GPS_L2C_CM,   &GPS_L2C_CL,    &GPS_L5_I,      &GPS_L5_Q,
+    &GPS_L5_Q_NH,  &GAL_E1C,     &GAL_E1B,      &BDS_B1C_P,     &BDS_B1C_D,     &GAL_E5A_Q,
+    &GAL_E5A_Q_CS, &GAL_E5A_I,   &GAL_E5B_Q_CS, &BDS_B2A_P,     &BDS_B2A_P_CS,  &BDS_B2A_D,
+    &BDS_B2B_I,    &GAL_E5B_Q,   &GAL_E5B_I,    &GPS_L1C_D,     &GAL_E6_C,      &GAL_E6_B,
+    &BDS_B1I,      &BDS_B3I,     &BDS_B3I_NH,   &BDS_B2I,       &GLO_L3OC_P,    &GLO_L3OC_D,
+    &GLO_L2OF,     &GLO_L2OC_P,  &GAL_E6_C_CS,  &GLO_L3OC_P_NH, &GLO_L2OC_P_OC, &SBAS_L5_I,
+    &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
+    &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
+    &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
+    &GLO_L2P_MS};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {
@@ -1075,7 +1096,7 @@ inline int min_prn(const SignalDescriptor& s) {
 /// other signals take 1..63, BeiDou's range and the widest GNSS table; a PRN outside a narrower
 /// generator's range is refused when the swap applies.
 inline int max_prn(const SignalDescriptor& s) {
-    if (std::string(s.name) == "GW_1202")
+    if (std::string(s.name) == "GW_1202" || std::string(s.name) == "CS_1176")
         return 2047;
     if (is_qzss(s))
         return gps::QZSS_PRN_MAX;

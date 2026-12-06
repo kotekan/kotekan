@@ -166,6 +166,10 @@ std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
         return bake_secondary(beidou::generate_b1i_code(prn), beidou::B1I_NH20);
     if (name == "GW_1202")
         return guowang::generate_gw1202_frame(prn);
+    if (name == "CS_1176") { // PRN = G2 shift + 1 (gnssSignal.hpp CS_1176)
+        auto a = beidou::generate_b1i_g2shift_code(prn - 1);
+        return std::vector<int8_t>(a.begin(), a.end());
+    }
     if (name == "BDS_B2I") {
         // B2I uses B1I's ranging code: the ICD defines one generator for C_B1I and C_B2I.
         // Only the carrier and the broadcasting satellites differ.
