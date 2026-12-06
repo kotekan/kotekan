@@ -322,13 +322,19 @@ class SignalDef(object):
 
     @property
     def short(self):
-        """Column-header form: L5-Q, E5a-Q, B2a-P, L2C-CM, L1CA, L3OC-P.
+        """Column-header form, naming the code the tracker follows: L5-Q, E5a-Q, B2a-P,
+        L2C-CL, L1CA, L3OC-P. That is the primary, unless the long code is another code
+        rather than the primary under its overlay: L2C acquires on CM but tracks CL, and L2 P
+        acquires on its first millisecond but tracks the whole code.
 
         Only an A/B band suffix after a letter and a digit is lowercased (E5A -> E5a,
         B2B -> B2b); every other part keeps the descriptor's case, so L2C, B1C, L1CA and L3OC
         stay as conventionally written."""
+        code = self.primary
+        if self.long and not self.long.startswith(self.primary + "_"):
+            code = self.long
         out = []
-        for p in self.primary.split("_")[1:]:
+        for p in code.split("_")[1:]:
             m = re.match(r"^([A-Z]\d)([AB])$", p)
             out.append(m.group(1) + m.group(2).lower() if m else p)
         return "-".join(out)
