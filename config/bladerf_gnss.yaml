@@ -178,7 +178,7 @@ sbas_search:
     kotekan_stage: GnssChannelizedSearch
     in_buf: search_buf
     signal: SBAS_L5_I_MC
-    prns: [131, 133, 135, 127, 128, 129]
+    prns: [131, 133, 135, 132, 128, 129]
     f_offset: -48.55e6
     n_channels: 64
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
@@ -858,9 +858,11 @@ gputrack:
         - name: cudaGnssTrack
           gpu_mem_input: gnss_chan_frame
           gpu_mem_output: sbas_epl
-          # Data only: the Manchester pair tiled into one 2 ms code, one 500 sps symbol.
+          # Data only: the Manchester pair tiled into one 2 ms code, one 500 sps symbol. The
+          # probes are GAGAN 132 and 128 and MSAS 129: GAGAN 127 left the BRDC on 12-05, and a
+          # probe needs a record to be placed below the horizon.
           signal: SBAS_L5_I_MC
-          prns: &sbas_prns [131, 133, 135, 127, 128, 129]
+          prns: &sbas_prns [131, 133, 135, 132, 128, 129]
           f_offset_hz: -48.55e6
           n_channels: 8
           channel_ids: [35, 36, 37, 38, 39, 40, 41, 42]
