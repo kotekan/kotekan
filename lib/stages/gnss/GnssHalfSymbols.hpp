@@ -45,8 +45,15 @@
  * Each pass of a pilot goes to its own file in @c out_dir, cs_<pilot PRN>_<UTC start>.bin,
  * closed when the pilot has been idle for @c idle_close_s. Per code period, 56 bytes,
  * little-endian: int64 period id (receiver time over the code period, rounded), float64 UTC of
- * the period's chip 0 (host-labelled), float32 Doppler (Hz), float32 0, then complex64 pilot
- * half 0, pilot half 1, data half 0, data half 1.
+ * the period's chip 0 (host-labelled), float32 Doppler (Hz), float32 the code offset applied
+ * (chips), then complex64 pilot half 0, pilot half 1, data half 0, data half 1.
+ *
+ * The tracker's code phase reaches this despread with an offset of its own (the GPU despread's
+ * timing and the replica bank's differ). Every @c scan_every periods of a pair, the pilot is also
+ * despread at offsets of -1.5 to +1.5 chips in 0.25-chip steps from the tracker's phase; the
+ * normalised powers accumulate over all pairs, and once @c scan_min scans are in, the peak
+ * (a parabola through the best step and its neighbours) is the offset applied, unless
+ * @c auto_offset is false.
  *
  * Both buffers are released at once. Workers take the pairs round-robin and drop their oldest
  * records when they fall behind, so the tracker's records and the search's data never wait.
@@ -58,7 +65,9 @@
  * @c data_offset_deg, in units of the pilot half's amplitude (about +-1); period id starts at
  * utc_ref + (id - id_ref) * the code period. snr_db is the data symbols' decision SNR over this
  * pass, as GnssNavSymbols reports it, for symbols of sym_s (half the code period); pilot_db is the
- * pilot's prompt power over the median slot's; age_s is the time since the newest period.
+ * pilot's prompt power over the median slot's; age_s is the time since the newest period. Each
+ * row also carries code_offset_chips (applied), scan_n and scan_db (the accumulated scan, dB
+ * from its peak, at offsets -1.5..+1.5 chips).
  *
  * @buffer rec_buf  The tracker's records, one record per frame.
  *     @buffer_format n_prn * record_stride(n_elements) float32
@@ -84,6 +93,10 @@
  * @conf n_workers       Int (default 2). Despread threads.
  * @conf ring_frames     Int (default 16). chan_buf frames kept for the records to catch up.
  * @conf symbol_export   Int (default 2000). Periods per pair in get_status.
+ * @conf code_offset_chips Double (default 0). The code offset applied before any scan decides.
+ * @conf auto_offset     Bool (default true). Apply the scan's peak.
+ * @conf scan_every      Int (default 100). Periods of a pair between scans.
+ * @conf scan_min        Int (default 30). Scans before the peak is applied.
  * @conf n_elements, hops_per_record, fft_length, sample_rate, spectrum_length, num_taps,
  *       pfb_window, input_type, pfb_time_order  As the tracker's and the search's.
  */
@@ -145,6 +158,10 @@ private:
     /// chan_buf frame ends before them (wait for it), -1 when some are gone.
     int gather(long long h0, int n, std::vector<std::vector<std::complex<float>>>& out);
     void close_file(Pair& q);
+    /// Add one scan of pair @p q's period starting at @p chip_lo to the accumulated curve.
+    void scan(const Pair& q, long long chip_lo, long double arg,
+              long double cps, double dop, std::vector<std::complex<double>>& z,
+              std::vector<std::vector<std::complex<float>>>& scratch);
     void get_status_callback(kotekan::connectionInstance& conn);
 
     Buffer* _rec_buf;
@@ -175,6 +192,14 @@ private:
     std::vector<double> _pw_avg;
     std::vector<int> _pw_prn;
     long long _n_idle = 0; ///< records with no pair active (main thread only)
+
+    static constexpr int SCAN_HALF = 6;      ///< scan steps either side of the tracker's phase
+    static constexpr double SCAN_STEP = 0.25; ///< chips
+    bool _auto_offset;
+    int _scan_every, _scan_min;
+    double _offset;                 ///< chips, guarded by _m
+    std::vector<double> _scan_pow;  ///< normalised power per step, summed over scans (_m)
+    long long _scan_n = 0;          ///< scans summed (_m)
 
     std::thread _chan_th;
     std::vector<std::thread> _workers;

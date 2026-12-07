@@ -521,6 +521,42 @@ BOOST_AUTO_TEST_CASE(split_despread_reads_half_period_symbols) {
     }
 }
 
+// GnssHalfSymbols' code-offset scan: the CS pilot despread at a shifted code phase peaks at the
+// true phase, and half a chip costs several dB at this geometry (a 64-sample hop is ~1.07 chips).
+BOOST_AUTO_TEST_CASE(cs_pilot_despread_peaks_at_the_true_code_phase) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("CS_1176");
+    BOOST_REQUIRE(sig != nullptr);
+    const double fs = 122.88e6, f_off = 1176.45e6 - 1225.0e6;
+    gnss::Channelization chz{fs, 64, 4, dsp::Window::Hamming, true, true};
+    gnss::ChannelizedReplicaBank bank(*sig, chz, f_off, {25});
+    const std::vector<int> want = {37, 38, 39, 40, 41};
+    const long long ws = 122880LL * 100000 + 640;
+    const int n_hops = 4 * 1920;
+    const double cp = 517.25, dop = 12000.0;
+    const auto f = bank.hoprate_filter(want, dop, -1);
+    const auto x = bank.hoprate_stream(f, 0, ws, cp, dop, n_hops);
+    std::vector<const cf*> ptr;
+    for (auto& row : x)
+        ptr.push_back(row.data());
+    const double cps =
+        bank.eff_chip_rate() / fs * (1.0 + bank.code_doppler_sign * dop / sig->carrier_hz);
+    const long long F = (long long)std::ceil((cp + (double)ws * cps) / 2046) + 1;
+    auto power = [&](double shift) {
+        std::vector<std::complex<double>> z(2046);
+        bank.hoprate_adjoint(f, ws, cp + shift, dop, n_hops, ptr, F * 2046, z);
+        std::complex<double> c(0.0, 0.0);
+        for (size_t j = 0; j < z.size(); ++j)
+            c += (double)bank.full_code(0)[j] * z[j];
+        return std::norm(c);
+    };
+    const double p0 = power(0.0);
+    for (double d : {-0.5, -0.25, 0.25, 0.5})
+        BOOST_CHECK_LT(power(d), p0);
+    const double loss_db = 10.0 * std::log10(p0 / power(0.5));
+    BOOST_TEST_MESSAGE("CS pilot: half a chip off costs " << loss_db << " dB");
+    BOOST_CHECK_GT(loss_db, 2.0);
+}
+
 // Real samples through the same time-order fold, at the airspy geometry: 20 MSPS, 10 channels
 // of 1 MHz, 1000 hops per millisecond.
 BOOST_AUTO_TEST_CASE(real_time_order_fold_matches_fftwengine_fold) {

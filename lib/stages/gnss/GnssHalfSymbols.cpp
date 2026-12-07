@@ -70,6 +70,11 @@ GnssHalfSymbols::GnssHalfSymbols(Config& config, const std::string& unique_name,
     _n_workers = std::max(1, config.get_default<int>(unique_name, "n_workers", 2));
     _keep = std::max(1, config.get_default<int>(unique_name, "symbol_export", 2000));
     _max_queue = 256; // records a worker may fall behind before it drops the oldest
+    _offset = config.get_default<double>(unique_name, "code_offset_chips", 0.0);
+    _auto_offset = config.get_default<bool>(unique_name, "auto_offset", true);
+    _scan_every = std::max(1, config.get_default<int>(unique_name, "scan_every", 100));
+    _scan_min = std::max(1, config.get_default<int>(unique_name, "scan_min", 30));
+    _scan_pow.assign(2 * SCAN_HALF + 1, 0.0);
     const int ring_frames = std::max(4, config.get_default<int>(unique_name, "ring_frames", 16));
 
     const std::vector<int> col_ids = config.get<std::vector<int>>(unique_name, "channel_ids");
@@ -345,7 +350,13 @@ void GnssHalfSymbols::despread(Pair& q, const RecordBatch& b, std::vector<std::c
     }
     const long double cps = (long double)_bank->eff_chip_rate() / (long double)_fs
                             * (1.0L + (long double)_bank->code_doppler_sign * dop / _carrier);
-    const long double arg = b.arg[(size_t)p];
+    const long double arg_trk = b.arg[(size_t)p];
+    double off;
+    {
+        std::lock_guard<std::mutex> lk(_m);
+        off = _offset;
+    }
+    const long double arg = arg_trk + (long double)off;
     const long double c_lo = arg + (long double)b.wstart * cps;
     const long double c_hi = arg + (long double)(b.wstart + _rec_samples) * cps;
     const int lf = _bank->num_taps() * _fft_len;
@@ -383,6 +394,8 @@ void GnssHalfSymbols::despread(Pair& q, const RecordBatch& b, std::vector<std::c
         _bank->hoprate_adjoint(q.filt, h0 * _fft_len, (double)arg, dop, n_hops, ptr, chip_lo, z);
         const auto ph = gnss::split_despread(z, _bank->full_code(p), (size_t)_split);
         const auto dh = gnss::split_despread(z, _bank->full_code(q.data), (size_t)_split);
+        if (q.n_period % _scan_every == 0)
+            scan(q, chip_lo, arg_trk, cps, dop, z, scratch);
 
         long long id;
         if (q.last_id < 0 || n_s - q.last_n > (long double)_fs)
@@ -412,7 +425,7 @@ void GnssHalfSymbols::despread(Pair& q, const RecordBatch& b, std::vector<std::c
             }
         }
         if (q.out) {
-            const float hdr[2] = {(float)dop, 0.0f};
+            const float hdr[2] = {(float)dop, (float)off};
             const cf v[4] = {cf(ph[0]), cf(ph[1]), cf(dh[0]), cf(dh[1])};
             fwrite(&id, sizeof(id), 1, q.out);
             fwrite(&utc, sizeof(utc), 1, q.out);
@@ -448,6 +461,60 @@ void GnssHalfSymbols::despread(Pair& q, const RecordBatch& b, std::vector<std::c
     }
 }
 
+// The pilot at each scan step from the tracker's code phase, normalised by the step powers' sum
+// so every satellite weighs the same; then the peak, once enough scans are in.
+void GnssHalfSymbols::scan(const Pair& q, long long chip_lo,
+                           long double arg, long double cps, double dop,
+                           std::vector<std::complex<double>>& z,
+                           std::vector<std::vector<cf>>& scratch) {
+    const int lf = _bank->num_taps() * _fft_len;
+    const int margin = (int)std::ceil((SCAN_HALF * SCAN_STEP) / (double)cps / _fft_len) + 1;
+    const long double n_s = ((long double)chip_lo - arg) / cps;
+    const long double n_e = ((long double)(chip_lo + _code_len) - arg) / cps;
+    const long long h0 = (long long)std::floor(n_s / _fft_len) - 1 - margin;
+    const int n_hops = (int)((long long)std::ceil((n_e + lf) / _fft_len) + 1 + margin - h0);
+    if (gather(h0, n_hops, scratch) != 0)
+        return;
+    std::vector<const cf*> ptr;
+    for (auto& row : scratch)
+        ptr.push_back(row.data());
+    const std::vector<int8_t>& code = _bank->full_code(q.pilot);
+    std::vector<double> pw(2 * SCAN_HALF + 1);
+    double sum = 0.0;
+    for (int i = 0; i <= 2 * SCAN_HALF; ++i) {
+        std::fill(z.begin(), z.end(), std::complex<double>(0.0, 0.0));
+        const double a = (double)arg + (i - SCAN_HALF) * SCAN_STEP;
+        _bank->hoprate_adjoint(q.filt, h0 * _fft_len, a, dop, n_hops, ptr, chip_lo, z);
+        std::complex<double> c(0.0, 0.0);
+        for (size_t j = 0; j < code.size(); ++j)
+            c += (double)code[j] * z[j];
+        pw[(size_t)i] = std::norm(c);
+        sum += pw[(size_t)i];
+    }
+    if (!(sum > 0.0))
+        return;
+    std::lock_guard<std::mutex> lk(_m);
+    for (int i = 0; i <= 2 * SCAN_HALF; ++i)
+        _scan_pow[(size_t)i] += pw[(size_t)i] / sum;
+    if (++_scan_n < _scan_min || !_auto_offset)
+        return;
+    const int k = (int)(std::max_element(_scan_pow.begin(), _scan_pow.end()) - _scan_pow.begin());
+    double frac = 0.0;
+    if (k > 0 && k < 2 * SCAN_HALF) {
+        const double l = _scan_pow[(size_t)k - 1], m = _scan_pow[(size_t)k],
+                     r = _scan_pow[(size_t)k + 1];
+        const double den = l - 2.0 * m + r;
+        if (den < 0.0)
+            frac = 0.5 * (l - r) / den;
+    }
+    const double peak = (k - SCAN_HALF + frac) * SCAN_STEP;
+    if (std::fabs(peak - _offset) > 0.05) {
+        INFO("GnssHalfSymbols[{:s}]: code offset {:+.3f} chips (from {:+.3f}) after {:d} scans",
+             unique_name, peak, _offset, _scan_n);
+        _offset = peak;
+    }
+}
+
 void GnssHalfSymbols::get_status_callback(kotekan::connectionInstance& conn) {
     struct Row {
         int prn, data_prn;
@@ -459,8 +526,17 @@ void GnssHalfSymbols::get_status_callback(kotekan::connectionInstance& conn) {
     };
     std::vector<Row> snap;
     const double now = now_s();
+    double off;
+    long long scan_n;
+    nlohmann::json scan_db = nlohmann::json::array();
     {
         std::lock_guard<std::mutex> lk(_m);
+        off = _offset;
+        scan_n = _scan_n;
+        const double top = *std::max_element(_scan_pow.begin(), _scan_pow.end());
+        for (double v : _scan_pow)
+            scan_db.push_back(top > 0.0 && v > 0.0 ? std::round(100.0 * std::log10(v / top)) / 10.0
+                                                   : -99.0);
         for (const Pair& q : _pairs) {
             if (q.sym.empty())
                 continue;
@@ -484,6 +560,9 @@ void GnssHalfSymbols::get_status_callback(kotekan::connectionInstance& conn) {
                         {"sym_s", _period_s / 2.0},
                         {"pilot_db", std::round((double)r.pilot_db * 10.0) / 10.0},
                         {"age_s", std::round(r.age_s * 10.0) / 10.0},
+                        {"code_offset_chips", off},
+                        {"scan_n", scan_n},
+                        {"scan_db", scan_db},
                         {"n_period", r.n_period},
                         {"n_drop", r.n_drop},
                         {"utc_ref", r.utc_ref},
