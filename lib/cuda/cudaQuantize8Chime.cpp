@@ -169,9 +169,10 @@ cudaEvent_t cudaQuantize8Chime::execute(cudaPipelineState&, const std::vector<cu
     beam_buffer.set_metadata(input_meta);
     offsetscale_buffer.set_metadata(input_meta);
 
-    // we reverse the order of the upchannelized frequency channels so that they
-    // are high-MHz -> low-MHz like the coarse frequency channels. Make sure
-    // metadata reflects this.
+    // Reverse the fine frequencies of each coarse frequency, and freq_upchan_index with them.
+    // In the input, the frequency in MHz falls with freq_upchan_index (an even Nyquist zone
+    // conjugates the signal), as it falls with the coarse frequency. The output therefore runs
+    // low-to-high in MHz within each coarse frequency.
     auto freq_upchan_index = input_meta->get_freq_upchan_index();
     assert(freq_upchan_index.size() == in_nfreqs
            && freq_upchan_index.size() % out_nfreqs_chunk == 0);
