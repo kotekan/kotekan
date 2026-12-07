@@ -475,6 +475,7 @@ def main(argv=None, rx=None, publisher=None):
         "label": _sig.label if args.signal else chain_id,
         "short": _sig.short if args.signal else chain_id,
         "rf_band": _sig.rf_band if args.signal else band_id,
+        "data_only": bool(args.signal) and _sig.key in signals.DATA_ONLY_CHAINS,
     }
     if publisher is not None:
         publisher = publisher.register(chain_id, args.signal, band_id, _pub_desc)

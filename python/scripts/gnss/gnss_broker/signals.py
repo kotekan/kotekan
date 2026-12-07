@@ -148,6 +148,21 @@ _CHAINS = {
 # Chains whose satellites are separated by carrier, and the channel spacing (glonassCACode.hpp
 # L2OF_CHANNEL_SPACING_HZ).
 FDMA_CHAINS = {"glo_l2of", "glo_l2p"}
+
+# Chains whose tracked code carries the navigation data itself: no pilot, so the symbols are
+# wiped before integration. GuoWang's ranging half carries its low-rate symbols, and L2 P data on
+# some satellites. Every other chain tracks a pilot.
+DATA_ONLY_CHAINS = {
+    "gps_l1ca",
+    "sbas_l5",
+    "sbas_l1",
+    "bds_b2b",
+    "bds_b3i",
+    "bds_b1i",
+    "glo_l2of",
+    "glo_l2p",
+    "gw_1202",
+}
 FDMA_SPACING_HZ = 437.5e3
 
 
