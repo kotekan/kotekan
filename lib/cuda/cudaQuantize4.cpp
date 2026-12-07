@@ -1,4 +1,4 @@
-// 4-bit FRB beam quantizer for CHORD
+// 4-bit FRB beam quantizer for CHORD, CHARTS and HIRAX
 
 #include "Config.hpp"              // for Config
 #include "DataType.hpp"            // for int4x2_t, float16_t
@@ -44,6 +44,9 @@ using kotekan::mod;
  * and are encoded as -8, the code that also represents nan. The mask is the ring buffer written by
  * `cudaPLMaskFRB1`; each frame reads `num_times` of its samples, as `cudaFRBBeamReformer` reads the
  * FRB1 beams.
+ *
+ * The frequencies keep the order of the input. In even Nyquist zones (HIRAX) the fine frequencies
+ * of each coarse frequency therefore run high-to-low in MHz, as the coarse frequencies do.
  *
  * @conf  frb1_max_num_times        Int.  Size of the packet loss mask ring buffer, in samples.
  * @conf  frb1_max_num_frequencies  Int.  Number of frequencies of the packet loss mask.
@@ -168,16 +171,6 @@ cudaQuantize4::cudaQuantize4(Config& config, const std::string& unique_name,
         FATAL_ERROR("The packet loss mask ring buffer [{:d}, {:d}] must hold at least the {:d} "
                     "frequencies, and a multiple of the {:d} times, of a frame",
                     _frb1_max_num_times, _frb1_max_num_frequencies, _num_frequencies, _num_times);
-    // check that Telescope is as expected
-    const auto& tel = Telescope::instance();
-    // TOOD: this could use Telescope::nyquist_zone() which may yield the same
-    // information
-    if (tel.num_freq() >= 2 && tel.to_freq_MHz(freq_id_t(0)) > tel.to_freq_MHz(freq_id_t(1))) {
-        FATAL_ERROR("This stage passes on the fine frequencies such that they appear low-to-high "
-                    "frequency (in MHz) in the output array (as appropriate for CHORD), but the "
-                    "telescope ({:s}) sorts its coarse frequencies high-to-low (like CHIME does).",
-                    tel.get_name());
-    }
 }
 
 cudaQuantize4::~cudaQuantize4() {}
