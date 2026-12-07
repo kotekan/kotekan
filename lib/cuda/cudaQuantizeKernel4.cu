@@ -69,24 +69,31 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
     // output byte.
     static_assert(chunk_size % 2 == 0);
 
-    using std::fmax, std::isfinite, std::isnan, std::max, std::min, std::sqrt;
+    using std::isfinite, std::isnan, std::max, std::min, std::sqrt;
 
-    // Find the sum and sum-squared of all valid input values, skipping samples that the packet
-    // loss mask marks as invalid. Calculate everything as `float` to avoid overflow.
+    // Find the mean of all valid input values, skipping samples that the packet loss mask marks as
+    // invalid. Calculate everything as `float` to avoid overflow. (Without valid values the mean
+    // is nan, and the offset and scale below become zero.)
     int count = 0;
-    float sum = 0, sum2 = 0;
+    float sum = 0;
     for (int i = 0; i < chunk_size; ++i) {
         if (!pl_mask[i * pl_mask_stride])
             continue;
-        const float x = __half2float(input[i]);
         ++count;
-        sum += x;
-        sum2 += x * x;
+        sum += __half2float(input[i]);
     }
-    // Calculate the mean and standard deviation, normalized by the number of valid samples.
-    // (Without valid values the mean is nan, and the offset and scale below become zero.)
     const float mean = sum / count;
-    const float stddev = sqrt(fmax(0.0f, sum2 / count - mean * mean));
+    // Find the standard deviation, normalized by the number of valid samples, in a second pass.
+    // This avoids the cancellation in `sum(x^2) / count - mean^2` when the mean is much larger
+    // than the standard deviation.
+    float sumd2 = 0;
+    for (int i = 0; i < chunk_size; ++i) {
+        if (!pl_mask[i * pl_mask_stride])
+            continue;
+        const float d = __half2float(input[i]) - mean;
+        sumd2 += d * d;
+    }
+    const float stddev = sqrt(sumd2 / count);
     // Calculate offset and scale.
     // There are 15 possible int4 values since we don't use -8 for regular values.
     // Values are reconstructed as `offset + scale * n`, with `int4 n`.
@@ -163,7 +170,7 @@ __global__ void gpu_quantize4_chunks(
     static_assert(chunk_size >= 0);
     static_assert(chunk_size % (8 * nthreads) == 0);
 
-    using std::fmax, std::isfinite, std::sqrt;
+    using std::isfinite, std::sqrt;
 
     // Calculate array indices and convert to SIMD reference
     const auto input = [&](const int dim1, const int dim2, const int dim3) -> const __half2& {
@@ -242,23 +249,32 @@ __global__ void gpu_quantize4_chunks(
         const float v7 = valid[7] ? x7 : 0.0f;
 
         float sum = ((v0 + v1) + (v2 + v3)) + ((v4 + v5) + (v6 + v7));
-        float sum2 = ((v0 * v0 + v1 * v1) + (v2 * v2 + v3 * v3))
-                     + ((v4 * v4 + v5 * v5) + (v6 * v6 + v7 * v7));
-
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x01);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x01);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x02);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x02);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x04);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x04);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x08);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x08);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x10);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x10);
-
         // (Without valid values the mean is nan, and the offset and scale below become zero.)
         const float mean = sum / count;
-        const float stddev = sqrt(fmax(0.0f, sum2 / count - mean * mean));
+
+        // Sum the squared deviations from the mean in a second pass. This avoids the cancellation
+        // in `sum(x^2) / count - mean^2` when the mean is much larger than the standard deviation.
+        const float d0 = valid[0] ? x0 - mean : 0.0f;
+        const float d1 = valid[1] ? x1 - mean : 0.0f;
+        const float d2 = valid[2] ? x2 - mean : 0.0f;
+        const float d3 = valid[3] ? x3 - mean : 0.0f;
+        const float d4 = valid[4] ? x4 - mean : 0.0f;
+        const float d5 = valid[5] ? x5 - mean : 0.0f;
+        const float d6 = valid[6] ? x6 - mean : 0.0f;
+        const float d7 = valid[7] ? x7 - mean : 0.0f;
+        float sumd2 = ((d0 * d0 + d1 * d1) + (d2 * d2 + d3 * d3))
+                      + ((d4 * d4 + d5 * d5) + (d6 * d6 + d7 * d7));
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x01);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x02);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x04);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x08);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x10);
+        const float stddev = sqrt(sumd2 / count);
         constexpr int outi_min = -7;
         constexpr int outi_max = +7;
         constexpr float outf_min = outi_min - 0.5f;
