@@ -1301,7 +1301,8 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
                           test_phases4.at(i), 1.0e-7, 1.0e-5, "tel_phase4", "test_phase4");
     }
 
-    // An even Nyquist zone conjugates the signal, which reverses the fringe rate
+    // An even Nyquist zone conjugates the signal, which reverses the fringe rate.
+    // Zone 2 at the default 3.2 GS/s covers 1600–3200 MHz; keep the science band inside it.
     json_config["telescope"]["nyquist_zone"] = 2;
     json_config["telescope"]["min_science_freq_MHz"] = 2000.0;
     json_config["telescope"]["max_science_freq_MHz"] = 3000.0;
