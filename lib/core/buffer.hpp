@@ -554,6 +554,11 @@ private:
  *                 Default: 0
  * @conf use_hugepages Allocate 2MB huge pages for the frames. Default: false
  * @conf mlock_frames Lock the frame pages with mlock Default: true
+ * @conf dma_heap Allocate each frame as a dma-buf from /dev/dma_heap/<name> (e.g. "system",
+ *                "system-uncached") and mmap it, so a device (a V4L2 capture driver with
+ *                @c V4L2_MEMORY_DMABUF, a GPU via dma-buf import) can use the frame memory directly;
+ *                @c get_dmabuf_fd() gives the frame's file descriptor. Empty (default): ordinary memory.
+ *                Excludes use_hugepages; frames of such a buffer cannot be swapped.
  * @conf peek_hold Keep the newest full frame peekable by deferring its empty
  *                 transition until the next frame is marked full; see
  *                 @c enable_peek_hold(). Requires num_frames >= 2. Default: false
@@ -578,11 +583,20 @@ public:
      * @param cpu_affinity The CPU affinity for the zeroing threads
      * @param zero_new_frames Manually zero the frames when they are allocated
      * @param zero_value The byte value to use when zeroing frames (default 0x00)
+     * @param dma_heap If not empty, allocate the frames as dma-bufs from /dev/dma_heap/<dma_heap>
      */
     Buffer(int num_frames, size_t len, std::shared_ptr<metadataPool> pool,
            const std::string& buffer_name, const std::string& buffer_type, int numa_node,
            bool use_hugepages, bool mlock_frames, const std::vector<int>& cpu_affinity,
-           bool zero_new_frames, uint8_t zero_value = 0x00);
+           bool zero_new_frames, uint8_t zero_value = 0x00, const std::string& dma_heap = "");
+
+    /**
+     * @brief The dma-buf file descriptor of frame @p frame_id, or -1 if the buffer is not
+     *        allocated from a DMA heap (see the @c dma_heap config option). The buffer owns it.
+     */
+    int get_dmabuf_fd(int frame_id) const {
+        return dmabuf_fds.empty() ? -1 : dmabuf_fds[frame_id];
+    }
     ~Buffer() override;
 
     /**
@@ -940,6 +954,12 @@ public:
 
     /// The buffer has page locked memory frames
     bool mlock_frames;
+
+    /// DMA heap the frames come from (empty: ordinary memory)
+    std::string dma_heap;
+
+    /// Per-frame dma-buf file descriptors when @c dma_heap is set (empty otherwise)
+    std::vector<int> dmabuf_fds;
 
     /// The NUMA node the frames are allocated in
     int numa_node;

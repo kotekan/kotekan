@@ -28,7 +28,11 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format, fmt
 #ifndef MAC_OSX
-#include <linux/mman.h> // for MAP_HUGE_2MB, MAP_PRIVATE
+#include <fcntl.h>          // for open, O_RDWR, O_CLOEXEC
+#include <linux/dma-heap.h> // for dma_heap_allocation_data, DMA_HEAP_IOCTL_ALLOC
+#include <linux/mman.h>     // for MAP_HUGE_2MB, MAP_PRIVATE
+#include <sys/ioctl.h>      // for ioctl
+#include <unistd.h>         // for close
 #endif
 #include <time.h> // for timespec
 #ifdef WITH_NUMA
@@ -280,13 +284,17 @@ std::vector<std::string> GenericBuffer::dot_label_lines(const kotekan::GraphOpti
 Buffer::Buffer(int num_frames, size_t len, std::shared_ptr<metadataPool> pool,
                const std::string& _buffer_name, const std::string& _buffer_type, int _numa_node,
                bool _use_hugepages, bool _mlock_frames, const std::vector<int>& cpu_affinity,
-               bool zero_new_frames, uint8_t zero_value) :
+               bool zero_new_frames, uint8_t zero_value, const std::string& _dma_heap) :
     GenericBuffer(_buffer_name, _buffer_type, pool, num_frames), frame_size(len),
     // By default don't zero buffers at the end of their use.
     _zero_frames(false), frames(num_frames, nullptr), is_full(num_frames, false),
     peek_in_progress(num_frames, 0), peek_deferred_empty(num_frames, false), last_arrival_time(0),
-    use_hugepages(_use_hugepages), mlock_frames(_mlock_frames), numa_node(_numa_node) {
+    use_hugepages(_use_hugepages), mlock_frames(_mlock_frames), numa_node(_numa_node),
+    dma_heap(_dma_heap) {
     assert(num_frames > 0);
+    if (!dma_heap.empty() && use_hugepages)
+        throw std::invalid_argument(fmt::format(
+            fmt("Buffer {:s}: dma_heap and use_hugepages are exclusive"), _buffer_name));
 
     // Get the CPU affinity for the zeroing threads from the config
     CPU_ZERO(&_cpu_set_zero);
@@ -307,6 +315,45 @@ Buffer::Buffer(int num_frames, size_t len, std::shared_ptr<metadataPool> pool,
     }
 
     // Create the frames.
+    if (!dma_heap.empty() && len) {
+#ifndef MAC_OSX
+        const std::string heap_path = "/dev/dma_heap/" + dma_heap;
+        int heap_fd = open(heap_path.c_str(), O_RDWR | O_CLOEXEC);
+        if (heap_fd < 0)
+            throw std::runtime_error(fmt::format(fmt("Buffer {:s}: cannot open {:s}: {:s}"),
+                                                 _buffer_name, heap_path, strerror(errno)));
+        dmabuf_fds.assign(num_frames, -1);
+        for (int i = 0; i < num_frames; ++i) {
+            dma_heap_allocation_data d;
+            memset(&d, 0, sizeof d);
+            d.len = aligned_frame_size;
+            d.fd_flags = O_RDWR | O_CLOEXEC;
+            if (ioctl(heap_fd, DMA_HEAP_IOCTL_ALLOC, &d) < 0) {
+                int e = errno;
+                close(heap_fd);
+                throw std::runtime_error(
+                    fmt::format(fmt("Buffer {:s}: DMA_HEAP_IOCTL_ALLOC of {:d} B from {:s} failed: "
+                                    "{:s}"),
+                                _buffer_name, aligned_frame_size, heap_path, strerror(e)));
+            }
+            dmabuf_fds[i] = (int)d.fd;
+            void* p = mmap(nullptr, aligned_frame_size, PROT_READ | PROT_WRITE, MAP_SHARED, d.fd, 0);
+            if (p == MAP_FAILED) {
+                int e = errno;
+                close(heap_fd);
+                throw std::runtime_error(fmt::format(fmt("Buffer {:s}: mmap of dma-buf failed: {:s}"),
+                                                     _buffer_name, strerror(e)));
+            }
+            frames[i] = (uint8_t*)p;
+            if (zero_new_frames)
+                memset(frames[i], zero_value, aligned_frame_size);
+        }
+        close(heap_fd);
+        return;
+#else
+        throw std::runtime_error("Buffer: dma_heap is only supported on Linux");
+#endif
+    }
     for (int i = 0; i < num_frames; ++i) {
         if (len) {
             frames[i] = buffer_malloc(aligned_frame_size, numa_node, use_hugepages, mlock_frames,
@@ -325,6 +372,17 @@ Buffer::Buffer(int num_frames, size_t len, std::shared_ptr<metadataPool> pool,
 }
 
 Buffer::~Buffer() {
+    if (!dmabuf_fds.empty()) {
+#ifndef MAC_OSX
+        for (int i = 0; i < num_frames; ++i) {
+            if (frames[i])
+                munmap(frames[i], aligned_frame_size);
+            if (dmabuf_fds[i] >= 0)
+                close(dmabuf_fds[i]);
+        }
+#endif
+        return;
+    }
     for (int i = 0; i < num_frames; ++i)
         buffer_free(frames[i], aligned_frame_size, use_hugepages);
 }
@@ -1010,6 +1068,12 @@ void Buffer::unregister_consumer(const std::string& name, bool leave_last) {
 
 uint8_t* Buffer::swap_external_frame(int frame_id, uint8_t* external_frame) {
 
+    // A dma-heap frame is tied to its file descriptor (devices address it by the fd), so its
+    // memory cannot change hands.
+    if (!dmabuf_fds.empty())
+        FATAL_ERROR("Buffer {:s}: frames allocated from dma_heap {:s} cannot be swapped",
+                    buffer_name, dma_heap);
+
     buffer_lock lock(mutex);
 
     // Check that we don't have more than one producer.
@@ -1028,6 +1092,9 @@ uint8_t* Buffer::swap_external_frame(int frame_id, uint8_t* external_frame) {
 }
 
 void Buffer::swap_frames(int from_frame_id, Buffer* to_buf, int to_frame_id) {
+    if (!dmabuf_fds.empty())
+        FATAL_ERROR("Buffer {:s}: frames allocated from dma_heap {:s} cannot be swapped",
+                    buffer_name, dma_heap);
 
     assert(this != to_buf);
     assert(to_buf != nullptr);
