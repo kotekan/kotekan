@@ -19,7 +19,7 @@
 #include <algorithm>  // for fill, fill_n
 #include <cassert>    // for assert
 #include <cfloat>     // for FLT_MAX
-#include <cmath>      // for fabs, isfinite, fmax, isnan, fmin, sqrt
+#include <cmath>      // for fabs, isfinite, fmax, isnan, fmin, sqrt, lrint
 #include <cstdint>    // for uint8_t
 #include <cstdlib>    // for abort
 #include <functional> // for function
@@ -236,6 +236,17 @@ public:
                                     FATAL_ERROR("Found valid value encoded as -8: beam {}, freq "
                                                 "{}, time {}",
                                                 beam, freq, time);
+                                // The code is exactly the stored offset and scale applied to the
+                                // value. (The offset and scale themselves depend on the summation
+                                // order, so the CPU and GPU versions may choose different ones.)
+                                const float inv_scale = scale == 0 ? 0.0f : 1.0f / scale;
+                                const int expected_i = int(std::lrint(
+                                    fmin(fmax((expected_x - offset) * inv_scale, -7.0f), 7.0f)));
+                                if (i != expected_i)
+                                    FATAL_ERROR("Found value {} encoded as {}, want {}: beam {}, "
+                                                "freq {}, time {}, offset {}, scale {}",
+                                                expected_x, i, expected_i, beam, freq, time, offset,
+                                                scale);
 
                                 bool isgood = false;
 

@@ -23,6 +23,7 @@
 #include <cmath>      // for fabs, isfinite, isnan, fmax, fmin
 #include <cstdint>    // for uint8_t
 #include <cstdlib>    // for abort
+#include <cstring>    // for memcmp
 #include <functional> // for function
 #include <string>     // for allocator, string
 #include <vector>     // for vector
@@ -406,6 +407,21 @@ public:
 
         ////////////////////////////////////////////////////////////////////////////////
 
+        // The GPU result must be bitwise identical to the CPU result. (The offset and scale depend
+        // only on the minimum and maximum, not on the summation order.)
+        std::vector<float16_t> cpu_offsetscale;
+        std::vector<std::uint8_t> cpu_beams;
+        const auto check_same_as_cpu = [&]() {
+            for (std::size_t n = 0; n < offsetscale.size(); ++n)
+                if (std::memcmp(&offsetscale[n], &cpu_offsetscale[n], sizeof offsetscale[n]) != 0)
+                    FATAL_ERROR("GPU offset/scale differs from CPU at index {}: have {}, want {}",
+                                n, float(offsetscale[n]), float(cpu_offsetscale[n]));
+            for (std::size_t n = 0; n < beams.size(); ++n)
+                if (beams[n] != cpu_beams[n])
+                    FATAL_ERROR("GPU code differs from CPU at index {}: have {}, want {}", n,
+                                int(beams[n]), int(cpu_beams[n]));
+        };
+
         // Poison output
         std::fill(offsetscale.begin(), offsetscale.end(), fpoison);
         std::fill(beams.begin(), beams.end(), ipoison);
@@ -417,6 +433,8 @@ public:
 
         // Check CPU result
         check_result();
+        cpu_offsetscale = offsetscale;
+        cpu_beams = beams;
 
         ////////////////////////////////////////////////////////////////////////////////
 
@@ -460,6 +478,8 @@ public:
 
         // Check GPU result
         check_result();
+
+        check_same_as_cpu();
 
         ////////////////////////////////////////////////////////////////////////////////
 
@@ -521,6 +541,33 @@ public:
         CHECK_CUDA_ERROR(cudaMemcpy(beams.data(), gpu_beams, beams.size() * sizeof *beams.data(),
                                     cudaMemcpyDeviceToHost));
         check_ramp();
+
+        ////////////////////////////////////////////////////////////////////////////////
+
+        // Check that the GPU rounds as the CPU does: quantize pseudo-random values in [0, 1), so
+        // that some codes are close to a rounding tie.
+        for (int beam = 0; beam < in_nbeams; ++beam)
+            for (int freq = 0; freq < in_nfreqs; ++freq)
+                for (int time = 0; time < in_ntimes; ++time)
+                    inputat(beam, freq, time) = float16_t(
+                        std::uint32_t(2654435761u
+                                      * std::uint32_t(time + in_ntimes * (freq + in_nfreqs * beam)))
+                        / 4294967296.0f);
+
+        INFO("Testing pseudo-random values on CPU and GPU...");
+        cpu_quantize8(input.data(), pl_mask.data(), pl_mask_stride, offsetscale.data(),
+                      beams.data());
+        cpu_offsetscale = offsetscale;
+        cpu_beams = beams;
+        CHECK_CUDA_ERROR(cudaMemcpy(gpu_input, input.data(), input.size() * sizeof *input.data(),
+                                    cudaMemcpyHostToDevice));
+        gpu_quantize8(gpu_input, gpu_pl_mask, pl_mask_stride, gpu_offsetscale, gpu_beams, nullptr);
+        CHECK_CUDA_ERROR(cudaMemcpy(offsetscale.data(), gpu_offsetscale,
+                                    offsetscale.size() * sizeof *offsetscale.data(),
+                                    cudaMemcpyDeviceToHost));
+        CHECK_CUDA_ERROR(cudaMemcpy(beams.data(), gpu_beams, beams.size() * sizeof *beams.data(),
+                                    cudaMemcpyDeviceToHost));
+        check_same_as_cpu();
 
         // Done.
         TEST_PASSED();
