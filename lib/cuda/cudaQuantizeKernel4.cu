@@ -120,9 +120,11 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
     outputf[0] = offseth;
     outputf[1] = scaleh;
 
-    // Recalculate offset and scale from the stored half precision values
+    // Recalculate offset and scale from the stored half precision values. Multiply by the
+    // reciprocal of the scale, as the GPU version does; a zero scale gives y = 0 for all values.
     offset = __half2float(offseth);
     scale = __half2float(scaleh);
+    const float inv_scale = scale == 0 ? 0.0f : 1.0f / scale;
 
     // We encode values as signed 4-bit integers. We combine two 4-bit integers into one byte. The
     // lower 4 bits hold the first value, the upper 4 bits hold the second value.
@@ -131,8 +133,8 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
         const float x0 = __half2float(input[i + 0]);
         const float x1 = __half2float(input[i + 1]);
         // Scale
-        const float y0 = scale == 0 ? float(outi_min + outi_max) / 2.0f : (x0 - offset) / scale;
-        const float y1 = scale == 0 ? float(outi_min + outi_max) / 2.0f : (x1 - offset) / scale;
+        const float y0 = (x0 - offset) * inv_scale;
+        const float y1 = (x1 - offset) * inv_scale;
         // Round
         const int j0 = sane_lrint(y0);
         const int j1 = sane_lrint(y1);
@@ -278,13 +280,15 @@ __global__ void gpu_quantize4_chunks(
         if (chunk == thread)
             outf = __halves2half2(offseth, scaleh);
 
-        // Quantize in float32 with the stored offset and scale, as the CPU version does
+        // Quantize in float32 with the stored offset and scale, as the CPU version does.
+        // Multiplying by the reciprocal of the scale is faster than dividing by the scale.
         const float offsetf = __half2float(offseth);
         const float scalef = __half2float(scaleh);
+        const float inv_scalef = scalef == 0 ? 0.0f : 1.0f / scalef;
         const auto quantize = [&](const float x, const bool valid) {
             if (!valid || !isfinite(x))
                 return -8;
-            const float y = scalef == 0 ? 0.0f : (x - offsetf) / scalef;
+            const float y = (x - offsetf) * inv_scalef;
             return __float2int_rn(fminf(fmaxf(y, float(outi_min)), float(outi_max)));
         };
         const int i0 = quantize(x0, valid[0]);
