@@ -779,6 +779,48 @@ BOOST_AUTO_TEST_CASE(narrowed_doppler_grid_recovers_and_sign_is_right) {
     BOOST_CHECK_LT(rw.snr, r.snr * 0.3); // wrong-sign window decorrelates -> no peak
 }
 
+// A GLONASS L1OF carrier above the Nyquist frequency reaches a real-input channelizer folded
+// (bank.channels(), whose rows stop at N). Read as second-zone channels, conjugate row
+// fft_len - k for id k, it is acquired against the hop-rate replica of those ids like any other
+// carrier: at its code phase and at -Doppler (the r2c sign).
+BOOST_AUTO_TEST_CASE(second_zone_carrier_is_acquired_as_an_ordinary_one) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("GLO_L1OF");
+    BOOST_REQUIRE(sig != nullptr);
+    constexpr double FS_G = 20.44e6; // 40 samples per chip, 1022 hops per code period
+    constexpr int N_G = 10;
+    const int fft_len = 2 * N_G;
+    // Bin 12.25 of 20, and a whole number of cycles per code period, as every carrier here is:
+    // the acquisition takes the replica as periodic over Mp hops.
+    gnss::ChannelizedReplicaBank bank(*sig, FS_G, 12.52e6, N_G, 4, dsp::Window::Hamming, {1});
+    const int Mp = bank.repl_period_hops();
+    const long long anchor = (long long)Mp * fft_len;
+    const std::vector<int> ids = {11, 12, 13};
+
+    const double true_cp = 137.0, true_dop = 3000.0;
+    const auto folded = bank.channels(0, anchor, true_cp, true_dop, Mp);
+    const auto r0 = bank.channels_hoprate(0, anchor, 0.0, 0.0, Mp, ids);
+    std::vector<std::vector<cf>> data((size_t)fft_len), repl0((size_t)fft_len);
+    for (size_t ci = 0; ci < ids.size(); ++ci) {
+        data[(size_t)ids[ci]] = folded[(size_t)(fft_len - ids[ci])];
+        for (cf& v : data[(size_t)ids[ci]])
+            v = std::conj(v);
+        repl0[(size_t)ids[ci]] = r0[ci];
+    }
+
+    std::vector<double> grid; // the transform bin is fs / (Mp * fft_len) = 1000 Hz
+    for (double f = -4000.0; f <= 4000.0 + 1e-6; f += 1000.0)
+        grid.push_back(f);
+    auto r = channelized_acquire(data, repl0, ids, grid, FS_G, sig->chip_rate_hz, N_G,
+                                 sig->code_length, ids, fft_len);
+    BOOST_TEST_MESSAGE("second zone: snr=" << r.snr << " dop=" << r.doppler_hz
+                                           << " cp=" << r.code_phase_chips);
+    BOOST_CHECK_GT(r.snr, 15.0);
+    BOOST_CHECK_LT(std::abs(r.doppler_hz + true_dop), 50.0);
+    double cp_err = std::fabs(r.code_phase_chips - true_cp);
+    cp_err = std::min(cp_err, (double)sig->code_length - cp_err);
+    BOOST_CHECK_LT(cp_err, 2.0);
+}
+
 // The sub-grid Doppler refine must beat the grid cell on an off-grid signal.
 //
 // The grid step must be the transform bin. peak_from_reduction inverts r = |g(1-d)|/|g(d)| with

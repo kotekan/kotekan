@@ -14,7 +14,7 @@
 
 #include "json.hpp" // for json
 
-#include <algorithm>  // for min, max
+#include <algorithm>  // for any_of, min, max
 #include <chrono>     // for steady_clock (hint TTL)
 #include <cmath>      // for fabs, fmod, norm
 #include <cstdio>     // for fopen, fread, fwrite, snprintf (the replica disk cache)
@@ -78,9 +78,11 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
                     _chan_ids.size(), _n_chan);
         return;
     }
+    // Real input: an id above spectrum_length is a second-Nyquist-zone channel (Channelization).
     for (int c : _chan_ids)
-        if (c < 0 || c >= _N) {
-            FATAL_ERROR("GnssChannelizedSearch: channel_id {:d} outside [0,{:d})", c, _N);
+        if (c < 0 || c >= _fft_len || (!iq && c == _N)) {
+            FATAL_ERROR("GnssChannelizedSearch: channel_id {:d} outside [0,{:d}){:s}", c, _fft_len,
+                        iq ? "" : " or the Nyquist bin");
             return;
         }
     const int num_taps = config.get_default<int>(unique_name, "num_taps", 4);
@@ -158,9 +160,13 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
 
     try {
         const gnss::Channelization chz{
-            _sample_rate, _N,
-            num_taps,     dsp::window_from_string(win),
-            iq,           config.get_default<bool>(unique_name, "pfb_time_order", false)};
+            _sample_rate,
+            _N,
+            num_taps,
+            dsp::window_from_string(win),
+            iq,
+            config.get_default<bool>(unique_name, "pfb_time_order", false),
+            std::any_of(_chan_ids.begin(), _chan_ids.end(), [this](int c) { return c > _N; })};
         _replica = std::make_unique<gnss::ChannelizedReplicaBank>(
             *sig, chz, f_offset, _prns,
             config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {}));

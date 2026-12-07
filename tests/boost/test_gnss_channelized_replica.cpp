@@ -550,6 +550,74 @@ BOOST_AUTO_TEST_CASE(fdma_offset_moves_the_occupied_channels) {
     BOOST_CHECK(bank.covering_bins(0.0, 0.0, -1) == base);
 }
 
+// ---- The second Nyquist zone ----
+// A carrier above Fs/2 reaches a real-input channelizer folded: bin k of the result is the
+// conjugate of what bin fft_len - k would hold. The hop-rate replica asked for the second-zone id
+// fft_len - k must therefore be the conjugate of row k of channels(), which channelizes the real
+// passband replica as the F-engine channelizes the sky.
+
+BOOST_AUTO_TEST_CASE(second_zone_ids_are_the_conjugates_of_the_folded_rows) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("GLO_L1OF");
+    BOOST_REQUIRE(sig != nullptr);
+    const double bin_w = FS / (2 * N);
+    // carrier on bin 12 of 20, which folds onto bin 8
+    ChannelizedReplicaBank bank(*sig, FS, 12 * bin_w, N, P, dsp::Window::Hamming, {1});
+    const long long ws = 3 * 2 * N * 7;
+    const int n_hops = 400;
+    const std::vector<int> want = {11, 12, 13};
+    for (double dop : {0.0, 1200.0, -1200.0}) {
+        const auto folded = bank.channels(0, ws, 61.0, dop, n_hops);
+        const auto hop = bank.channels_hoprate(0, ws, 61.0, dop, n_hops, want);
+        for (size_t ci = 0; ci < want.size(); ++ci) {
+            std::vector<cf> conj_row = folded[(size_t)(2 * N - want[ci])];
+            for (cf& v : conj_row)
+                v = std::conj(v);
+            BOOST_CHECK_MESSAGE(rel_err(hop[ci], conj_row) < 1e-5,
+                                "dop " << dop << " id " << want[ci] << " err "
+                                       << rel_err(hop[ci], conj_row));
+        }
+        // the Doppler keeps its sign: the replica at -dop is another signal
+        if (dop != 0.0) {
+            const auto wrong = bank.channels_hoprate(0, ws, 61.0, -dop, n_hops, {12});
+            std::vector<cf> conj_row = folded[8];
+            for (cf& v : conj_row)
+                v = std::conj(v);
+            BOOST_CHECK_GT(rel_err(wrong[0], conj_row), 0.5);
+        }
+        // and the power is where the fold puts it: bin 8, not bin 2 or 5
+        double p8 = 0.0, p5 = 0.0;
+        for (int h = 0; h < n_hops; ++h) {
+            p8 += std::norm(folded[8][(size_t)h]);
+            p5 += std::norm(folded[5][(size_t)h]);
+        }
+        BOOST_CHECK_GT(p8, 100.0 * p5);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(covering_bins_take_the_second_zone_only_when_asked) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("GLO_L1OF");
+    BOOST_REQUIRE(sig != nullptr);
+    const double bin_w = FS / (2 * N);
+    const double margin = 0.3e6;
+    for (bool zone2 : {false, true}) {
+        const gnss::Channelization chz{FS, N, P, dsp::Window::Hamming, false, false, zone2};
+        // carrier on bin 12: wholly above Nyquist
+        ChannelizedReplicaBank above(*sig, chz, 12 * bin_w, {1});
+        const auto a = above.covering_bins(0.0, margin, 0);
+        if (zone2)
+            BOOST_CHECK(a == (std::vector<int>{11, 12, 13}));
+        else
+            BOOST_CHECK(a.empty());
+        // carrier just below Nyquist: its lobe reaches both zones, never the Nyquist bin
+        ChannelizedReplicaBank straddle(*sig, chz, 9.8 * bin_w, {1});
+        const auto s = straddle.covering_bins(0.0, margin, 0);
+        if (zone2)
+            BOOST_CHECK(s == (std::vector<int>{9, 11}));
+        else
+            BOOST_CHECK(s == (std::vector<int>{9}));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(fdma_hoprate_matches_exact_with_offset) {
     // The hop-rate generator computes its own carrier, so the offset must reach it as well as
     // channels(); GnssChannelizedSearch builds its replica on the hop-rate path.

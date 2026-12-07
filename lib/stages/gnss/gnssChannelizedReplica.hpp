@@ -27,6 +27,15 @@ namespace gnss {
  * The bank folds newest-first (dsp::pfb_fold), so its channel k is the conjugate of channel k
  * of a PFB that folds in time order, as the CHORD F-engine and @ref fftwEngine do. The stages
  * conjugate the data to match (their @c conjugate key).
+ *
+ * Real input has @c spectrum_length channels, but a signal above the Nyquist frequency is in
+ * them too, folded: DFT bin k of a real input is the conjugate of bin fft_len - k. So a channel
+ * id k with spectrum_length < k < fft_len names the second Nyquist zone's channel at
+ * k * sample_rate / fft_len, whose data are channel fft_len - k's, conjugated (for the stages:
+ * left unconjugated). With those ids a carrier above Nyquist is an ordinary carrier:
+ * @ref chan_freq and the hop-rate replica take them as they are, and the covering channels
+ * include them when @c second_zone is set. The replica rows of
+ * ChannelizedReplicaBank::channels() stop at spectrum_length.
  */
 struct Channelization {
     double sample_rate = 0.0;                  ///< input samples per second (I/Q pairs count once)
@@ -42,6 +51,9 @@ struct Channelization {
     /// k of the conjugated data. Off, the replica leaves that phase out; a delay of one sample
     /// absorbs most of it.
     bool time_order_fold = false;
+    /// The consumer holds second-Nyquist-zone channels (real input only): the covering channels
+    /// then run over both zones.
+    bool second_zone = false;
 
     /// Input samples per hop.
     int fft_len() const {

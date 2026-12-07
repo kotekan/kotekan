@@ -923,6 +923,42 @@ inline constexpr SignalDescriptor GLO_L2OF_MC = {
     /*tdm_phase=*/0,
 };
 
+/// GLONASS L1OF (~1602 MHz): GLO_L2OF's code and data on the L1 comb, frequency channel k at
+/// 1602.0 + k*0.5625 MHz, k = -7..+6 (7.31 MHz), the per-satellite offset set as for GLO_L2OF.
+/// At CHORD's 3200 MS/s the comb straddles the 1600 MHz Nyquist frequency: the channels k >= -3
+/// arrive folded, in the second Nyquist zone (see Channelization). The Manchester halves of the
+/// 20 ms bit are its secondary here, ten +1 periods then ten -1, so a search over the 20
+/// alignments (GnssChannelizedSearch nh_search) integrates across them; the data sign of each
+/// bit stays unknown.
+inline constexpr SignalDescriptor GLO_L1OF = {
+    "GLO_L1OF",
+    1602.0e6,
+    511e3,
+    511,
+    1e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/20,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
+/// GLONASS L1OF with the Manchester halves tiled into the code, as GLO_L2OF_MC.
+inline constexpr SignalDescriptor GLO_L1OF_MC = {
+    "GLO_L1OF_MC",
+    1602.0e6,
+    511e3,
+    10220,
+    20e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
 /// GLONASS L2OC-p (1248.06 MHz), the modernised CDMA pilot, 2.06 MHz above the L2OF k = 0
 /// centre; GLONASS-K satellites only. Its base ranging code is L3OC-p's (glonassL2OCCode expands
 /// generate_l3ocp_code()): each base chip becomes [0, 0, +chip, -chip], BOC(1,1) plus data/pilot
@@ -1063,7 +1099,7 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
     &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
     &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
-    &GLO_L2P_MS};
+    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {

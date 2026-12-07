@@ -27,6 +27,8 @@
  * whose component [0], the low nibble, is imag. Swapping the nibbles gives i*conj(x): the
  * magnitudes are unchanged, so power-only checks cannot see it, but the despread does not
  * match the replica. The imaginary part is negated, which the CHORD F-engine's output needs.
+ * A stream of second-Nyquist-zone channels (gnss::Channelization) is the exception: its data
+ * are the tapped channels' conjugated once more, so it is decoded with @c conjugate false.
  *
  * Output values are in lsb; the search normalizes.
  *
@@ -36,7 +38,7 @@
  * @conf n_elements    must be 1 (default 1)
  * @conf element       must be 0 (default 0)
  * @conf samples_per_data_set  hops per frame
- * @conf conjugate     must be true (default true)
+ * @conf conjugate     Bool (default true). False for a stream of second-Nyquist-zone channels.
  *
  * Both buffers carry GnssChanMetadata; each frame's sample_seq is copied to its output.
  */
@@ -52,6 +54,7 @@ private:
     Buffer* out_buf;
     int _n_chan;
     int _n_hops;
+    bool _conjugate;
 };
 
 #endif // GNSS_CHORD_DEQUANTIZE_HPP

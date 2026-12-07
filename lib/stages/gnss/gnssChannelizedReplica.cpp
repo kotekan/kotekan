@@ -22,7 +22,7 @@
 #include "gpsL5Code.hpp"    // for generate_l5i_code, generate_l5q_code
 #include "guowang1202Code.hpp"
 
-#include <algorithm> // for max
+#include <algorithm> // for fill, max
 #include <cassert>   // for assert (FDMA filter/PRN pairing)
 #include <cmath>     // for cos, floor, llround, M_PI
 #include <mutex>     // for lock_guard
@@ -191,14 +191,14 @@ std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
                 tiled.push_back((int8_t)(a[(size_t)i] * beidou::B3I_NH20[(size_t)k]));
         return tiled;
     }
-    if (name == "GLO_L2OF") {
+    if (name == "GLO_L2OF" || name == "GLO_L1OF") {
         // No PRN: FDMA satellites share one code and are separated by carrier, which is
         // set_prn_freq_offsets()'s job.
         (void)prn;
         const auto& a = glonass::ca_code();
         return std::vector<int8_t>(a.begin(), a.end());
     }
-    if (name == "GLO_L2OF_MC") {
+    if (name == "GLO_L2OF_MC" || name == "GLO_L1OF_MC") {
         // The shared C/A code tiled by the Manchester halves of a 20 ms bit (ten +1 periods,
         // ten -1): a code phase in this 10220-chip space is cp + 511 * (period index mod 20).
         (void)prn;
@@ -417,6 +417,10 @@ ChannelizedReplicaBank::ChannelizedReplicaBank(const SignalDescriptor& sig,
             _secondary.assign(beidou::B1I_NH20.begin(), beidou::B1I_NH20.end());
         else if (name == "GLO_L3OC_P") // shared NH10 on the pilot (10 ms); tiled in GLO_L3OC_P_NH
             _secondary.assign(glonass::L3OC_NH10.begin(), glonass::L3OC_NH10.end());
+        else if (name == "GLO_L1OF") { // the Manchester halves of a 20 ms bit
+            _secondary.assign(20, 1);
+            std::fill(_secondary.begin() + 10, _secondary.end(), -1);
+        }
         _secondary_length = (int)_secondary.size();
     }
 
@@ -558,11 +562,15 @@ double ChannelizedReplicaBank::carrier_offset(int prn_index) const {
 
 std::vector<int> ChannelizedReplicaBank::covering_bins(double doppler_hz, double doppler_margin_hz,
                                                        int prn_index) const {
-    // Global bin grid, natural order: bin j centred at j*Fs/(2N) over [0, Fs/2) for real input.
-    std::vector<ChannelBand> chans(_N);
+    // Global bin grid, natural order: bin j centred at j*Fs/(2N) over [0, Fs/2) for real input,
+    // and with second_zone the bins N < j < 2N as well (see Channelization).
+    const int n_bins = _chz.second_zone && !_chz.complex_input ? _fft_len : _N;
+    std::vector<ChannelBand> chans;
+    chans.reserve((size_t)n_bins);
     const double bin_w = _sample_rate / _fft_len;
-    for (int j = 0; j < _N; ++j)
-        chans[j] = {(freq_id_t)j, _chz.chan_freq(j), bin_w};
+    for (int j = 0; j < n_bins; ++j)
+        if (j != _N)
+            chans.push_back({(freq_id_t)j, _chz.chan_freq(j), bin_w});
     SignalDescriptor local = _sig;
     local.carrier_hz = carrier_offset(prn_index);
     const double max_dop = std::abs(doppler_hz) + doppler_margin_hz;

@@ -26,12 +26,11 @@ GnssChordDequantize::GnssChordDequantize(Config& config, const std::string& uniq
 
     _n_chan = config.get<int>(unique_name, "n_channels");
     _n_hops = config.get<int>(unique_name, "samples_per_data_set");
-    // Only the single-element conjugated decode exists; refuse a config asking for another.
+    _conjugate = config.get_default<bool>(unique_name, "conjugate", true);
+    // Only the single-element decode exists; refuse a config asking for another.
     if (config.get_default<int>(unique_name, "n_elements", 1) != 1
-        || config.get_default<int>(unique_name, "element", 0) != 0
-        || !config.get_default<bool>(unique_name, "conjugate", true)) {
-        FATAL_ERROR("GnssChordDequantize[{:s}]: only n_elements 1, element 0 and conjugate true "
-                    "are supported",
+        || config.get_default<int>(unique_name, "element", 0) != 0) {
+        FATAL_ERROR("GnssChordDequantize[{:s}]: only n_elements 1 and element 0 are supported",
                     unique_name);
         return;
     }
@@ -71,8 +70,9 @@ void GnssChordDequantize::main_thread() {
             gnss44::unpack(in[k], 1.0f, &re, &im);
             // The CHORD F-engine's output is conjugated relative to this decode (or its nibbles
             // are swapped; the two differ by a constant phase, which no downstream product
-            // sees). Without the conjugate the GNSS despread matches no satellite.
-            out[k] = std::complex<float>(re, -im);
+            // sees). Without the conjugate the GNSS despread matches no satellite, except in
+            // second-Nyquist-zone channels, which are the conjugates of the tapped ones.
+            out[k] = std::complex<float>(re, _conjugate ? -im : im);
         }
 
         // The search anchors its code phases to the absolute sample index, so sample_seq must
