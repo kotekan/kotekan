@@ -30,6 +30,9 @@
  * packet in the output frame in a location determined by the seq number in the header.
  * This means the location in the output frame corresponds to an exact seq number and time.
  *
+ * Packets the F-engine flagged in the footer (an error in the within-crate data shuffle, see
+ * iceBoardShuffle) are dropped, and their samples are marked lost.
+ *
  * @note It is important that this handler is paired with a zeroSample stage to zero out
  *       memory which this handler did not fill because the packet was lost or invalid.
  *
@@ -66,6 +69,14 @@ protected:
 
     bool copy_packet(struct rte_mbuf* mbuf);
 
+    /**
+     * @brief Checks the FPGA shuffle flags in the footer, and adds to their counters.
+     *
+     * @param mbuf The packet to check
+     * @return true if the packet can be used, false if an error flag is set.
+     */
+    bool check_fpga_shuffle_flags(struct rte_mbuf* mbuf);
+
     /// The output buffer
     Buffer* out_buf;
 
@@ -92,6 +103,19 @@ protected:
 
     /// Maximum number of frames to capture (used for burst captures), 0 = unlimited
     uint64_t capture_n_frames;
+
+    /// Error counts of each of the 16 lanes of the within-crate data shuffle
+    uint64_t fpga_second_stage_shuffle_errors[16] = {0};
+
+    /// Counters of the flags for a CRC error, a missing or short packet, a long packet and a
+    /// FIFO overflow (sticky) on ANY lane of the within-crate data shuffle
+    uint64_t fpga_second_stage_crc_errors = 0;
+    uint64_t fpga_second_stage_missing_short_errors = 0;
+    uint64_t fpga_second_stage_long_errors = 0;
+    uint64_t fpga_second_stage_fifo_overflow_errors = 0;
+
+    /// The number of packets dropped because an error flag was set
+    uint64_t rx_shuffle_flags_set = 0;
 };
 
 iceBoardStandard::iceBoardStandard(kotekan::Config& config, const std::string& unique_name,
@@ -130,6 +154,17 @@ iceBoardStandard::iceBoardStandard(kotekan::Config& config, const std::string& u
     kotekan::restServer::instance().register_get_callback(
         endpoint_name, [&](kotekan::connectionInstance& conn) {
             nlohmann::json info = get_json_port_info();
+
+            std::vector<uint64_t> second_stage_errors;
+            second_stage_errors.assign(fpga_second_stage_shuffle_errors,
+                                       fpga_second_stage_shuffle_errors + 16);
+            info["fpga_second_stage_shuffle_errors"] = second_stage_errors;
+            info["fpga_second_stage_crc_errors"] = fpga_second_stage_crc_errors;
+            info["fpga_second_stage_missing_short_errors"] = fpga_second_stage_missing_short_errors;
+            info["fpga_second_stage_long_errors"] = fpga_second_stage_long_errors;
+            info["fpga_second_stage_fifo_overflow_errors"] = fpga_second_stage_fifo_overflow_errors;
+            info["shuffle_flags_set"] = rx_shuffle_flags_set;
+
             conn.send_json_reply(info);
         });
 }
@@ -147,9 +182,17 @@ inline int iceBoardStandard::handle_packet(struct rte_mbuf* mbuf) {
         // Setup the first buffer frame for copying data into
         if (!iceBoardStandard::advance_frame(last_seq, true))
             return -1; // This catches the exit condition.
+
+        // The frame starts at the alignment edge.  If this packet is past the edge, or is
+        // dropped below, the samples up to the next accepted packet are lost.
+        last_seq -= samples_per_packet;
     } else {
         cur_seq = iceBoardHandler::get_mbuf_seq_num(mbuf);
     }
+
+    // Check footers.  The lost packet system fills in the samples of a dropped packet.
+    if (unlikely(!iceBoardStandard::check_fpga_shuffle_flags(mbuf)))
+        return 0;
 
     int64_t diff = iceBoardHandler::get_packet_diff();
 
@@ -311,6 +354,39 @@ inline bool iceBoardStandard::copy_packet(struct rte_mbuf* mbuf) {
     copy_block(&mbuf, (uint8_t*)&out_frame[sample_location * sample_size],
                sample_size * samples_per_packet, &pkt_offset);
     return true;
+}
+
+inline bool iceBoardStandard::check_fpga_shuffle_flags(struct rte_mbuf* mbuf) {
+
+    const int flag_len = 4; // 32-bits = 4 bytes
+    const int rounding_factor = 2;
+
+    while (mbuf->next != nullptr)
+        mbuf = mbuf->next;
+
+    assert(mbuf->data_len >= flag_len + rounding_factor);
+    const uint32_t flag_value =
+        *rte_pktmbuf_mtod_offset(mbuf, uint32_t*, mbuf->data_len - flag_len - rounding_factor);
+
+    // The most significant 16 bits are the flags of the within-crate data shuffle, laid out
+    // as in iceBoardShuffle.  A single crate has no between-crate shuffle, but its error
+    // flags (bits 8 to 10) reject a packet all the same.  The FIFO overflow flags are sticky,
+    // so they are counted but do not reject a packet.
+    fpga_second_stage_fifo_overflow_errors += (flag_value >> 31) & 1;
+    if ((flag_value & 0x70000700) == 0)
+        return true;
+
+    for (int i = 0; i < 16; ++i)
+        fpga_second_stage_shuffle_errors[i] += (flag_value >> (12 + i)) & 1;
+
+    fpga_second_stage_missing_short_errors += (flag_value >> 28) & 1;
+    fpga_second_stage_long_errors += (flag_value >> 29) & 1;
+    fpga_second_stage_crc_errors += (flag_value >> 30) & 1;
+
+    rx_shuffle_flags_set += 1;
+    rx_errors_total += 1;
+
+    return false;
 }
 
 #endif
