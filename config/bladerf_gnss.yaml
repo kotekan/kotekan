@@ -601,18 +601,6 @@ l2oc_rec_buf:
     metadata_pool: gnss_pool
     num_frames: 64
     frame_size: 14 * 44 * 4 + 14 * 3 * 9 * 4
-# L2OC's data slots (the unpublished L2 CSI) on the candidate GLO_L2_CSI code, despread at the
-# L2OC tracker's seeds, and its 2 ms symbols.
-l2ocd_epl_buf:
-    kotekan_buffer: standard
-    metadata_pool: gnss_pool
-    num_frames: 8
-    frame_size: 89776
-l2ocd_rec_buf:
-    kotekan_buffer: standard
-    metadata_pool: gnss_pool
-    num_frames: 64
-    frame_size: 14 * 44 * 4
 
 # GLONASS L2P (5.11 Mcps on L2OF's carriers, in quadrature with L2OF): DFT bins 7 to 14, frame
 # positions 39 to 46 (1237.5-1252.8 MHz). That holds every slot's +-5.11 MHz main lobe except
@@ -663,7 +651,6 @@ gputrack:
         l3oc_epl_buf: l3oc_epl_buf
         l3ocd_epl_buf: l3ocd_epl_buf
         l2oc_epl_buf: l2oc_epl_buf
-        l2ocd_epl_buf: l2ocd_epl_buf
         l2p_epl_buf: l2p_epl_buf
     commands:
         - name: cudaInputData
@@ -976,11 +963,6 @@ gputrack:
           set_trim_endpoint: /l2oc_track/set_trim
           get_prns_endpoint: /l2oc_track/get_prns
           set_prns_endpoint: /l2oc_track/set_prns
-          # The data slots on the candidate L2 CSI code (the L1OCd Gold code for the slot): one
-          # 2 ms period a record pair. A test: no ICD defines this component.
-          data:
-              signal: GLO_L2_CSI
-              gpu_mem_output: l2ocd_epl
         - name: cudaGnssTrack
           gpu_mem_input: gnss_chan_frame
           gpu_mem_output: l2p_epl
@@ -1088,10 +1070,6 @@ gputrack:
         - name: cudaOutputData
           gpu_mem: l2oc_epl
           out_buf: l2oc_epl_buf
-          in_buf: q_valve_buf
-        - name: cudaOutputData
-          gpu_mem: l2ocd_epl
-          out_buf: l2ocd_epl_buf
           in_buf: q_valve_buf
         - name: cudaOutputData
           gpu_mem: l2p_epl
@@ -1488,19 +1466,6 @@ l2oc_combine:
     n_prn: 14
     integration_length: 200
     record_export: 64
-l2ocd_assemble:
-    kotekan_stage: GnssGpuRecordAssemble
-    in_buf: l2ocd_epl_buf
-    out_buf: l2ocd_rec_buf
-    prns: *l3oc_prns
-# One decision per 2 ms code period (the slides' 500 sps); on the same carrier phase as the pilot.
-l2ocd_symbols:
-    kotekan_stage: GnssNavSymbols
-    pilot_buf: l2oc_rec_buf
-    data_buf: l2ocd_rec_buf
-    n_prn: 14
-    symbol_records: 2
-    offset_deg: 0
 
 l2p_assemble:
     kotekan_stage: GnssGpuRecordAssemble
