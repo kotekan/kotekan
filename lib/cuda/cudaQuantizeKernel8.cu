@@ -116,8 +116,8 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
     // Calculate offset and scale.
     // There are 254 possible uint8 values since we don't use 0 or 255 for regular values.
     // Values are reconstructed as `offset + scale * n`, with `uint8 n`.
-    // NaN in the input, and samples the packet loss mask marks as invalid, are represented as
-    // `n = 0`.
+    // NaN and infinity in the input, and samples the packet loss mask marks as invalid, are
+    // represented as `n = 0`.
     constexpr int outi_min = 1;
     constexpr int outi_max = 254;
     constexpr float outf_min = outi_min - 0.5f;
@@ -160,9 +160,9 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
             const float y = scale == 0 ? 0.0f : (x - offset) / scale;
             // Round
             const int j = sane_lrint(y);
-            // Clamp; use 0 for nan and for invalid samples
+            // Clamp; use 0 for nan, infinity, and invalid samples
             const bool valid = pl_mask[time * pl_mask_stride + freq];
-            const int k = !valid || isnan(x) ? 0 : max(outi_min, min(outi_max, j));
+            const int k = !valid || !isfinite(x) ? 0 : max(outi_min, min(outi_max, j));
             // Store
             outputi[out_ind] = k;
         }
@@ -334,7 +334,7 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
         const float offsetf = __half2float(offseth);
         const float scalef = __half2float(scaleh);
         const auto quantize = [&](const float x, const bool valid) {
-            if (!valid || isnan(x))
+            if (!valid || !isfinite(x))
                 return 0;
             const float y = scalef == 0 ? 0.0f : (x - offsetf) / scalef;
             return __float2int_rn(fminf(fmaxf(y, float(outi_min)), float(outi_max)));

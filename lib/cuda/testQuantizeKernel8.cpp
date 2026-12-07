@@ -356,20 +356,24 @@ public:
                                             FATAL_ERROR("Unexpected value {}", i);
                                         const float x = i == 0 ? 0.0f / 0.0f : offset + scale * i;
 
-                                        // Masked values are encoded as 0
-                                        if (!valid(freq, time)) {
+                                        // Masked values, nan, and infinity are encoded as 0
+                                        if (!valid(freq, time) || !isfinite(expected_x)) {
                                             if (i != 0)
-                                                FATAL_ERROR("Found masked value encoded as {}: "
-                                                            "beam {}, freq {}, time {}",
+                                                FATAL_ERROR("Found masked or non-finite value "
+                                                            "encoded as {}: beam {}, freq {}, "
+                                                            "time {}",
                                                             int(i), beam, freq, time);
                                             continue;
                                         }
+                                        // Valid values are never encoded as 0
+                                        if (i == 0)
+                                            FATAL_ERROR("Found valid value encoded as 0: beam {}, "
+                                                        "freq {}, time {}",
+                                                        beam, freq, time);
 
                                         bool isgood = false;
 
                                         // Allow the value to be clamped
-                                        if (i == 0 && isnan(expected_x))
-                                            isgood = true;
                                         if (i == 1 && x > expected_x)
                                             isgood = true;
                                         if (i == 254 && x < expected_x)
