@@ -304,26 +304,13 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
         const float scale = in_range / outf_range;
         const float offset = minval - outf_min * scale;
 
-        const float inv_offset = -offset / scale;
-        const float inv_scale = 1.0f / scale;
         __half offseth = __float2half_rn(offset);
         __half scaleh = __float2half_rn(scale);
-        __half inv_offseth = __float2half_rn(inv_offset);
-        __half inv_scaleh = __float2half_rn(inv_scale);
 
         // Avoid non-finite numbers
         if (!isfinite(__half2float(offseth)) || !isfinite(__half2float(scaleh))) {
-            // Offset or scale are non-finite
             offseth = __float2half_rn(0.0f);
             scaleh = __float2half_rn(0.0f);
-            inv_offseth = __float2half_rn(0.0f);
-            inv_scaleh = __float2half_rn(0.0f);
-        } else if (!isfinite(__half2float(inv_offseth)) || !isfinite(__half2float(inv_scaleh))) {
-            // Offset and scale are fine, but the inverse scale is non-finite. This means the scale
-            // is too close to zero.
-            scaleh = __float2half_rn(0.0f);
-            inv_offseth = __float2half_rn(0.0f);
-            inv_scaleh = __float2half_rn(0.0f);
         }
 
         if (chunk == thread)
