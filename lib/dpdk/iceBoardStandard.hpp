@@ -9,6 +9,7 @@
 
 #include "Config.hpp"
 #include "ICETelescope.hpp"
+#include "NDArray.hpp" // for GenericNDArray, NDArray
 #include "Telescope.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
@@ -18,6 +19,8 @@
 #include "prometheusMetrics.hpp"
 #include "restServer.hpp"
 #include "util.h"
+
+#include <vector> // for vector
 
 /**
  * @brief DPDK Packet handler for capturing one port's data and placing it in one buffer
@@ -36,11 +39,12 @@
  *
  * @par Buffers
  * @buffer out_buf  Kotekan buffer to place the packets in.
- *       @buffer_format unit8_t array of FPGA packet contents
+ *       @buffer_format int4x2_swapped_withoffset "E" [T, F, E]: every time sample holds the
+ *                      num_local_freq frequencies of the stream, each with all elements
  *       @buffer_metadata chordMetadata
  * @buffer lost_samples_buf Kotekan buffer of flags (one per time sample)
- *       @buffer_format unit8_t array of flags
- *       @buffer_metadata none
+ *       @buffer_format uint8 "lost_samples" [T], 1 = lost
+ *       @buffer_metadata chordMetadata
  *
  * @conf  fpga_dataset          String. The dataset ID for the data being received from
  *                              the F-engine.
@@ -104,6 +108,16 @@ iceBoardStandard::iceBoardStandard(kotekan::Config& config, const std::string& u
     lost_samples_buf->register_producer(unique_name);
     // We want to make sure the flag buffers are zeroed between uses.
     lost_samples_buf->zero_frames();
+
+    out_buf->ensure_frame_desc(
+        kotekan::NDArray<kotekan::GetType<kotekan::int4x2_swapped_withoffset>::type, 3>::describe(
+            "E",
+            {ptrdiff_t(out_buf->frame_size) / sample_size, num_local_freq,
+             sample_size / num_local_freq},
+            {"T", "F", "E"}, {1, 1, 1}));
+    lost_samples_buf->ensure_frame_desc(
+        kotekan::NDArray<kotekan::GetType<kotekan::uint8>::type, 1>::describe(
+            "lost_samples", {ptrdiff_t(lost_samples_buf->frame_size)}, {"T"}, {1}));
 
     fpga_dataset = config.get_default<dset_id_t>("/fpga_dataset", "id", dset_id_t::null);
 
@@ -201,22 +215,48 @@ inline bool iceBoardStandard::advance_frame(uint64_t new_seq, bool first_time) {
 
     // Set metadata values.
     out_buf->allocate_new_metadata_object(out_frame_id);
+    auto meta = get_chord_metadata(out_buf, out_frame_id);
+    meta->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
+    meta->set_first_packet_recv_time(now);
+    meta->set_fpga_seq_num(new_seq);
+    meta->set_time_downsampling_fpga(1);
 
-    get_chord_metadata(out_buf, out_frame_id)->set_first_packet_recv_time(now);
-
-    get_chord_metadata(out_buf, out_frame_id)->set_fpga_seq_num(new_seq);
-
-    if (tel.gps_time_enabled()) {
-        struct timespec gps_time = tel.to_time(new_seq);
-        get_chord_metadata(out_buf, out_frame_id)->set_gps_time(gps_time);
-    }
+    struct timespec gps_time = {0, 0};
+    if (tel.gps_time_enabled())
+        gps_time = tel.to_time(new_seq);
+    meta->set_gps_time(gps_time);
 
     stream_t encoded_id = ice_encode_stream_id(port_stream_id);
-    get_chord_metadata(out_buf, out_frame_id)->set_stream_id(encoded_id);
-    get_chord_metadata(out_buf, out_frame_id)->set_dataset_id(fpga_dataset);
+    meta->set_stream_id(encoded_id);
+    meta->set_dataset_id(fpga_dataset);
+
+    // The frequencies of this stream, in the order they are in each time sample
+    std::vector<int> coarse_freq(num_local_freq);
+    for (int32_t i = 0; i < num_local_freq; ++i)
+        coarse_freq[i] = tel.to_freq_id(encoded_id, i);
+    const std::vector<int> freq_upchan_factor(num_local_freq, 1);
+    const std::vector<int> freq_upchan_index(num_local_freq, 0);
+    meta->set_coarse_freq(coarse_freq);
+    meta->set_freq_upchan_factor(freq_upchan_factor);
+    meta->set_freq_upchan_index(freq_upchan_index);
 
     // The zeroSamples stage adds the lost samples of the frame to this count
-    get_chord_metadata(out_buf, out_frame_id)->set_lost_timesamples(0);
+    meta->set_lost_timesamples(0);
+    meta->set_rfi_flagged_samples(0);
+
+    // The lost samples flags cover all frequencies of the stream
+    lost_samples_buf->allocate_new_metadata_object(lost_samples_frame_id);
+    auto lost_samples_meta = get_chord_metadata(lost_samples_buf, lost_samples_frame_id);
+    lost_samples_meta->set_from_frame_desc(
+        lost_samples_buf->get_frame_desc<kotekan::GenericNDArray>());
+    lost_samples_meta->set_first_packet_recv_time(now);
+    lost_samples_meta->set_fpga_seq_num(new_seq);
+    lost_samples_meta->set_time_downsampling_fpga(1);
+    lost_samples_meta->set_gps_time(gps_time);
+    lost_samples_meta->set_dataset_id(fpga_dataset);
+    lost_samples_meta->set_coarse_freq(coarse_freq);
+    lost_samples_meta->set_freq_upchan_factor(freq_upchan_factor);
+    lost_samples_meta->set_freq_upchan_index(freq_upchan_index);
 
     return true;
 }
