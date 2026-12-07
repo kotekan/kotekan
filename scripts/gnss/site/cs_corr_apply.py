@@ -26,11 +26,15 @@ table the broker reads:
 Which term a record gets, per satellite (catalogue number; a satellite's second code is tabled
 under catnum + 10000) and per pass:
   live    the live product's entry for that satellite when its fit window overlaps the record,
-          it is confirmed, its halves agree and its dt error is within --max-dt-err.
+          it is confirmed (fitted from rows above 30 deg elevation at the tracking receiver),
+          its halves agree and its dt error is within --max-dt-err.
   prior   else the slow product: the satellite's frame and clock line, with the dt of the same
           pass on an earlier day (the ground track repeats every dt_repeat_s; a pass within
           --match-min minutes of k repeats, the smallest k first; k = 0 is the same orbit seen
-          at the other site), else the median dt of its passes.
+          at the other site). The product lists only passes it could measure well, so a pass
+          may be missing: then the dt the rest of the train had on that orbit (the satellites
+          follow one ground track minutes apart and share most of dt) plus this satellite's
+          usual offset from the train, else the median dt of its passes.
 A term is only applied to a record built from the SAME elements it was fitted against (TLE
 epoch within 1 s): dt means nothing against other elements. --write-elements writes the
 product's elements as a TLE file for the table builder, which keeps the two the same.
@@ -54,6 +58,8 @@ SENTINEL = {
 }
 # A sweep step's clk_s is a few tens of us; a builder's baked theta is up to 1 ms.
 BAKED_CLK_S = 50e-6
+# The train's six satellites pass within ~54 min on one orbit; the next orbit is ~108 min on.
+TRAIN_S = 3000.0
 
 
 def gpst_of_unix(u):
@@ -111,7 +117,36 @@ def clock_terms(line, off_us=0.0):
     }
 
 
-def prior_term(rec, sat, repeat_s, match_s, max_k=4):
+def train_dt(sats, norad, tca, repeat_s, match_s, max_k=4):
+    """(dt, note) for a pass the product has no dt for: the median dt of the train's other
+    satellites on that orbit (their passes within match_s of tca less k repeats, smallest k
+    with two or more), plus this satellite's median offset from the train on the orbits where
+    both were measured. None when no orbit has two others."""
+
+    def others(t, skip):
+        out = []
+        for n, s in sats.items():
+            if n == skip or s.get("status") != "ok":
+                continue
+            c = [p for p in s.get("passes") or [] if abs(p["t_unix"] - t) <= match_s]
+            if c:
+                out.append(min(c, key=lambda p: abs(p["t_unix"] - t))["dt_s"])
+        return out
+
+    off = []
+    for p in sats[norad].get("passes") or []:
+        o = others(p["t_unix"], norad)
+        if len(o) >= 2:
+            off.append(p["dt_s"] - statistics.median(o))
+    bias = statistics.median(off) if off else 0.0
+    for k in range(max_k + 1):
+        o = others(tca - k * repeat_s, norad)
+        if len(o) >= 2:
+            return statistics.median(o) + bias, "train of %d + %d repeats, offset %+.3f s" % (len(o), k, bias)
+    return None
+
+
+def prior_term(rec, sat, repeat_s, match_s, max_k=4, sats=None, norad=None):
     """(corr, None) from the slow product's entry `sat` for this record, or (None, reason)."""
     if sat.get("status") != "ok" or "clock" not in sat or "frame" not in sat:
         return None, "product status %s" % sat.get("status")
@@ -129,6 +164,10 @@ def prior_term(rec, sat, repeat_s, match_s, max_k=4):
             p = min(cand, key=lambda p: abs(tca - (p["t_unix"] + k * repeat_s)))
             best = (p["dt_s"], "pass %s + %d repeats" % (p["t_utc"], k), p.get("dt_err_s"))
             break
+    if best is None and sats is not None:
+        tr = train_dt(sats, norad, tca, repeat_s, max(match_s, TRAIN_S), max_k)
+        if tr is not None:
+            best = (tr[0], tr[1], None)
     if best is None:
         best = (statistics.median(p["dt_s"] for p in passes), "median of %d passes" % len(passes), None)
     c = {"along_dt_s": round(float(best[0]), 4), "dR_m": sat["frame"]["dR_m"], "dN_m": sat["frame"]["dN_m"]}
@@ -144,6 +183,8 @@ def live_term(rec, e, max_dt_err, min_rows, pad_s=120.0):
         return None, "not confirmed"
     if e.get("dt_halves_flag"):
         return None, "halves disagree"
+    if e.get("dt_basis", "el30") != "el30":
+        return None, "no high-elevation rows yet"
     if e.get("dt_err_s") is None or e["dt_err_s"] > max_dt_err or e.get("n_rows", 0) < min_rows:
         return None, "dt error %s over %d rows" % (e.get("dt_err_s"), e.get("n_rows", 0))
     if abs(e["dt_s"]) > 1.0:
@@ -169,7 +210,7 @@ def db_theta(db):
     return out
 
 
-def apply(staging, prior, live, db=None, max_dt_err=0.03, min_rows=30, match_s=1800.0):
+def apply(staging, prior, live, db=None, max_dt_err=0.015, min_rows=30, match_s=1800.0):
     """(doc, counts): the corrected table from the staging doc and the products."""
     sats = (prior or {}).get("satellites") or {}
     lsats = (live or {}).get("satellites") or {}
@@ -191,7 +232,7 @@ def apply(staging, prior, live, db=None, max_dt_err=0.03, min_rows=30, match_s=1
         if n in lsats:
             c, why = live_term(r, lsats[n], max_dt_err, min_rows)
         if c is None:
-            c, why_p = prior_term(r, sats[n], repeat_s, match_s)
+            c, why_p = prior_term(r, sats[n], repeat_s, match_s, sats=sats, norad=n)
             if c is None:
                 note("uncorrected: " + why_p)
                 recs.append(r)
@@ -205,7 +246,7 @@ def apply(staging, prior, live, db=None, max_dt_err=0.03, min_rows=30, match_s=1
             continue
         r["clk_s"] = clk0
         r["corr"] = c
-        note(c["src"] + (" (median dt)" if c["dt_from"].startswith("median") else ""))
+        note(c["src"] + {"med": " (median dt)", "tra": " (train dt)"}.get(c["dt_from"][:3], ""))
         recs.append(r)
     doc = {k: v for k, v in staging.items() if k != "records"}
     doc.update(
@@ -297,7 +338,7 @@ def main(argv=None):
     ap.add_argument("--prior", required=True, help="gx10-cs-orbit/1 product")
     ap.add_argument("--live", help="gx10-cs-live/1 product")
     ap.add_argument("--db", help="the staging builder's satellite database, to take its theta back out of clk_s")
-    ap.add_argument("--max-dt-err", type=float, default=0.03, help="largest live dt error used (s)")
+    ap.add_argument("--max-dt-err", type=float, default=0.015, help="largest live dt error used (s)")
     ap.add_argument("--min-rows", type=int, default=30, help="fewest fit rows of a live entry used")
     ap.add_argument("--match-min", type=float, default=30.0, help="pass matching window for the prior's dt (min)")
     ap.add_argument("--write-elements", help="write the product's elements to this TLE file for the builder")

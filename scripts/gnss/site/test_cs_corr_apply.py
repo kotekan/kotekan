@@ -118,6 +118,29 @@ class TestApply(unittest.TestCase):
             with self.assertRaises(ValueError):
                 [int(r["prn"]) for r in ca.load_json(p)["records"]]
 
+    def test_live_needs_high_rows(self):
+        doc, _ = ca.apply(staging(), prior(), live(dt_basis="all"), DB)
+        c = doc["records_corr"][0]["corr"]
+        self.assertEqual(c["src"], "prior")
+        self.assertIn("high-elevation", c["live_not_used"])
+
+    def test_train_dt_for_a_missing_pass(self):
+        # 69582 has no pass on the orbit of the third record; two followers do, and 69582 runs
+        # 0.10 s behind them where all three were measured
+        pr = prior()
+        t1 = T0 + 300.0 - REPEAT
+        pr["satellites"]["69582"]["passes"] = [dict(t_utc=ca.iso(t1), t_unix=t1, dt_s=-0.207, dt_err_s=0.004)]
+        for n, a, b in (("69583", -0.107, -0.050), ("69588", -0.109, -0.054)):
+            pr["satellites"][n] = dict(status="ok", elements=["x", L1, "2"], frame=dict(dR_m=0.0, dN_m=0.0),
+                                       clock=dict(theta_us=1.0, t_ref_unix=T0, rate_ns_s=0.0),
+                                       passes=[dict(t_utc=ca.iso(t1 + 660), t_unix=t1 + 660, dt_s=a, dt_err_s=0.004),
+                                               dict(t_utc=ca.iso(t1 + 7100), t_unix=t1 + 7100, dt_s=b, dt_err_s=0.004)])
+        doc, counts = ca.apply(staging(), pr, None, DB)
+        c = doc["records_corr"][2]["corr"]
+        self.assertAlmostEqual(c["along_dt_s"], -0.052 - 0.099, places=3)
+        self.assertTrue(c["dt_from"].startswith("train of 2 + 1 repeats"))
+        self.assertEqual(counts["prior (train dt)"], 1)
+
     def test_rewrite_only_on_change(self):
         a = ca.apply(staging(), prior(), live(), DB)[0]
         b = ca.apply(staging(), prior(), dict(live(), generated_utc="2026-12-08T04:50:00Z"), DB)[0]
