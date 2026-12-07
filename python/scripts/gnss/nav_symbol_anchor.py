@@ -28,7 +28,11 @@ The newest decision rather than symbol 0: a stream can start on seeds that mispl
 millisecond and keep going once the broker corrects it, the edge moving a record. A stream is
 not anchored under GEO_MIN_SNR_DB (noise: a slot the tracker holds without a signal), without a
 label offset, or with its edge further than GEO_MAX_RESID_S from the grid. Their sign stays
-open: posted resolved false.
+open: posted resolved false, UNLESS the stage has fixed the stream's polarity from its frame
+sync (GnssNavSymbols sync_word; get_status sync.polarity != 0): its decisions are then the true
+signs, and the anchor is posted with sign +1, resolved true. The sync's satellite-time index is
+logged against SYNC_MOD: GLONASS P frames (1000 symbols, 4 s) start on the 4 s boundaries of
+UTC, which are index 500 mod 1000 on GPST (12-07 analysis, bladerf/glonass/l2p_analysis).
 
 The index (CHORD's key): floor(t / T_sym), t the satellite clock's transmit time in seconds
 since 1980-01-06 on the system's own scale (GPST, GST = GPST, BDT = GPST - 14 s; GLONASS on
@@ -77,6 +81,8 @@ SLACK = {"BDS_B2B_BCNAV3": 3}
 PERIOD = {"GAL_E5AI_FNAV": 500, "BDS_B2A_BCNAV2": 600, "BDS_B2B_BCNAV3": 1000}
 # symbol stage -> (sys, NSYM sig code, symbol period s) for streams anchored from geometry
 GEO_SOURCES = {"l2p_symbols": ("R", 10, 0.004)}
+# symbol stage -> (frame length in symbols, the sync's expected satellite-time index mod it)
+SYNC_MOD = {"l2p_symbols": (1000, 500)}
 # An edge whose transmit time is this far off the symbol grid is not anchored.
 GEO_MAX_RESID_S = 1e-3
 # Nor is a stream under this decision SNR (the symbol stage's snr_db, ~2-5 dB on noise): nothing
@@ -372,6 +378,31 @@ def run(a):
                         )
                     )
                     label_logged = [label]
+            # Streams the stage has fixed the polarity of (sync_word): their decisions are the
+            # true signs. Needs no label, so it runs before the label check below.
+            for r in rows:
+                if "stream_id" not in r:
+                    continue
+                prn, sid = int(r["prn"]), int(r["stream_id"])
+                key = (sig, prn, sid)
+                sy = r.get("sync") or {}
+                if key in anchors and not anchors[key][3] and sy.get("polarity"):
+                    # the stage fixed this stream's polarity from its frame sync
+                    k, sv, _, _ = anchors[key]
+                    anchors[key] = (k, sv, 1, True)
+                    post.append(key)
+                    msg = ""
+                    if ep in SYNC_MOD and sy.get("last", -1) >= 0:
+                        L, want_mod = SYNC_MOD[ep]
+                        d = ((sv + int(sy["last"]) - k - want_mod + L // 2) % L) - L // 2
+                        msg = ", sync at satellite-time index %d (%+d symbols from %d mod %d)" % (
+                            sv + int(sy["last"]) - k, d, want_mod, L)
+                    log(
+                        "%s %s%02d stream %d: sign RESOLVED by the frame sync (polarity %+d, %d "
+                        "sync(s), last with %d error(s))%s"
+                        % (ep, sysc, prn, sid, int(sy["polarity"]), int(sy.get("n_sync", 0)),
+                           int(sy.get("last_err", -1)), msg)
+                    )
             if label is None:
                 continue
             for r in rows:

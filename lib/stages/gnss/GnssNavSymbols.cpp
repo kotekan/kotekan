@@ -70,6 +70,20 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
         _tracks.emplace_back(_symbol_records, periods, _rec_samples, _rec_dt, _pilot_buf != nullptr,
                              offset_deg * M_PI / 180.0, (size_t)keep, _symbol_chips > 0.0);
     _prn.assign((size_t)_n_prn, 0);
+    const std::string word = config.get_default<std::string>(unique_name, "sync_word", "");
+    for (char c : word) {
+        if (c != '+' && c != '-')
+            FATAL_ERROR("GnssNavSymbols[{:s}]: sync_word holds only '+' and '-'", unique_name);
+        _sync_word.push_back(c == '+' ? 1 : -1);
+    }
+    _sync_max_err = config.get_default<int>(unique_name, "sync_max_errors", 2);
+    _sync_period = config.get_default<int>(unique_name, "sync_period", 0);
+    if (!_sync_word.empty() && (_sync_word.size() > (size_t)keep || _sync_max_err < 0
+                                || 2 * _sync_max_err >= (int)_sync_word.size()))
+        FATAL_ERROR("GnssNavSymbols[{:s}]: sync_word longer than symbol_export, or "
+                    "sync_max_errors not under half its length",
+                    unique_name);
+    _sync.assign((size_t)_n_prn, SyncState{});
     _sent_n.assign((size_t)_n_prn, 0);
     _sent_t0.assign((size_t)_n_prn, -1.0);
 
@@ -131,7 +145,45 @@ void GnssNavSymbols::push_records(const float* pilot, const float* data, long lo
                 r.data = r.head = 0.0;
         }
         t.push(r);
+        if (!_sync_word.empty())
+            scan_sync(p);
     }
+}
+
+void GnssNavSymbols::scan_sync(int p) {
+    const gnss::NavSymbolTrack& t = _tracks[(size_t)p];
+    SyncState& S = _sync[(size_t)p];
+    const long long first = t.n_sym - (long long)t.sym.size();
+    if (t.t0 != S.t0 || t.n_sym < S.scanned) { // a new stream: unresolved again
+        S = SyncState{};
+        S.t0 = t.t0;
+        S.scanned = first;
+    }
+    const long long W = (long long)_sync_word.size();
+    // Each window [j - W, j) of decisions still held, ending past the last scan.
+    for (long long j = std::max(S.scanned + 1, first + W); j <= t.n_sym; ++j) {
+        int agree = 0;
+        for (long long i = 0; i < W; ++i)
+            agree += _sync_word[(size_t)i] * t.sym[(size_t)(j - W + i - first)];
+        const int err_pos = (int)((W - agree) / 2), err_neg = (int)((W + agree) / 2);
+        const int err = std::min(err_pos, err_neg);
+        if (err > _sync_max_err)
+            continue;
+        const long long at = j - W;
+        // The first sync of a stream, or one off the grid of the last, needs at most one error.
+        const bool on_grid =
+            S.last >= 0 && (_sync_period <= 0 || (at - S.last) % _sync_period == 0);
+        if (!on_grid && err > 1)
+            continue;
+        const int pol = err_pos <= err_neg ? 1 : -1;
+        if (S.pol != 0 && pol != S.pol)
+            S.n_flip++;
+        S.pol = pol;
+        S.last = at;
+        S.last_err = err;
+        S.n_sync++;
+    }
+    S.scanned = std::max(S.scanned, t.n_sym);
 }
 
 void GnssNavSymbols::main_thread() {
@@ -200,8 +252,9 @@ void GnssNavSymbols::emit_symbols() {
             r.t0 = t.t0;
             r.sym_dt = (double)_symbol_records * _rec_dt;
             r.t_dec = now;
+            const int pol = _sync_word.empty() || _sync[(size_t)p].pol == 0 ? 1 : _sync[(size_t)p].pol;
             for (long long i = 0; i < n; ++i)
-                r.sign[i] = t.sym[t.sym.size() - (size_t)n + (size_t)i];
+                r.sign[i] = (int8_t)(pol * t.sym[t.sym.size() - (size_t)n + (size_t)i]);
             rows.push_back(r);
         }
     }
@@ -236,9 +289,12 @@ void GnssNavSymbols::get_status_callback(kotekan::connectionInstance& conn) {
             // differ and the decoder merges them by their overlap.
             nlohmann::json bits = nlohmann::json::array();
             nlohmann::json soft = nlohmann::json::array();
+            const SyncState* S = _sync_word.empty() ? nullptr : &_sync[(size_t)p];
+            const int pol = S == nullptr || S->pol == 0 ? 1 : S->pol;
             for (size_t k = 0; k < t.sym.size(); ++k) {
-                bits.push_back({(int)k, (int)t.sym[k]});
-                soft.push_back((int)std::lround(std::clamp(10.0f * t.soft[k], -9999.0f, 9999.0f)));
+                bits.push_back({(int)k, pol * (int)t.sym[k]});
+                soft.push_back(
+                    pol * (int)std::lround(std::clamp(10.0f * t.soft[k], -9999.0f, 9999.0f)));
             }
             const long long first = t.n_sym - (long long)t.sym.size();
             rows.push_back({{"prn", _prn[(size_t)p]},
@@ -260,6 +316,12 @@ void GnssNavSymbols::get_status_callback(kotekan::connectionInstance& conn) {
                               {"br", _symbol_records},
                               {"bits", bits},
                               {"soft", soft}}}});
+            if (S != nullptr)
+                rows.back()["sync"] = {{"polarity", S->pol},
+                                       {"n_sync", S->n_sync},
+                                       {"n_flip", S->n_flip},
+                                       {"last", S->last},
+                                       {"last_err", S->last_err}};
         }
     }
     conn.send_json_reply(rows);

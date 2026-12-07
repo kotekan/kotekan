@@ -1498,6 +1498,11 @@ l2p_symbols:
     # A slot the tracker holds without a signal decides noise (2-6 dB here); locked ones run
     # 10-24 dB (12-04). Nothing else shows a P stream is a signal, so the quiet ones send nothing.
     min_snr_db: 10.0
+    # The P message's frame sync (12-07, bladerf/glonass/l2p_analysis): 32 symbols opening every
+    # 4 s frame of 1000. It fixes each stream's sign, so the feed's P records go out resolved.
+    sync_word: "+--++---+-+++-++++-++-+-+++-++--"
+    sync_period: 1000
+    sync_max_errors: 2
     out_buf: l2p_navsym_buf
 
 b2b_assemble:

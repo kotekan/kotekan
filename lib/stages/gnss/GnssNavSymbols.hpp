@@ -75,6 +75,18 @@
  *                       is below it writes nothing to out_buf, and its decisions meanwhile are
  *                       dropped: with no decoder to show a stream is a signal (GLO_L2P, anchored
  *                       from geometry), a slot without one must not feed its noise on.
+ * @conf sync_word       String (default none). A frame sync pattern of '+' and '-' (GLO_L2P: the 32
+ *                       symbols that open every 4 s frame). Each stream scans its decisions for
+ *                       it; a match within @c sync_max_errors fixes the stream's polarity, and
+ *                       from then on out_buf's rows and get_status's bits and soft carry the TRUE
+ *                       sign (decision x polarity). A later sync of the other sign is a slip: the
+ *                       polarity follows it. A stream's first sync, and one off the
+ *                       @c sync_period grid of the last, is taken only with at most one error. A new stream starts unresolved
+ *                       (polarity 0: decisions as decided). get_status adds sync: {polarity,
+ *                       n_sync, n_flip, last (stream index of the newest sync's first symbol),
+ *                       last_err}.
+ * @conf sync_max_errors Int (default 2). Mismatched symbols a sync may have.
+ * @conf sync_period     Int (default 0 = none). Symbols from one sync to the next (GLO_L2P 1000).
  * @conf chip_rate       Double, with symbol_chips. The code's chip rate, Hz.
  * @conf carrier_hz      Double, with symbol_chips. The signal's nominal carrier, Hz.
  */
@@ -91,6 +103,8 @@ private:
     void push_records(const float* pilot, const float* data, long long seq);
     /// Write the decisions made since the last call to out_buf, if any.
     void emit_symbols();
+    /// Scan slot @p p's decisions since the last scan for the sync word (under _m).
+    void scan_sync(int p);
 
     Buffer* _pilot_buf;
     Buffer* _data_buf;
@@ -104,6 +118,20 @@ private:
     std::mutex _m; ///< guards _tracks and _prn against get_status
     std::vector<gnss::NavSymbolTrack> _tracks;
     std::vector<int> _prn; ///< the PRN each track follows; 0 = none
+
+    /// A stream's frame-sync polarity (sync_word).
+    struct SyncState {
+        double t0 = -1.0;      ///< the stream (track t0) this state belongs to
+        long long scanned = 0; ///< decisions scanned: the next window ends at this index
+        int pol = 0;           ///< +1 / -1: the factor that makes decisions true; 0 unresolved
+        long long last = -1;   ///< stream index of the newest sync's first symbol
+        long long n_sync = 0, n_flip = 0;
+        int last_err = -1;
+    };
+    std::vector<int8_t> _sync_word; ///< +-1; empty = no sync scan
+    int _sync_max_err = 2;
+    long long _sync_period = 0;
+    std::vector<SyncState> _sync;
 
     Buffer* _out_buf = nullptr;
     int _out_frame = 0;
