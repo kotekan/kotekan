@@ -195,8 +195,8 @@ public:
         const auto& frequency_channels = upchan_schedule.get_frequency_channels();
         for (const int channel : frequency_channels) {
             const float frequency = telescope.to_freq_MHz(freq_id_t(channel)) * 1.0e+6f;
-            // The fine channels count up in sky frequency in odd Nyquist zones and down in even
-            // ones (CHIME)
+            // The frequency in MHz rises with the fine-channel index in odd Nyquist zones and
+            // falls in even ones (CHIME), where sampling conjugates the signal
             const float frequency_spacing = (telescope.nyquist_zone() % 2 ? 1 : -1)
                                             * telescope.freq_width_MHz(freq_id_t(channel))
                                             * 1.0e+6f;
