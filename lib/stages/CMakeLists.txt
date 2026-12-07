@@ -69,6 +69,7 @@ add_library(
     gnss/GnssCoherentCombiner.cpp
     gnss/gnssCombinerChain.cpp
     gnss/GnssCskDespread.cpp
+    gnss/GnssHalfSymbols.cpp
     gnss/GnssNavSymbols.cpp
     gnss/gnssNavSymbols.cpp
     gnss/GnssNavSymbolSend.cpp

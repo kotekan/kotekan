@@ -102,6 +102,17 @@ bool overlay_apply(const std::vector<std::complex<double>>& a, const std::vector
     return true;
 }
 
+std::array<std::complex<double>, 2> split_despread(const std::vector<std::complex<double>>& z,
+                                                   const std::vector<int8_t>& code, size_t split) {
+    if (z.size() != code.size() || split > code.size())
+        throw std::invalid_argument("split_despread: z and code sizes differ, or split is past "
+                                    "the end");
+    std::array<std::complex<double>, 2> out{};
+    for (size_t j = 0; j < code.size(); ++j)
+        out[j < split ? 0 : 1] += (double)code[j] * z[j];
+    return out;
+}
+
 OverlayWipeResult coherent_sum(const std::vector<std::complex<double>>& a) {
     // Rotate the sum onto the real axis and take the orthogonal component as the noise.
     using cd = std::complex<double>;

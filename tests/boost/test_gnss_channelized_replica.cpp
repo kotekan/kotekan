@@ -465,6 +465,60 @@ BOOST_AUTO_TEST_CASE(hoprate_adjoint_is_transpose) {
     }
 }
 
+// CentiSpace-1's data code changes sign at chip 0 and chip 1023 of its 2046-chip period, in
+// quadrature with its pilot: each period's chip outputs (hoprate_adjoint) split there give both
+// half-period symbols at full amplitude. GnssHalfSymbols reads the code this way.
+BOOST_AUTO_TEST_CASE(split_despread_reads_half_period_symbols) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("CS_1176");
+    BOOST_REQUIRE(sig != nullptr);
+    const double fs = 122.88e6, f_off = 1176.45e6 - 1225.0e6;
+    gnss::Channelization chz{fs, 64, 4, dsp::Window::Hamming, true, true};
+    gnss::ChannelizedReplicaBank bank(*sig, chz, f_off, {25, 1365});
+    const std::vector<int> want = {37, 38, 39, 40, 41};
+    const long long ws = 122880LL * 100000 + 640;
+    const int n_hops = 8 * 1920;
+    const int pattern[] = {1, 1, -1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, 1, -1, -1};
+    auto sym = [&](long long half) { return pattern[((half % 16) + 16) % 16]; };
+    for (double dop : {0.0, 21000.0}) {
+        const double cp = 517.25;
+        const auto f = bank.hoprate_filter(want, dop, -1);
+        const auto pilot = bank.hoprate_stream(f, 0, ws, cp, dop, n_hops);
+        const auto data = bank.hoprate_stream(f, 1, ws, cp, dop, n_hops, [&](long long chip) {
+            return (float)sym(chip >= 0 ? chip / 1023 : -((-chip + 1022) / 1023));
+        });
+        std::vector<std::vector<cf>> x(want.size(), std::vector<cf>(n_hops));
+        for (size_t c = 0; c < want.size(); ++c)
+            for (int m = 0; m < n_hops; ++m)
+                x[c][m] = pilot[c][m] + cf(0.0f, -1.0f) * data[c][m]; // data 90 deg behind
+        std::vector<const cf*> ptr;
+        for (auto& row : x)
+            ptr.push_back(row.data());
+        const double cps =
+            bank.eff_chip_rate() / fs * (1.0 + bank.code_doppler_sign * dop / sig->carrier_hz);
+        const double c0 = cp + (double)ws * cps;
+        int checked = 0;
+        // whole periods well inside the window, clear of the filter's edges
+        for (long long F = (long long)std::ceil(c0 / 2046) + 1;
+             (F + 2) * 2046 < c0 + (n_hops - 8) * 64 * cps; ++F) {
+            std::vector<std::complex<double>> z(2046);
+            bank.hoprate_adjoint(f, ws, cp, dop, n_hops, ptr, F * 2046, z);
+            const auto ph = gnss::split_despread(z, bank.full_code(0), 1023);
+            const auto dh = gnss::split_despread(z, bank.full_code(1), 1023);
+            const std::complex<double> ref = ph[0] + ph[1];
+            for (int k = 0; k < 2; ++k) {
+                const double s = (dh[k] * std::conj(ref) * std::complex<double>(0.0, 1.0)).real()
+                                 / std::norm(ref) * 2.0;
+                BOOST_CHECK_MESSAGE(std::fabs(s - sym(2 * F + k)) < 0.1,
+                                    "dop " << dop << " period " << F << " half " << k << ": "
+                                           << s << " for " << sym(2 * F + k));
+                BOOST_CHECK_CLOSE(std::abs(ph[k]), std::abs(ref) / 2.0, 5.0);
+            }
+            checked++;
+        }
+        BOOST_CHECK_GE(checked, 5);
+    }
+}
+
 // Real samples through the same time-order fold, at the airspy geometry: 20 MSPS, 10 channels
 // of 1 MHz, 1000 hops per millisecond.
 BOOST_AUTO_TEST_CASE(real_time_order_fold_matches_fftwengine_fold) {

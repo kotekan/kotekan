@@ -20,6 +20,7 @@
 #ifndef GNSS_CHANNELIZED_DESPREAD_HPP
 #define GNSS_CHANNELIZED_DESPREAD_HPP
 
+#include <array>   // for array
 #include <complex> // for complex
 #include <cstdint> // for int8_t
 #include <vector>  // for vector
@@ -81,6 +82,16 @@ bool overlay_apply(const std::vector<std::complex<double>>& a, const std::vector
                    const std::vector<std::complex<double>>* head,
                    std::vector<std::complex<double>>& out_a,
                    std::vector<std::complex<double>>* out_head);
+
+/**
+ * One code period despread in two parts, for a data symbol that changes inside the period
+ * (CentiSpace-1: two 1023-chip symbols per 2046-chip code). @p z holds the period's chip outputs
+ * (ChannelizedReplicaBank::hoprate_adjoint), chip 0 first, and @p code its chips (+-1). Returns
+ * the sums of code * z over chips [0, split) and [split, code.size()). Throws
+ * std::invalid_argument if the sizes differ or @p split is past the end.
+ */
+std::array<std::complex<double>, 2> split_despread(const std::vector<std::complex<double>>& z,
+                                                   const std::vector<int8_t>& code, size_t split);
 
 } // namespace gnss
 
