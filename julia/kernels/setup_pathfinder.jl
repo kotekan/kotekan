@@ -24,13 +24,13 @@ const F = 464
 # Number of time samples per frame processed by the GPU, times the Kotekan buffer depth
 const T = 4 * 8192
 
-# Maximum number of coarse frequencies per upchannelizer, by upchannelization factor, rounded up
-# to a power of 2. An upchannelizer may feed several FRB output bands (see `F_per_band`). The U = 8
-# upchannelizer feeds the N2 correlator above 1300 MHz, which needs exactly its 96 channels.
+# Maximum number of coarse frequencies per upchannelizer, by upchannelization factor, rounded up.
+# An upchannelizer may feed several FRB output bands (see `F_per_band`). The U = 8 upchannelizer
+# feeds the N2 correlator above 1300 MHz, which needs exactly its 96 channels.
 const F_per_U = Dict(1 => 128, 2 => 128, 4 => 128, 8 => 96, 16 => 128, 32 => 128, 64 => 256, 128 => 96)
 
 # Maximum number of coarse frequencies per FRB output band, by the upchannelization factor of the
-# band's output frequencies, rounded up to a power of 2. This sets the size of the FRB weights.
+# band's output frequencies, rounded up. This sets the size of the FRB weights.
 const F_per_band = Dict(1 => 256, 2 => 128, 4 => 128, 8 => 64, 16 => 64, 32 => 64, 64 => 64, 128 => 96)
 
 # Maximum number of fine frequencies per GPU, for all upchannelization factors combined
