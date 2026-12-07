@@ -564,19 +564,26 @@ def load_gw_table(path, transits=False, sys="W"):
     geometry for the transit sky (sky.transit_sky) only.
 
     `sys` is the constellation the table is for: W (GuoWang) or X (CentiSpace-1, the same table
-    format from the same script, theta from its own pass fits); TLE_SYS lists both."""
+    format from the same script, theta from its own pass fits); TLE_SYS lists both.
+
+    A corrected table (schema chord-gnss-gw-ephem/1, scripts/gnss/site/cs_corr_apply.py) keeps
+    its records under "records_corr": their grid is the elements alone, and a record's "corr"
+    holds what was measured on top (along-track shift, radial and normal offsets, a clock
+    line; _gw_state and _gw_clk apply it). Its "records" is one entry that a reader without
+    "corr" fails on, so that reader keeps its last table and never tracks an uncorrected one."""
     import json
 
     with open(path) as fh:
         doc = json.load(fh)
     out = {}
-    for r in doc.get("transits" if transits else "records", []):
+    key = "transits" if transits else ("records_corr" if "records_corr" in doc else "records")
+    for r in doc.get(key, []):
         r = dict(r, sys=sys, health=0)
         out.setdefault((sys, int(r["catnum" if transits else "prn"])), []).append(r)
     return out
 
 
-def _gw_state(e, t_gpst):
+def _gw_grid(e, t_gpst):
     """Cubic Hermite interpolation of a GuoWang table record (position and velocity at the
     grid points); a few ms past either end (the light-time step) is extrapolated."""
     pos, vel, dt = e["pos"], e["vel"], float(e["dt"])
@@ -604,13 +611,64 @@ def _gw_state(e, t_gpst):
     return p, v
 
 
+def _gw_state(e, t_gpst):
+    """A TLE-table record's ITRS position and velocity at t_gpst, with the record's correction
+    ("corr", optional: a measured per-pass term on top of the elements) applied:
+
+        position(t) = orbit(t + along_dt_s) + dR_m * rhat + dN_m * nhat
+
+    along_dt_s shifts the satellite along its inertial orbit (> 0: ahead of the elements; not
+    the record's "dt", its grid step), so the grid is read that much later and turned back by
+    the Earth's rotation over it; rhat is radial and nhat the orbit normal (r x v_inertial).
+    The grid must then be the elements alone, with nothing baked in. The clock terms of "corr"
+    are sat_pos_clk's (_gw_clk); they add to clk_s, so a sweep step's own offset survives."""
+    c = e.get("corr")
+    if not c:
+        return _gw_grid(e, t_gpst)
+    d = float(c.get("along_dt_s", 0.0))
+    p, v = _gw_grid(e, t_gpst + d)
+    w = OMEGA_E[e["sys"]]
+    if d:
+        cs, sn = math.cos(w * d), math.sin(w * d)
+        p = (p[0] * cs - p[1] * sn, p[0] * sn + p[1] * cs, p[2])
+        v = (v[0] * cs - v[1] * sn, v[0] * sn + v[1] * cs, v[2])
+    dr, dn = float(c.get("dR_m", 0.0)), float(c.get("dN_m", 0.0))
+    if dr or dn:
+        r = math.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
+        rh = (p[0] / r, p[1] / r, p[2] / r)
+        vi = (v[0] - w * p[1], v[1] + w * p[0], v[2])  # inertial velocity, ITRS axes
+        n = (p[1] * vi[2] - p[2] * vi[1], p[2] * vi[0] - p[0] * vi[2], p[0] * vi[1] - p[1] * vi[0])
+        nn = math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
+        nh = (n[0] / nn, n[1] / nn, n[2] / nn)
+        # In the rotating frame rhat turns with the satellite and nhat (fixed inertially)
+        # turns back with the Earth: d(nhat)/dt = -omega x nhat.
+        vr = sum(v[i] * rh[i] for i in range(3))
+        rhd = tuple((v[i] - vr * rh[i]) / r for i in range(3))
+        nhd = (w * nh[1], -w * nh[0], 0.0)
+        p = tuple(p[i] + dr * rh[i] + dn * nh[i] for i in range(3))
+        v = tuple(v[i] + dr * rhd[i] + dn * nhd[i] for i in range(3))
+    return p, v
+
+
+def _gw_clk(e, t_gpst):
+    """A TLE-table record's clock (s): clk_s, plus its correction's offset and line:
+    clk_s + corr.clk_s + corr.clk_rate * (t - corr.clk_ref_gpst)."""
+    clk = float(e.get("clk_s", 0.0))
+    c = e.get("corr")
+    if c:
+        clk += float(c.get("clk_s", 0.0))
+        if c.get("clk_rate"):
+            clk += float(c["clk_rate"]) * (t_gpst - float(c.get("clk_ref_gpst", e["toe_gpst"])))
+    return clk
+
+
 def sat_pos_clk(e, t_gpst):
     """ICD propagation -> ECEF position (m), velocity (m/s), clock offset (s): Kepler for
     G/E/C, the integrated state vector for R, the interpolated TLE table for W (GuoWang).
     t_gpst = seconds since the GPS epoch (continuous, no week rollover)."""
     if e["sys"] in TLE_SYS:
         pos, vel = _gw_state(e, t_gpst)
-        return pos, vel, float(e.get("clk_s", 0.0))
+        return pos, vel, _gw_clk(e, t_gpst)
     if e["sys"] == "S":
         pos, vel = sbas_state(e, t_gpst)
         return pos, vel, e["af0"] + e["af1"] * (t_gpst - e["toc_gpst"])

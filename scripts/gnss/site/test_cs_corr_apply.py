@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""cs_corr_apply: which term each record gets, and that the written table reads back through
+gnss_ephemeris with the clock and the shift applied."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "python", "scripts", "gnss"))
+sys.path.insert(0, HERE)
+
+import cs_corr_apply as ca  # noqa: E402
+import gnss_ephemeris as ge  # noqa: E402
+
+L1 = "1 69582U 26001A   26339.50000000  .00000000  00000-0  00000-0 0  9990"
+EPOCH_GPST = ca.gpst_of_unix(ca.tle_epoch_unix(L1))
+T0 = ca.unix_of_iso("2026-12-08T04:40:00Z")  # a pass one repeat after the 12-07 04:20Z pass
+REPEAT = 86400 + 21.3 * 60
+
+
+def rec(catnum, name, t0_unix, clk_s=-268.98e-6, epoch=EPOCH_GPST):
+    g0 = ca.gpst_of_unix(t0_unix)
+    n = 61
+    pos = [[7.3e6, 100.0 * k, 50.0 * k] for k in range(n)]
+    vel = [[0.0, 10.0, 5.0] for _ in range(n)]
+    return dict(prn=25 if catnum < 70000 else 1365, g2_phase=24, clk_s=clk_s, theta_measured=True, name=name,
+                catnum=catnum, t0_gpst=g0, t1_gpst=g0 + 600.0, dt=10.0, toe_gpst=g0 + 300.0, tca_unix=t0_unix + 300.0,
+                tle_epoch_gpst=epoch, pos=pos, vel=vel)
+
+
+def staging():
+    return dict(schema="chord-gnss-gw-ephem/0", created_unix=1.0, transits=[dict(catnum=69582, t0_gpst=1.0)],
+                records=[rec(69582, "CS05 69582 P1", T0), rec(79582, "CS05 69582 P2", T0),
+                         rec(69582, "CS05 69582 P1", T0 + 6500.0), rec(69999, "CS05 69999 P1", T0)])
+
+
+def prior():
+    t1 = T0 + 300.0 - REPEAT
+    return dict(schema="gx10-cs-orbit/1", generated_utc="2026-12-07T15:50:14Z", dt_repeat_s=REPEAT, satellites={
+        "69582": dict(status="ok", elements=["CENTISPACE-1 G05 69582", L1, "2 69582"],
+                      frame=dict(dR_m=-252.0, dN_m=-89.0, held=True),
+                      clock=dict(theta_us=270.0, t_ref_unix=T0, rate_ns_s=1.0),
+                      passes=[dict(t_utc=ca.iso(t1), t_unix=t1, dt_s=-0.207, dt_err_s=0.004),
+                              dict(t_utc=ca.iso(t1 + 6600), t_unix=t1 + 6600, dt_s=-0.150, dt_err_s=0.004),
+                              dict(t_utc=ca.iso(t1 + 20000), t_unix=t1 + 20000, dt_s=-0.04, dt_err_s=0.004)])})
+
+
+def live(**kw):
+    e = dict(norad=69582, confirmed_utc=ca.iso(T0 + 90), dt_halves_flag=False, dt_s=-0.18, dt_err_s=0.01, n_rows=80,
+             clk_off_us=0.25, fit_window_utc=[ca.iso(T0 + 40), ca.iso(T0 + 90)],
+             elements=dict(tle_epoch="26339.50000000", line1=L1), frame=dict(dR_m=-252.0, dN_m=-89.0),
+             clock_line=dict(theta_us=270.0, t_ref_unix=T0, rate_ns_s=1.0))
+    e.update(kw)
+    return dict(schema="gx10-cs-live/1", generated_utc=ca.iso(T0 + 91), satellites={"69582": e})
+
+
+DB = dict(satellites={"CS05 69582 P1": dict(theta_us=268.98), "CS05 69582 P2": dict(theta_us=268.98),
+                      "CS05 69999 P1": dict(theta_us=10.0)})
+
+
+class TestApply(unittest.TestCase):
+    def test_prior_per_pass(self):
+        doc, counts = ca.apply(staging(), prior(), None, DB)
+        r = doc["records_corr"]
+        # both codes of the satellite get the dt of the same pass one repeat earlier
+        self.assertEqual([x["corr"]["along_dt_s"] for x in r[:2]], [-0.207, -0.207])
+        self.assertEqual(r[2]["corr"]["along_dt_s"], -0.150)
+        self.assertEqual(r[0]["clk_s"], 0.0)  # the builder's theta is out
+        self.assertAlmostEqual(r[0]["corr"]["clk_s"], -270e-6)
+        self.assertAlmostEqual(r[0]["corr"]["clk_rate"], -1e-9)
+        self.assertNotIn("corr", r[3])  # no product: untouched
+        self.assertEqual(r[3]["clk_s"], -268.98e-6)
+        self.assertEqual(doc["transits"], staging()["transits"])
+
+    def test_live_takes_its_pass_only(self):
+        doc, _ = ca.apply(staging(), prior(), live(), DB)
+        r = doc["records_corr"]
+        self.assertEqual([x["corr"]["src"] for x in r[:3]], ["live", "live", "prior"])
+        self.assertEqual(r[0]["corr"]["along_dt_s"], -0.18)
+        self.assertAlmostEqual(r[0]["corr"]["clk_s"], -270.25e-6)
+
+    def test_live_refused(self):
+        for kw, why in ((dict(dt_halves_flag=True), "halves disagree"), (dict(confirmed_utc=None), "not confirmed"),
+                        (dict(dt_err_s=0.05), "dt error"), (dict(elements=dict(line1=L1.replace("339.5", "340.5"))), "elements")):
+            doc, _ = ca.apply(staging(), prior(), live(**kw), DB)
+            c = doc["records_corr"][0]["corr"]
+            self.assertEqual(c["src"], "prior")
+            self.assertIn(why, c["live_not_used"])
+
+    def test_other_elements_untouched(self):
+        s = staging()
+        s["records"][0]["tle_epoch_gpst"] += 86400.0
+        doc, counts = ca.apply(s, prior(), live(), DB)
+        self.assertNotIn("corr", doc["records_corr"][0])
+        self.assertEqual(doc["records_corr"][0]["clk_s"], -268.98e-6)
+        self.assertEqual(counts["uncorrected: elements differ"], 1)
+
+    def test_baked_theta_without_db(self):
+        doc, counts = ca.apply(staging(), prior(), None, None)
+        self.assertNotIn("corr", doc["records_corr"][0])
+        self.assertIn("uncorrected: clk_s holds a baked theta (give --db)", counts)
+
+    def test_reads_back(self):
+        doc, _ = ca.apply(staging(), prior(), live(), DB)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.json")
+            ca.write_atomic(p, json.dumps(doc))
+            eph = ge.load_gw_table(p, sys="X")
+            e = eph[("X", 25)][0]
+            t = e["t0_gpst"] + 100.0
+            self.assertAlmostEqual(ge.sat_pos_clk(e, t)[2], -(270.25e-6 + 1e-9 * 100.0), delta=1e-13)
+            self.assertNotEqual(ge._gw_state(e, t), ge._gw_grid(e, t))
+            self.assertEqual(len(ge.load_gw_table(p, transits=True)), 1)
+            # a reader without "corr" reads "records" and must fail in a way its callers catch
+            with self.assertRaises(ValueError):
+                [int(r["prn"]) for r in ca.load_json(p)["records"]]
+
+    def test_rewrite_only_on_change(self):
+        a = ca.apply(staging(), prior(), live(), DB)[0]
+        b = ca.apply(staging(), prior(), dict(live(), generated_utc="2026-12-08T04:50:00Z"), DB)[0]
+        self.assertEqual(ca.content_key(a), ca.content_key(b))
+        c = ca.apply(staging(), prior(), live(dt_s=-0.17), DB)[0]
+        self.assertNotEqual(ca.content_key(a), ca.content_key(c))
+
+
+if __name__ == "__main__":
+    unittest.main()
