@@ -477,9 +477,11 @@ std::unique_ptr<HighFive::File> N2FileData::_open_or_create_file(const std::stri
 
         // Store physical frequencies (file frequencies) as a dataset, with the coarse freq_id
         // and fine channel of each. Fine channel u of U is centred at an offset of
-        // (u + 1/2) / U - 1/2 coarse channels.
+        // (u + 1/2) / U - 1/2 coarse channels; the fine channels count up in sky frequency in odd
+        // Nyquist zones and down in even ones.
         {
             const size_t U = freq_upchan_factor;
+            const double sign = telescope.nyquist_zone() % 2 ? 1 : -1;
             std::vector<N2::freq_ctype> freq_chans(num_file_f);
             std::vector<uint32_t> freq_ids(num_file_f);
             std::vector<uint32_t> upchan_index(num_file_f);
@@ -487,8 +489,9 @@ std::unique_ptr<HighFive::File> N2FileData::_open_or_create_file(const std::stri
                 const freq_id_t freq_id = min_file_freq_id + f / U;
                 const size_t u = f % U;
                 const double width = telescope.freq_width_MHz(freq_id);
-                freq_chans[f] = N2::freq_ctype{
-                    telescope.to_freq_MHz(freq_id) + width * ((u + 0.5) / U - 0.5), width / U};
+                freq_chans[f] = N2::freq_ctype{telescope.to_freq_MHz(freq_id)
+                                                   + sign * width * ((u + 0.5) / U - 0.5),
+                                               width / U};
                 freq_ids[f] = freq_id;
                 upchan_index[f] = u;
             }

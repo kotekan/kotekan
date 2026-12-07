@@ -1002,6 +1002,8 @@ void N2Accumulate::set_frequencies(const chordMetadata& metadata) {
                                               ? metadata.get_freq_upchan_index()
                                               : std::vector<int>(coarse_freq.size(), 0);
     const int U = _upchannelization_factor;
+    // The fine channels count up in sky frequency in odd Nyquist zones and down in even ones
+    const double sign = _tel.nyquist_zone() % 2 ? 1 : -1;
     _freq_MHz.resize(_num_freq_per_n2k_frame);
     _freq_upchan_index.resize(_num_freq_per_n2k_frame);
     _freq_labels.resize(_num_freq_per_n2k_frame);
@@ -1014,7 +1016,7 @@ void N2Accumulate::set_frequencies(const chordMetadata& metadata) {
                         u, f, U);
         // Fine channel `u` of `U` is centred at an offset of (u + 1/2) / U - 1/2 coarse channels
         _freq_MHz.at(f) =
-            _tel.to_freq_MHz(freq_id) + _tel.freq_width_MHz(freq_id) * ((u + 0.5) / U - 0.5);
+            _tel.to_freq_MHz(freq_id) + sign * _tel.freq_width_MHz(freq_id) * ((u + 0.5) / U - 0.5);
         _freq_upchan_index.at(f) = u;
         _freq_labels.at(f) =
             U == 1 ? std::to_string(freq_id) : fmt::format(fmt("{:d}_{:d}"), freq_id, u);

@@ -57,15 +57,21 @@ static const std::string TEST_GAINS_FILE =
     std::string(TEST_DATA_DIR) + "/baseband_gains/test_gains.h5";
 
 // Install the test telescope: two dishes D00 and D01, with D00 optionally disconnected
-// (typed Missing) so that a DishInputs frame is a proper subset of the array.
-static void set_test_telescope(bool dish0_connected) {
+// (typed Missing) so that a DishInputs frame is a proper subset of the array. With
+// `even_nyquist_zone` the telescope observes the second Nyquist zone, where the frequencies
+// count down.
+static void set_test_telescope(bool dish0_connected, bool even_nyquist_zone = false) {
     nlohmann::json cfg;
     cfg["num_polarizations"] = 2;
     add_test_telescope_config(cfg);
-    if (!dish0_connected) {
+    if (!dish0_connected)
         cfg["telescope"]["dish_inputs"][0]["type"] = "Missing";
-        cfg["/telescope"] = cfg["telescope"];
+    if (even_nyquist_zone) {
+        cfg["telescope"]["nyquist_zone"] = 2;
+        cfg["telescope"]["min_science_freq_MHz"] = 1700.0;
+        cfg["telescope"]["max_science_freq_MHz"] = 1900.0;
     }
+    cfg["/telescope"] = cfg["telescope"];
     kotekan::Config conf;
     conf.update_config(cfg);
     kotekan::configUpdater::instance().apply_config(conf);
@@ -478,7 +484,8 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_index_map_dish_inputs) {
 }
 
 // Upchannelized frames: the file frequency axis runs over the fine channels of a range of
-// coarse channels, with the coarse freq_id and fine channel of each in the index map.
+// coarse channels, with the coarse freq_id and fine channel of each in the index map. The fine
+// channels count up in frequency in odd Nyquist zones and down in even ones.
 BOOST_AUTO_TEST_CASE(test_visfiledata_upchannelized) {
     N2Metadata force_link_marker;
     const size_t num_input = 2;
@@ -487,7 +494,6 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_upchannelized) {
     const size_t num_file_t = 1;
     const size_t U = 4;
     const size_t num_coarse_f = 3;
-    const freq_id_t min_freq_id = get_abs_freq_id(2);
 
     const size_t frame_size = N2FrameDesc::calculate_frame_size(num_input, num_ev, num_prod);
     auto pool = metadataPool::create(1, sizeof(N2Metadata), "test_pool_up", "N2Metadata");
@@ -497,7 +503,6 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_upchannelized) {
     buf.allocate_new_metadata_object(0);
     auto meta = get_N2_metadata(&buf, 0);
     BOOST_REQUIRE(meta);
-    meta->freq_id = min_freq_id + 1;
     meta->freq_upchan_factor = U;
     meta->freq_upchan_index = 3;
     meta->frame_length_fpga_ticks = 100;
@@ -507,41 +512,54 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_upchannelized) {
     fv.vis[0] = N2::cfloat(5.0f, 6.0f);
 
     const std::string base_dir = "test_visfiledata_upchannelized";
-    rm_tree_if_exists(base_dir);
-    ensure_directory(base_dir);
-    ensure_directory(base_dir + "/.partial");
-    {
-        TestVisFileData data(fv, num_file_t, 100.0, 0, base_dir, TEST_GAINS_FILE, min_freq_id,
-                             num_coarse_f, U);
-        BOOST_CHECK_EQUAL(data.num_file_f, num_coarse_f * U);
-        BOOST_REQUIRE(data.add_frame(fv, 0) == N2FileData::AddFrameStatus::Success);
-        const size_t f_index = 1 * U + 3;
-        BOOST_CHECK(data.get_vis(f_index, 0, 0) == N2::cfloat(5.0f, 6.0f));
-        BOOST_CHECK(data.get_vis(f_index - 1, 0, 0) == N2::cfloat(0.0f, 0.0f));
-        const std::vector<std::int32_t> expected_ids{std::int32_t(min_freq_id + 1)};
-        const std::vector<std::int32_t> ids = data.freq_ids_with_frames();
-        BOOST_CHECK_EQUAL_COLLECTIONS(ids.begin(), ids.end(), expected_ids.begin(),
-                                      expected_ids.end());
+    for (const bool even_nyquist_zone : {false, true}) {
+        set_test_telescope(true, even_nyquist_zone);
+        const freq_id_t min_freq_id = get_abs_freq_id(2);
+        meta->freq_id = min_freq_id + 1;
 
-        std::vector<N2::freq_ctype> freqs;
-        std::vector<uint32_t> freq_ids;
-        std::vector<uint32_t> upchan_index;
-        data.h5_file->getDataSet("/index_map/freq").read(freqs);
-        data.h5_file->getDataSet("/index_map/freq_id").read(freq_ids);
-        data.h5_file->getDataSet("/index_map/freq_upchan_index").read(upchan_index);
-        BOOST_REQUIRE_EQUAL(freqs.size(), num_coarse_f * U);
-        const auto& tel = Telescope::instance().cast<CHORDTelescope>();
-        for (size_t f = 0; f < num_coarse_f * U; ++f) {
-            const freq_id_t id = min_freq_id + f / U;
-            const double width = tel.freq_width_MHz(id);
-            BOOST_CHECK_EQUAL(freq_ids.at(f), id);
-            BOOST_CHECK_EQUAL(upchan_index.at(f), f % U);
-            BOOST_CHECK_CLOSE_FRACTION(
-                freqs.at(f).centre, tel.to_freq_MHz(id) + width * ((f % U + 0.5) / U - 0.5), 1e-12);
-            BOOST_CHECK_CLOSE_FRACTION(freqs.at(f).width, width / U, 1e-12);
+        rm_tree_if_exists(base_dir);
+        ensure_directory(base_dir);
+        ensure_directory(base_dir + "/.partial");
+        {
+            TestVisFileData data(fv, num_file_t, 100.0, 0, base_dir, TEST_GAINS_FILE, min_freq_id,
+                                 num_coarse_f, U);
+            BOOST_CHECK_EQUAL(data.num_file_f, num_coarse_f * U);
+            BOOST_REQUIRE(data.add_frame(fv, 0) == N2FileData::AddFrameStatus::Success);
+            const size_t f_index = 1 * U + 3;
+            BOOST_CHECK(data.get_vis(f_index, 0, 0) == N2::cfloat(5.0f, 6.0f));
+            BOOST_CHECK(data.get_vis(f_index - 1, 0, 0) == N2::cfloat(0.0f, 0.0f));
+            const std::vector<std::int32_t> expected_ids{std::int32_t(min_freq_id + 1)};
+            const std::vector<std::int32_t> ids = data.freq_ids_with_frames();
+            BOOST_CHECK_EQUAL_COLLECTIONS(ids.begin(), ids.end(), expected_ids.begin(),
+                                          expected_ids.end());
+
+            std::vector<N2::freq_ctype> freqs;
+            std::vector<uint32_t> freq_ids;
+            std::vector<uint32_t> upchan_index;
+            data.h5_file->getDataSet("/index_map/freq").read(freqs);
+            data.h5_file->getDataSet("/index_map/freq_id").read(freq_ids);
+            data.h5_file->getDataSet("/index_map/freq_upchan_index").read(upchan_index);
+            BOOST_REQUIRE_EQUAL(freqs.size(), num_coarse_f * U);
+            const auto& tel = Telescope::instance().cast<CHORDTelescope>();
+            BOOST_REQUIRE_EQUAL(tel.nyquist_zone(), even_nyquist_zone ? 2 : 1);
+            const double sign = even_nyquist_zone ? -1 : 1;
+            for (size_t f = 0; f < num_coarse_f * U; ++f) {
+                const freq_id_t id = min_freq_id + f / U;
+                const double width = tel.freq_width_MHz(id);
+                BOOST_CHECK_EQUAL(freq_ids.at(f), id);
+                BOOST_CHECK_EQUAL(upchan_index.at(f), f % U);
+                BOOST_CHECK_CLOSE_FRACTION(
+                    freqs.at(f).centre,
+                    tel.to_freq_MHz(id) + sign * width * ((f % U + 0.5) / U - 0.5), 1e-12);
+                BOOST_CHECK_CLOSE_FRACTION(freqs.at(f).width, width / U, 1e-12);
+            }
+            // Fine channel 0 is the lowest of its coarse channel in an odd zone, the highest in
+            // an even one
+            BOOST_CHECK_EQUAL(freqs.at(0).centre > freqs.at(U - 1).centre, even_nyquist_zone);
         }
+        rm_tree_if_exists(base_dir);
     }
-    rm_tree_if_exists(base_dir);
+    set_test_telescope(true);
 }
 
 BOOST_AUTO_TEST_CASE(test_visfiledata_era_and_fraction_guards) {

@@ -147,8 +147,10 @@ Upchannelized data (``freq_upchan_factor`` attribute :math:`U > 1`) splits
 each FPGA channel into :math:`U` fine channels, stored next to each other:
 index :math:`f` is fine channel :math:`u = f \bmod U` of
 ``freq_id`` :math:`= f_{\min} + \lfloor f / U \rfloor`. Fine channel
-:math:`u` is centred at :math:`(u + 1/2)/U - 1/2` FPGA channel widths from
-the FPGA channel's centre and is :math:`1/U` as wide.
+:math:`u` is centred :math:`(u + 1/2)/U - 1/2` FPGA channel widths above
+the FPGA channel's centre in odd Nyquist zones, and as far below it in even
+ones, where the fine channels count down in frequency. It is :math:`1/U` as
+wide.
 ``/index_map/freq_id`` and ``/index_map/freq_upchan_index`` give
 ``freq_id`` and :math:`u` of each index.
 
