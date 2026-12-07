@@ -223,20 +223,23 @@ public:
                                 const int i = i01[time - time2];
                                 const float x = i == -8 ? 0.0f / 0.0f : offset + scale * i;
 
-                                // Masked values are encoded as -8
-                                if (!valid(freq, time)) {
+                                // Masked values, nan, and infinity are encoded as -8
+                                if (!valid(freq, time) || !isfinite(expected_x)) {
                                     if (i != -8)
-                                        FATAL_ERROR("Found masked value encoded as {}: beam {}, "
-                                                    "freq {}, time {}",
+                                        FATAL_ERROR("Found masked or non-finite value encoded as "
+                                                    "{}: beam {}, freq {}, time {}",
                                                     i, beam, freq, time);
                                     continue;
                                 }
+                                // Valid values are never encoded as -8
+                                if (i == -8)
+                                    FATAL_ERROR("Found valid value encoded as -8: beam {}, freq "
+                                                "{}, time {}",
+                                                beam, freq, time);
 
                                 bool isgood = false;
 
                                 // Allow the value to be clamped
-                                if (i == -8 && isnan(expected_x))
-                                    isgood = true;
                                 if (i == -7 && x > expected_x)
                                     isgood = true;
                                 if (i == +7 && x < expected_x)
