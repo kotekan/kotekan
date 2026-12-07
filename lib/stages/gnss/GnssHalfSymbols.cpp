@@ -28,6 +28,9 @@ REGISTER_KOTEKAN_STAGE(GnssHalfSymbols);
 namespace {
 constexpr double PW_ALPHA = 0.02; // the prompt-power average's weight per record (~50 records)
 constexpr double SYM_W = 5e-4;    // the symbol statistics' weight per half-period symbol (~1 s)
+// The pilot amplitude's weight per period (~32 ms). The per-period amplitude ripples by several
+// times, so dividing each symbol by its own period's amplitude buries the data in outliers.
+constexpr double AMP_W = 1.0 / 32.0;
 
 double now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -337,6 +340,7 @@ void GnssHalfSymbols::close_file(Pair& q) {
     std::lock_guard<std::mutex> lk(_m);
     q.path.clear();
     q.n_sym = 0;
+    q.amp = 0.0;
 }
 
 // The code periods whose middle chip falls in this record, under the pilot's model.
@@ -434,9 +438,12 @@ void GnssHalfSymbols::despread(Pair& q, const RecordBatch& b, std::vector<std::c
             q.last_write = now_s();
         }
 
-        // Each half against the pilot over the period, turned by the components' offset.
+        // Each half against the pilot's phase over the period, turned by the components' offset,
+        // in units of the pilot's averaged half-period amplitude.
         const std::complex<double> ref = ph[0] + ph[1];
-        const double half = std::abs(ref) / 2.0;
+        const double mag = std::abs(ref) / 2.0;
+        q.amp = q.amp > 0.0 ? q.amp + AMP_W * (mag - q.amp) : mag;
+        const double half = mag > 0.0 ? q.amp : 0.0;
         Period per{id, 0.0f, 0.0f};
         if (half > 0.0) {
             const std::complex<double> u = std::conj(ref) / std::abs(ref) * turn;

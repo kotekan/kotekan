@@ -62,7 +62,8 @@
  * GET `<unique_name>/get_status`: one row per pair with periods, {prn, data_prn, snr_db, sym_s,
  * pilot_db, age_s, n_period, n_drop, utc_ref, id_ref, path, sym}: sym holds the newest
  * @c symbol_export periods as [id, s0, s1], each half's data symbol against the pilot turned by
- * @c data_offset_deg, in units of the pilot half's amplitude (about +-1); period id starts at
+ * @c data_offset_deg, in units of the pilot half's amplitude averaged over ~32 periods (about
+ * +-1; one period's own amplitude ripples by several times); period id starts at
  * utc_ref + (id - id_ref) * the code period. snr_db is the data symbols' decision SNR over this
  * pass, as GnssNavSymbols reports it, for symbols of sym_s (half the code period); pilot_db is the
  * pilot's prompt power over the median slot's; age_s is the time since the newest period. Each
@@ -145,6 +146,7 @@ private:
         float snr_db = 0.0f;
         double m1 = 0.0, m2 = 0.0; ///< mean |s| and s^2 of this pass's half-period symbols
         long long n_sym = 0;
+        double amp = 0.0; ///< the pilot's half-period amplitude, averaged over periods
         double t_last = 0.0; ///< steady-clock time of the newest period
     };
 
