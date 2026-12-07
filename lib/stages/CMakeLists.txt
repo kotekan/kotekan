@@ -146,6 +146,14 @@ if(FFTW_FOUND)
     target_link_libraries(kotekan_stages PRIVATE ${FFTW_LIBRARIES})
 endif()
 
+# Mali F-engine: the SBC GPU's own OpenCL driver through the ICD loader; independent of USE_OPENCL
+# (which builds lib/opencl for CHIME).
+find_package(OpenCL QUIET)
+if(OpenCL_FOUND)
+    target_sources(kotekan_stages PRIVATE maliFengine.cpp maliFengineKernel.cpp)
+    target_link_libraries(kotekan_stages PRIVATE OpenCL::OpenCL)
+endif()
+
 if(ASDF_CXX_FOUND)
     target_include_directories(kotekan_stages PRIVATE ${ASDF_CXX_INCLUDE_DIRS})
     target_link_options(kotekan_stages PUBLIC ${ASDF_CXX_LDFLAGS})
