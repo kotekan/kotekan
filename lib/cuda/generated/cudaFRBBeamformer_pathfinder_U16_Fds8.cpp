@@ -325,7 +325,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, I_rank> I_lengths = {
         16,
         24,
-        4096,
+        8192,
         1024,
     };
     static constexpr std::array<std::ptrdiff_t, I_rank> I_dimscalings = {

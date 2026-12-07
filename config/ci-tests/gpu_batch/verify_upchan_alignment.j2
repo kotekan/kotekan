@@ -42,7 +42,7 @@ cpu_affinity: []
 {# max_num_channels of each upchannelizer (setup_pathfinder.jl: F_per_U) #}
 {% set max_num_channels = {1: 128, 2: 128, 16: 128} %}
 {# max_num_channels of each FRB1 weights buffer (setup_pathfinder.jl: F_per_band) #}
-{% set max_num_band_channels = {1: 128, 2: 128, 16: 64} %}
+{% set max_num_band_channels = {1: 256, 2: 128, 16: 64} %}
 
 buffer_depth: 4
 num_components: 2
@@ -50,7 +50,7 @@ num_polarizations: 2
 num_dishes: 64
 num_dishes_x: 8
 num_dishes_y: 12
-num_frequencies: 384
+num_frequencies: 464
 num_times: 8192
 frame_arrival_period: num_times * 5.12e-6
 sizeof_float16: 2
@@ -73,17 +73,17 @@ read_until: 5 * frb1_phase_lifetime_in_samples
 frb_num_output_times: 256
 frb1_num_beams_P: 2 * num_dishes_x
 frb1_num_beams_Q: 2 * num_dishes_y
-frb1_num_output_channels: 4096
+frb1_num_output_channels: 8192
 # setFRB1Phase applies bad feed mask frame k to weight frame k.
 bf_mask_lifetime_in_samples: frb1_phase_lifetime_in_samples
 
-frequency_channels: [{% for f in range(384) %}{{ 1536 + 16 * f }}{{ ", " if not loop.last }}{% endfor %}]
+frequency_channels: [{% for f in range(464) %}{{ 768 + 16 * f }}{{ ", " if not loop.last }}{% endfor %}]
 
 # Upchannelization schedule, in global channel ids
 upchan_factors: {{ upchan_factors }}
 upchan_channel_ranges:
 {% for U in upchan_factors %}
-    {{ U }}: [{{ 1536 + 16 * channels[U][0] }}, {{ 1536 + 16 * channels[U][1] }}]
+    {{ U }}: [{{ 768 + 16 * channels[U][0] }}, {{ 768 + 16 * channels[U][1] }}]
 {% endfor %}
 
 telescope:
@@ -107,8 +107,8 @@ telescope:
 {% endfor %}
     sampling_rate_MHz: 3200.0
     fft_length: 16384
-    min_science_freq_MHz: 300.0
-    max_science_freq_MHz: 1500.0
+    min_science_freq_MHz: 150.0
+    max_science_freq_MHz: 1599.8046875
 
 main_pool:
     kotekan_metadata_pool: chordMetadata
