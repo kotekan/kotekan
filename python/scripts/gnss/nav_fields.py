@@ -612,6 +612,8 @@ def _read(bits, start, width, kind):
         v = _u(bits, start, width)
     if kind in ("s", "deg") and v >> (width - 1):
         v -= 1 << width
+    if kind == "m" and v >> (width - 1):  # sign-magnitude (GLONASS)
+        v = -(v & ((1 << (width - 1)) - 1))
     return v
 
 
@@ -622,6 +624,74 @@ def _glo(b, hi, width):
         v = (v << 1) | int(b[i])
     return v
 
+
+# GLONASS L3OC-d CDMA strings (ICD L3 CDMA ed. 1.0, 2016, figures 4.1 and 5.1-5.5, table 5.2):
+# 0-based starts, sign-magnitude ("m") signed fields.
+GLO_L3OC_HDR = [
+    ("OMV, time of the Moscow day", 26, 15, "u", 3, "s"),
+    ("j", 41, 6, "u", 1, ""),
+    ("unhealthy", 47, 1, "u", 1, ""),
+    ("data invalid", 48, 1, "u", 1, ""),
+    ("attitude turn", 53, 1, "u", 1, ""),
+    ("leap second", 54, 2, "u", 1, ""),
+]
+GLO_L3OC = {
+    10: (
+        "ephemeris 1: time and clock",
+        [
+            ("N4, four-year interval", 57, 5, "u", 1, ""),
+            ("NT, day in it", 62, 11, "u", 1, ""),
+            ("satellite type", 73, 3, "u", 1, ""),
+            ("t_b", 82, 10, "u", 90, "s"),
+            ("ephemeris age", 92, 8, "u", 6, "h"),
+            ("clock age", 100, 8, "u", 6, "h"),
+            ("τ", 122, 32, "m", P(-38), "s"),
+            ("γ", 154, 19, "m", P(-48), "s/s"),
+            ("β", 173, 15, "m", P(-57), "1/s"),
+            ("τ_c, GLONASS to Moscow time", 188, 40, "m", P(-31), "s"),
+        ],
+    ),
+    11: (
+        "ephemeris 2: position",
+        [
+            ("x", 57, 40, "m", P(-20), "km"),
+            ("y", 97, 40, "m", P(-20), "km"),
+            ("z", 137, 40, "m", P(-20), "km"),
+            ("ẋ", 177, 35, "m", P(-30), "km/s"),
+            ("ẏ", 212, 35, "m", P(-30), "km/s"),
+        ],
+    ),
+    12: (
+        "ephemeris 3: velocity and offsets",
+        [
+            ("ż", 57, 35, "m", P(-30), "km/s"),
+            ("ẍ", 92, 15, "m", P(-39), "km/s²"),
+            ("ÿ", 107, 15, "m", P(-39), "km/s²"),
+            ("z̈", 122, 15, "m", P(-39), "km/s²"),
+            ("Δτ_L3, pilot less data", 176, 18, "m", P(-38), "s"),
+            ("τ_GPS", 194, 30, "m", P(-38), "s"),
+        ],
+    ),
+    20: (
+        "almanac (j is the satellite described)",
+        [
+            ("satellites in the almanac", 59, 6, "u", 1, ""),
+            ("NA, day", 71, 11, "u", 1, ""),
+            ("signals L1/L2/L3", 82, 3, "u", 1, ""),
+            ("τ_A", 90, 14, "m", P(-20), "s"),
+            ("λ_A", 104, 21, "m", P(-20) * 180, "°"),
+            ("ε_A", 161, 15, "u", P(-20), ""),
+        ],
+    ),
+    25: (
+        "Earth orientation, UTC",
+        [
+            ("NB, day", 57, 11, "u", 1, ""),
+            ("UT1-UTC", 132, 25, "m", P(-16), "s"),
+            ("UTC-TAI", 206, 9, "m", 1, "s"),
+        ],
+    ),
+}
 
 # Galileo E6-B C/NAV: the HAS page header (galileo_cnav).
 E6B_PAGE = [
@@ -757,6 +827,9 @@ def parse(signal, kind, num, bits, frame=None):
     if signal == "BDS_B2B_BCNAV3":
         title, lay = BCNAV3.get(num, ("", []))
         return title, _rows(bits, [("SOW", 6, 20, "u", 1, "s")] + lay)
+    if signal == "GLO_L3OC_NAV":
+        title, lay = GLO_L3OC.get(num, ("", []))
+        return title, _rows(bits, GLO_L3OC_HDR + lay)
     if signal == "GLO_L2OF":
         if num in GLO:
             title, lay = GLO[num]

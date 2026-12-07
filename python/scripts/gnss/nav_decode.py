@@ -50,6 +50,7 @@ import decoded_eph  # noqa: E402
 import eph_cache  # noqa: E402
 import galileo_fnav  # noqa: E402
 import gnss_ephemeris as ge  # noqa: E402
+import glonass_l3oc_predictor  # noqa: E402
 import glonass_nav_predictor  # noqa: E402
 import gnss_skytime  # noqa: E402
 import nav_almanac  # noqa: E402
@@ -131,6 +132,14 @@ DECODERS = {
         "glonass_nav_predictor",
         "GloNavPredictor",
         glonass_nav_predictor.brdc_xcheck,
+        "toe_gpst",
+    ),
+    # GLONASS L3OC-d's CDMA strings: types 10-12 give the ephemeris (the centre of mass).
+    "GLO_L3OC_NAV": (
+        "R",
+        "glonass_l3oc_predictor",
+        "GloL3ocPredictor",
+        glonass_l3oc_predictor.brdc_xcheck,
         "toe_gpst",
     ),
     # E6-B's HAS pages: corrections to the broadcast orbits and clocks, no ephemeris.
@@ -217,6 +226,13 @@ def message_types(signal, st, dec=None, prn=None):
                 newest[m] = (ts, t, b)
         for m, (ts, t, b) in newest.items():
             put("string %d" % m, "string", m, None, t, b, int(ts % 150 // 30) + 1)
+    elif signal == "GLO_L3OC_NAV":
+        newest = {}
+        for typ, bits, t, _ in st.strings.values():
+            if typ not in newest or t > newest[typ][0]:
+                newest[typ] = (t, bits)
+        for typ, (t, bits) in newest.items():
+            put("type %d" % typ, "type", typ, None, t, bits)
     elif signal == "SBAS_L5_DFMC":
         for k, n in st.types.items():
             t, bits = st.newest.get(k, (None, None))
