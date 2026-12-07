@@ -28,16 +28,30 @@ upchannelization_factor_mapping:
 
 # The largest upchannelization factor used in this run. All upchannelizers delay their
 # output so that it is aligned in time with that of the largest factor.
-max_upchannelization_factor: 32
+max_upchannelization_factor: 128
 
-upchan_factors: [8, 16, 32]
+# The FRB output bands keep the upchannelization factors of the mapping above. The FRB1
+# beamformers of the U = 32 and 16 bands sum 4 and 8 fine channels of the U = 128
+# upchannelizer, and that of the U = 8 band sums 8 fine channels of the U = 64 upchannelizer.
+# This avoids the edge effects of the PFB in the fine channels at the edges of the coarse
+# channels.
+
+# The schedule of the upchannelizers (used by setUpchanGain)
+upchan_factors: [64, 128]
 # ranges are [min, max)
 upchan_channel_ranges:
-    32: [0, 1426]
-    16: [1426, 1893]
-    8: [1893, 2048]
+    128: [0, 1893]
+    64: [1893, 2048]
 
-# The GPU-local (not global) channel index range for each upchannelization factor
+# The schedule of the FRB output bands (used by cudaCalcFRB2Weights)
+frb_output_schedule:
+    upchan_factors: [8, 16, 32]
+    upchan_channel_ranges:
+        32: [0, 1426]
+        16: [1426, 1893]
+        8: [1893, 2048]
+
+# The GPU-local (not global) channel index range of each FRB output band
 
 # actual = 0, scaled = 0
 upchan_U64_max_num_channels: 0
@@ -92,18 +106,30 @@ upchan_all_max_num_output_channels: 2048
 upchan_all_min_output_channel: 0
 upchan_all_max_output_channel: upchan_U1_max_output_channel
 
+# The GPU-local channel index range of each upchannelizer
+
+# actual = 55, scaled = 7040
+upchannelizer_U128_max_num_channels: 64
+upchannelizer_U128_min_channel: upchan_U32_min_channel
+upchannelizer_U128_max_channel: upchan_U16_max_channel
+
+# actual = 9, scaled = 576
+upchannelizer_U64_max_num_channels: 16
+upchannelizer_U64_min_channel: upchan_U8_min_channel
+upchannelizer_U64_max_channel: upchan_U8_max_channel
+
 ################################################################################
 
 # Buffers
 
 # Gains
 
-{% for U in [8, 16, 32] %}
+{% for U in [64, 128] %}
 host_upchan_U{{ U }}_gain_buffer:
     kotekan_buffer: ndarray
     num_frames: 1
     value_type: float16
-    extents: [upchan_U{{ U }}_max_num_channels * {{ U }}]
+    extents: [upchannelizer_U{{ U }}_max_num_channels * {{ U }}]
     quantity_name: "G"
     dimnames: ["Fbar"]
     dimscalings: [1]
@@ -112,27 +138,19 @@ host_upchan_U{{ U }}_gain_buffer:
 
 # Packet loss masks
 
-host_upchan_U8_expanded_pl_mask_ringbuffer:
+{% for U in [64, 128] %}
+host_upchan_U{{ U }}_expanded_pl_mask_ringbuffer:
     kotekan_buffer: ring
-    ring_buffer_size: buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U8_max_num_channels * (num_times / 64 / 8)
+    ring_buffer_size: buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * upchannelizer_U{{ U }}_max_num_channels * (num_times / 64 / {{ U }})
     metadata_pool: main_pool
-
-host_upchan_U16_expanded_pl_mask_ringbuffer:
-    kotekan_buffer: ring
-    ring_buffer_size: buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U16_max_num_channels * (num_times / 64 / 16)
-    metadata_pool: main_pool
-
-host_upchan_U32_expanded_pl_mask_ringbuffer:
-    kotekan_buffer: ring
-    ring_buffer_size: buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U32_max_num_channels * (num_times / 64 / 32)
-    metadata_pool: main_pool
+{% endfor %}
 
 # Voltages
 
-{% for U in [8, 16, 32] %}
+{% for U in [64, 128] %}
 host_upchan_U{{ U }}_voltage_ringbuffer:
     kotekan_buffer: ring
-    ring_buffer_size: buffer_depth * num_dishes * num_polarizations * (upchan_U{{ U }}_max_num_channels * {{ U }}) * (num_times / {{ U }})
+    ring_buffer_size: buffer_depth * num_dishes * num_polarizations * (upchannelizer_U{{ U }}_max_num_channels * {{ U }}) * (num_times / {{ U }})
     metadata_pool: main_pool
 {% endfor %}
 
@@ -144,17 +162,17 @@ host_upchan_U{{ U }}_voltage_ringbuffer:
 # amplitude, while noise shrinks by 0.892/sqrt(U). A gain of 0.8 sqrt(U) takes F-engine noise
 # of 2.8 LSB to 2 LSB at the int4 output, leaving headroom for RFI. Such a tone is then
 # multiplied by 0.81 sqrt(U).
-{% for U in [8, 16, 32] %}
+{% for U in [64, 128] %}
 run_set_upchan_U{{ U }}_gain:
     kotekan_stage: setUpchanGain
     upchan_factor: {{ U }}
-    upchan_max_num_channels: upchan_U{{ U }}_max_num_channels
+    upchan_max_num_channels: upchannelizer_U{{ U }}_max_num_channels
     upchan_gain: [{{ ([(0.8 * U ** 0.5) | round(4)] * U) | join(', ') }}]
     upchan_gain_buffer: host_upchan_U{{ U }}_gain_buffer
     metadata_source: host_voltage_buffer
 {% endfor %}
 
-{% for U in [8, 16, 32] %}
+{% for U in [64, 128] %}
 run_upchan_pl_U{{ U }}:
     gpu_0:
         kotekan_stage: cudaProcess
@@ -168,12 +186,12 @@ run_upchan_pl_U{{ U }}:
           expanded_pl_mask_name: pl_expanded_mask
           upchannelized_expanded_pl_mask_name: upchan_U{{ U }}_expanded_pl_mask
           upchannelization_factor: {{ U }}
-          num_frequencies_out: upchan_U{{ U }}_max_num_channels
-          Fmin: upchan_U{{ U }}_min_channel
-          Fmax: upchan_U{{ U }}_max_channel
+          num_frequencies_out: upchannelizer_U{{ U }}_max_num_channels
+          Fmin: upchannelizer_U{{ U }}_min_channel
+          Fmax: upchannelizer_U{{ U }}_max_channel
 {% endfor %}
 
-{% for U in [8, 16, 32] %}
+{% for U in [64, 128] %}
 run_upchan_U{{ U }}:
     gpu_0:
         kotekan_stage: cudaProcess
@@ -193,6 +211,6 @@ run_upchan_U{{ U }}:
           voltage_name: voltage
           upchan_U{{ U }}_gain_name: upchan_U{{ U }}_gain
           upchan_U{{ U }}_voltage_name: upchan_U{{ U }}_voltage
-          Fmin: upchan_U{{ U }}_min_channel
-          Fmax: upchan_U{{ U }}_max_channel
+          Fmin: upchannelizer_U{{ U }}_min_channel
+          Fmax: upchannelizer_U{{ U }}_max_channel
 {% endfor %}

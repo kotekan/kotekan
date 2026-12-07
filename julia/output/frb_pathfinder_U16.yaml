@@ -10,9 +10,10 @@ kernel-description:
     beam-layout: [16, 24]
     dish-layout: [8, 12]
     downsampling-factor: 12
+    frequency-downsampling-factor: 1
     number-of-complex-components: 2
     number-of-dishes: 64
-    number-of-frequencies: 1024
+    number-of-frequencies: 2048
     number-of-polarizations: 2
     number-of-timesamples: 2048
     input-gain: 0.051031036307982884
@@ -24,7 +25,7 @@ kernel-description:
     blocks_per_sm: 4
   call-parameters:
     threads: [32, 6]
-    blocks: [1024]
+    blocks: [2048]
     shmem_bytes: 13920
   kernel-symbol: "_Z3frb5Int32S_S_S_S_S_S_S_13CuDeviceArrayI7Int16x2Li1ELi1EES0_I9Float16x2Li1ELi1EES0_I6Int4x8Li1ELi1EES4_S0_IS_Li1ELi1EE"
   kernel-arguments:
@@ -68,18 +69,18 @@ kernel-description:
       intent: in
       type: Int4
       indices: [C, D, P, Fbar, Tbar]
-      shape: [2, 64, 2, 1024, 2048]
-      strides: [1, 2, 128, 256, 262144]
+      shape: [2, 64, 2, 2048, 2048]
+      strides: [1, 2, 128, 256, 524288]
     - name: "I"
       intent: out
       type: Float16
       indices: [beamP, beamQ, Fbar, Tbar]
-      shape: [16, 24, 4096, 1024]
-      strides: [1, 16, 384, 1572864]
+      shape: [16, 24, 8192, 1024]
+      strides: [1, 16, 384, 3145728]
     - name: "info"
       intent: out
       type: Int32
       indices: [thread, warp, block]
-      shapes: [32, 6, 1024]
+      shapes: [32, 6, 2048]
       strides: [1, 32, 192]
 ...

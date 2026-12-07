@@ -27,7 +27,7 @@
 # loop about 30x slower than a Debug build of the same source. That is not an
 # optimization-level effect (Debug ends up at -O2, Test at -O3); the cause is
 # unidentified, so leave generous margin. Measured on an A40: 13s in a Test
-# build, 3.5s in a Debug build.
+# build, 3.5s in a Debug build, with 128 output channels.
 #
 # The two knobs are `num_times_out` (how much output a comparison needs) and
 # `max_times_per_iteration` (how much the reference computes before publishing
@@ -44,7 +44,7 @@ log_level: info
 
 {% set upchan_factor = 16 %}
 {% set num_taps = 4 %}
-{% set num_frequencies_out = 128 %}
+{% set num_frequencies_out = 256 %}
 {% set upchan_max_num_channels = num_frequencies_out // upchan_factor %}
 
 # These must match the compile-time constants in

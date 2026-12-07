@@ -159,7 +159,7 @@ private:
         "Fbar",
     };
     static constexpr std::array<std::ptrdiff_t, G_rank> G_lengths = {
-        64,
+        2048,
     };
     static constexpr std::array<std::ptrdiff_t, G_rank> G_dimscalings = {
         1,
@@ -237,7 +237,7 @@ private:
     static constexpr std::array<std::ptrdiff_t, Ebar_rank> Ebar_lengths = {
         128,
         2,
-        64,
+        2048,
         1024,
     };
     static constexpr std::array<std::ptrdiff_t, Ebar_rank> Ebar_dimscalings = {

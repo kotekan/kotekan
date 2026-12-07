@@ -10,6 +10,7 @@ kernel-description:
     beam-layout: [16, 24]
     dish-layout: [8, 12]
     downsampling-factor: 96
+    frequency-downsampling-factor: 1
     number-of-complex-components: 2
     number-of-dishes: 64
     number-of-frequencies: 256
@@ -74,8 +75,8 @@ kernel-description:
       intent: out
       type: Float16
       indices: [beamP, beamQ, Fbar, Tbar]
-      shape: [16, 24, 4096, 1024]
-      strides: [1, 16, 384, 1572864]
+      shape: [16, 24, 8192, 1024]
+      strides: [1, 16, 384, 3145728]
     - name: "info"
       intent: out
       type: Int32
