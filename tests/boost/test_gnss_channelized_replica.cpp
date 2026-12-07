@@ -10,6 +10,7 @@
 #include "galileoE5bCode.hpp"          // for e5bi_secondary
 #include "gnssChannelizedDespread.hpp" // for channelized_despread
 #include "gnssChannelizedReplica.hpp"  // for ChannelizedReplicaBank
+#include "glonassL3OCCode.hpp"         // for L3OC_BC5
 #include "gnssSignal.hpp"              // for signal_by_name
 #include "gpsL2CCode.hpp"              // for generate_l2cm_code, generate_l2cl_code
 #include "gpsL5Code.hpp"               // for L5_NH20, L5_NH10 (overlay references)
@@ -856,14 +857,15 @@ BOOST_AUTO_TEST_CASE(data_cs_is_the_primary_under_the_secondary) {
     const auto e5b = galileo::e5bi_secondary();
     const auto b2a = beidou::b2ad_secondary();
     const std::vector<int8_t> cs20(e5a.begin(), e5a.end()), cs4(e5b.begin(), e5b.end()),
-        b2ad(b2a.begin(), b2a.end());
+        b2ad(b2a.begin(), b2a.end()), bc5(glonass::L3OC_BC5.begin(), glonass::L3OC_BC5.end());
     const struct {
         const char* tiled;
         const char* plain;
         const std::vector<int8_t>& sec;
     } cases[] = {{"GAL_E5A_I_CS", "GAL_E5A_I", cs20},
                  {"GAL_E5B_I_CS", "GAL_E5B_I", cs4},
-                 {"BDS_B2A_D_CS", "BDS_B2A_D", b2ad}};
+                 {"BDS_B2A_D_CS", "BDS_B2A_D", b2ad},
+                 {"GLO_L3OC_D_CS", "GLO_L3OC_D", bc5}};
     for (const auto& c : cases) {
         const gnss::SignalDescriptor* d = gnss::signal_by_name(c.tiled);
         BOOST_REQUIRE(d != nullptr);

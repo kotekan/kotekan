@@ -245,6 +245,8 @@ std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
         auto a = glonass::generate_l3ocd_code(prn);
         return std::vector<int8_t>(a.begin(), a.end());
     }
+    if (name == "GLO_L3OC_D_CS") // the shared 5-chip Barker baked in: one symbol
+        return bake_secondary(glonass::generate_l3ocd_code(prn), glonass::L3OC_BC5);
     if (name == "GAL_E6_C") {
         auto a = galileo::generate_e6c_code(prn);
         return std::vector<int8_t>(a.begin(), a.end());
@@ -403,6 +405,8 @@ ChannelizedReplicaBank::ChannelizedReplicaBank(const SignalDescriptor& sig,
             _secondary.assign(beidou::B1I_NH20.begin(), beidou::B1I_NH20.end());
         else if (name == "GLO_L3OC_P") // shared NH10 on the pilot (10 ms); tiled in GLO_L3OC_P_NH
             _secondary.assign(glonass::L3OC_NH10.begin(), glonass::L3OC_NH10.end());
+        else if (name == "GLO_L3OC_D") // shared 5-chip Barker (5 ms = one symbol); tiled in _CS
+            _secondary.assign(glonass::L3OC_BC5.begin(), glonass::L3OC_BC5.end());
         _secondary_length = (int)_secondary.size();
     }
 

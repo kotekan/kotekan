@@ -576,6 +576,17 @@ l3oc_rec_buf:
     metadata_pool: gnss_pool
     num_frames: 64
     frame_size: 14 * 44 * 4 + 14 * 8 * 9 * 4
+# L3OC-d (the CDMA navigation message), despread at the L3OC tracker's seeds, and its symbols.
+l3ocd_epl_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 8
+    frame_size: 197296
+l3ocd_rec_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 64
+    frame_size: 14 * 44 * 4
 
 # GLONASS L2OC-p (1248.06 MHz, 23.06 MHz above the LO): DFT bins 11 to 13, frame positions 43 to
 # 45, the whole lobe (1246.0-1250.1 MHz). gnss_gpu::frame_bytes(14 PRNs, 3 channels, 4 rows,
@@ -638,6 +649,7 @@ gputrack:
         sbas_epl_buf: sbas_epl_buf
         glo_epl_buf: glo_epl_buf
         l3oc_epl_buf: l3oc_epl_buf
+        l3ocd_epl_buf: l3ocd_epl_buf
         l2oc_epl_buf: l2oc_epl_buf
         l2p_epl_buf: l2p_epl_buf
     commands:
@@ -910,7 +922,7 @@ gputrack:
           gpu_mem_input: gnss_chan_frame
           gpu_mem_output: l3oc_epl
           cuda_stream: 3
-          # GLONASS L3OC-p with the NH10 tiled in: one 102300-chip, 10 ms code; dataless. The
+          # GLONASS L3OC-p with the NH10 tiled in: one 102300-chip, 10 ms code (the pilot). The
           # PRN is the code index, taken to be the orbital slot as on CHORD. The L3OC-capable
           # slots per the IGS registry (11-23 copy: slot 10 now, not 9): GLO-K1/K1B/K1+/K2 and
           # the modernised GLO-M+.
@@ -926,6 +938,10 @@ gputrack:
           set_trim_endpoint: /l3oc_track/set_trim
           get_prns_endpoint: /l3oc_track/get_prns
           set_prns_endpoint: /l3oc_track/set_prns
+          # L3OC-d with its 5-chip Barker tiled in: one 5 ms code, one symbol.
+          data:
+              signal: GLO_L3OC_D_CS
+              gpu_mem_output: l3ocd_epl
         - name: cudaGnssTrack
           gpu_mem_input: gnss_chan_frame
           gpu_mem_output: l2oc_epl
@@ -1046,6 +1062,10 @@ gputrack:
         - name: cudaOutputData
           gpu_mem: l3oc_epl
           out_buf: l3oc_epl_buf
+          in_buf: q_valve_buf
+        - name: cudaOutputData
+          gpu_mem: l3ocd_epl
+          out_buf: l3ocd_epl_buf
           in_buf: q_valve_buf
         - name: cudaOutputData
           gpu_mem: l2oc_epl
@@ -1416,6 +1436,19 @@ l3oc_combine:
     n_prn: 14
     integration_length: 200
     record_export: 64
+l3ocd_assemble:
+    kotekan_stage: GnssGpuRecordAssemble
+    in_buf: l3ocd_epl_buf
+    out_buf: l3ocd_rec_buf
+    prns: *l3oc_prns
+# L3OC-d's 5 ms symbols (200 sps, rate-1/2 coded), in quadrature with the pilot.
+l3ocd_symbols:
+    kotekan_stage: GnssNavSymbols
+    pilot_buf: l3oc_rec_buf
+    data_buf: l3ocd_rec_buf
+    n_prn: 14
+    symbol_records: 5
+    offset_deg: 90
 
 l2oc_assemble:
     kotekan_stage: GnssGpuRecordAssemble

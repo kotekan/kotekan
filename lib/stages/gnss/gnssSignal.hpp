@@ -876,6 +876,22 @@ inline constexpr SignalDescriptor GLO_L3OC_D = {
     /*tdm_phase=*/0,
 };
 
+/// GLONASS L3OC-d with the shared 5-chip Barker tiled into the code: one 51150-chip, 5 ms code,
+/// one symbol, as BDS_B2A_D_CS. Its period divides GLO_L3OC_P_NH's, so the pilot's seeds place it.
+inline constexpr SignalDescriptor GLO_L3OC_D_CS = {
+    "GLO_L3OC_D_CS",
+    1202.025e6,
+    10.23e6,
+    51150,
+    5e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
 /// GLONASS L2OF (~1246 MHz), the legacy FDMA open signal and the only signal here whose
 /// satellites are separated by frequency rather than code: one 511-chip m-sequence at 511 kcps
 /// (1 ms), BPSK, shared by every satellite. Frequency channel k sits at 1246.0 + k*0.4375 MHz,
@@ -1063,7 +1079,7 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
     &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
     &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
-    &GLO_L2P_MS};
+    &GLO_L2P_MS,   &GLO_L3OC_D_CS};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {

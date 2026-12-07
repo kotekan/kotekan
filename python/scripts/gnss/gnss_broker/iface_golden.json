@@ -1146,6 +1146,21 @@
     "tdm_phase": 0,
     "time_multiplexed": false
    },
+   "GLO_L3OC_D_CS": {
+    "boc_m": 0,
+    "boc_n": 0,
+    "carrier_hz": "1202025000",
+    "chip_rate_hz": "10230000",
+    "code_length": 51150,
+    "code_period_s": "0.0050000000000000001",
+    "half_bandwidth_hz": "10230000",
+    "mod": "BPSK",
+    "occupied_hi_hz": "1212255000",
+    "occupied_lo_hz": "1191795000",
+    "secondary_length": 0,
+    "tdm_phase": 0,
+    "time_multiplexed": false
+   },
    "GLO_L3OC_P": {
     "boc_m": 0,
     "boc_n": 0,
