@@ -40,6 +40,13 @@
     return state;
 }
 
+static std::uint64_t splitmix64(std::uint64_t x) {
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
 /**
  * @brief Invent CHIME voltages, in place of the DPDK input.
  *
@@ -50,7 +57,16 @@
  * signal, so the tone's baseband frequency is the offset times the zone sign.
  *
  * With `lost_samples` set, also fills the buffers `lost_samples_<g>`, one per group of 4
- * frequencies as an iceBoard link group, with no lost samples.
+ * frequencies as an iceBoard link group, with one byte per time sample, 1 if lost. The voltages
+ * of lost samples are zero, as zeroSamples makes them after dpdkCore, and are counted in the
+ * metadata's `lost_timesamples`.
+ *
+ * @conf lost_sample_rate   Double. Default 0. Probability that a packet of a group is lost,
+ *                          from a hash of `lost_sample_seed`, the packet and the group. A packet
+ *                          holds 2 time samples, as from the iceBoards.
+ * @conf lost_sample_seed   Int. Default 0.
+ * @conf lost_sample_boxes  List of [begin, end) FPGA sample ranges that are lost in every group.
+ *                          Default empty.
  */
 class inventVoltageCHIME : public kotekan::Stage {
     const int num_dishes = config.get<int>(unique_name, "num_dishes");
@@ -69,6 +85,14 @@ class inventVoltageCHIME : public kotekan::Stage {
 
     const bool lost_samples = config.get_default<bool>(unique_name, "lost_samples", false);
     static constexpr int frequencies_per_link_group = 4;
+    const double lost_sample_rate =
+        config.get_default<double>(unique_name, "lost_sample_rate", 0.0);
+    const std::uint64_t lost_sample_seed =
+        config.get_default<std::uint64_t>(unique_name, "lost_sample_seed", 0);
+    const std::vector<std::vector<std::int64_t>> lost_sample_boxes =
+        config.get_default<std::vector<std::vector<std::int64_t>>>(unique_name, "lost_sample_boxes",
+                                                                   {});
+    const bool packet_loss = lost_sample_rate > 0 || !lost_sample_boxes.empty();
 
     const std::vector<int> frequency_channels =
         config.get<std::vector<int>>(unique_name, "frequency_channels");
@@ -78,6 +102,17 @@ class inventVoltageCHIME : public kotekan::Stage {
 
     std::vector<Buffer*> buffers;
     std::vector<Buffer*> lost_samples_buffers;
+
+    // Whether sample `seq` of link group `group` is lost
+    bool is_lost(const std::int64_t seq, const int group) const {
+        for (const auto& box : lost_sample_boxes)
+            if (seq >= box.at(0) && seq < box.at(1))
+                return true;
+        // Compare the top 53 bits of the hash of the packet with the rate
+        const std::uint64_t hash =
+            splitmix64(lost_sample_seed ^ splitmix64(std::uint64_t(seq / 2) * 4 + group));
+        return double(hash >> 11) * 0x1.0p-53 < lost_sample_rate;
+    }
 
 public:
     inventVoltageCHIME(kotekan::Config& config, const std::string& unique_name,
@@ -119,6 +154,14 @@ public:
                         "lost_samples", {num_times}, {"T"}, {1}));
             }
         }
+        if (packet_loss && !lost_samples)
+            FATAL_ERROR("`lost_sample_rate` and `lost_sample_boxes` require `lost_samples: true`");
+        // Lost samples are zeroed in place, which a reused frame would keep
+        if (packet_loss && reuse_frames)
+            FATAL_ERROR("`lost_sample_rate` and `lost_sample_boxes` require `reuse_frames: false`");
+        for (const auto& box : lost_sample_boxes)
+            if (box.size() != 2)
+                FATAL_ERROR("`lost_sample_boxes` entries must be [begin, end)");
     }
 
     virtual ~inventVoltageCHIME() {}
@@ -134,10 +177,20 @@ public:
 
         double time0 = current_time();
 
+        // The lost samples of the current frame, [group][time]
+        std::vector<std::vector<std::uint8_t>> lost(lost_samples_buffers.size(),
+                                                    std::vector<std::uint8_t>(num_times, 0));
+
         for (int frame_index = 0;; ++frame_index) {
 
             if (stop_thread)
                 return;
+
+            if (packet_loss)
+                for (int group = 0; group < int(lost.size()); ++group)
+                    for (int time = 0; time < num_times; ++time)
+                        lost[group][time] =
+                            is_lost(std::int64_t(frame_index) * num_times + time, group);
 
             for (int frequency = 0; frequency < num_frequencies; ++frequency) {
                 const auto buffer = buffers.at(frequency);
@@ -260,6 +313,21 @@ public:
                     }
                 }
 
+                if (lost_samples) {
+                    const std::ptrdiff_t num_elements = num_polarizations * num_dishes;
+                    const kotekan::int4x2_swapped_withoffset_t zero(0, 0);
+                    const auto& group_lost = lost.at(frequency / frequencies_per_link_group);
+                    int num_lost = 0;
+                    for (int time = 0; time < num_times; ++time) {
+                        if (group_lost[time]) {
+                            std::fill(frame + time * num_elements,
+                                      frame + (time + 1) * num_elements, zero);
+                            ++num_lost;
+                        }
+                    }
+                    meta->set_lost_timesamples(num_lost);
+                }
+
                 // Mark buffer as full
                 DEBUG("[{:s}/{:d}] Marking buffer as full...", buffer->buffer_name, frame_index);
                 buffer->mark_frame_full(unique_name, frame_id);
@@ -282,7 +350,7 @@ public:
                 meta->set_freq_upchan_factor(std::vector<int>(frequencies_per_link_group, 1));
                 meta->set_freq_upchan_index(std::vector<int>(frequencies_per_link_group, 0));
 
-                std::memset(frame, 0, buffer->frame_size);
+                std::copy(lost.at(group).begin(), lost.at(group).end(), frame);
 
                 buffer->mark_frame_full(unique_name, frame_id);
             } // for group
