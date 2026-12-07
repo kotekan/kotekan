@@ -17,7 +17,8 @@
  * @buffer pl_mask_buf Kotekan buffer for package loss mask
  *     @buffer_format [time / 2 % 64][dish / 8][polr][freq / 4][time / 2 / 64]
  *     @buffer_metadata chordMetadata
- * @buffer lost_samples_buf Array of flags which indicate if a sample in a given location is lost
+ * @buffer lost_samples_buf Array of flags which indicate if a sample in a given location is lost.
+ *     Each buffer covers the same multiple of 4 frequencies, taken from the size of pl_mask_buf.
  *     @buffer_format Array of flags uint8_t flags which are either 0 (unset) or 1 (set)
  *     @buffer_metadata chordMetadata
  * @conf  num_polarizations         Number of polarizations present in data set.
@@ -49,6 +50,9 @@ private:
 
     /// The buffer with the array of flags indicating lost data.
     std::vector<Buffer*> lost_samples_bufs;
+
+    /// The number of frequency bins of the mask each lost samples buffer covers
+    int num_freq_bins_per_buf;
 };
 
 #endif /* TEST_LOST_SAMPLES_TO_PL_MASK_HPP */

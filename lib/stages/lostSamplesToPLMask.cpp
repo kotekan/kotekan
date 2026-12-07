@@ -58,20 +58,21 @@ lostSamplesToPLMask::lostSamplesToPLMask(Config& config, const std::string& uniq
             FATAL_ERROR("Input buffers have different number of frames: {:d} != {:d}",
                         buf->num_frames, lost_samples_bufs.at(0)->num_frames);
     }
-    const int num_freq_bins = int(lost_samples_bufs.size());
-
-    if (pl_mask_buf->frame_size
-        != lost_samples_bufs.at(0)->frame_size / PL_MASK_DOWNSAMPLING_FACTOR * num_dishes
-               / PL_MASK_DISHES_PER_BIN * num_polarizations / BITS_PER_BYTE * num_freq_bins)
+    // Each lost samples buffer covers a whole number of frequency bins of the mask
+    const size_t freq_bin_size = lost_samples_bufs.at(0)->frame_size / PL_MASK_DOWNSAMPLING_FACTOR
+                                 * num_dishes / PL_MASK_DISHES_PER_BIN * num_polarizations
+                                 / BITS_PER_BYTE;
+    if (pl_mask_buf->frame_size % (freq_bin_size * lost_samples_bufs.size()) != 0)
         FATAL_ERROR("Unexpected frames sizes for pl_mask {:d} and lost_samples {:d}",
                     pl_mask_buf->frame_size, lost_samples_bufs.at(0)->frame_size);
+    num_freq_bins_per_buf = pl_mask_buf->frame_size / (freq_bin_size * lost_samples_bufs.size());
 
     pl_mask_buf->ensure_frame_desc(
         kotekan::NDArray<kotekan::GetType_t<kotekan::uint1x8>, 5>::describe(
             "pl_mask",
             {ptrdiff_t(lost_samples_bufs.at(0)->frame_size / PL_MASK_DOWNSAMPLING_FACTOR
                        / PL_MASK_HILO_SPLIT),
-             ptrdiff_t(lost_samples_bufs.size()), num_polarizations,
+             ptrdiff_t(lost_samples_bufs.size() * num_freq_bins_per_buf), num_polarizations,
              num_dishes / PL_MASK_DISHES_PER_BIN,
              PL_MASK_HILO_SPLIT / BITS_PER_BYTE /* because we count uint1x8, not uint1 */},
             {"T2hi64", "F4", "P", "D8", "T2lo64"}, {128, 4, 1, 8, 16}));
@@ -81,7 +82,7 @@ lostSamplesToPLMask::~lostSamplesToPLMask() {}
 
 void lostSamplesToPLMask::main_thread() {
 
-    const size_t num_freq_bins = lost_samples_bufs.size();
+    const size_t num_freq_bins = lost_samples_bufs.size() * num_freq_bins_per_buf;
 
     while (!stop_thread) {
 
@@ -126,16 +127,18 @@ void lostSamplesToPLMask::main_thread() {
                     buf[ilo / PL_MASK_DOWNSAMPLING_FACTOR / BITS_PER_BYTE] = out_byte;
                 }
 
-                // each flagged sample indicates all dishes, all polarization, 4
-                // frequencies
-                size_t idx =
-                    (ihi / PL_MASK_DOWNSAMPLING_FACTOR / PL_MASK_HILO_SPLIT * num_freq_bins + f)
-                    * num_polarizations * num_dishes / PL_MASK_DISHES_PER_BIN * PL_MASK_HILO_SPLIT
-                    / BITS_PER_BYTE;
-                for (int dbin = 0; dbin < num_dishes / PL_MASK_DISHES_PER_BIN; ++dbin) {
-                    for (int polr = 0; polr < num_polarizations; ++polr) {
-                        std::memcpy(&pl_mask_frame[idx], buf, sizeof(buf));
-                        idx += sizeof(buf);
+                // each flagged sample indicates all dishes, all polarization, and all
+                // frequency bins of this buffer, which are adjacent in the mask
+                size_t idx = (ihi / PL_MASK_DOWNSAMPLING_FACTOR / PL_MASK_HILO_SPLIT * num_freq_bins
+                              + f * num_freq_bins_per_buf)
+                             * num_polarizations * num_dishes / PL_MASK_DISHES_PER_BIN
+                             * PL_MASK_HILO_SPLIT / BITS_PER_BYTE;
+                for (size_t fbin = 0; fbin < num_freq_bins_per_buf; ++fbin) {
+                    for (int dbin = 0; dbin < num_dishes / PL_MASK_DISHES_PER_BIN; ++dbin) {
+                        for (int polr = 0; polr < num_polarizations; ++polr) {
+                            std::memcpy(&pl_mask_frame[idx], buf, sizeof(buf));
+                            idx += sizeof(buf);
+                        }
                     }
                 }
             }
@@ -143,7 +146,8 @@ void lostSamplesToPLMask::main_thread() {
             // merge metadata from lost_samples buffers into pl_mask buffer
             const auto lost_samples_meta =
                 get_chord_metadata(lost_samples_buf, lost_samples_buf_frame_id);
-            assert(lost_samples_meta->get_coarse_freq().size() == PL_MASK_FREQS_PER_BIN);
+            assert(lost_samples_meta->get_coarse_freq().size()
+                   == PL_MASK_FREQS_PER_BIN * num_freq_bins_per_buf);
             if (f == 0) { // first time
                 pl_mask_meta->deepCopy(lost_samples_meta);
 
