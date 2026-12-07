@@ -29,7 +29,8 @@ N2FrameView::N2FrameView(Buffer* buf, int frame_id) :
 
     // Non-structural data
     freq_id(_metadata->freq_id), freq_MHz(_metadata->freq_MHz),
-    abs_time_idx(_metadata->abs_time_idx),
+    freq_upchan_factor(_metadata->freq_upchan_factor),
+    freq_upchan_index(_metadata->freq_upchan_index), abs_time_idx(_metadata->abs_time_idx),
 
     time_center_eop(_metadata->time_center_eop), bin_eop(_metadata->bin_eop),
     bin_start_ERA_deg(_metadata->bin_start_ERA_deg), bin_end_ERA_deg(_metadata->bin_end_ERA_deg),

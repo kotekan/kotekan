@@ -12,6 +12,7 @@
 #include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "chordMetadata.hpp"     // for chordMetadata
 #include "prometheusMetrics.hpp" // for Counter, MetricFamily
 #include "timeUtil.hpp"          // for EOP
 
@@ -112,10 +113,19 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * The mean is V = sum_accepted corr / N, and the output conjugates the lower-triangular
  * input into upper-triangular order.
  *
- * The five input streams must agree on coarse frequencies and on the correlation period, which
+ * The input streams must agree on coarse frequencies and on the correlation period, which
  * must equal sub_integration_ntime; correlation frames must be consecutive and start on a frame
  * boundary; the valid count plus packet loss, and the RFI count, must not exceed
  * sub_integration_ntime.
+ *
+ * UPCHANNELIZED INPUT
+ *
+ * With input_upchannelization_factor U > 1 the correlations are of a U-fold upchannelizer's
+ * output. Each input frequency is then a fine channel, labelled in the metadata by its coarse
+ * channel and its index within it, and every time sample covers U FPGA samples. The output
+ * frames keep the coarse channel as freq_id and name the fine channel by freq_upchan_factor
+ * and freq_upchan_index; freq_MHz is the centre of the fine channel. The
+ * FPGA tick counts in the output metadata are U times the input sample counts.
  *
  * TODO:    - radiometer_chi2
  *
@@ -144,8 +154,8 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * in each n2k correlation.
  *         @buffer_format   NDArray uint64 [num_integrations, num_freq]
  *         @buffer_metadata chordMetadata
- * @buffer  in_rfiframemask_buf  RFIFrameMask buffer, a mask marking specific correlator samples to
- * excise.
+ * @buffer  in_rfiframemask_buf  Optional RFIFrameMask buffer, a mask marking specific correlator
+ * samples to excise. Without it no samples are excised.
  *         @buffer_format   NDArray uint8 [num_integrations, num_freq]
  *         @buffer_metadata chordMetadata
  * @buffer  in_bad_feed_mask_buf  Optional bad feed mask (1 == good) in the input order, as
@@ -173,6 +183,9 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *                                          not been implemented.
  * @conf    samples_per_data_set            int64_t Total number of time samples covered by each
  *                                          input frame. nt_outer in n2k.
+ * @conf    input_upchannelization_factor   int64_t Optional, default 1. Upchannelization
+ *                                          factor U of the input; each time sample covers U
+ *                                          FPGA samples.
  * @conf    sub_integration_ntime           int64_t Number of time samples integrated in each
  *                                          entry in correlation and counts buffers.  n2_inner
  *                                          in n2k.
@@ -281,6 +294,15 @@ public:
                           frameID& out_frame_id);
 
 private:
+    /// Set @c _freq_MHz, @c _freq_upchan_index and @c _freq_labels from the correlation metadata
+    void set_frequencies(const chordMetadata& metadata);
+    /// Centre frequency of each input frequency, a fine channel if the input is upchannelized
+    std::vector<double> _freq_MHz;
+    /// Fine channel of each input frequency within its coarse channel
+    std::vector<uint32_t> _freq_upchan_index;
+    /// Label of each input frequency in the Prometheus metrics
+    std::vector<std::string> _freq_labels;
+
     /// Queue an update from the `rfi_first_stage_enabled_updatable_config` block
     bool receive_rfi_first_stage_enabled(nlohmann::json& update);
     /// Queue an update from the `dtv_mask_enabled_updatable_config` block
@@ -291,7 +313,7 @@ private:
     Buffer* in_counts_buf;        /// Buffer containing input counts
     Buffer* in_rficounts_buf;     /// Buffer containing input rficounts
     Buffer* in_plcounts_buf;      /// Buffer containing input plcounts
-    Buffer* in_rfiframemask_buf;  /// Buffer containing input rfiframemask
+    Buffer* in_rfiframemask_buf;  /// Optional buffer containing input rfiframemask; may be null
     Buffer* in_bad_feed_mask_buf; /// Optional buffer containing the bad feed mask; may be null
     Buffer* out_buf;              /// Output for the main vis dataset only
 
@@ -303,6 +325,8 @@ private:
 
     const bool _packet_loss_is_scalar;
 
+    /// FPGA samples per input time sample
+    const int64_t _upchannelization_factor;
     const int64_t _n_fpga_samples_per_n2k_frame;
     const int64_t _n_fpga_samples_per_n2k_correlation;
     int64_t _n_integrations_per_n2k_frame;

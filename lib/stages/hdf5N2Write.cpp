@@ -352,8 +352,8 @@ std::unique_ptr<HighFive::File> N2FileData::_open_or_create_file(const std::stri
         _check_create_attribute(*file, "feed_positions_m", feed_positions);
         _check_create_attribute(*file, "dish_coelev_deg", telescope.get_dish_coelev_deg());
         _check_create_attribute(*file, "num_dishes", telescope.get_num_dishes());
-        _check_create_attribute(*file, "num_file_f",
-                                telescope.num_science_freqs()); // "science-case" frequencies only
+        _check_create_attribute(*file, "num_file_f", num_file_f);
+        _check_create_attribute(*file, "freq_upchan_factor", freq_upchan_factor);
         _check_create_attribute(*file, "num_telescope_f", telescope.num_freq());
 
         // Store EOP table.
@@ -475,20 +475,38 @@ std::unique_ptr<HighFive::File> N2FileData::_open_or_create_file(const std::stri
             dataset.write(dish_positions);
         }
 
-        // Store physical frequencies (file frequencies) as a dataset
+        // Store physical frequencies (file frequencies) as a dataset, with the coarse freq_id
+        // and fine channel of each. Fine channel u of U is centred at an offset of
+        // (u + 1/2) / U - 1/2 coarse channels; the fine channels count up in sky frequency in odd
+        // Nyquist zones and down in even ones.
         {
+            const size_t U = freq_upchan_factor;
+            const double sign = telescope.nyquist_zone() % 2 ? 1 : -1;
             std::vector<N2::freq_ctype> freq_chans(num_file_f);
+            std::vector<uint32_t> freq_ids(num_file_f);
+            std::vector<uint32_t> upchan_index(num_file_f);
             for (size_t f = 0; f < num_file_f; f++) {
-                freq_id_t freq_id = telescope.min_science_freq_id() + f;
-                freq_chans[f] = N2::freq_ctype{telescope.to_freq_MHz(freq_id),
-                                               telescope.freq_width_MHz(freq_id)};
+                const freq_id_t freq_id = min_file_freq_id + f / U;
+                const size_t u = f % U;
+                const double width = telescope.freq_width_MHz(freq_id);
+                freq_chans[f] = N2::freq_ctype{telescope.to_freq_MHz(freq_id)
+                                                   + sign * width * ((u + 0.5) / U - 0.5),
+                                               width / U};
+                freq_ids[f] = freq_id;
+                upchan_index[f] = u;
             }
 
             auto freq_dtype = HighFive::create_datatype<N2::freq_ctype>();
             _check_create_dataset(*file, "/index_map/freq", {num_file_f}, {"frequency"}, freq_dtype,
                                   props_empty);
-            auto dataset = file->getDataSet("/index_map/freq");
-            dataset.write(freq_chans);
+            file->getDataSet("/index_map/freq").write(freq_chans);
+            _check_create_dataset(*file, "/index_map/freq_id", {num_file_f}, {"frequency"},
+                                  HighFive::create_datatype<uint32_t>(), props_empty);
+            file->getDataSet("/index_map/freq_id").write(freq_ids);
+            _check_create_dataset(*file, "/index_map/freq_upchan_index", {num_file_f},
+                                  {"frequency"}, HighFive::create_datatype<uint32_t>(),
+                                  props_empty);
+            file->getDataSet("/index_map/freq_upchan_index").write(upchan_index);
         }
 
         // Store product list as a dataset
@@ -671,14 +689,16 @@ std::unique_ptr<HighFive::File> N2FileData::_open_or_create_file(const std::stri
 
 N2FileData::N2FileData(FileMode file_mode_, uint64_t num_file_t_, const N2FrameView& fv,
                        const double open_wall_s_, const uint64_t abs_file_idx_,
-                       const ElementOrder input_order_, const size_t blocksize_f_,
-                       const size_t blocksize_p_, const size_t blocksize_t_,
-                       const std::string compression_, const size_t compression_level_,
-                       const bool use_bitshuffle_, const std::string base_dir_,
-                       const std::string baseband_gain_file_, const int baseband_gain_update_idx_) :
+                       const ElementOrder input_order_, const freq_id_t min_file_freq_id_,
+                       const size_t num_file_coarse_f_, const size_t freq_upchan_factor_,
+                       const size_t blocksize_f_, const size_t blocksize_p_,
+                       const size_t blocksize_t_, const std::string compression_,
+                       const size_t compression_level_, const bool use_bitshuffle_,
+                       const std::string base_dir_, const std::string baseband_gain_file_,
+                       const int baseband_gain_update_idx_) :
     num_elements(fv.num_elements), num_prod(fv.num_prod), num_ev(fv.num_ev),
-    input_order(input_order_),
-    num_file_f(Telescope::instance().cast<CHORDTelescope>().num_science_freqs()),
+    input_order(input_order_), min_file_freq_id(min_file_freq_id_),
+    freq_upchan_factor(freq_upchan_factor_), num_file_f(num_file_coarse_f_ * freq_upchan_factor_),
     num_file_t(num_file_t_), file_mode(file_mode_), blocksize_f(blocksize_f_),
     blocksize_p(blocksize_p_), blocksize_t(blocksize_t_), compression(compression_),
     compression_level(compression_level_), use_bitshuffle(use_bitshuffle_),
@@ -747,16 +767,21 @@ N2FileData::N2FileData(FileMode file_mode_, uint64_t num_file_t_, const N2FrameV
 
 
 N2FileData::AddFrameStatus N2FileData::add_frame(const N2FrameView& fv, size_t t_index) {
-    const CHORDTelescope& telescope = Telescope::instance().cast<CHORDTelescope>();
-    const size_t f_index = fv.freq_id - telescope.min_science_freq_id();
+    if (fv.freq_upchan_factor != freq_upchan_factor
+        || fv.freq_upchan_index >= fv.freq_upchan_factor) {
+        FATAL_ERROR_NON_OO("N2FileData: frame of freq_id {:d} has fine channel {:d} of {:d}, "
+                           "expected {:d} fine channels",
+                           fv.freq_id, fv.freq_upchan_index, fv.freq_upchan_factor,
+                           freq_upchan_factor);
+    }
+    const size_t f_index =
+        (size_t(fv.freq_id) - min_file_freq_id) * freq_upchan_factor + fv.freq_upchan_index;
 
     // Make sure frame hasn't been added yet
-    if (f_index >= num_file_f || t_index >= num_file_t
-        || fv.freq_id < telescope.min_science_freq_id()) {
+    if (f_index >= num_file_f || t_index >= num_file_t || fv.freq_id < min_file_freq_id) {
         FATAL_ERROR_NON_OO("N2FileData: index out of bounds: (f_index={}, t_index={}). "
                            "Expected f_index < {}, t_index < {}, and freq_id >= {}",
-                           f_index, t_index, num_file_f, num_file_t,
-                           telescope.min_science_freq_id());
+                           f_index, t_index, num_file_f, num_file_t, min_file_freq_id);
     }
     size_t check_idx = idx_ft(f_index, t_index);
     if (added_ft[check_idx] != 0) {
@@ -1023,12 +1048,15 @@ constexpr std::size_t bad_feed_mask_chunk_rows = 512;
 } // namespace
 
 std::vector<std::int32_t> N2FileData::freq_ids_with_frames() const {
-    const auto min_freq_id = Telescope::instance().cast<CHORDTelescope>().min_science_freq_id();
     std::vector<std::int32_t> freq_ids;
     for (std::size_t f = 0; f < num_file_f; ++f)
         for (std::size_t t = 0; t < num_file_t; ++t)
             if (added_ft[f * num_file_t + t]) {
-                freq_ids.push_back(static_cast<std::int32_t>(min_freq_id + f));
+                // The fine channels of a coarse channel are adjacent
+                const auto freq_id =
+                    static_cast<std::int32_t>(min_file_freq_id + f / freq_upchan_factor);
+                if (freq_ids.empty() || freq_ids.back() != freq_id)
+                    freq_ids.push_back(freq_id);
                 break;
             }
     return freq_ids;
@@ -1254,6 +1282,14 @@ hdf5N2Write::hdf5N2Write(kotekan::Config& config, const std::string& unique_name
         config.get_default<std::uint64_t>(unique_name, "late_frame_grace_seconds", 60)),
     _max_frames(config.get_default<int>(unique_name, "max_frames", -1)),
     _input_order(config.get<ElementOrder>(unique_name, "input_order")),
+    _freq_upchan_factor(
+        config.get_default<std::uint32_t>(unique_name, "input_upchannelization_factor", 1)),
+    _min_file_freq_id(config.get_default<freq_id_t>(
+        unique_name, "min_freq_id",
+        Telescope::instance().cast<CHORDTelescope>().min_science_freq_id())),
+    _max_file_freq_id(config.get_default<freq_id_t>(
+        unique_name, "max_freq_id",
+        Telescope::instance().cast<CHORDTelescope>().max_science_freq_id())),
     _buffer(get_buffer("in_buf")),
     _bad_feed_mask_buf(config.exists(unique_name, "in_bad_feed_mask_buf")
                            ? get_buffer("in_bad_feed_mask_buf")
@@ -1288,6 +1324,12 @@ hdf5N2Write::hdf5N2Write(kotekan::Config& config, const std::string& unique_name
         "kotekan_hdf5N2Write_bad_feed_mask_unmasked_freqs_total", unique_name, {"stream"})) {
 
     _buffer->register_consumer(unique_name);
+
+    if (_freq_upchan_factor < 1)
+        FATAL_ERROR("input_upchannelization_factor must be >= 1, got {:d}", _freq_upchan_factor);
+    if (_min_file_freq_id > _max_file_freq_id)
+        FATAL_ERROR("min_freq_id {:d} exceeds max_freq_id {:d}", _min_file_freq_id,
+                    _max_file_freq_id);
 
     if (_bad_feed_mask_buf != nullptr) {
         _bad_feed_mask_buf->register_consumer(unique_name);
@@ -1884,6 +1926,7 @@ void hdf5N2Write::main_thread() {
             // Create N2FileData for file (also looks for .partial)
             auto N2FileData_obj = std::make_unique<N2FileData>(
                 N2FileData::CHORD, _num_file_t, fv, frame_recv_time, abs_file_idx, _input_order,
+                _min_file_freq_id, _max_file_freq_id + 1 - _min_file_freq_id, _freq_upchan_factor,
                 _blocksize_f, _blocksize_p, _blocksize_t, _compression, _compression_level,
                 _use_bitshuffle, _base_dir, _baseband_gain_file, _baseband_gain_update_idx);
 

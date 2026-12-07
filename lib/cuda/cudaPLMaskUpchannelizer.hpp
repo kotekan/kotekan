@@ -25,11 +25,11 @@
 //     uint64 pl_mask_exp  [ringbuf_size_in_64] [num_frequencies_in] [num_elements]   (input)
 //     uint64 pl_mask_exp_U[ringbuf_size_out_64][num_frequencies_out][num_elements]   (output)
 //
-// This processes input frequency channels [Fmin, Fmax) and writes them to output channels
-// [0, Fmax-Fmin). The output buffer may over-allocate frequencies (num_frequencies_out >=
-// Fmax-Fmin); the unwritten channels are left untouched. Logical input row `r` lives at physical
-// row
-// `(ringbuf_pos_in_64 + r) % ringbuf_size_in_64`; likewise for the output. The input time axis
+// This processes input frequency channels [Fmin, Fmax) and writes input channel `f` to the `R`
+// output channels [(f-Fmin)*R, (f-Fmin+1)*R). The output buffer may over-allocate frequencies
+// (num_frequencies_out >= (Fmax-Fmin)*R); the unwritten channels are left untouched. Logical input
+// row `r` lives at physical row `(ringbuf_pos_in_64 + r) % ringbuf_size_in_64`; likewise for the
+// output. The input time axis
 // starts `bit_offset_in` bits into logical input row 0, i.e. output bit `tbar` is the AND of input
 // bits [bit_offset_in + U*tbar, bit_offset_in + U*tbar + M*U).
 //
@@ -37,8 +37,10 @@
 //   pl_mask_exp        - input buffer (expanded mask)
 //   num_elements       - inner/fast dimension (= num_polarizations * num_dishes/8)
 //   num_frequencies_in - input frequency dimension
-//   num_frequencies_out- output frequency dimension (total available; >= Fmax - Fmin)
-//   Fmin, Fmax         - input coarse-channel range to process; output is written at [0, Fmax-Fmin)
+//   num_frequencies_out- output frequency dimension (total available; >= (Fmax - Fmin) * R)
+//   Fmin, Fmax         - input coarse-channel range to process
+//   R                  - number of output channels per input channel, e.g. 1, or U for the fine
+//                        channels
 //   num_times_64       - number of input `time_64` elements to consume (produces num_times_64/U)
 //   ringbuf_size_in_64 - input  ring buffer size in input `time_64`; guaranteed a power of two
 //   ringbuf_pos_in_64  - input  ring buffer current start position in input `time_64`
@@ -50,7 +52,7 @@
 //   stream             - CUDA stream to launch on
 void launch_upchannelize_pl_mask(std::uint64_t* pl_mask_exp_U, const std::uint64_t* pl_mask_exp,
                                  std::ptrdiff_t num_elements, std::ptrdiff_t num_frequencies_in,
-                                 std::ptrdiff_t num_frequencies_out, int Fmin, int Fmax,
+                                 std::ptrdiff_t num_frequencies_out, int Fmin, int Fmax, int R,
                                  std::ptrdiff_t num_times_64, std::ptrdiff_t ringbuf_size_in_64,
                                  std::ptrdiff_t ringbuf_pos_in_64, int bit_offset_in,
                                  std::ptrdiff_t ringbuf_size_out_64,
@@ -61,7 +63,7 @@ void launch_upchannelize_pl_mask(std::uint64_t* pl_mask_exp_U, const std::uint64
 // GPU kernel disagrees with it, the GPU kernel is wrong.
 void cpu_upchannelize_pl_mask(std::uint64_t* pl_mask_exp_U, const std::uint64_t* pl_mask_exp,
                               std::ptrdiff_t num_elements, std::ptrdiff_t num_frequencies_in,
-                              std::ptrdiff_t num_frequencies_out, int Fmin, int Fmax,
+                              std::ptrdiff_t num_frequencies_out, int Fmin, int Fmax, int R,
                               std::ptrdiff_t num_times_64, std::ptrdiff_t ringbuf_size_in_64,
                               std::ptrdiff_t ringbuf_pos_in_64, int bit_offset_in,
                               std::ptrdiff_t ringbuf_size_out_64, std::ptrdiff_t ringbuf_pos_out_64,

@@ -641,6 +641,8 @@ public:
         file.createAttribute("num_ev", frame.num_ev);
         file.createAttribute("freq_id", frame.freq_id);
         file.createAttribute("freq_MHz", frame.freq_MHz);
+        file.createAttribute("freq_upchan_factor", frame.freq_upchan_factor);
+        file.createAttribute("freq_upchan_index", frame.freq_upchan_index);
         file.createAttribute("abs_time_idx", frame.abs_time_idx);
         file.createAttribute("time_center_eop.t_inst_ns", frame.time_center_eop.t_inst_ns);
         file.createAttribute("time_center_eop.t_ut1_ns", frame.time_center_eop.t_ut1_ns);

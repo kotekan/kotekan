@@ -56,6 +56,10 @@ public:
     const uint32_t& freq_id;
     /// Physical frequency associated with this frame
     const double& freq_MHz;
+    /// Upchannelization factor; @c freq_id is the coarse channel
+    const uint32_t& freq_upchan_factor;
+    /// Fine channel within the coarse channel
+    const uint32_t& freq_upchan_index;
 
     /// Absolute time index of frame
     uint64_t& abs_time_idx;
