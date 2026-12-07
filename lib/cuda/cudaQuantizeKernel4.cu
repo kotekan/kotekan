@@ -83,12 +83,12 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
         sum += x;
         sum2 += x * x;
     }
-    // Calculate the mean and corrected standard deviation. (Without valid values the mean is nan,
-    // and the offset and scale below become zero.)
+    // Calculate the mean and standard deviation, normalized by the number of valid samples.
+    // (Without valid values the mean is nan, and the offset and scale below become zero.)
     const float mean = sum / count;
     const float stddev = sqrt(fmax(0.0f, sum2 / count - mean * mean));
     // Calculate offset and scale.
-    // There are 15 possible int4 values since we don't use 0.
+    // There are 15 possible int4 values since we don't use -8 for regular values.
     // Values are reconstructed as `offset + scale * n`, with `int4 n`.
     // NaN and infinity in the input, and samples the packet loss mask marks as invalid, are
     // represented as `n = -8`.
@@ -265,10 +265,6 @@ __global__ void gpu_quantize4_chunks(
         const float in_range = 2 * stddev * stddev_cutoff;
         const float offset = mean;
         const float scale = in_range / outf_range;
-
-        // Idea: Add 8 before converting to int, then the result will be positive and we don't need
-        // to mask when combining. Mapping nans will also work naturally. Use a single xor to
-        // subtract 8 again in the end.
 
         const float inv_offset = -offset / scale;
         const float inv_scale = 1.0f / scale;
