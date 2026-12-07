@@ -44,6 +44,18 @@ std::vector<int8_t> generate_l2ocp_code(int prn);
 /// The shared 50-chip OC2 secondary overlay (one chip per 20 ms primary period, 1 s cycle).
 extern const std::array<int8_t, L2OC_OC2_LENGTH> L2OC_OC2;
 
+constexpr int L2CSI_BASE_LENGTH = 1023; ///< one 2 ms period at 511.5 kcps
+constexpr int L2CSI_CODE_LENGTH = L2CSI_BASE_LENGTH * L2OC_SUBCARRIER; // 4092
+
+/// Candidate code for L2OC's data slots, the "L2 CSI" (service information) component, which no
+/// public ICD defines. DLR (Thoelert et al., GPS Solutions 28:141, 2024) found it to be a Gold
+/// code of the L1OCd kind, multiplexed with L2OC-p as L1OCd is with L1OCp. This is the L1OCd
+/// code for index prn (ICD L1 CDMA ed. 1.0, 2016, 2.2.1: two 10-stage registers, feedback from
+/// stages 7 and 10, initial state 0011001000, and from 3, 7, 9 and 10, initial state prn; 1023
+/// chips per 2 ms), each chip c expanded to [c, c, 0, 0]: the slots L2OC-p leaves zero. Length
+/// L2CSI_CODE_LENGTH at 2.046 Mcps. Throws std::out_of_range outside 1..63.
+std::vector<int8_t> generate_l2csi_code(int prn);
+
 } // namespace glonass
 
 #endif

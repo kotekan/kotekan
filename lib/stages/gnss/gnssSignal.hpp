@@ -892,6 +892,24 @@ inline constexpr SignalDescriptor GLO_L3OC_D_CS = {
     /*tdm_phase=*/0,
 };
 
+/// GLONASS L2OC's data slots (1248.06 MHz), the unpublished "L2 CSI" service component, on a
+/// candidate code: the L1OCd Gold code for the PRN in the slots L2OC-p leaves zero (see
+/// glonass::generate_l2csi_code), 4092 chips at the expanded 2.046 Mcps, 2 ms. Its period divides
+/// GLO_L2OC_P_OC's, so the L2OC tracker's seeds place it.
+inline constexpr SignalDescriptor GLO_L2_CSI = {
+    "GLO_L2_CSI",
+    1248.06e6,
+    2.046e6,
+    4092,
+    2e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
 /// GLONASS L2OF (~1246 MHz), the legacy FDMA open signal and the only signal here whose
 /// satellites are separated by frequency rather than code: one 511-chip m-sequence at 511 kcps
 /// (1 ms), BPSK, shared by every satellite. Frequency channel k sits at 1246.0 + k*0.4375 MHz,
@@ -1079,7 +1097,7 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
     &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
     &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
-    &GLO_L2P_MS,   &GLO_L3OC_D_CS};
+    &GLO_L2P_MS,   &GLO_L3OC_D_CS, &GLO_L2_CSI};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {

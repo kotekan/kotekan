@@ -10,6 +10,7 @@
 #include "galileoE5bCode.hpp"          // for e5bi_secondary
 #include "gnssChannelizedDespread.hpp" // for channelized_despread
 #include "gnssChannelizedReplica.hpp"  // for ChannelizedReplicaBank
+#include "glonassL2OCCode.hpp"         // for generate_l2csi_code, generate_l2ocp_code
 #include "glonassL3OCCode.hpp"         // for L3OC_BC5
 #include "gnssSignal.hpp"              // for signal_by_name
 #include "gpsL2CCode.hpp"              // for generate_l2cm_code, generate_l2cl_code
@@ -1051,4 +1052,36 @@ BOOST_AUTO_TEST_CASE(cs1176_is_the_b1i_family_by_g2_shift) {
         BOOST_CHECK_MESSAGE(b.set_prn(0, prn), "CS_1176 has no code for PRN " << prn);
     }
     BOOST_CHECK_THROW(beidou::generate_b1i_g2shift_code(2047), std::out_of_range);
+}
+
+// The L2 CSI candidate is the L1OCd code (ICD L1 CDMA ed. 1.0, table 2.1: the first and last 32
+// chips as hex, logic 1 = -1) in the slots L2OC-p leaves zero.
+BOOST_AUTO_TEST_CASE(l2csi_is_the_l1ocd_code_in_l2ocs_data_slots) {
+    const struct {
+        int prn;
+        uint32_t first, last;
+    } rows[] = {{1, 0x9306460E, 0x0E8093A7},
+                {6, 0x730F74E3, 0x38676905},
+                {8, 0x030BED95, 0xA3149454},
+                {19, 0xDB245875, 0x83D57AD5},
+                {23, 0xFB3F0F43, 0xD8FD7532}};
+    for (const auto& r : rows) {
+        const std::vector<int8_t> csi = glonass::generate_l2csi_code(r.prn);
+        BOOST_REQUIRE_EQUAL((int)csi.size(), glonass::L2CSI_CODE_LENGTH);
+        uint32_t first = 0, last = 0;
+        for (int i = 0; i < 32; ++i) {
+            first = (first << 1) | (csi[(size_t)(4 * i)] < 0 ? 1u : 0u);
+            last = (last << 1) | (csi[(size_t)(4 * (glonass::L2CSI_BASE_LENGTH - 32 + i))] < 0 ? 1u : 0u);
+        }
+        BOOST_CHECK_EQUAL(first, r.first);
+        BOOST_CHECK_EQUAL(last, r.last);
+        const std::vector<int8_t> pilot = glonass::generate_l2ocp_code(r.prn);
+        for (int i = 0; i < glonass::L2CSI_CODE_LENGTH; ++i) {
+            BOOST_REQUIRE_EQUAL((int)csi[(size_t)i], i % 4 < 2 ? (int)csi[(size_t)(i & ~3)] : 0);
+            BOOST_REQUIRE((csi[(size_t)i] == 0) != (pilot[(size_t)i] == 0));
+        }
+    }
+    const gnss::SignalDescriptor* d = gnss::signal_by_name("GLO_L2_CSI");
+    BOOST_REQUIRE(d != nullptr);
+    BOOST_CHECK_EQUAL(d->code_length, (long)glonass::L2CSI_CODE_LENGTH);
 }
