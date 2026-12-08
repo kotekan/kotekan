@@ -44,7 +44,7 @@ constexpr uint32_t MAX_BANDWIDTH = 56000000;
 const bladerf_channel RX_CH = BLADERF_CHANNEL_RX(0);
 /// Bytes per complex 8-bit sample.
 constexpr size_t BYTES_PER_SAMPLE = 2;
-// The most a read may start before the previous one ended, right after a dropout.
+// The most a read may start before the read held after a dropout ended.
 constexpr uint64_t MAX_BACKSTEP_SAMPLES = 16;
 
 std::string version_string(const struct bladerf_version& v) {
@@ -587,9 +587,13 @@ void bladeRFInput::stream() {
     uint64_t n_dropped = 0, reported_dropped = 0, n_discont = 0;
 
     std::vector<int8_t> chunk(BYTES_PER_SAMPLE * _buffer_size);
+    // After some dropouts the read that follows the first one starts a few samples before it
+    // ended, so one of the two is misdated. The first read after a dropout is therefore held
+    // until the next read shows whether it overlaps.
+    std::vector<int8_t> held(BYTES_PER_SAMPLE * _buffer_size);
+    size_t n_held = 0;
     bool have_timestamp = false;
     uint64_t next_timestamp = 0;
-    bool after_gap = false;
     // The first reads after enabling RX can hold stale samples from the previous session,
     // followed by a jump in the timestamps, so they are discarded.
     uint64_t to_discard = _startup_discard;
@@ -649,51 +653,65 @@ void bladeRFInput::stream() {
             first_timestamp = meta.timestamp;
             INFO("Streaming; the first sample has timestamp {:d}", meta.timestamp);
         }
-        size_t skip = 0;
-        bool gap_now = false;
-        if (meta.timestamp != next_timestamp) {
-            if (meta.timestamp < next_timestamp) {
-                // After a dropout the device can date the first read a few samples late, so the
-                // read after it starts before that one ended: its overlap is dropped. Any other
-                // step back means the counter cannot be trusted.
-                const uint64_t back = next_timestamp - meta.timestamp;
-                if (!after_gap || back > MAX_BACKSTEP_SAMPLES || back >= meta.actual_count) {
-                    FATAL_ERROR("The bladeRF timestamp went back from {:d} to {:d}.",
-                                next_timestamp, meta.timestamp);
-                    return;
-                }
-                WARN("The bladeRF timestamp went back {:d} samples after a dropout; dropping "
-                     "the overlap.",
-                     back);
-                skip = back;
-            } else {
-                const uint64_t gap = meta.timestamp - next_timestamp;
-                uint64_t max_gap = _max_gap_fill;
-                if (restarted)
-                    max_gap +=
-                        std::chrono::duration<double>(std::chrono::steady_clock::now() - last_read)
-                            .count()
-                        * _sample_rate;
-                if (gap > max_gap) {
-                    FATAL_ERROR(
-                        "The bladeRF dropped {:d} samples at once, more than max_gap_fill_ms "
-                        "allows.",
-                        gap);
-                    return;
-                }
-                if (!write_samples(nullptr, gap))
-                    return;
-                n_dropped += gap;
-                n_discont++;
-                dropped_metric.inc(gap);
-                discont_metric.inc();
-                gap_now = true;
+        uint64_t back = 0;
+        if (meta.timestamp < next_timestamp) {
+            back = next_timestamp - meta.timestamp;
+            if (n_held == 0 || back > MAX_BACKSTEP_SAMPLES || back > n_held) {
+                FATAL_ERROR("The bladeRF timestamp went back from {:d} to {:d}.", next_timestamp,
+                            meta.timestamp);
+                return;
             }
         }
-        if (!write_samples(chunk.data() + BYTES_PER_SAMPLE * skip, meta.actual_count - skip))
+        if (n_held > 0) {
+            if (back > 0) {
+                // The held read or this one is misdated, and which is not known, so the held
+                // read becomes zeros, up to where this read starts. Whether its last samples
+                // repeat this read's first tells the two cases apart.
+                const bool repeat = memcmp(held.data() + BYTES_PER_SAMPLE * (n_held - back),
+                                           chunk.data(), BYTES_PER_SAMPLE * back)
+                                    == 0;
+                WARN("The bladeRF timestamp went back {:d} samples after a dropout; the {:d} "
+                     "samples read before are zeros (their last {:d} {:s} this read's first).",
+                     back, n_held, back, repeat ? "repeat" : "differ from");
+                if (!write_samples(nullptr, n_held - back))
+                    return;
+                n_dropped += n_held - back;
+                dropped_metric.inc(n_held - back);
+            } else if (!write_samples(held.data(), n_held)) {
+                return;
+            }
+            n_held = 0;
+        }
+        bool gap_now = false;
+        if (meta.timestamp > next_timestamp) {
+            const uint64_t gap = meta.timestamp - next_timestamp;
+            uint64_t max_gap = _max_gap_fill;
+            if (restarted)
+                max_gap +=
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - last_read)
+                        .count()
+                    * _sample_rate;
+            if (gap > max_gap) {
+                FATAL_ERROR("The bladeRF dropped {:d} samples at once, more than max_gap_fill_ms "
+                            "allows.",
+                            gap);
+                return;
+            }
+            if (!write_samples(nullptr, gap))
+                return;
+            n_dropped += gap;
+            n_discont++;
+            dropped_metric.inc(gap);
+            discont_metric.inc();
+            gap_now = true;
+        }
+        if (gap_now) {
+            memcpy(held.data(), chunk.data(), BYTES_PER_SAMPLE * meta.actual_count);
+            n_held = meta.actual_count;
+        } else if (!write_samples(chunk.data(), meta.actual_count)) {
             return;
+        }
         next_timestamp = meta.timestamp + meta.actual_count;
-        after_gap = gap_now;
         restarted = false;
 
         const auto now = std::chrono::steady_clock::now();
