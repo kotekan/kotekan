@@ -74,7 +74,8 @@
  * @conf   fps              Float (default 0). Frame rate to deliver; 0 leaves the device's own rate. The stage
  *                          asks the driver with VIDIOC_S_PARM and reads back what it granted. If the driver
  *                          stays faster than @c fps (e.g. vivid's HDMI input is fixed at its DV timings' rate),
- *                          the stage skips frames evenly in software to hit @c fps on average; skipped frames are
+ *                          or reports no rate (the Tegra VI has no S_PARM/G_PARM), the stage skips frames
+ *                          evenly in software to deliver at most @c fps on average; skipped frames are
  *                          counted in kotekan_v4l2input_decimated_frames_total (not as drops) and the delivered
  *                          frames keep their driver sequence numbers, so the sequence has deliberate gaps.
  *                          Use it to keep the stream under what the link carries.
