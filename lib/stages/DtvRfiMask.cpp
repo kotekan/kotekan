@@ -11,6 +11,7 @@
 #include "configUpdater.hpp"
 #include "kotekanLogging.hpp"
 #include "pilotproxy_decision.h" // for pilotproxy_v3_keep
+#include "prometheusMetrics.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -158,10 +159,22 @@ std::map<int, bool> calibrated_channels(const std::string& path) {
  * @buffer  rfi_buf     RFImask frames from n2k.
  *         @buffer_format   NDArray uint1x8 [num_times/1024, num_local_freq, 128]
  *         @buffer_metadata chordMetadata
- * @buffer  dtv_buf     DTV decisions from cudaPilotProxyDetector.
+ * @buffer  dtv_buf     DTV decisions from cudaPilotProxyDetector. Optional with out_dtv_gate_buf.
  *         @buffer_format   NDArray int8 [1,num_local_freq], or [num_local_freq].
  *         @buffer_metadata chordMetadata
- * @buffer  out_buf     The combined mask, same format as rfi_buf.
+ * @buffer  out_buf     The combined mask, same format as rfi_buf. Not used with
+ *         out_dtv_gate_buf.
+ * @buffer  out_dtv_gate_buf Optional, in place of out_buf. The stage writes the decision as a
+ *         gate for N2Accumulate (in_dtv_gate_buf) and the RFImask is not changed: 1 keeps and 0
+ *         skips a frequency, every row of the frame the same. A frequency the stage would
+ *         clear in the RFImask gets 0, and every other frequency 1. A row that must be
+ *         evaluated and was not gets 0 rather than stopping Kotekan, counted in
+ *         kotekan_dtvrfimask_untested_frames_total. While the mask is off every byte is 1.
+ *         With this buffer, dtv_buf, stat_buf and pilot_profiles_path are optional; without
+ *         dtv_buf and stat_buf every byte is 1.
+ *         @buffer_format   NDArray uint8 [num_times/sub_integration_ntime, num_local_freq],
+ *                          named dtv_gate
+ *         @buffer_metadata chordMetadata
  * @buffer  fine_support_buf Optional int32 [1,F,2] or [F,2] rows [rank_valid,n_bulk].
  *         (-1,-1) means no fine test; 0/1 means invalid/valid rank support.
  *         A leading T axis must have length 1 and scaling time_downsampling_fpga.
@@ -184,6 +197,7 @@ std::map<int, bool> calibrated_channels(const std::string& path) {
  * also be evaluated unless it is permanently masked; a row without a fine_decision_v3 word is read
  * from fine_support_buf.
  * @conf    pilot_profiles_path String. pilot_profiles.json of the detector's runtime bundle.
+ *          Optional with out_dtv_gate_buf when neither dtv_buf nor stat_buf is set.
  *          The mask can be on only when every bound channel in it carries the
  *          mask_qualification record of pilotproxy's bind-fixed-words. Otherwise the stage
  *          refuses to start with the mask on, and a POST that switches it on stops Kotekan.
@@ -205,7 +219,10 @@ public:
         Stage(config, unique_name, buffers, std::bind(&DtvRfiMask::main_thread, this)),
         frequencies(config.get<int>(unique_name, "num_local_freq")),
         mask_rows(config.get<int>(unique_name, "num_times") / 1024), rfi(get_buffer("rfi_buf")),
-        dtv(get_buffer("dtv_buf")), output(get_buffer("out_buf")),
+        gate(config.exists(unique_name, "out_dtv_gate_buf") ? get_buffer("out_dtv_gate_buf")
+                                                            : nullptr),
+        dtv(!gate || config.exists(unique_name, "dtv_buf") ? get_buffer("dtv_buf") : nullptr),
+        output(gate ? nullptr : get_buffer("out_buf")),
         support(config.exists(unique_name, "fine_support_buf") ? get_buffer("fine_support_buf")
                                                                : nullptr),
         stat(config.exists(unique_name, "stat_buf") ? get_buffer("stat_buf") : nullptr),
@@ -213,9 +230,25 @@ public:
         const int num_times = config.get<int>(unique_name, "num_times");
         if (frequencies <= 0 || (num_times != 8192 && num_times != 16384))
             FATAL_ERROR("DtvRfiMask requires positive num_local_freq and num_times=8192 or 16384");
+        if (gate && config.exists(unique_name, "out_buf"))
+            FATAL_ERROR("DtvRfiMask takes out_buf or out_dtv_gate_buf, not both");
         rfi->register_consumer(unique_name);
-        dtv->register_consumer(unique_name);
-        output->register_producer(unique_name);
+        if (dtv)
+            dtv->register_consumer(unique_name);
+        if (output)
+            output->register_producer(unique_name);
+        if (gate) {
+            gate->register_producer(unique_name);
+            untested_frames = &kotekan::prometheus::Metrics::instance().add_counter(
+                "kotekan_dtvrfimask_untested_frames_total", unique_name, {"freq_id"});
+            // the shape is that of N2Accumulate's RFI frame mask, which this buffer declares
+            gate_desc = gate->require_frame_desc<kotekan::GenericNDArray>();
+            if (gate_desc->get_value_datatype() != kotekan::uint8 || gate_desc->get_rank() != 2
+                || gate_desc->get_quantity_name() != kotekan::Symbol("dtv_gate")
+                || gate_desc->get_extent(1) != frequencies || gate_desc->get_extent(0) <= 0)
+                FATAL_ERROR("DtvRfiMask out_dtv_gate_buf {:s} must be uint8 dtv_gate [T, {:d}]",
+                            gate->buffer_name, frequencies);
+        }
         const auto read_ids = [&](const char* field, std::vector<int>& result) {
             const auto ids =
                 config.get_default<nlohmann::json>(unique_name, field, nlohmann::json::array());
@@ -236,9 +269,12 @@ public:
         for (const int id : required)
             if (std::find(permanent.begin(), permanent.end(), id) != permanent.end())
                 FATAL_ERROR("DtvRfiMask finite and permanent-mask thresholds overlap");
-        pilot_profiles_path = config.get<std::string>(unique_name, "pilot_profiles_path");
-        v3 = v3_channels(pilot_profiles_path);
-        calibrated = calibrated_channels(pilot_profiles_path);
+        // a gate without detector products is all 1 and needs no bundle
+        if (dtv || stat || config.exists(unique_name, "pilot_profiles_path")) {
+            pilot_profiles_path = config.get<std::string>(unique_name, "pilot_profiles_path");
+            v3 = v3_channels(pilot_profiles_path);
+            calibrated = calibrated_channels(pilot_profiles_path);
+        }
         if (!v3.empty() && !stat)
             FATAL_ERROR(
                 "DtvRfiMask: the bundle has fine_decision_v3 channels, which need stat_buf");
@@ -246,14 +282,16 @@ public:
             if (!v3.count(id) && !support)
                 FATAL_ERROR("DtvRfiMask required fine thresholds need fine_support_buf");
         if (rfi->frame_size != size_t(num_times / 8) * frequencies
-            || dtv->frame_size != size_t(frequencies) || output->frame_size != rfi->frame_size)
+            || (dtv && dtv->frame_size != size_t(frequencies))
+            || (output && output->frame_size != rfi->frame_size))
             FATAL_ERROR("DtvRfiMask buffer sizes do not match one detector block");
         const auto desc = kotekan::GenericNDArray::describe(
             kotekan::uint1x8, "RFImask", {mask_rows, frequencies, 128}, {"T8hi128", "F", "T8lo128"},
             {1024, 1, 8});
         rfi->require_frame_desc(desc);
-        output->require_frame_desc(desc);
-        const auto dtv_desc = dtv->get_frame_desc<kotekan::GenericNDArray>();
+        if (output)
+            output->require_frame_desc(desc);
+        const auto dtv_desc = dtv ? dtv->get_frame_desc<kotekan::GenericNDArray>() : nullptr;
         if (dtv_desc)
             ensure_product_desc(dtv, Product::mask, dtv_desc->get_rank());
         if (support) {
@@ -272,7 +310,8 @@ public:
             if (stat_desc)
                 ensure_product_desc(stat, Product::stat, stat_desc->get_rank());
         }
-        unqualified_reason = mask_unqualified_reason(pilot_profiles_path);
+        if (!pilot_profiles_path.empty())
+            unqualified_reason = mask_unqualified_reason(pilot_profiles_path);
         enabled_config_path =
             config.get_default<std::string>(unique_name, "enabled_updatable_config", "");
         // without the switch the mask is always on
@@ -287,9 +326,10 @@ public:
     }
 
     void main_thread() override {
-        N2::frameID rfi_id(rfi), dtv_id(dtv), out_id(output);
-        N2::frameID support_id(support ? support : dtv);
-        N2::frameID stat_id(stat ? stat : dtv);
+        N2::frameID rfi_id(rfi), dtv_id(dtv ? dtv : rfi), out_id(output ? output : rfi);
+        N2::frameID support_id(support ? support : rfi);
+        N2::frameID stat_id(stat ? stat : rfi);
+        N2::frameID gate_id(gate ? gate : rfi);
         bool started = false;
         int64_t next_seq = 0;
         int64_t period = 0;
@@ -298,9 +338,12 @@ public:
             const auto* keep = rfi->wait_for_full_frame(unique_name, rfi_id);
             if (!keep)
                 break;
-            const auto* reject = dtv->wait_for_full_frame(unique_name, dtv_id);
-            if (!reject)
-                break;
+            const uint8_t* reject = nullptr;
+            if (dtv) {
+                reject = dtv->wait_for_full_frame(unique_name, dtv_id);
+                if (!reject)
+                    break;
+            }
             const int32_t* fine = nullptr;
             if (support) {
                 fine = reinterpret_cast<const int32_t*>(
@@ -316,26 +359,37 @@ public:
                     break;
             }
             const auto rm = get_chord_metadata(rfi, rfi_id);
-            const auto dm = get_chord_metadata(dtv, dtv_id);
             rm->check_frame_desc(rfi->get_frame_desc<kotekan::GenericNDArray>());
-            if (!started)
-                ensure_product_desc(dtv, Product::mask, dm->dims, dm->get_time_downsampling_fpga());
-            dm->check_frame_desc(dtv->get_frame_desc<kotekan::GenericNDArray>());
             const auto seq = rm->get_fpga_seq_num();
             const auto rp = rm->get_time_downsampling_fpga();
-            const auto dp = dm->get_time_downsampling_fpga();
+            // without detector products the RFImask alone gives the frame
+            std::vector<std::shared_ptr<chordMetadata>> metas{rm};
+            int64_t dp = rp * mask_rows;
+            if (dtv) {
+                const auto dm = get_chord_metadata(dtv, dtv_id);
+                if (!started)
+                    ensure_product_desc(dtv, Product::mask, dm->dims,
+                                        dm->get_time_downsampling_fpga());
+                dm->check_frame_desc(dtv->get_frame_desc<kotekan::GenericNDArray>());
+                dp = dm->get_time_downsampling_fpga();
+                if (seq != dm->get_fpga_seq_num() || (dm->dims == 2 && dm->dim_scaling[0] != dp))
+                    FATAL_ERROR("DtvRfiMask time alignment mismatch");
+                if (!dm->has_coarse_freq() || rm->get_coarse_freq() != dm->get_coarse_freq())
+                    FATAL_ERROR("DtvRfiMask frequency identity mismatch");
+                metas.push_back(dm);
+            }
             if (seq < 0 || dp <= 0 || rp <= 0 || rp % 1024 || dp % mask_rows || rp != dp / mask_rows
-                || seq > std::numeric_limits<int64_t>::max() - dp || seq != dm->get_fpga_seq_num()
-                || (dm->dims == 2 && dm->dim_scaling[0] != dp))
+                || seq > std::numeric_limits<int64_t>::max() - dp)
                 FATAL_ERROR("DtvRfiMask time alignment mismatch");
-            if (!rm->has_coarse_freq() || !dm->has_coarse_freq()
-                || rm->get_coarse_freq().size() != size_t(frequencies)
-                || rm->get_coarse_freq() != dm->get_coarse_freq())
+            if (gate && gate_desc->get_extent(0) * gate_desc->get_dimscaling(0) != dp)
+                FATAL_ERROR("DtvRfiMask gate rows of {:d} ticks do not cover a frame of {:d}",
+                            gate_desc->get_dimscaling(0), dp);
+            if (!rm->has_coarse_freq() || rm->get_coarse_freq().size() != size_t(frequencies))
                 FATAL_ERROR("DtvRfiMask frequency identity mismatch");
             const auto freq = rm->get_coarse_freq();
             if (std::set<int>(freq.begin(), freq.end()).size() != freq.size())
                 FATAL_ERROR("DtvRfiMask duplicate frequency identity");
-            for (const auto& meta : {rm, dm}) {
+            for (const auto& meta : metas) {
                 if (!meta->has_freq_upchan_factor()
                     || meta->get_freq_upchan_factor() != std::vector<int>(frequencies, 1)
                     || (meta->has_freq_upchan_index()
@@ -385,7 +439,7 @@ public:
             }
             std::vector<bool> excluded(frequencies);
             for (int f = 0; f < frequencies; ++f) {
-                if (reject[f] != 0 && reject[f] != 1)
+                if (reject && reject[f] != 0 && reject[f] != 1)
                     FATAL_ERROR("DtvRfiMask detector decision must be zero or one");
                 const bool permanent_freq =
                     std::find(permanent.begin(), permanent.end(), freq[f]) != permanent.end();
@@ -402,10 +456,15 @@ public:
                     // fine decision v3, decided here with the channel's word
                     const uint64_t n_peak = pair[2 * f], d_rho = pair[2 * f + 1];
                     const bool evaluated = !(n_peak == 0 && d_rho == UINT64_MAX);
-                    if (enabled && !evaluated && must_test)
-                        FATAL_ERROR("DtvRfiMask required fine threshold was not evaluated for "
-                                    "frequency {:d}",
-                                    freq[f]);
+                    if (enabled && !evaluated && must_test) {
+                        if (!gate)
+                            FATAL_ERROR("DtvRfiMask required fine threshold was not evaluated for "
+                                        "frequency {:d}",
+                                        freq[f]);
+                        excluded[f] = true;
+                        untested_frames->labels({std::to_string(freq[f])}).inc();
+                        continue;
+                    }
                     const bool decided = !channel->second.control || mask_control;
                     excluded[f] =
                         enabled
@@ -427,32 +486,52 @@ public:
                                     freq[f]);
                     invalid = valid == 0;
                 }
-                excluded[f] = enabled && (reject[f] || invalid || permanent_freq);
+                excluded[f] = enabled && ((reject && reject[f]) || invalid || permanent_freq);
             }
 
-            auto* combined = output->wait_for_empty_frame(unique_name, out_id);
-            if (!combined)
-                break;
-            std::memcpy(combined, keep, rfi->frame_size);
-            for (int t = 0; t < mask_rows; ++t)
-                for (int f = 0; f < frequencies; ++f)
-                    if (excluded[f])
-                        std::memset(combined + (t * frequencies + f) * 128, 0, 128);
-            output->allocate_new_metadata_object(out_id);
-            const auto om = get_chord_metadata(output, out_id);
-            om->deepCopy(rm);
-            om->check_frame_desc(output->get_frame_desc<kotekan::GenericNDArray>());
+            if (output) {
+                auto* combined = output->wait_for_empty_frame(unique_name, out_id);
+                if (!combined)
+                    break;
+                std::memcpy(combined, keep, rfi->frame_size);
+                for (int t = 0; t < mask_rows; ++t)
+                    for (int f = 0; f < frequencies; ++f)
+                        if (excluded[f])
+                            std::memset(combined + (t * frequencies + f) * 128, 0, 128);
+                output->allocate_new_metadata_object(out_id);
+                const auto om = get_chord_metadata(output, out_id);
+                om->deepCopy(rm);
+                om->check_frame_desc(output->get_frame_desc<kotekan::GenericNDArray>());
+            }
+            if (gate) {
+                auto* keep_gate = gate->wait_for_empty_frame(unique_name, gate_id);
+                if (!keep_gate)
+                    break;
+                for (int t = 0; t < gate_desc->get_extent(0); ++t)
+                    for (int f = 0; f < frequencies; ++f)
+                        keep_gate[t * frequencies + f] = excluded[f] ? 0 : 1;
+                gate->allocate_new_metadata_object(gate_id);
+                const auto gm = get_chord_metadata(gate, gate_id);
+                gm->deepCopy(rm);
+                gm->set_from_frame_desc(gate_desc);
+                gm->set_time_downsampling_fpga(gate_desc->get_dimscaling(0));
+                gm->check_frame_desc(gate_desc);
+            }
             started = true;
             next_seq = seq + dp;
             period = dp;
             bound_freq = freq;
             rfi->mark_frame_empty(unique_name, rfi_id++);
-            dtv->mark_frame_empty(unique_name, dtv_id++);
+            if (dtv)
+                dtv->mark_frame_empty(unique_name, dtv_id++);
             if (support)
                 support->mark_frame_empty(unique_name, support_id++);
             if (stat)
                 stat->mark_frame_empty(unique_name, stat_id++);
-            output->mark_frame_full(unique_name, out_id++);
+            if (output)
+                output->mark_frame_full(unique_name, out_id++);
+            if (gate)
+                gate->mark_frame_full(unique_name, gate_id++);
         }
     }
 
@@ -529,8 +608,11 @@ private:
 
     const int frequencies;
     const int mask_rows;
-    Buffer *rfi, *dtv, *output, *support, *stat;
+    Buffer *rfi, *gate, *dtv, *output, *support, *stat;
     const bool mask_control;
+    /// Frames of each frequency skipped by the gate because they were not evaluated
+    kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>* untested_frames = nullptr;
+    std::shared_ptr<const kotekan::GenericNDArray> gate_desc;
     std::map<int, V3Channel> v3;
     std::map<int, bool> calibrated;
     std::vector<int> permanent, required;

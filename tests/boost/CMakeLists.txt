@@ -535,6 +535,11 @@ add_executable(
 target_link_libraries(test_dtv_mask_enabled PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                                     libexternal pilotproxy_decision)
 
+add_executable(test_dtv_gate test_dtv_gate.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRfiMask.cpp
+                             ${KOTEKAN_SOURCE_DIR}/lib/stages/N2Accumulate.cpp)
+target_link_libraries(test_dtv_gate PRIVATE kotekan_core kotekan_metadata kotekan_utils libexternal
+                                            pilotproxy_decision)
+
 add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)
 target_link_libraries(test_ProcessPacketMask PRIVATE kotekan_core kotekan_metadata kotekan_utils
