@@ -120,6 +120,7 @@ void GnssFleetLanePlan::main_thread() {
     auto& g_unfilled = m.add_gauge("kotekan_gnss_fleet_lane_plan_unfilled", unique_name, {"gpu"});
     c_bad.inc(0);
     std::vector<int> out_id(plan_bufs.size(), 0);
+    std::vector<gnss::ElemSteer::cf> sh;
     int in_id = 0;
     uint64_t n_reports = 0, n_plans = 0;
     while (!stop_thread) {
@@ -135,6 +136,8 @@ void GnssFleetLanePlan::main_thread() {
             c_bad.inc();
             continue;
         }
+        for (gnss::PlanEntry& e : r.entries)
+            fp::desteer(e, geo, sh);
         const std::string who = r.node + "/" + std::to_string(r.gpu);
         c_reports.labels({who}).inc();
         ++n_reports;

@@ -205,22 +205,25 @@
  * after projection, dB of correlator units, so a spectrum of what the projection removed
  * can be drawn from the gauges (null_db is a ratio of coherent components, not of power).
  *
- * Fleet lane plan (docs/CHORD_FLEET_LANE_PLAN.md). With lane_plan_buf the stage reports, every
- * lane_report_period_s, the lanes the board holds that a chain measured itself (lane_report_buf,
- * to the gather), and reads the plan the gather sends back: per satellite and carried channel,
- * the one or two measured channels to take the lane from, on any GPU. The plan's lanes join the
- * board's on those channels, evaluated every fleet_lane_rebuild_s like the fleet lanes (a source
- * on this GPU from the board as it is then). No transfer made on this GPU is used: a carried
- * channel has the plan's lane or none. Where the plan sends a lane for a satellite the board
- * holds a measured lane of on that channel, the gather has found the board's at odds with the
- * fleet's measurements beside it, and the plan's is used in its place
+ * Fleet lane plan (docs/CHORD_FLEET_LANE_PLAN.md). With lane_report_buf the stage reports,
+ * every lane_report_period_s, the lanes the board holds that a chain measured itself (to the
+ * gather, where they are every GPU's sources); that alone changes nothing of what it projects.
+ * With lane_plan_buf too it reads the plan the gather sends back: per satellite and wanted
+ * channel, the one or two measured channels to take the lane from, on any GPU. The plan's
+ * lanes join the board's on those channels, evaluated every fleet_lane_rebuild_s like the
+ * fleet lanes (a source on this GPU from the board as it is then). No transfer made on this
+ * GPU is then used: a carried channel has the plan's lane or none. Where the plan sends a lane
+ * for a satellite the board holds a measured lane of on that channel, the gather has found the
+ * board's at odds with the fleet's measurements beside it, and the plan's is used in its place
  * (lane_plan_replaced_total). A plan older than lane_plan_max_age_s on the data clock is not
  * used: the carried channels then have no lanes of their own satellites, and
- * lane_plan_stale_frames_total counts the frames. Lanes posted at set_lanes are not used (its
- * delays, phase table and protected sources are). The stage never waits on either buffer.
- * @buffer lane_report_buf  With lane_plan_buf. gnssFleetPlan.hpp report frames; any metadata
- *                          pool (a bufferSend needs an object per frame).
- * @buffer lane_plan_buf    Optional. gnssFleetPlan.hpp plan frames. Needs fleet_lanes.
+ * lane_plan_stale_frames_total counts the frames. Under a plan, lanes posted at set_lanes are
+ * not used (its delays, phase table and protected sources are). The stage never waits on
+ * either buffer.
+ * @buffer lane_report_buf  Optional. gnssFleetPlan.hpp report frames; any metadata pool (a
+ *                          bufferSend needs an object per frame).
+ * @buffer lane_plan_buf    Optional. gnssFleetPlan.hpp plan frames. Needs fleet_lanes and
+ *                          lane_report_buf.
  * @conf lane_report_period_s Double. Seconds between reports (1.0), in whole frames.
  * @conf lane_plan_max_age_s  Double. The oldest plan used, from the frame it answers (3.0).
  * @conf lane_plan_node       String. This node's name in the reports.
@@ -563,7 +566,7 @@ private:
     gnss::LanePlan plan_pending;
     bool plan_pending_set = false;
     uint64_t plan_bad_frames = 0; ///< frames that were no plan for this GPU, under plan_mtx
-    uint64_t plans_taken = 0, plan_stale_frames = 0, plan_replaced = 0;
+    uint64_t plans_taken = 0, plan_stale_frames = 0, plan_replaced = 0, reports_written = 0;
     gnss::LanePlan plan;       ///< main_thread's
     double plan_t = 0.0;       ///< the data time of the report the plan answers (0 = none)
     double plan_t_built = 0.0; ///< utc its lanes were last evaluated at (0 = never)

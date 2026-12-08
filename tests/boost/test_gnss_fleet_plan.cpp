@@ -149,6 +149,26 @@ BOOST_AUTO_TEST_CASE(nearest_good_channel_from_any_gpu) {
     BOOST_TEST(n6142 == 1);
 }
 
+// The gather keeps each lane with its channel's geometric phase put in; the neighbour test is
+// then a plain product and gives the same number.
+BOOST_AUTO_TEST_CASE(the_neighbour_test_with_and_without_desteer) {
+    Sky sky;
+    PlanEntry a = sky.lane("gal_e5b", 10, 6145, 0.9), b = sky.lane("gal_e5b", 10, 6158, 0.9),
+              j = sky.junk("gal_e5b", 10, 6150, 0.2);
+    std::vector<ElemSteer::cf> sh;
+    const double ab = fp::neighbour_overlap(a, b, sky.geo, sh),
+                 aj = fp::neighbour_overlap(a, j, sky.geo, sh);
+    BOOST_TEST(ab > 0.8);
+    BOOST_TEST(aj < 0.2);
+    fp::desteer(a, sky.geo, sh);
+    fp::desteer(b, sky.geo, sh);
+    fp::desteer(j, sky.geo, sh);
+    BOOST_TEST(std::abs(fp::neighbour_overlap(a, b, sky.geo, sh) - ab) < 1e-4);
+    BOOST_TEST(std::abs(fp::neighbour_overlap(a, j, sky.geo, sh) - aj) < 1e-4);
+    // The cache does not travel: a packed plan's sources carry q only.
+    BOOST_TEST(fp::entry_bytes(N) == fp::ENTRY_FIXED + 8u * N);
+}
+
 BOOST_AUTO_TEST_CASE(a_stale_report_gives_no_source) {
     Fleet f;
     f.reports[2].t_utc = 900.0; // cx44's last report is 101 s old

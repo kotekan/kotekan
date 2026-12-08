@@ -264,17 +264,26 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
              "{:.1f} s, re-evaluated every {:.2f} s",
              (int)tracker_stations.size(), sign, fleet_lane_max_age_s, fleet_lane_rebuild_s);
     }
-    if (config.exists(unique_name, "lane_plan_buf")) {
-        if (!fleet_lanes)
-            FATAL_ERROR("GnssN2Project: lane_plan_buf needs fleet_lanes (the element positions)");
+    if (config.exists(unique_name, "lane_report_buf")) {
         report_buf = get_buffer("lane_report_buf");
         report_buf->register_producer(unique_name);
-        plan_buf = get_buffer("lane_plan_buf");
-        plan_buf->register_consumer(unique_name);
         lane_report_period_s = config.get_default<double>(unique_name, "lane_report_period_s", 1.0);
-        lane_plan_max_age_s = config.get_default<double>(unique_name, "lane_plan_max_age_s", 3.0);
         plan_node = config.get<std::string>(unique_name, "lane_plan_node");
         plan_gpu = config.get<int>(unique_name, "lane_plan_gpu");
+        if (!(lane_report_period_s > 0.0))
+            FATAL_ERROR("GnssN2Project: lane_report_period_s {:f} must be > 0",
+                        lane_report_period_s);
+        INFO("GnssN2Project: fleet lane plan: {:s}/{:d} reports its measured lanes to {:s} every "
+             "{:.2f} s",
+             plan_node, plan_gpu, report_buf->buffer_name, lane_report_period_s);
+    }
+    if (config.exists(unique_name, "lane_plan_buf")) {
+        if (!fleet_lanes || !report_buf)
+            FATAL_ERROR("GnssN2Project: lane_plan_buf needs fleet_lanes (the element positions) "
+                        "and lane_report_buf (a plan answers a report)");
+        plan_buf = get_buffer("lane_plan_buf");
+        plan_buf->register_consumer(unique_name);
+        lane_plan_max_age_s = config.get_default<double>(unique_name, "lane_plan_max_age_s", 3.0);
         // Ranges of freq_ids, whichever GPU holds them: the stage keeps the channels it has.
         for (const std::string& w :
              config.get_default<std::vector<std::string>>(unique_name, "lane_plan_wants", {})) {
@@ -292,14 +301,10 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
                 at = comma + 1;
             }
         }
-        if (!(lane_report_period_s > 0.0))
-            FATAL_ERROR("GnssN2Project: lane_report_period_s {:f} must be > 0",
-                        lane_report_period_s);
         plan_v.resize((size_t)num_local_freq);
         plan_has.resize((size_t)num_local_freq);
-        INFO("GnssN2Project: fleet lane plan: {:s}/{:d} reports to {:s} every {:.2f} s and takes "
-             "its carried lanes from {:s}, plans up to {:.1f} s old",
-             plan_node, plan_gpu, report_buf->buffer_name, lane_report_period_s,
+        INFO("GnssN2Project: fleet lane plan: takes its carried lanes from {:s}, plans up to "
+             "{:.1f} s old",
              plan_buf->buffer_name, lane_plan_max_age_s);
     }
     if (lane_inst_phase && !fleet_lanes)
@@ -1372,8 +1377,9 @@ void GnssN2Project::main_thread() {
     if (plan_buf) {
         c_plan_stale.inc(0); // served from the start
         c_plan_replaced.inc(0);
-        c_report_drop.inc(0);
     }
+    if (report_buf)
+        c_report_drop.inc(0);
     auto& g_ranked = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_ranked",
                                                    unique_name, {"freq_id"});
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>* g_inch_k = nullptr;
@@ -1518,15 +1524,15 @@ void GnssN2Project::main_thread() {
                             pairs.insert({r.chain, kv.first});
                 for (const auto& p : pairs)
                     plan_wants.push_back({p.first, p.second});
-                if ((size_t)report_buf->frame_size < gnss::fleet_plan::report_bytes(
-                        (int)tracker_stations.size(), 1, plan_wants.size()))
-                    FATAL_ERROR("GnssN2Project: {:s}'s frame does not hold the {:d} wants and a "
-                                "lane",
-                                report_buf->buffer_name, (int)plan_wants.size());
                 INFO("GnssN2Project: fleet lane plan: {:d} (chain, channel) wanted on this GPU's "
                      "{:d} live channels",
                      (int)plan_wants.size(), (int)plan_f_of_fid.size());
             }
+            if (report_buf
+                && (size_t)report_buf->frame_size < gnss::fleet_plan::report_bytes(
+                       (int)tracker_stations.size(), 1, plan_wants.size()))
+                FATAL_ERROR("GnssN2Project: {:s}'s frame does not hold the {:d} wants and a lane",
+                            report_buf->buffer_name, (int)plan_wants.size());
             INFO("GnssN2Project: live writes restricted to {:d} of {:d} channels, the eigen "
                  "path on {:d}",
                  n_live_ch, num_local_freq, n_eig);
@@ -1607,6 +1613,8 @@ void GnssN2Project::main_thread() {
                          lane_plan_max_age_s, plan_t > 0.0 ? t_frame - plan_t : -1.0);
                 }
             }
+        }
+        if (report_buf) {
             if (meta && meta->get_fpga_seq_num() / report_period_seq != report_block) {
                 // The report never waits: a full buffer drops it.
                 const int64_t seq = meta->get_fpga_seq_num();
@@ -1628,6 +1636,7 @@ void GnssN2Project::main_thread() {
                     report_buf->allocate_new_metadata_object(report_id);
                     report_buf->mark_frame_full(unique_name, report_id);
                     report_id = (report_id + 1) % report_buf->num_frames;
+                    ++reports_written;
                 } else
                     c_report_drop.inc();
             }
@@ -2018,6 +2027,8 @@ void GnssN2Project::main_thread() {
     }
     if (plan_thread.joinable())
         plan_thread.join();
+    if (report_buf)
+        INFO("GnssN2Project: fleet lane plan: {:d} reports written", (int)reports_written);
     if (plan_buf)
         INFO("GnssN2Project: fleet lane plan: {:d} plans taken ({:d} lanes in the last), {:d} "
              "frames without a current one, {:d} frames that were no plan; the board's lane "

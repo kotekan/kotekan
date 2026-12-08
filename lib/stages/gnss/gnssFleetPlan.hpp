@@ -36,6 +36,9 @@ struct PlanEntry {
     double los[3] = {0.0, 0.0, 1.0};      ///< ENU unit vector
     double los_rate[3] = {0.0, 0.0, 0.0}; ///< per second
     std::vector<std::complex<float>> q;   ///< [n_elem], raw frame (gnssFleetLane.hpp)
+    /// q with its own channel's geometric phase put in (fleet_plan::desteer): two channels'
+    /// then compare by a plain product. Not on the wire.
+    std::vector<std::complex<float>> d;
 };
 
 /// A (chain, channel) a GPU needs lanes on.
@@ -407,16 +410,36 @@ struct Stats {
     int unfilled = 0;   ///< ... that got no source within reach
 };
 
+/// Fill @p e.d, so that neighbour_overlap() needs no shift per pair. @p sh is scratch.
+inline void desteer(PlanEntry& e, const ElemSteer& geo, std::vector<ElemSteer::cf>& sh) {
+    const size_t n = e.q.size();
+    sh.resize(n);
+    geo.shift(e.los, e.freq_id * CHANNEL_HZ, sh.data());
+    e.d.resize(n);
+    for (size_t i = 0; i < n; ++i)
+        e.d[i] = e.q[i] * sh[i];
+}
+
 /// overlap^2 of lane @p a, turned from its channel to @p b's by the geometric delay along
-/// a's line of sight, with lane @p b. @p sh is scratch.
+/// a's line of sight, with lane @p b. Lanes that both hold d (desteer) are compared by it:
+/// the same number, each along its own line of sight. @p sh is scratch.
 inline double neighbour_overlap(const PlanEntry& a, const PlanEntry& b, const ElemSteer& geo,
                                 std::vector<ElemSteer::cf>& sh) {
     const size_t n = a.q.size();
+    std::complex<double> dot(0.0, 0.0);
+    double na = 0.0, nb = 0.0;
+    if (a.d.size() == n && b.d.size() == n) {
+        for (size_t i = 0; i < n; ++i) {
+            const std::complex<double> va(a.d[i]), vb(b.d[i]);
+            dot += std::conj(va) * vb;
+            na += std::norm(va);
+            nb += std::norm(vb);
+        }
+        return na > 0.0 && nb > 0.0 ? std::norm(dot) / (na * nb) : 0.0;
+    }
     sh.resize(n);
     // conj(D(f_b, e)) D(f_a, e) = conj of the shift over f_b - f_a
     geo.shift(a.los, (b.freq_id - a.freq_id) * CHANNEL_HZ, sh.data());
-    std::complex<double> dot(0.0, 0.0);
-    double na = 0.0, nb = 0.0;
     for (size_t i = 0; i < n; ++i) {
         const std::complex<double> va =
             std::complex<double>(a.q[i]) * std::conj(std::complex<double>(sh[i]));
