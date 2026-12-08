@@ -127,6 +127,7 @@ void GnssFleetLanePlan::main_thread() {
         const size_t used =
             fp::pack_plan(pl, of, (size_t)out->frame_size, max_lanes, max_remote, cut);
         std::memset(of + used, 0, (size_t)out->frame_size - used);
+        out->allocate_new_metadata_object(out_id[g]);
         out->mark_frame_full(unique_name, out_id[g]);
         out_id[g] = (out_id[g] + 1) % out->num_frames;
         c_plans.labels({who}).inc();

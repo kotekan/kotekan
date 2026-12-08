@@ -38,7 +38,7 @@
  *         @buffer_metadata none
  * @buffer plan_bufs One per GPU served, in the order of @c plan_gpus.
  *         @buffer_format gnssFleetPlan.hpp plan
- *         @buffer_metadata none
+ *         @buffer_metadata any (an object per frame, for a bufferSend)
  *
  * @conf plan_bufs          Array of buffer names.
  * @conf plan_gpus          Array of strings "node/gpu" ("cx43/0"), one per plan_bufs entry.

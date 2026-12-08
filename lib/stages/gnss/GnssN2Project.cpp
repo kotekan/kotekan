@@ -1605,6 +1605,7 @@ void GnssN2Project::main_thread() {
                                  : 0.0);
                     if (dropped > 0)
                         c_report_drop.inc((double)dropped);
+                    report_buf->allocate_new_metadata_object(report_id);
                     report_buf->mark_frame_full(unique_name, report_id);
                     report_id = (report_id + 1) % report_buf->num_frames;
                 } else

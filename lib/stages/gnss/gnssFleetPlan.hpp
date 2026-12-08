@@ -352,6 +352,29 @@ inline bool unpack_plan(const uint8_t* in, size_t len, LanePlan& pl) {
     return true;
 }
 
+/// The bytes a packed report or plan frame uses, read from its header; `cap` if `in` is
+/// neither.
+inline size_t frame_bytes(const uint8_t* in, size_t cap) {
+    if (cap < PLAN_HEADER)
+        return cap;
+    const uint8_t* p = in;
+    uint32_t magic, version;
+    int32_t n_elem = 0, n_a = 0, n_b = 0;
+    get(p, magic);
+    get(p, version);
+    if (version != VERSION || (magic != REPORT_MAGIC && magic != PLAN_MAGIC))
+        return cap;
+    if (magic == REPORT_MAGIC)
+        p += NODE_CHARS + sizeof(int32_t); // node, gpu
+    get(p, n_elem);
+    get(p, n_a);
+    get(p, n_b);
+    if (n_elem <= 0 || n_a < 0 || n_b < 0)
+        return cap;
+    return std::min(cap, magic == REPORT_MAGIC ? report_bytes(n_elem, (size_t)n_a, (size_t)n_b)
+                                               : plan_bytes(n_elem, (size_t)n_a, (size_t)n_b));
+}
+
 /// The thresholds of choose().
 struct Params {
     double coh_min = 0.08;          ///< a source's coherence, at least

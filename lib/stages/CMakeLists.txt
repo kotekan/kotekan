@@ -85,8 +85,10 @@ add_library(
     gnss/GnssTelemGather.cpp
     # The fleet code loop runs in the gather instance beside GnssTelemGather (the only place
     # with the whole fleet at frame rate), so it is in the same no-FFTW block.
-    gnss/GnssFleetLanePlan.cpp
     gnss/GnssFleetTrim.cpp
+    # The fleet lane plan is made there too, and its frames are sent from both ends.
+    gnss/GnssFleetLanePlan.cpp
+    gnss/GnssFleetPlanSend.cpp
     # The beam-cube archiver's writer runs on the archive host, with no FFTW either.
     gnss/GnssCubeWrite.cpp
     # The gnss interface document (with the band edges it lists) is served by every binary.

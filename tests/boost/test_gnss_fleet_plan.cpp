@@ -193,6 +193,11 @@ BOOST_AUTO_TEST_CASE(frames_round_trip) {
     BOOST_TEST(r.entries[2].freq_id == 6129);
     BOOST_TEST(r.entries[0].q[5] == f.reports[0].entries[1].q[5]);
     BOOST_TEST(r.entries[0].los[2] == f.reports[0].entries[1].los[2]);
+    // A sender reads the length off the header, whatever the buffer holds beyond it.
+    std::vector<uint8_t> wide(used + 1000, 0);
+    std::copy(buf.begin(), buf.end(), wide.begin());
+    BOOST_TEST(fp::frame_bytes(wide.data(), wide.size()) == used);
+    BOOST_TEST(fp::frame_bytes(wide.data() + used, 1000) == 1000u);
     // A frame one entry short keeps the most coherent and says what it left out.
     const size_t small = fp::report_bytes(N, 2, 8);
     BOOST_TEST(fp::pack_report(f.reports[0], buf.data(), small, dropped) == small);
@@ -218,6 +223,7 @@ BOOST_AUTO_TEST_CASE(frames_round_trip) {
     // Room for one remote source: the lanes that need another are left out and counted.
     const size_t pu1 = fp::pack_plan(pl, pb.data(), pb.size(), 100, 1, dropped);
     BOOST_TEST(pu1 > 0u);
+    BOOST_TEST(fp::frame_bytes(pb.data(), pb.size()) == pu1);
     BOOST_TEST(dropped > 0u);
     BOOST_REQUIRE(fp::unpack_plan(pb.data(), pu1, back));
     BOOST_TEST(back.remote.size() == 1u);

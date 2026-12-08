@@ -216,7 +216,8 @@
  * clock is not used: the carried channels then have no lanes of their own satellites, and
  * lane_plan_stale_frames_total counts the frames. Lanes posted at set_lanes are not used (its
  * delays, phase table and protected sources are). The stage never waits on either buffer.
- * @buffer lane_report_buf  With lane_plan_buf. gnssFleetPlan.hpp report frames, no metadata.
+ * @buffer lane_report_buf  With lane_plan_buf. gnssFleetPlan.hpp report frames; any metadata
+ *                          pool (a bufferSend needs an object per frame).
  * @buffer lane_plan_buf    Optional. gnssFleetPlan.hpp plan frames. Needs fleet_lanes.
  * @conf lane_report_period_s Double. Seconds between reports (1.0), in whole frames.
  * @conf lane_plan_max_age_s  Double. The oldest plan used, from the frame it answers (3.0).

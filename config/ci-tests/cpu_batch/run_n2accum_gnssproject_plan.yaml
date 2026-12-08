@@ -118,6 +118,9 @@ main_pool:
 n2_pool:
     kotekan_metadata_pool: N2Metadata
     num_metadata_objects: 16 * buffer_depth
+gnss_pool:
+    kotekan_metadata_pool: GnssChanMetadata
+    num_metadata_objects: 4 * buffer_depth
 fake_correlation_buffer:
     kotekan_buffer: ndarray
     num_frames: buffer_depth
@@ -518,10 +521,12 @@ gnss_n2_project:
 
 lane_report_buffer:
     kotekan_buffer: standard
+    metadata_pool: gnss_pool
     num_frames: buffer_depth
     frame_size: 65536
 lane_plan_buffer:
     kotekan_buffer: standard
+    metadata_pool: gnss_pool
     num_frames: buffer_depth
     frame_size: 65536
 fleet_lane_plan:
