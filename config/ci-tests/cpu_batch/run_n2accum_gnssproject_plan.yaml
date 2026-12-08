@@ -1,9 +1,9 @@
 # run_n2accum_gnssproject_plan.yaml -- run_n2accum_gnssproject_fleet.yaml with the fleet lane plan
 # (docs/CHORD_FLEET_LANE_PLAN.md) closed in one process: GnssN2Project reports the test
-# publisher's measured lanes (freq_ids 0-4) and wants lanes on 5 (as a skirt channel), 6 and 7,
-# GnssFleetLanePlan answers with a plan, and the stage takes the carried lanes from it. The publisher is named
-# as an assembler is (<tag>_<chain>_n2assemble), so its lanes carry a chain and PRN, and it
-# publishes no transfers of its own.
+# publisher's measured lanes (freq_ids 0-5) and wants gal_e5b's lanes on every channel,
+# GnssFleetLanePlan answers with a plan for 6 and 7, and the stage takes those lanes from it.
+# The publisher is named as an assembler is (<tag>_<chain>_n2assemble), so its lanes carry a
+# chain and PRN, and it publishes no transfers of its own.
 # Smoke test: it runs to the writer's exit; both stages log what they exchanged. The choice of
 # sources is covered by tests/boost/test_gnss_fleet_plan.cpp.
 type: config
@@ -331,12 +331,10 @@ gnss_n2_project:
         lane_plan_max_age_s: 3.0
         lane_plan_node: t
         lane_plan_gpu: 0
-        # A range past the channels this instance holds: it asks for 6 and 7.
+        # Every channel, and past those this instance holds: it asks for its eight live ones,
+        # and gets lanes on 6 and 7, where the publisher measures none.
         lane_plan_wants:
-            - "gal_e5b:6-40"
-        # 5 as the lobe's skirt: the publisher's lane there is not used, the plan's is.
-        lane_plan_skirt:
-            - "gal_e5b:5"
+            - "gal_e5b:0-40"
         # The board's tracks move like a GuoWang satellite's (los_rate below).
         lane_resteer: true
         lane_rank_min_rel: 10.0

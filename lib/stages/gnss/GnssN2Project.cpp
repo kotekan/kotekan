@@ -276,29 +276,27 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         plan_node = config.get<std::string>(unique_name, "lane_plan_node");
         plan_gpu = config.get<int>(unique_name, "lane_plan_gpu");
         // Ranges of freq_ids, whichever GPU holds them: the stage keeps the channels it has.
-        for (const std::string key : {"lane_plan_wants", "lane_plan_skirt"})
-            for (const std::string& w :
-                 config.get_default<std::vector<std::string>>(unique_name, key, {})) {
-                const size_t colon = w.find(':');
-                if (colon == std::string::npos || colon == 0)
-                    FATAL_ERROR("{:s}: '{:s}' is not chain:lo-hi,lo-hi,...", key, w);
-                size_t at = colon + 1;
-                while (at < w.size()) {
-                    const size_t comma = std::min(w.find(',', at), w.size());
-                    const std::string r = w.substr(at, comma - at);
-                    const size_t dash = r.find('-');
-                    const PlanRange pr{
-                        w.substr(0, colon), std::stoi(r),
-                        std::stoi(dash == std::string::npos ? r : r.substr(dash + 1))};
-                    (key == "lane_plan_skirt" ? plan_skirt_ranges : plan_want_ranges).push_back(pr);
-                    at = comma + 1;
-                }
+        for (const std::string& w :
+             config.get_default<std::vector<std::string>>(unique_name, "lane_plan_wants", {})) {
+            const size_t colon = w.find(':');
+            if (colon == std::string::npos || colon == 0)
+                FATAL_ERROR("lane_plan_wants: '{:s}' is not chain:lo-hi,lo-hi,...", w);
+            size_t at = colon + 1;
+            while (at < w.size()) {
+                const size_t comma = std::min(w.find(',', at), w.size());
+                const std::string r = w.substr(at, comma - at);
+                const size_t dash = r.find('-');
+                plan_want_ranges.push_back(
+                    {w.substr(0, colon), std::stoi(r),
+                     std::stoi(dash == std::string::npos ? r : r.substr(dash + 1))});
+                at = comma + 1;
             }
+        }
         if (!(lane_report_period_s > 0.0))
             FATAL_ERROR("GnssN2Project: lane_report_period_s {:f} must be > 0",
                         lane_report_period_s);
         plan_v.resize((size_t)num_local_freq);
-        plan_skirt_chains.resize((size_t)num_local_freq);
+        plan_has.resize((size_t)num_local_freq);
         INFO("GnssN2Project: fleet lane plan: {:s}/{:d} reports to {:s} every {:.2f} s and takes "
              "its carried lanes from {:s}, plans up to {:.1f} s old",
              plan_node, plan_gpu, report_buf->buffer_name, lane_report_period_s,
@@ -465,17 +463,20 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             if (e.src != 2 || e.k < 1 || e.coh < lane_coh_min || (size_t)e.n != e2a.size()
                 || e.q.size() < (size_t)e.n)
                 return;
-            // Under a plan the carried lanes are the plan's: not a transfer made on this
-            // GPU, nor a chain's own lane on a channel of its skirt.
+            // Under a plan the carried lanes are the plan's, not a transfer made on this GPU.
+            // A lane the plan sends for a satellite measured on this channel replaces the
+            // board's: the fleet's measurements beside the channel disagree with it.
             if (plan_buf) {
                 if (e.xfer)
                     return;
-                const std::set<std::string>& carried = plan_skirt_chains[(size_t)f];
                 std::string chain;
                 int prn = 0;
-                if (!carried.empty() && gnss::fleet_plan::owner_chain_prn(e.owner, chain, prn)
-                    && carried.count(chain))
+                if (plan_on && !plan_has[(size_t)f].empty()
+                    && gnss::fleet_plan::owner_chain_prn(e.owner, chain, prn)
+                    && plan_has[(size_t)f].count({chain, prn})) {
+                    ++w.plan_replaced;
                     return;
+                }
             }
             cand.emplace_back();
             LaneCand& c = cand.back();
@@ -980,10 +981,6 @@ size_t GnssN2Project::write_report(uint8_t* frame, int64_t seq, double t_utc, do
         if (!gnss::fleet_plan::owner_chain_prn(e.owner, p.chain, p.prn))
             continue;
         p.freq_id = std::get<1>(kv.first);
-        // A lane on its chain's skirt is no source for anyone.
-        const auto fit = plan_f_of_fid.find(p.freq_id);
-        if (fit != plan_f_of_fid.end() && plan_skirt_chains[(size_t)fit->second].count(p.chain))
-            continue;
         p.held = e.held_s > 0.0;
         p.coh = e.coh;
         p.power = e.power;
@@ -1019,6 +1016,8 @@ void GnssN2Project::build_plan(double t_utc, double now_s) {
         inst_delay_s.size() == (size_t)n_e && !lane_inst_phase ? inst_delay_s.data() : nullptr;
     for (std::vector<PlanVec>& pv : plan_v)
         pv.clear();
+    for (std::set<std::pair<std::string, int>>& h : plan_has)
+        h.clear();
     // The board's lanes the plan names on this GPU, by (channel, chain, PRN).
     std::map<std::tuple<int, std::string, int>, gnss::ProjEntry> own;
     std::set<int> own_fids;
@@ -1099,6 +1098,7 @@ void GnssN2Project::build_plan(double t_utc, double now_s) {
             gnss::fleet_plan::mix_sources(n, va.data(), vb.data(), d[0], d[1], va.data());
         pv.v = va;
         plan_v[(size_t)fit->second].push_back(std::move(pv));
+        plan_has[(size_t)fit->second].insert({l.chain, l.prn});
     }
     for (std::vector<PlanVec>& pv : plan_v)
         std::sort(pv.begin(), pv.end(),
@@ -1361,6 +1361,8 @@ void GnssN2Project::main_thread() {
         Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_plan_lanes", unique_name);
     auto& g_plan_age =
         Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_plan_age_s", unique_name);
+    auto& c_plan_replaced = Metrics::instance().add_counter(
+        "kotekan_gnss_n2project_lane_plan_replaced_total", unique_name);
     auto& c_plan_stale = Metrics::instance().add_counter(
         "kotekan_gnss_n2project_lane_plan_stale_frames_total", unique_name);
     auto& c_report_drop = Metrics::instance().add_counter(
@@ -1369,6 +1371,7 @@ void GnssN2Project::main_thread() {
         Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_report_lanes", unique_name);
     if (plan_buf) {
         c_plan_stale.inc(0); // served from the start
+        c_plan_replaced.inc(0);
         c_report_drop.inc(0);
     }
     auto& g_ranked = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_ranked",
@@ -1509,18 +1512,10 @@ void GnssN2Project::main_thread() {
             if (plan_buf) {
                 // What this GPU wants: the configured ranges on the channels it holds.
                 std::set<std::pair<std::string, int>> pairs;
-                int n_skirt = 0;
-                for (const auto& kv : plan_f_of_fid) {
-                    for (const PlanRange& r : plan_skirt_ranges)
-                        if (r.lo <= kv.first && kv.first <= r.hi
-                            && plan_skirt_chains[(size_t)kv.second].insert(r.chain).second) {
-                            pairs.insert({r.chain, kv.first});
-                            ++n_skirt;
-                        }
+                for (const auto& kv : plan_f_of_fid)
                     for (const PlanRange& r : plan_want_ranges)
                         if (r.lo <= kv.first && kv.first <= r.hi)
                             pairs.insert({r.chain, kv.first});
-                }
                 for (const auto& p : pairs)
                     plan_wants.push_back({p.first, p.second});
                 if ((size_t)report_buf->frame_size < gnss::fleet_plan::report_bytes(
@@ -1529,8 +1524,8 @@ void GnssN2Project::main_thread() {
                                 "lane",
                                 report_buf->buffer_name, (int)plan_wants.size());
                 INFO("GnssN2Project: fleet lane plan: {:d} (chain, channel) wanted on this GPU's "
-                     "{:d} live channels, {:d} of them on a chain's skirt",
-                     (int)plan_wants.size(), (int)plan_f_of_fid.size(), n_skirt);
+                     "{:d} live channels",
+                     (int)plan_wants.size(), (int)plan_f_of_fid.size());
             }
             INFO("GnssN2Project: live writes restricted to {:d} of {:d} channels, the eigen "
                  "path on {:d}",
@@ -1911,7 +1906,11 @@ void GnssN2Project::main_thread() {
             lane_dup += w.lane_dup;
             inch_used += w.inch;
             c_proj.inc(w.proj);
-            w.lane_used = w.lane_dup = w.proj = w.inch = 0;
+            if (w.plan_replaced) {
+                plan_replaced += w.plan_replaced;
+                c_plan_replaced.inc((double)w.plan_replaced);
+            }
+            w.lane_used = w.lane_dup = w.proj = w.inch = w.plan_replaced = 0;
         }
         if (dump) {
             std::memcpy(dump + 24, &live_slots, sizeof(live_slots));
@@ -2021,9 +2020,10 @@ void GnssN2Project::main_thread() {
         plan_thread.join();
     if (plan_buf)
         INFO("GnssN2Project: fleet lane plan: {:d} plans taken ({:d} lanes in the last), {:d} "
-             "frames without a current one, {:d} frames that were no plan",
-             (int)plans_taken, (int)plan.lanes.size(), (int)plan_stale_frames,
-             (int)plan_bad_frames);
+             "frames without a current one, {:d} frames that were no plan; the board's lane "
+             "replaced by the plan's {:d} times",
+             (int)plans_taken, (int)plan.lanes.size(), (int)plan_stale_frames, (int)plan_bad_frames,
+             (int)plan_replaced);
     if (use_lanes)
         INFO("GnssN2Project {:s}: {:d} frames; lane directions used {:d}, duplicates {:d}", source,
              (int)frame_count, (int)lane_used, (int)lane_dup);
