@@ -112,7 +112,8 @@ class Bcnav3Predictor:
         if len(st.seen) > 2 * SOW_KEEP_S and st.last_sow is not None:
             st.seen = {x for x in st.seen if abs(x - st.last_sow) < SOW_KEEP_S}
         if len(st.marks) > MARKS_KEEP:
-            for sow in sorted(st.marks)[:-MARKS_KEEP]:
+            # the newest by receive time: SOW restarts at the week rollover
+            for sow in sorted(st.marks, key=lambda s: st.marks[s][0])[:-MARKS_KEEP]:
                 del st.marks[sow]
 
     # ----------------------------------------------------------------- serve
