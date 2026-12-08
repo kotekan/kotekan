@@ -18,11 +18,9 @@
 #include "fmt.hpp"  // for compile_string_to_view
 #include "json.hpp" // for json
 
-#include <algorithm>          // for find, max
+#include <algorithm>          // for find, count
 #include <array>              // for array
-#include <bitset>             // for bitset
 #include <cassert>            // for assert
-#include <cctype>             // for isxdigit
 #include <cmath>              // for isfinite
 #include <cstddef>            // for ptrdiff_t
 #include <cstdint>            // for uint64_t, int8_t, uint8_t
@@ -85,8 +83,6 @@ public:
         fine_power_scratch = static_cast<unsigned long long*>(
             device.get_gpu_memory(unique_name + "/fine_power_scratch",
                                   std::size_t(weight_terms) * fine_bins * sizeof(std::uint64_t)));
-        mask_i32_scratch = static_cast<int*>(
-            device.get_gpu_memory(unique_name + "/mask_i32_scratch", sizeof(int)));
         for (auto& profile : bundle_profiles) {
             if (profile.receiver_channel_id < 0 || !profile.fine_calibrated)
                 continue;
@@ -114,20 +110,10 @@ public:
         std::ptrdiff_t weight_nbytes = 0;
         // the word is bound: fine_calibration status "calibrated" or "control"
         bool fine_calibrated = false;
-        // decided like a pilot, and masked only with mask_control
-        bool control = false;
         bool archive_review_only = false;
         // inputs summed when the words were set, 0 when the bundle does not say
         int summed_inputs = 0;
-        int anchor_bin = 0;
-        int designated_half_width = 0;
-        int cfar_rank = 0;
         unsigned long long multiplier_q16 = 0;
-        // fine_decision_v2 compares the largest target bin with the median reference
-        bool decision_v2 = false;
-        // fine_decision_v3 writes [n_peak, d_rho], and DtvRfiMask decides
-        bool decision_v3 = false;
-        std::array<unsigned long long, 4> bulk_mask_words{{0, 0, 0, 0}};
         void* detector_handle = nullptr; // PilotProxy_Create handle (d_in = d_packed), if bound
     };
 
@@ -149,7 +135,6 @@ public:
     // GPU staging and scratch shared by all channels and instances
     std::int8_t* d_packed = nullptr;
     unsigned long long* fine_power_scratch = nullptr;
-    int* mask_i32_scratch = nullptr;
 
     // Channel bindings, initialized by the first execute() call.
     RunState run_state = RunState::wait_for_first_frame;
@@ -211,12 +196,12 @@ private:
             || pilot_profiles.at("profiles").empty())
             FATAL_ERROR("cudaPilotProxyDetector: pilot_profiles must be a non-empty array");
 
-        // Legacy CHORD bundles contain only chord_channel_id. Other namespaces require
-        // explicit bundle and row identities so an equal integer cannot bind the wrong sky bin.
-        const bool explicit_namespace = pilot_profiles.contains("receiver_channel_id_namespace");
-        if ((!explicit_namespace && channel_namespace != "chord_freq_id")
-            || (explicit_namespace
-                && pilot_profiles.at("receiver_channel_id_namespace") != channel_namespace))
+        // Explicit bundle and row identities, so an equal integer cannot bind the wrong sky bin.
+        // DtvRfiMask maps the fine_decision_v3 words by receiver_channel_id too.
+        if (!pilot_profiles.contains("receiver_channel_id_namespace"))
+            FATAL_ERROR("cudaPilotProxyDetector: the bundle has no receiver_channel_id_namespace; "
+                        "only fine_decision_v3 bundles are supported");
+        if (pilot_profiles.at("receiver_channel_id_namespace") != channel_namespace)
             FATAL_ERROR("cudaPilotProxyDetector: receiver channel namespace mismatch");
         const char* alias =
             channel_namespace == "chord_freq_id" ? "chord_channel_id" : "chime_channel_id";
@@ -312,8 +297,6 @@ private:
         const std::ptrdiff_t profile_nbytes =
             std::ptrdiff_t(expected_terms) * expected_window * sizeof(std::int8_t);
 
-        int fine_bins = 0;
-        core->GetFineSpecs(nullptr, nullptr, &fine_bins);
         std::set<int> physical_channels;
         std::set<int> receiver_channel_ids;
         std::ptrdiff_t expected_weight_offset = 0;
@@ -341,22 +324,17 @@ private:
             if (!physical_channels.insert(profile.physical_channel).second)
                 FATAL_ERROR("cudaPilotProxyDetector: duplicate physical channel {:d}",
                             profile.physical_channel);
-            if (!explicit_namespace
-                && (row.contains("receiver_channel_id_namespace")
-                    || row.contains("receiver_channel_id")))
-                FATAL_ERROR("cudaPilotProxyDetector: missing bundle receiver namespace");
-            if (explicit_namespace
-                && (!row.contains("receiver_channel_id_namespace")
-                    || row.at("receiver_channel_id_namespace") != channel_namespace
-                    || !row.contains("receiver_channel_id")))
+            if (!row.contains("receiver_channel_id_namespace")
+                || row.at("receiver_channel_id_namespace") != channel_namespace
+                || !row.contains("receiver_channel_id"))
                 FATAL_ERROR("cudaPilotProxyDetector: receiver row namespace mismatch");
-            const char* id_field = explicit_namespace ? "receiver_channel_id" : alias;
+            const char* id_field = "receiver_channel_id";
             if (row.contains(alias) && !row.at(alias).is_null()) {
                 const int alias_id = read_integer<int>(row, alias);
                 if (alias_id < 0)
                     FATAL_ERROR("cudaPilotProxyDetector: {:s} is negative", alias);
             }
-            if (explicit_namespace && row.contains(alias) && row.at(alias) != row.at(id_field))
+            if (row.contains(alias) && row.at(alias) != row.at(id_field))
                 FATAL_ERROR("cudaPilotProxyDetector: {:s} disagrees with receiver_channel_id",
                             alias);
             if (row.contains(id_field) && !row.at(id_field).is_null()) {
@@ -423,21 +401,12 @@ private:
                         && selection.value("qualification", "") == "archive_review_only";
                 }
             }
+            // the detector writes the fine decision v3 statistic, and DtvRfiMask decides
             const std::string decision_version = calibration.value("decision_version", "");
-            if (decision_version != "fine_decision_v1" && decision_version != "fine_decision_v2"
-                && decision_version != "fine_decision_v3")
-                FATAL_ERROR("cudaPilotProxyDetector: unsupported fine "
-                            "decision version for physical "
-                            "channel {:d}",
-                            profile.physical_channel);
-            profile.decision_v2 = decision_version == "fine_decision_v2";
-            profile.decision_v3 = decision_version == "fine_decision_v3";
-            // DtvRfiMask maps v3 words by receiver_channel_id, so a v3 row needs the explicit
-            // namespace
-            if (profile.decision_v3 && !explicit_namespace)
-                FATAL_ERROR("cudaPilotProxyDetector: fine_decision_v3 needs a bundle with "
-                            "receiver_channel_id_namespace (physical channel {:d})",
-                            profile.physical_channel);
+            if (decision_version != "fine_decision_v3")
+                FATAL_ERROR("cudaPilotProxyDetector: physical channel {:d} has decision version "
+                            "'{:s}'; only fine_decision_v3 bundles are supported",
+                            profile.physical_channel, decision_version);
             if (calibration_status != "pending_campaign" && calibration_status != "calibrated"
                 && calibration_status != "control")
                 FATAL_ERROR("cudaPilotProxyDetector: unknown fine "
@@ -451,74 +420,19 @@ private:
                             "control or pending_campaign, and no other channel can be control");
             if (calibration_status == "calibrated" || calibration_status == "control") {
                 profile.fine_calibrated = true;
-                profile.control = calibration_status == "control";
                 require(calibration, {"cfar_multiplier_q16"});
                 profile.multiplier_q16 =
                     read_integer<unsigned long long>(calibration, "cfar_multiplier_q16");
-                if (profile.decision_v3) {
-                    // v3 searches every bin with the median of the even bins, and its words are
-                    // applied by DtvRfiMask
-                    for (const char* key : {"cfar_rank", "bulk_mask_words_hex", "anchor_bin",
-                                            "designated_half_width"})
-                        if (calibration.contains(key))
-                            FATAL_ERROR("cudaPilotProxyDetector: fine_decision_v3 takes no {:s} "
-                                        "(physical channel {:d})",
-                                        key, profile.physical_channel);
-                    if (profile.multiplier_q16 == 0)
-                        FATAL_ERROR(
-                            "cudaPilotProxyDetector: fine cfar_multiplier_q16 must be positive");
-                    bundle_profiles.push_back(profile);
-                    continue;
-                }
-                require(calibration, {"anchor_bin", "designated_half_width", "cfar_rank",
-                                      "bulk_mask_words_hex"});
-                profile.anchor_bin = read_integer<int>(calibration, "anchor_bin");
-                profile.designated_half_width =
-                    read_integer<int>(calibration, "designated_half_width");
-                profile.cfar_rank = read_integer<int>(calibration, "cfar_rank");
-                if (profile.anchor_bin < 0 || profile.anchor_bin >= fine_bins)
-                    FATAL_ERROR("cudaPilotProxyDetector: fine anchor_bin is out of range");
-                if (profile.designated_half_width < 0
-                    || profile.designated_half_width >= fine_bins / 2)
-                    FATAL_ERROR(
-                        "cudaPilotProxyDetector: fine designated_half_width is out of range");
-                if (profile.cfar_rank < 0 || profile.cfar_rank >= fine_bins)
-                    FATAL_ERROR("cudaPilotProxyDetector: fine cfar_rank is out of range");
+                // v3 searches every bin with the median of the even bins
+                for (const char* key :
+                     {"cfar_rank", "bulk_mask_words_hex", "anchor_bin", "designated_half_width"})
+                    if (calibration.contains(key))
+                        FATAL_ERROR("cudaPilotProxyDetector: fine_decision_v3 takes no {:s} "
+                                    "(physical channel {:d})",
+                                    key, profile.physical_channel);
                 if (profile.multiplier_q16 == 0)
                     FATAL_ERROR(
                         "cudaPilotProxyDetector: fine cfar_multiplier_q16 must be positive");
-                const auto& words_hex = calibration.at("bulk_mask_words_hex");
-                if (!words_hex.is_array() || words_hex.size() != 4)
-                    FATAL_ERROR("cudaPilotProxyDetector: bulk_mask_words_hex must be 4 hex words");
-                int bulk_population = 0;
-                for (int word = 0; word < 4; ++word) {
-                    const std::string encoded = words_hex.at(word).get<std::string>();
-                    if (encoded.size() < 3 || encoded.size() > 18 || encoded[0] != '0'
-                        || (encoded[1] != 'x' && encoded[1] != 'X'))
-                        FATAL_ERROR(
-                            "cudaPilotProxyDetector: bulk mask words must be uint64 hex strings");
-                    for (std::size_t digit = 2; digit < encoded.size(); ++digit)
-                        if (!std::isxdigit(static_cast<unsigned char>(encoded[digit])))
-                            FATAL_ERROR("cudaPilotProxyDetector: invalid digit in bulk mask word");
-                    std::size_t parsed = 0;
-                    profile.bulk_mask_words[word] = std::stoull(encoded, &parsed, 16);
-                    if (parsed != encoded.size())
-                        FATAL_ERROR("cudaPilotProxyDetector: trailing data in bulk mask word");
-                    bulk_population += std::bitset<64>(profile.bulk_mask_words[word]).count();
-                }
-                if (profile.cfar_rank >= bulk_population)
-                    FATAL_ERROR(
-                        "cudaPilotProxyDetector: fine cfar_rank exceeds the bulk population");
-                // The designated set and one independent bin (two fine bins) on each
-                // side of the anchor must be excluded from the bulk mask.
-                const int exclusion_half_width = std::max(profile.designated_half_width, 2);
-                for (int offset = -exclusion_half_width; offset <= exclusion_half_width; ++offset) {
-                    const int bin = (profile.anchor_bin + offset + fine_bins) % fine_bins;
-                    if ((profile.bulk_mask_words[bin >> 6] >> (bin & 63)) & 1ULL)
-                        FATAL_ERROR(
-                            "cudaPilotProxyDetector: designated/guard fine bin is present in "
-                            "the null-bulk mask");
-                }
             }
             bundle_profiles.push_back(profile);
         }
@@ -535,7 +449,7 @@ private:
  * @class cudaPilotProxyDetector
  * @brief Detect ATSC DTV pilots in packed receiver voltages with PilotProxy.
  *
- * The detector compares pilot power with a ranked local reference. Its core
+ * The detector compares pilot power with a median local reference. Its core
  * is vendored in external/pilotproxy.
  *
  * @author Dylan Gormley
@@ -543,25 +457,23 @@ private:
  * Reads packed [T, F, P, D] voltages and binds local coarse-frequency IDs
  * to pilot_profiles.json and weights.bin from a PilotProxy runtime bundle.
  * The bindings are fixed for the run, and a change of frequency order stops the stage.
- * Frequencies without a pilot entry produce a zero mask.
  *
  * Each detector block is packed into stream-major rows. Packing removes the
  * offset-binary encoding and reverses each window when the bundle requests it.
  * A block is 128 windows of detector_window_samples per stream, which is 8192 samples
  * on CHORD and 16384 on CHIME.
- * Each bound pilot channel uses the fine CFAR mask and must have its word (status
- * "calibrated"), or the stage stops at the first frame. A pending_campaign channel must be
- * removed from the bundle or listed in permanent_mask_freq_ids. The profile's
- * decision_version selects the test: fine_decision_v1 ranks the bin ratios, and
- * fine_decision_v2 ranks the reference powers and compares the target powers with it.
- * fine_decision_v3 makes no decision here: it writes its statistic to dtv_stat, and
- * DtvRfiMask applies the word with pilotproxy_v3_keep (external/pilotproxy/pilotproxy_decision.h).
- * A v3 channel's dtv_mask row stays 0 and its fine support (-1,-1).
+ * The bundle must be fine_decision_v3, and each bound pilot channel must have its word (status
+ * "calibrated", or "control" for channel 37), or the stage stops at the first frame. A
+ * pending_campaign channel must be removed from the bundle or listed in permanent_mask_freq_ids.
+ * The stage makes no decision: it writes the fine decision v3 statistic [n_peak, d_rho] of each
+ * bound channel to dtv_stat, and DtvRfiMask applies the word with pilotproxy_v3_keep
+ * (external/pilotproxy/pilotproxy_decision.h).
  *
- * dtv_mask holds one byte per frequency (1 = reject).
+ * dtv_mask holds one byte per frequency (1 = reject). The stage writes 0 to every mask row and
+ * (-1,-1) to every dtv_fine_support row, since the decision is made in DtvRfiMask.
  * The detector handles are created with the command. At first-frame binding, each bound
  * handle is set to the stream of this command with SetStream, so the packer, the detector
- * kernels, and the mask fold are stream-ordered with the pipeline.
+ * kernels, and the output copies are stream-ordered with the pipeline.
  *
  * @par GPU Memory
  * @gpu_mem Input voltage
@@ -615,17 +527,14 @@ private:
  * @conf dtv_mask_name              String. Base name of the mask output
  *                                  buffer (default "dtv_mask").
  * @conf dtv_stat_name              String. Base name of the statistic output (default
- *                                  "dtv_stat"). Rows [n_peak, d_rho] for fine_decision_v3
- *                                  channels. A row the detector did not evaluate (another
- *                                  version, unbound, or the detector off) holds
- *                                  [0, 2^64 - 1], which every word keeps.
+ *                                  "dtv_stat"). Rows [n_peak, d_rho] of the bound channels.
+ *                                  A row the detector did not evaluate (unbound, or the
+ *                                  detector off) holds [0, 2^64 - 1], which every word keeps.
  * @conf dtv_fine_support_name      String. Optional int32[1,F,2] output (default empty).
- *                                  Columns are rank_valid and n_bulk. A row of (-1,-1)
- *                                  was not evaluated, (0,n) has insufficient rank
- *                                  support, and (1,n) has valid rank support. Input
- *                                  health and calibration are not covered.
+ *                                  Columns are rank_valid and n_bulk. Every row is (-1,-1):
+ *                                  fine decision v3 has no rank support.
  * @conf dtv_fine_powers_name       String. Optional uint64[1,R,3,256] output (default empty).
- *                                  The fine powers behind each decision, for debugging.
+ *                                  The fine powers behind each statistic, for debugging.
  *                                  Bound channel i is in row i, and
  *                                  coarse_freq names the row (-2 for an unused row).
  * @conf dtv_fine_powers_rows       Int. Rows R of dtv_fine_powers, required with it. More
@@ -649,10 +558,6 @@ private:
  *                                  from that count by more than 10%.
  * @conf bf_mask_lifetime_in_samples Int. Samples each bad feed mask element covers, a
  *                                  multiple of the detector block. Required with bf_mask_name.
- * @conf mask_control               Bool. Mask the control (channel 37) like a pilot, so its
- *                                  false alarms show what the mask does without DTV. Default
- *                                  false: its mask stays 0 and its fine support (-1,-1). A v3
- *                                  control is decided in DtvRfiMask, whose mask_control applies.
  * @conf enabled_updatable_config   Optional block with `enabled` and `valid_at_time_ns`.
  *                                  First block at or after that time; 0 selects the next block.
  *                                  While off, the mask is 0, support is (-1,-1) and the
@@ -700,7 +605,6 @@ private:
     const int dtv_fine_powers_rows;          // R, 0 without fine powers
     const std::string enabled_config_path;
     const std::string bf_mask_name; // empty: every input is summed
-    const bool mask_control;
 
     // Block geometry
     const int detector_window_samples;    // K
@@ -759,7 +663,6 @@ cudaPilotProxyDetector::cudaPilotProxyDetector(kotekan::Config& config,
     enabled_config_path(
         config.get_default<std::string>(unique_name, "enabled_updatable_config", "")),
     bf_mask_name(config.get_default<std::string>(unique_name, "bf_mask_name", "")),
-    mask_control(config.get_default<bool>(unique_name, "mask_control", false)),
     // Block geometry
     detector_window_samples(query_window_samples(*detector_state->core)),
     samples_per_detector_frame(detector_window_samples * query_fine_windows(*detector_state->core)),
@@ -1072,7 +975,7 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
     std::uint64_t* const fine_powers_memory =
         dtv_fine_powers ? dtv_fine_powers->get_ndarray().data() : nullptr;
 
-    // Non-pilot channels and disabled nodes report zero masks.
+    // The decision is made in DtvRfiMask, so every mask row is 0.
     CHECK_CUDA_ERROR(cudaMemsetAsync(
         mask_memory, 0, std::size_t(num_frequencies) * sizeof(std::int8_t), kotekan_stream));
     constexpr std::size_t fine_row_bytes = 3 * 256 * sizeof(std::uint64_t);
@@ -1080,13 +983,13 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
         CHECK_CUDA_ERROR(cudaMemsetAsync(fine_powers_memory, 0,
                                          std::size_t(dtv_fine_powers_rows) * fine_row_bytes,
                                          kotekan_stream));
-    // [0, 2^64 - 1] marks a row with no v3 statistic, which every word keeps
+    // [0, 2^64 - 1] marks a row with no statistic, which every word keeps
     CHECK_CUDA_ERROR(cudaMemsetAsync(stat_memory, 0xff,
                                      std::size_t(num_frequencies) * 2 * sizeof(std::uint64_t),
                                      kotekan_stream));
     CHECK_CUDA_ERROR(cudaMemset2DAsync(stat_memory, 2 * sizeof(std::uint64_t), 0,
                                        sizeof(std::uint64_t), num_frequencies, kotekan_stream));
-    // (-1,-1) marks no fine decision for an unbound, permanently masked, or disabled frequency
+    // (-1,-1): fine decision v3 has no rank support
     if (support_memory)
         CHECK_CUDA_ERROR(cudaMemsetAsync(support_memory, 0xff,
                                          std::size_t(num_frequencies) * 2 * sizeof(std::int32_t),
@@ -1153,56 +1056,17 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
             ring_size, ring_pos, detector_window_samples, state.time_reverse_windows, stream_good,
             kotekan_stream);
         const std::int8_t* const weights = state.weights_for(profile);
-        if (profile.decision_v3) {
-            // the statistic of every v3 channel, the control too: DtvRfiMask decides
-            state.core->Compute_FineStatV3_U64(
-                profile.detector_handle, weights, state.fine_power_scratch,
-                reinterpret_cast<unsigned long long*>(stat_memory + 2 * channel.freq_index),
-                nullptr);
-            if (const char* error = state.core->LastError(); error != nullptr && error[0] != '\0')
-                FATAL_ERROR("PilotProxy fine statistic failed for physical channel {:d}: {:s}",
-                            profile.physical_channel, error);
-            if (fine_powers_memory)
-                CHECK_CUDA_ERROR(cudaMemcpyAsync(fine_powers_memory + 3 * 256 * row,
-                                                 state.fine_power_scratch, fine_row_bytes,
-                                                 cudaMemcpyDeviceToDevice, kotekan_stream));
-            continue;
-        }
-        // fine CFAR decision
-        // without mask_control the control row keeps support (-1,-1), so DtvRfiMask never
-        // clears channel 37
-        const auto with_support = profile.decision_v2
-                                      ? state.core->Compute_FusedFineMaskV2WithSupport_U64
-                                      : state.core->Compute_FusedFineMaskWithSupport_U64;
-        const auto without_support = profile.decision_v2 ? state.core->Compute_FusedFineMaskV2_U64
-                                                         : state.core->Compute_FusedFineMask_U64;
-        if (support_memory && (mask_control || !profile.control)) {
-            // rank support does not cover packet loss or feed health
-            with_support(profile.detector_handle, weights, profile.anchor_bin,
-                         profile.designated_half_width, profile.bulk_mask_words.data(),
-                         profile.cfar_rank, profile.multiplier_q16, state.fine_power_scratch,
-                         state.mask_i32_scratch, support_memory + 2 * channel.freq_index,
-                         support_memory + 2 * channel.freq_index + 1, nullptr);
-        } else {
-            without_support(profile.detector_handle, weights, profile.anchor_bin,
-                            profile.designated_half_width, profile.bulk_mask_words.data(),
-                            profile.cfar_rank, profile.multiplier_q16, state.fine_power_scratch,
-                            state.mask_i32_scratch, nullptr);
-        }
+        // the statistic of every bound channel, the control too: DtvRfiMask decides
+        state.core->Compute_FineStatV3_U64(
+            profile.detector_handle, weights, state.fine_power_scratch,
+            reinterpret_cast<unsigned long long*>(stat_memory + 2 * channel.freq_index), nullptr);
         if (const char* error = state.core->LastError(); error != nullptr && error[0] != '\0')
-            FATAL_ERROR("PilotProxy fine detector failed for physical channel {:d}: {:s}",
+            FATAL_ERROR("PilotProxy fine statistic failed for physical channel {:d}: {:s}",
                         profile.physical_channel, error);
         if (fine_powers_memory)
             CHECK_CUDA_ERROR(cudaMemcpyAsync(fine_powers_memory + 3 * 256 * row,
                                              state.fine_power_scratch, fine_row_bytes,
                                              cudaMemcpyDeviceToDevice, kotekan_stream));
-        // The int32 mask cell is folded into the int8 mask product. The value is
-        // 0 or 1, so a copy of the little-endian low byte is exact (both CUDA
-        // targets are little-endian).
-        if (mask_control || !profile.control)
-            CHECK_CUDA_ERROR(cudaMemcpyAsync(mask_memory + channel.freq_index,
-                                             state.mask_i32_scratch, 1, cudaMemcpyDeviceToDevice,
-                                             kotekan_stream));
     }
 
     return record_end_event();

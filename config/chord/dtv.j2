@@ -4,9 +4,9 @@
   /dtv_mask_enabled applies the DTV mask to N2 and /dtv_write_enabled sends the products to
   the recv node. Both start off.
   Only the mask and the fine_decision_v3 statistic [n_peak, d_rho] are sent
-  (telescope.j2, which recv.j2 reads too). The words are fixed (PilotProxy
-  bind-fixed-words), so no product is recorded for calibration. A v3 bundle is decided in
-  DtvRfiMask from the statistic.
+  (telescope.j2, which recv.j2 reads too). The words are fixed in the bundle, so no
+  product is recorded for calibration. The bundle must be fine_decision_v3; DtvRfiMask
+  decides from the statistic.
   dtv_mask_control masks the control, channel 37, like a pilot (default: never masked).
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
@@ -16,7 +16,7 @@
 -#}
 {% from "telescope.j2" import dtv_blocks_per_frame, dtv_products, dtv_sent with context %}
 {#- make install puts the bundles under <prefix>/etc/kotekan/chord/dtv_bundles; a run may name another. #}
-{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chord/dtv_bundles/pathfinder-commissioning-e2e90219") %}
+{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chord/dtv_bundles/pathfinder-run1-day1-ef14658c") %}
 
 # One frame per 8192-sample block: the mask, the per-frequency fine support and the v3
 # statistic. The mask and the statistic are sent: NDArrayTimeConcat packs
@@ -85,7 +85,6 @@ run_dtv_detector:
           pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
           weights_path: {{ dtv_runtime_bundle_dir }}/weights.bin
           bf_mask_name: bf_mask
-          mask_control: {{ dtv_mask_control|default(false)|lower }}
         - name: cudaSyncOutput
         - name: cudaOutputData
           gpu_mem: dtv_mask_buffer

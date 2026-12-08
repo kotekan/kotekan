@@ -12,7 +12,8 @@ An 8-VSB DTV channel is 6 MHz wide and has a steady pilot tone 309.441 kHz
 above its lower edge. For each ATSC channel from 14 to 36 (470 to 608 MHz) on a
 node, the stage monitors the coarse frequency that holds the pilot. The
 presence or absence of the pilot is decided once per 8192-sample block
-(41.94304 ms, one n2k integration).
+(41.94304 ms, one n2k integration). Kotekan reads ``fine_decision_v3`` bundles
+only.
 
 The tests are described in :ref:`dev_pilotproxy_testing`.
 To set the words of a bundle and deploy it on a telescope, see
@@ -28,12 +29,13 @@ Components
     For each bound frequency, one block from every input is packed into 128
     windows and passed to the detector core. ``detector_window_samples``
     selects 64 samples per window for CHORD or 128 for CHIME. For each local
-    frequency and block, the command writes ``dtv_mask`` (``int8[1, F]``, 1
-    rejects the block), ``dtv_stat`` (``uint64[1, F, 2]``, the pair ``[n_peak, d_rho]`` of
-    each fine_decision_v3 channel and ``[0, 2^64-1]`` elsewhere), and optionally ``dtv_fine_support`` (``int32[1, F, 2]``, described
-    below) and ``dtv_fine_powers`` (``uint64[1, R, 3, 256]``, the fine powers
-    behind each decision, with bound channel i in row i; ``dtv_fine_powers_rows``
-    sets R, and no template enables this output). Frequencies without a bound profile get zero masks. The
+    frequency and block, the command writes ``dtv_stat`` (``uint64[1, F, 2]``, the
+    pair ``[n_peak, d_rho]`` of each bound channel and ``[0, 2^64-1]`` elsewhere),
+    ``dtv_mask`` (``int8[1, F]``, 0 in every row, since ``DtvRfiMask`` makes the
+    decision), and optionally ``dtv_fine_support`` (``int32[1, F, 2]``,
+    ``(-1, -1)`` in every row) and ``dtv_fine_powers`` (``uint64[1, R, 3, 256]``,
+    the fine powers behind each statistic, with bound channel i in row i;
+    ``dtv_fine_powers_rows`` sets R, and no template enables this output). The
     detector sums every input in the ring, unless ``bf_mask_name`` names the bad
     feed mask ring, and a flagged input is then packed as zero. When the bundle
     records ``summed_inputs``, the detector logs a warning while the count of
@@ -46,59 +48,34 @@ Components
     The CUDA detector core, copied unchanged from the PilotProxy project.
     ``VENDOR.json`` pins the upstream revision and the hash of each file, and
     the PilotProxy CI script checks them. Changes to the core are made
-    upstream and then re-vendored. Core 4 uses the ``PilotProxy_*`` C API and
-    the ``pilotproxy_detector.*`` sources, with the same integer arithmetic and
-    runtime bundle format as the earlier core.
+    upstream and then re-vendored. Kotekan uses core 6, whose only decision
+    entry is ``PilotProxy_Compute_FineStatV3_U64``.
 
 ``DtvRfiMask`` (``lib/stages``)
-    Applies the DTV decision to the SK mask ``rfi_RFImask``. Every sample of
+    Decides each block from ``dtv_stat`` and the channel's word, and applies the
+    decision to the SK mask ``rfi_RFImask``. Every sample of
     the block is cleared for a rejected frequency, and a kept frequency keeps
     its SK mask. The result, ``dtv_RFImask``, replaces ``rfi_RFImask`` for the
     n2k correlation, the n2k counts, and ``RfiMaskSum``.
 
-For each of the 256 fine bins, the core divides the power in a target cell at
-the pilot by the mean power in two reference cells beside it. A rank statistic
-of this ratio is taken over the bundle's bulk bins, and the block is
-rejected when the ratio in a bin at the pilot exceeds the bundle's multiple of
-that statistic. This is ``fine_decision_v1``. With ``fine_decision_v2``, the
-rank statistic is taken of the reference power over the bulk bins, and the block
-is rejected when the target power in a bin at the pilot exceeds the bundle's
-multiple of it. The ``decision_version`` of each bundle profile selects the
-test. All of the arithmetic is exact integer arithmetic, and the GPU result
-matches the CPU reference bit for bit.
+For each of the 256 fine bins, the core forms the power in a target cell at the
+pilot and the summed power in two reference cells beside it. Each block's
+statistic ``dtv_stat`` is the pair ``[n_peak, d_rho]``: the largest target
+power (times 2) of all 256 fine bins and the median reference power of the 128
+even bins, the independent samples of the zero-padded transform. There is no
+anchor or search width. All of the arithmetic is exact integer arithmetic, and
+the GPU result matches the CPU reference bit for bit.
 
-``fine_decision_v3`` has no anchor or search width, and makes no decision in
-the detector. For each block it writes ``dtv_stat``, the pair
-``[n_peak, d_rho]``: the largest target power of all 256 fine bins and the
-median reference power of the 128 even bins, the independent samples of the
-zero-padded transform. Its profile takes only the threshold words. The
-consumer applies its own threshold word with ``pilotproxy_v3_keep`` in
-``external/pilotproxy/pilotproxy_decision.h``, which keeps the block when
-``n_peak * 2^16 <= word * d_rho`` and returns 1 to keep and 0 to flag, as the
-RFI mask does. ``DtvRfiMask`` applies the profile's
-``power_limit_multiplier_q16``, or ``cfar_multiplier_q16`` when there is none.
-A row with ``d_rho = 0`` has no decision and is masked, and a row of
-``[0, 2^64 - 1]`` was not evaluated and is kept. A v3 channel's ``dtv_mask`` row
-stays 0 and its support ``(-1, -1)``. ``cfar_multiplier_q16`` is the fixed word
-that PilotProxy's ``bind-fixed-words`` binds from the N2 power-spectrum
-tolerance. Another backend sets its own word from the residual it tolerates.
-``dtv_mask_control`` masks the v3 control in ``DtvRfiMask``.
-
-A bundle made with the power-limit test of an earlier PilotProxy release gives each ``fine_decision_v3`` channel with no passing power-limit word, or no
-captures, the reject word 1 as ``power_limit_multiplier_q16``. ``DtvRfiMask`` then keeps
-a block only when ``n_peak * 2^16 <= d_rho``, which noise does not meet, so,
-with the mask on, the channel's pilot frequency is cleared in every evaluated
-block. A bundle without power-limit words, such as the
-``pathfinder-commissioning`` bundles, has no such channel. PilotProxy now sets
-each word from the tolerance, the coupling and the detector geometry
-(``bind-fixed-words``) and writes no power-limit words.
-
-``dtv_fine_support`` records the validity of each test. A row of ``(1, n)`` is
-a valid test with ``n`` bulk bins. A row of ``(0, n)`` has too few usable bulk
-bins, and its mask of 0 does not mark the block as clean. A row of
-``(-1, -1)`` means that no test was run, because the frequency has no pilot, is
-permanently masked, or is on a node with the detector disabled. The support
-product does not cover packet loss or input health.
+The detector makes no decision. The consumer applies its own threshold word with
+``pilotproxy_v3_keep`` in ``external/pilotproxy/pilotproxy_decision.h``, which
+keeps the block when ``n_peak * 2^16 <= word * d_rho`` and returns 1 to keep and
+0 to flag, as the RFI mask does. ``DtvRfiMask`` applies the profile's
+``cfar_multiplier_q16``, or ``power_limit_multiplier_q16`` where a bundle
+carries one. A row with ``d_rho = 0`` has no decision and is masked, and a row
+of ``[0, 2^64 - 1]`` was not evaluated and is kept. ``cfar_multiplier_q16`` is
+the fixed word that PilotProxy's ``bind-fixed-words`` binds from the N2
+power-spectrum tolerance. Another backend sets its own word from the residual
+it tolerates. ``dtv_mask_control`` masks the control in ``DtvRfiMask``.
 
 
 Runtime bundle
@@ -108,8 +85,11 @@ Runtime bundle
 ``weights.bin``, ``weights.manifest.json``, ``detector_contract.json``, and
 ``sha256sums.txt``. These files are exported with the PilotProxy Python tools,
 which are not part of Kotekan. Each profile gives the ATSC channel, the
-receiver ``coarse_freq`` ID that it binds to (``chord_channel_id``), its
-weights, and its ``fine_calibration`` block, which holds the word. Its status is
+receiver ``coarse_freq`` ID that it binds to (``receiver_channel_id``, in the
+bundle's ``receiver_channel_id_namespace``), its weights, and its
+``fine_calibration`` block, which holds the ``decision_version``
+(``fine_decision_v3``; any other version stops Kotekan at startup) and the
+word. Its status is
 ``pending_campaign`` (exported, no word), ``calibrated`` (word bound) or
 ``control``. Only physical channel 37, the control, can have status ``control``,
 and it must have it unless it is ``pending_campaign``. ``calibrated`` does not mean the channel is qualified for
@@ -138,13 +118,12 @@ below is true. Both switches default to false.
 
 ``dtv_enabled: true`` (record only)
     The detector runs, and its mask and ``dtv_stat`` are written to
-    HDF5; the decision of a v3 channel is in ``dtv_stat``. n2k still
+    HDF5; the decision is made from ``dtv_stat``. n2k still
     reads the SK mask, so the visibilities do not change.
 
 ``dtv_apply_mask: true``
     ``DtvRfiMask`` builds ``dtv_RFImask`` and n2k reads it, so a rejected block
-    is removed from the visibilities and the valid-sample counts together. A
-    frequency with support ``(0, n)`` is also cleared for that block.
+    is removed from the visibilities and the valid-sample counts together.
     ``dtv_RFImask`` is formed on the host, copied back to the GPU, and written
     to HDF5. Kotekan refuses to start unless the bundle is qualified for
     masking (below).
@@ -160,15 +139,13 @@ The other keys are listed below.
     not evaluated and nothing is cleared.
 
 ``dtv_require_fine_freq_ids``
-    Receiver IDs that must have a fine test in every block. A row of
-    ``(-1, -1)`` for one of these IDs stops the run instead of counting as a
-    pass. The list is enforced by ``DtvRfiMask`` and so applies only with
+    Receiver IDs that must have a statistic in every block. The untested pair
+    ``(0, 2^64 - 1)`` for one of these IDs stops the run instead of counting as
+    a pass. The list is enforced by ``DtvRfiMask`` and so applies only with
     ``dtv_apply_mask``. While the mask is on, ``DtvRfiMask`` also requires a
-    test of every bound channel of the bundle in the frame, and of the
-    control with ``mask_control``, unless the frequency is permanently masked:
-    under v3 the untested pair ``(0, 2^64 - 1)``, and under v1 and v2 a support
-    of ``(-1, -1)``, stops the run. The list adds IDs that must also be present
-    on the node.
+    statistic of every bound channel of the bundle in the frame, and of the
+    control with ``mask_control``, unless the frequency is permanently masked.
+    The list adds IDs that must also be present on the node.
 
 Both lists hold receiver ``coarse_freq`` IDs. The ATSC channel number of a
 pilot is given only in the bundle. The two lists must not overlap, and every
@@ -188,7 +165,7 @@ Pathfinder
 
 ``config/chord/pathfinder.j2`` runs the detector and ``DtvRfiMask``, so every
 node needs the bundle in ``dtv_runtime_bundle_dir``, which defaults to the
-installed commissioning bundle in ``config/chord/dtv.j2``. n2k reads
+installed ``pathfinder-run1-day1-ef14658c`` bundle in ``config/chord/dtv.j2``. n2k reads
 ``dtv_RFImask``, so it waits for the detector even while the mask is off.
 Rendering ``pathfinder.j2`` and ``recv.j2`` with ``dtv_enabled: false`` leaves
 all of this out, and n2k reads the SK mask. Two switches can be changed at
@@ -291,8 +268,9 @@ The following errors stop the whole Kotekan instance, and the correlator with
 it:
 
 * at startup, a bundle that fails its digest checks, a malformed bundle, a
-  ``fine_decision_v3`` bundle without ``receiver_channel_id_namespace`` or, in
-  ``DtvRfiMask``, without ``stat_buf``, or a malformed configuration
+  profile whose ``decision_version`` is not ``fine_decision_v3``, a bundle
+  without ``receiver_channel_id_namespace`` or, in ``DtvRfiMask``, a bundle
+  with bound channels and no ``stat_buf``, or a malformed configuration
 * at the first frame, missing or miscounted ``coarse_freq`` metadata, a listed
   receiver ID that is not on the node, a bound channel without a word, or a bound channel whose thresholds are qualified for archive
   review only
@@ -305,8 +283,8 @@ it:
 A channel without a word must therefore be removed from the bundle before the
 run starts, or, with ``config/fengine/chord.j2``, listed in
 ``dtv_permanent_mask_freq_ids``. A node with no bundle
-pilot runs with the detector disabled and writes all-zero masks. These zero
-masks mean that the blocks were not tested.
+pilot runs with the detector disabled and writes the untested pair
+``[0, 2^64 - 1]`` in every ``dtv_stat`` row.
 
 
 Monitoring
@@ -319,14 +297,9 @@ Monitoring
 * ``output_chord.j2`` writes ``dtv_mask`` and ``dtv_stat``, and with
   ``dtv_apply_mask`` it also writes ``dtv_RFImask``. The ``RfiMaskSum`` counts
   then cover the DTV rejections as well.
-* A bundle profile with the status ``control`` (channel 37, which has no DTV) is
-  decided like a pilot, and its mask stays zero. Its fine support
-  stays ``(-1, -1)``, so ``DtvRfiMask`` never clears it. Only channel 37 can
-  have this status. A v3 control has its statistic in ``dtv_stat``; a v1 or v2
-  control is recorded only in ``dtv_fine_powers``. With the
-  detector's ``mask_control`` set (``dtv_mask_control`` in
-  ``config/chord/dtv.j2`` and ``config/fengine/include/dtv_chord.j2``), the
-  control is masked like a pilot, so its false alarms show what the mask does
-  to a channel without DTV. A v3 control is decided in ``DtvRfiMask``, whose
-  own ``mask_control`` applies; each template sets both from
-  ``dtv_mask_control``.
+* A bundle profile with the status ``control`` (channel 37, which has no DTV)
+  has its statistic in ``dtv_stat`` like a pilot, and ``DtvRfiMask`` never
+  clears it. Only channel 37 can have this status. With ``DtvRfiMask``'s
+  ``mask_control`` set (``dtv_mask_control`` in ``config/chord/dtv.j2`` and
+  ``config/fengine/include/dtv_chord.j2``), the control is masked like a pilot,
+  so its false alarms show what the mask does to a channel without DTV.
