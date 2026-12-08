@@ -67,6 +67,15 @@ class TestSkyTime(unittest.TestCase):
                 st.anchor_error_s(m, ROW, g_ref), err, delta=1e-6, msg=sig
             )
 
+    def test_one_misdated_mark_does_not_set_the_week(self):
+        # the newest mark carries a week 2500 weeks on (a GLONASS frame misdated by a
+        # miscorrected N_4): the week comes from the marks that agree
+        good = [dict(mark("GPS_L5_CNAV", 0.0, COUNT["GPS_L5_CNAV"] + 2 * k), wn=2400) for k in range(3)]
+        bad = dict(mark("GLO_L2OF", 0.0, COUNT["GLO_L2OF"] + 30), wn=2400 + 2500)
+        bad["t_host"] = max(m["t_host"] for m in good) + 10.0
+        g_ref = st.week_ref(good + [bad])
+        self.assertLess(abs(g_ref - 2400 * 604800.0), 604800.0)
+
 
 if __name__ == "__main__":
     unittest.main()

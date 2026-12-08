@@ -23,6 +23,7 @@ time); the orbits from the BRDC cache or the decoded ephemerides. Only offsets a
 import argparse
 import json
 import re
+import statistics
 import sys
 import warnings
 from datetime import datetime, timezone
@@ -96,8 +97,13 @@ def week_ref(marks):
     wns = [m for m in marks if m.get("wn") is not None and m.get("signal") in SIGNALS]
     if not wns:
         return None
-    m = max(wns, key=lambda m: m["t_host"])
-    return (m["wn"] + SIGNALS[m["signal"]][1]) * 604800.0 + tx_sow(m)
+    g = [(m["wn"] + SIGNALS[m["signal"]][1]) * 604800.0 + tx_sow(m) for m in wns]
+    # The marks agree on GPS time less the host label to milliseconds. One misdated mark (a
+    # GLONASS string miscorrected to another N_4 put its satellite decades ahead) is left out:
+    # the newest mark within half a week of the median is taken.
+    off = statistics.median(gi - m["t_host"] for gi, m in zip(g, wns))
+    ok = [(m["t_host"], gi) for gi, m in zip(g, wns) if abs(gi - m["t_host"] - off) < 302400.0]
+    return max(ok)[1]
 
 
 def measure(marks, orbits, site=None):

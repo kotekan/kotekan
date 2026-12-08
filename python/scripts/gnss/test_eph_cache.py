@@ -73,6 +73,20 @@ class TestEphCache(unittest.TestCase):
         ents = [entry(3, T0), entry(4, T0 + 365 * 86400.0, week_from="host")]
         self.assertEqual(len(ec.thin(ents)), 2)
 
+    def test_one_satellites_misdated_issue_cannot_prune_the_rest(self):
+        # one satellite's frame dated 48 years ahead by the sky's own (miscorrected) date: the
+        # others still date the cache, and the misdated issue goes
+        far = entry(17, T0 + 48 * 365.25 * 86400.0)
+        ents = [entry(p, T0 - 900.0 * (p % 3)) for p in range(1, 12)] + [far]
+        kept = ec.thin(ents)
+        self.assertEqual(len(kept), 11)
+        self.assertNotIn(far, kept)
+        # alone in the cache it stays until others arrive
+        self.assertEqual(ec.thin([far]), [far])
+        # a newer issue of one satellite, hours ahead of the rest, is kept
+        ahead = entry(5, T0 + 4 * 3600.0)
+        self.assertIn(ahead, ec.thin(ents[:11] + [ahead]))
+
     def test_readers_merge_every_writer(self):
         ec.Writer("misc", self.dir).put([entry(1, T0)])
         ec.Writer("fnav", self.dir).put(

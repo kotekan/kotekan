@@ -62,17 +62,36 @@ def load(cache_dir=DEFAULT_DIR):
     return out
 
 
+def _newest(entries):
+    """The newest toe two satellites have issues within RECENT_S of; with one satellite, its
+    newest. One satellite's misdated issue must not date the cache: a GLONASS frame dated 48
+    years ahead pruned every other issue for a week (11-30)."""
+    toes = sorted(
+        ((float(e["toe_gpst"]), (e["sys"], int(e["prn"]))) for e in entries), reverse=True
+    )
+    for i, (t, sat) in enumerate(toes):
+        for t2, sat2 in toes[i + 1 :]:
+            if t - t2 > RECENT_S:
+                break
+            if sat2 != sat:
+                return t
+    return toes[0][0]
+
+
 def thin(entries):
-    """The entries kept: see the module's retention."""
+    """The entries kept: see the module's retention. An issue more than KEEP_S ahead of the
+    newest is misdated and dropped."""
     if not entries:
         return []
     # The newest from the sky's week where any is: one issue a wrong host clock put weeks ahead
     # would otherwise prune the rest.
     sky = [e for e in entries if e.get("week_from") == "sky"] or entries
-    newest = max(float(e["toe_gpst"]) for e in sky)
+    newest = _newest(sky)
     kept, slots = [], set()
     for e in sorted(entries, key=lambda e: -float(e["toe_gpst"])):
         age = newest - float(e["toe_gpst"])
+        if age < -KEEP_S and e.get("week_from") == "sky":
+            continue
         if age <= RECENT_S:
             kept.append(e)
             continue

@@ -230,7 +230,8 @@ class _PrnState(HistoryState):
         )  # start of the string on the host clock (s) -> (m, bits, t_decoded)
         self.edges = {}  # the same key -> the host label of the string's first bit edge
         self.phase = collections.deque(maxlen=PHASE_N)  # strings' places in the frame
-        self.n4 = None  # N_4, from string 5
+        self.n4 = None  # N_4, from string 5, once two in a row give the same
+        self.n4_cand = None
         # the string's start by the satellite's clock (UTC) less its key in strings, once two
         # frames agree; None until then
         self.utc_off = None
@@ -308,7 +309,12 @@ class GloNavPredictor(SymbolHistory):
             st.edges[ts] = t_edge
             f0 = ts - 2.0 * (m - 1)
             if m == 5:
-                st.n4 = _u(b, 36, 32) or st.n4
+                # A string the Hamming code miscorrected gave N_4 = 20 and 14 (11-27, 11-30):
+                # 24 and 48 years on, which dated the satellite's frames and marks there.
+                n4 = _u(b, 36, 32)
+                if n4 and n4 == st.n4_cand:
+                    st.n4 = n4
+                st.n4_cand = n4
             if m in (1, 4):
                 self._place(st, f0)
             if m <= 4:
@@ -455,15 +461,25 @@ def _selftest():
         },
         5: {(84, 81): 5, (36, 32): (y0 - 1996) // 4 + 1},
     }
-    air = []
-    for f in range(3):
-        for m in range(1, 16):
-            fl = dict(fields.get(m, {(84, 81): m}))
-            if m == 1:  # t_k, the frame's own start
-                tm = time.gmtime(t_frame + 30.0 * f + UTC_MSK_S)
-                fl[(76, 72)], fl[(71, 66)] = tm.tm_hour, tm.tm_min
-                fl[(65, 65)] = tm.tm_sec // 30
-            air += _air(_string_bits(fl))
+
+    def frames(n, n4_of=None, lost5=()):
+        """n frames on air; frame f's string 5 with N_4 = n4_of[f] where given, and erased for
+        f in lost5."""
+        out = []
+        for f in range(n):
+            for m in range(1, 16):
+                fl = dict(fields.get(m, {(84, 81): m}))
+                if m == 1:  # t_k, the frame's own start
+                    tm = time.gmtime(t_frame + 30.0 * f + UTC_MSK_S)
+                    fl[(76, 72)], fl[(71, 66)] = tm.tm_hour, tm.tm_min
+                    fl[(65, 65)] = tm.tm_sec // 30
+                if m == 5 and n4_of and f in n4_of:
+                    fl[(36, 32)] = n4_of[f]
+                a = _air(_string_bits(fl))
+                out += [0] * len(a) if m == 5 and f in lost5 else a
+        return out
+
+    air = frames(3)
     for fast in (0.0, 1234.6):
         p = GloNavPredictor()
         # The time mark's zero places as weak bits (soft 0.1), as the combiner exports them.
@@ -489,6 +505,24 @@ def _selftest():
         for ts, (m, _, _) in st.strings.items():
             assert (ts + st.utc_off - t_frame) / 2.0 % 15 == m - 1, (fast, ts, m)
             assert abs(st.edges[ts] - (ts + st.utc_off + fast + PROP_S)) < 1e-6
+    # One string 5 miscorrected to another N_4 (20: 48 years on) and the next one lost: the two
+    # frames after it must not be dated there.
+    p = GloNavPredictor()
+    air4 = frames(5, n4_of={1: 20}, lost5=(2,))
+    p.ingest(
+        7,
+        dict(
+            utc_ref=t_frame + PROP_S,
+            rec_dt=0.001,
+            phase=0,
+            br=20,
+            bits=[[i, 1 if v >= 0 else -1] for i, v in enumerate(air4)],
+            soft=[10.0 * v if v != 0 else 0.1 for v in air4],
+        ),
+    )
+    st4 = p._p[7]
+    assert st4.utc_off is not None and abs(st4.utc_off) < 1.0, st4.utc_off
+    assert abs(p.ephemeris(7)["toe_gpst"] - e["toe_gpst"]) <= 900.0
     print(
         "glonass_nav_predictor self-test: OK (%d strings, eph tb %d)"
         % (st.n_str, e["tb"])
