@@ -1,0 +1,123 @@
+---
+# Replay a synthetic bladeRF capture (gnss_iqsim) through fftwEngine, the 4+4-bit quantizer
+# and the channelized search.
+type: config
+log_level: info
+instrument_name: bladerf_sim
+telescope:
+    name: ICETelescope
+    num_polarizations: 1
+    num_dishes: 1
+cpu_affinity: [4, 5, 6, 7, 8, 9, 10, 11]
+
+# The channelization: 122.88 MSPS I/Q into 64 channels of 1.92 MHz, 1920 hops per ms.
+sample_rate: 122.88e6
+spectrum_length: 64
+input_type: complex_int8
+num_taps: 4
+pfb_window: hamming
+pfb_time_order: true
+n_channels: 64
+# 16 ms frames: 30720 hops of 64 samples.
+samples_per_data_set: 30720
+frame_samples: 1966080
+
+gnss_pool:
+    kotekan_metadata_pool: GnssChanMetadata
+    num_metadata_objects: 256
+
+input_buf:
+    kotekan_buffer: ndarray
+    value_type: cint8
+    extents: [frame_samples]
+    metadata_pool: gnss_pool
+    num_frames: 8
+chan_buf:
+    kotekan_buffer: ndarray
+    value_type: cfloat32
+    extents: [frame_samples]
+    metadata_pool: gnss_pool
+    num_frames: 8
+q_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 8
+    frame_size: frame_samples
+f_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 8
+    frame_size: frame_samples * 8
+
+replay:
+    kotekan_stage: rawFileRead
+    buf: input_buf
+    base_dir: SIM_DIR
+    file_name: l5
+    file_ext: dump
+    end_interrupt: true
+    frame_period_us: 100000
+fengine:
+    kotekan_stage: fftwEngine
+    in_buf: input_buf
+    out_buf: chan_buf
+quant:
+    kotekan_stage: GnssQuantize44
+    in_buf: chan_buf
+    out_buf: q_buf
+    measure_frames: 4
+deq:
+    kotekan_stage: GnssChordDequantize
+    in_buf: q_buf
+    out_buf: f_buf
+
+buffer_depth: 4
+epl_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 8
+    frame_size: 81072
+gputrack:
+    kotekan_stage: cudaProcess
+    gpu_id: 0
+    frame_arrival_period: 0.016
+    in_buffers:
+        q_buf: q_buf
+    out_buffers:
+        epl_buf: epl_buf
+    commands:
+        - name: cudaInputData
+          in_buf: q_buf
+          gpu_mem: gnss_chan_frame
+        - name: cudaSyncInput
+        - name: cudaGnssTrack
+          gpu_mem_input: gnss_chan_frame
+          gpu_mem_output: l5_epl
+          num_local_freq: 64
+          gnss_local_channels: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+          signal: GPS_L5_Q
+          prns: [3, 10, 24, 1]
+          n_channels: 12
+          channel_ids: [33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44]
+          n_elements: 1
+          hops_per_record: 1920
+          fft_length: 64
+          f_offset_hz: -48.55e6
+          dll_spacing: 0.5
+          seed_endpoint: /l5_track/set_seeds
+          set_trim_endpoint: /l5_track/set_trim
+          get_prns_endpoint: /l5_track/get_prns
+          set_prns_endpoint: /l5_track/set_prns
+        - name: cudaSyncOutput
+        - name: cudaOutputData
+          gpu_mem: l5_epl
+          out_buf: epl_buf
+          in_buf: q_buf
+epl_dump:
+    kotekan_stage: rawFileWrite
+    in_buf: epl_buf
+    base_dir: SIM_DIR
+    file_name: epl
+    file_ext: dump
+    prefix_hostname: false
+    num_frames_per_file: 1000
