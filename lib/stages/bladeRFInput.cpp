@@ -1,6 +1,8 @@
 #include "bladeRFInput.hpp"
 
 #include "Config.hpp"            // for Config
+#include "DataType.hpp"          // for cint8, type_to_string
+#include "NDArray.hpp"           // for GenericNDArray
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
@@ -66,16 +68,21 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
     }
     frame_samples = buf->frame_size / BYTES_PER_SAMPLE;
     // The buffer's cint8 descriptor is declared in config (kotekan_buffer: ndarray).
-    buf->require_frame_desc();
+    const auto desc = buf->require_frame_desc<kotekan::GenericNDArray>();
+    if (desc->get_value_datatype() != kotekan::cint8) {
+        FATAL_ERROR("bladeRFInput: out_buf must be declared with value_type cint8, not {:s}.",
+                    kotekan::type_to_string(desc->get_value_datatype()));
+        return;
+    }
 
     _serial = config.get_default<std::string>(unique_name, "serial", "");
     _fpga_image = config.get_default<std::string>(unique_name, "fpga_image", "");
     const double freq = config.get_default<double>(unique_name, "freq", 1225.0);
     const double sample_bw = config.get_default<double>(unique_name, "sample_bw", 122.88);
     const double ref_in_freq = config.get_default<double>(unique_name, "ref_in_freq", 0);
-    if (!(freq > 0) || !(sample_bw > 0) || ref_in_freq < 0) {
-        FATAL_ERROR("bladeRFInput: freq and sample_bw must be positive, and ref_in_freq not "
-                    "negative.");
+    if (!(freq > 0) || !(sample_bw > 0) || ref_in_freq < 0 || sample_bw > UINT32_MAX / 1e6) {
+        FATAL_ERROR("bladeRFInput: freq and sample_bw must be positive, sample_bw below 4294 "
+                    "MHz, and ref_in_freq not negative.");
         return;
     }
     _freq = std::llround(freq * 1e6);
@@ -90,10 +97,15 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
     _buffer_size = config.get_default<int>(unique_name, "buffer_size", 32768);
     _num_transfers = config.get_default<int>(unique_name, "num_transfers", 32);
     _timeout_ms = config.get_default<int>(unique_name, "timeout_ms", 1000);
-    _max_gap_fill =
-        config.get_default<double>(unique_name, "max_gap_fill_ms", 1000) * 1e-3 * _sample_rate;
-    _startup_discard =
-        config.get_default<double>(unique_name, "startup_discard_ms", 100) * 1e-3 * _sample_rate;
+    const double max_gap_fill_ms = config.get_default<double>(unique_name, "max_gap_fill_ms", 1000);
+    const double startup_discard_ms =
+        config.get_default<double>(unique_name, "startup_discard_ms", 100);
+    if (!(max_gap_fill_ms >= 0) || !(startup_discard_ms >= 0)) {
+        FATAL_ERROR("bladeRFInput: max_gap_fill_ms and startup_discard_ms must not be negative.");
+        return;
+    }
+    _max_gap_fill = max_gap_fill_ms * 1e-3 * _sample_rate;
+    _startup_discard = startup_discard_ms * 1e-3 * _sample_rate;
     _adcstat_timeout_ms = config.get_default<int>(unique_name, "adcstat_timeout_ms", 250);
     _force_filter_open = config.get_default<bool>(unique_name, "force_filter_open", false);
     _data_port_delay = config.get_default<int>(unique_name, "data_port_delay", -1);
@@ -128,11 +140,13 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
         return;
     }
 
-    if (_sample_rate == 0 || bandwidth < 0 || _buffer_size <= 0 || _num_transfers <= 0
-        || _num_transfers >= _num_buffers || _timeout_ms <= 0 || _adcstat_timeout_ms <= 0) {
-        FATAL_ERROR("bladeRFInput: sample_bw, buffer_size, num_transfers, timeout_ms and "
-                    "adcstat_timeout_ms must be positive, bandwidth not negative, and "
-                    "num_transfers less than num_buffers.");
+    if (_sample_rate == 0 || bandwidth < 0 || bandwidth > UINT32_MAX / 1e6 || _buffer_size <= 0
+        || _num_transfers <= 0 || _num_transfers >= _num_buffers || _timeout_ms <= 0
+        || _adcstat_timeout_ms <= 0) {
+        FATAL_ERROR(
+            "bladeRFInput: sample_bw, buffer_size, num_transfers, timeout_ms and "
+            "adcstat_timeout_ms must be positive, bandwidth not negative or above 4294 MHz, and "
+            "num_transfers less than num_buffers.");
         return;
     }
     // Forcing the filter open was measured from the filter libbladeRF tunes for 56 MHz.
@@ -264,9 +278,15 @@ bool bladeRFInput::configure_device() {
             return false;
         }
         bool locked = false;
-        for (int i = 0; i < 20 && !locked && !stop_thread; i++) {
+        for (int i = 0; i < 20 && !locked; i++) {
+            if (stop_thread)
+                return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            bladerf_get_pll_lock_state(dev, &locked);
+            status = bladerf_get_pll_lock_state(dev, &locked);
+            if (status != 0) {
+                FATAL_ERROR("bladerf_get_pll_lock_state() failed: {:s}", bladerf_strerror(status));
+                return false;
+            }
         }
         if (!locked) {
             FATAL_ERROR("The VCTCXO did not lock to the {:.3f} MHz reference on REF IN within "
