@@ -200,8 +200,11 @@ private:
     };
     static std::shared_ptr<Shared> shared_for(const std::string& name);
 
-    /// Read a state file into the shared mirror; false with the reason on error.
-    bool load_state_file(const std::string& path, std::string& err);
+    /// Read a state file into the shared mirror; false with the reason on error. Channels the file
+    /// has no record for are listed in missing and left off; unless partial, any such channel
+    /// refuses the load and the state in use is kept.
+    bool load_state_file(const std::string& path, bool partial, std::vector<std::int32_t>& missing,
+                         std::string& err);
     /// Write the w, g and act in use as a state file; false with the reason on error.
     bool save_state_file(const std::string& path, std::string& err);
     /// The refit thread: waits for a snapshot, refits, puts the accepted g in the mirror.

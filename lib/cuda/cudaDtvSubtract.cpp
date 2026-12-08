@@ -295,9 +295,16 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
 
     if (instance_num == 0) {
         std::string err;
-        if (!_sh->state_file.empty() && !load_state_file(_sh->state_file, err))
-            WARN("cudaDtvSubtract: dtv_state_file {:s}: {:s}; starting without it", _sh->state_file,
-                 err);
+        std::vector<std::int32_t> missing;
+        if (!_sh->state_file.empty()) {
+            if (!load_state_file(_sh->state_file, true, missing, err))
+                WARN("cudaDtvSubtract: dtv_state_file {:s}: {:s}; starting without it",
+                     _sh->state_file, err);
+            else if (!missing.empty())
+                WARN("cudaDtvSubtract: dtv_state_file {:s} has no record for freq_ids {}: those "
+                     "channels start off",
+                     _sh->state_file, fmt::join(missing, ","));
+        }
 
         auto sh = _sh;
         const int n_src = _n_src;
@@ -348,21 +355,32 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
             unique_name + "/load",
             [this, unique_name](kotekan::connectionInstance& conn, nlohmann::json& json) {
                 std::string path;
+                bool partial;
                 try {
                     path = json.at("file").get<std::string>();
+                    partial = json.value("partial", false);
                 } catch (const std::exception& ex) {
-                    conn.send_error(std::string("expected {\"file\": <path>}: ") + ex.what(),
+                    conn.send_error(std::string("expected {\"file\": <path>, \"partial\": false}: ")
+                                        + ex.what(),
                                     kotekan::HTTP_RESPONSE::BAD_REQUEST);
                     return;
                 }
                 std::string err;
-                if (!load_state_file(path, err)) {
+                std::vector<std::int32_t> missing;
+                if (!load_state_file(path, partial, missing, err)) {
                     conn.send_error(err, kotekan::HTTP_RESPONSE::BAD_REQUEST);
                     return;
                 }
-                INFO("cudaDtvSubtract[{:s}]: loaded {:s}", unique_name, path);
+                std::vector<std::int32_t> loaded;
+                for (std::int32_t f : _freq_ids)
+                    if (std::find(missing.begin(), missing.end(), f) == missing.end())
+                        loaded.push_back(f);
+                INFO("cudaDtvSubtract[{:s}]: loaded {:s}: {:d} channels, {:d} left off",
+                     unique_name, path, (int)loaded.size(), (int)missing.size());
                 nlohmann::json r;
                 r["file"] = path;
+                r["loaded"] = loaded;
+                r["missing"] = missing;
                 conn.send_json_reply(r);
             });
         rest.register_post_callback(
@@ -854,7 +872,8 @@ bool cudaDtvSubtract::save_state_file(const std::string& path, std::string& err)
     return true;
 }
 
-bool cudaDtvSubtract::load_state_file(const std::string& path, std::string& err) {
+bool cudaDtvSubtract::load_state_file(const std::string& path, bool partial,
+                                      std::vector<std::int32_t>& missing, std::string& err) {
     const int n = (int)_local_channels.size();
     std::ifstream fh(path, std::ios::binary);
     if (!fh) {
@@ -935,6 +954,16 @@ bool cudaDtvSubtract::load_state_file(const std::string& path, std::string& err)
         err = path + ": none of its " + std::to_string(h.n_chan)
               + " channels is one of this "
                 "command's";
+        return false;
+    }
+    missing.clear();
+    for (int c = 0; c < n; c++)
+        if (!loaded[(size_t)c])
+            missing.push_back(_freq_ids[(size_t)c]);
+    if (!missing.empty() && !partial) {
+        err = fmt::format("{:s}: no record for {:d} of this command's {:d} channels (freq_ids {}); "
+                          "load with \"partial\": true to leave them off",
+                          path, (int)missing.size(), n, fmt::join(missing, ","));
         return false;
     }
     std::lock_guard<std::mutex> lk(_sh->mtx);
