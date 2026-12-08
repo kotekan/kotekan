@@ -107,6 +107,20 @@ class TestSign(unittest.TestCase):
         mark["t_host"] += 0.002  # 4 symbols late: beyond the slack
         self.assertIsNone(na.mark_sign(mark, "BDS_B2B_BCNAV3", buf, 1000, T0, 0.001))
 
+    def test_d1_subframe(self):
+        # A B3I D1 mark: its SOW is the BDT second its subframe starts, 50 symbols a second;
+        # the 11-bit preamble gives the sign, a mark 2 subframes old is carried 600 symbols on.
+        sow = 187200
+        t_gpst = WK * 604800 + sow + 14.0
+        mark = {"signal": "BDS_B3I_D1", "prn": 21, "tow": sow, "t_host": utc_of_gpst(t_gpst + 0.07)}
+        self.assertEqual(na.sv_index(mark, "C", 0.02), round(t_gpst / 0.02) - 700)
+        pat = 1 - 2 * np.array(na.bds_d1_predictor.PREAMBLE)
+        buf = self.stream(1500, 100, pat, -1)  # subframes start at stream 5100, 5400, ...
+        for k in range(400, 1500 - 11, 300):
+            buf[k : k + len(pat)] = -pat
+        m = {"prn": 21, "t_host": T0 + (5100 - 600 + 1) * 0.02}  # one symbol late, 2 subframes early
+        self.assertEqual(na.mark_sign(m, "BDS_B3I_D1", buf, 5000, T0, 0.02), (5100, -1, 600))
+
     def test_old_mark_carried_by_whole_frames(self):
         # A B-CNAV3 mark 5 frames before the window: its frame start carried 5000 symbols into
         # it, the satellite-time index with it.

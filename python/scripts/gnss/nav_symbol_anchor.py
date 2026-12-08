@@ -57,6 +57,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import beidou_bcnav2  # noqa: E402
+import bds_d1_predictor  # noqa: E402
 import beidou_bcnav3  # noqa: E402
 import galileo_fnav  # noqa: E402
 import galileo_inav  # noqa: E402
@@ -73,12 +74,13 @@ SOURCES = {
     "e5ai_symbols": ("E", 4, 0.02, "timemarks_fnav.json", "GAL_E5AI_FNAV"),
     "b2ad_symbols": ("C", 6, 0.005, "timemarks_bcnav2.json", "BDS_B2A_BCNAV2"),
     "b2bi_symbols": ("C", 2, 0.001, "timemarks_bcnav3.json", "BDS_B2B_BCNAV3"),
+    "b3id_symbols": ("C", 7, 0.02, "timemarks_d1.json", "BDS_B3I_D1"),
 }
 # symbols either side of a mark searched for its message start, for marks not on the stream's grid
-SLACK = {"BDS_B2B_BCNAV3": 3}
+SLACK = {"BDS_B2B_BCNAV3": 3, "BDS_B3I_D1": 1}
 # symbols from one sync pattern to the next: a mark older than the status window is carried
 # forward by whole frames (pages) into it, its satellite-time index with it
-PERIOD = {"GAL_E5AI_FNAV": 500, "BDS_B2A_BCNAV2": 600, "BDS_B2B_BCNAV3": 1000}
+PERIOD = {"GAL_E5AI_FNAV": 500, "BDS_B2A_BCNAV2": 600, "BDS_B2B_BCNAV3": 1000, "BDS_B3I_D1": 300}
 # symbol stage -> (sys, NSYM sig code, symbol period s) for streams anchored from geometry
 GEO_SOURCES = {"l2p_symbols": ("R", 10, 0.004)}
 # symbol stage -> (frame length in symbols, the sync's expected satellite-time index mod it)
@@ -128,7 +130,7 @@ def sv_index(mark, sysc, t_sym):
 
 def expected(mark, signal):
     """(offset, +-1 symbols): what the stream holds from a mark's message start: the sync
-    pattern (F/NAV), the preamble (B-CNAV2), or the CNAV message re-encoded from its 7th bit (the
+    pattern (F/NAV), the preamble (B-CNAV2, B-CNAV3, D1), or the CNAV message re-encoded from its 7th bit (the
     encoder's first six outputs hang on the message before), on air without the G2 inversion.
     None for a CNAV mark without its bits."""
     if signal == "GAL_E5AI_FNAV":
@@ -137,6 +139,8 @@ def expected(mark, signal):
         return 0, 1 - 2 * np.array(beidou_bcnav2.PREAMBLE)
     if signal == "BDS_B2B_BCNAV3":
         return 0, 1 - 2 * beidou_bcnav3.preamble_for(int(mark["prn"])).astype(int)
+    if signal == "BDS_B3I_D1":
+        return 0, 1 - 2 * np.array(bds_d1_predictor.PREAMBLE)
     if "bits" not in mark:
         return None
     v = int(mark["bits"], 16)
@@ -271,6 +275,7 @@ def get_json(url, body=None):
 def run(a):
     anchors = {}  # (sig, prn, stream_id) -> (k, sv, sign, resolved)
     seen = {}  # (sig, prn, stream_id) -> when its stream was last in a status
+    err_t = {}  # symbol stage -> when its read last failed and was logged
     flips = {}  # (sig, prn, stream_id) -> times its marks changed its sign
     unstable = set()  # streams posted unresolved for their sign flips
     t_post = 0.0
@@ -292,7 +297,10 @@ def run(a):
                         marks_cache[path] = (mt, json.load(fh).get("marks", []))
                 rows = get_json("%s/%s/get_status" % (a.rest_url, ep))
             except (OSError, ValueError) as e:
-                log("%s: %s" % (ep, e))
+                # a stage the running config lacks, or marks not written yet: once a minute
+                if t - err_t.get(ep, 0.0) >= 60.0:
+                    err_t[ep] = t
+                    log("%s: %s" % (ep, e))
                 continue
             marks = [m for m in marks_cache[path][1] if m["signal"] == signal]
             for r in rows:

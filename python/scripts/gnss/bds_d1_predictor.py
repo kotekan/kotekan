@@ -31,6 +31,8 @@ HIST_BITS = (
     1500  # bits kept per PRN (30 s: a subframe and the next one's preamble, with room)
 )
 SF_TTL_S = 7200.0  # a cached subframe older than this is stale
+SYM_S = 0.02  # a D1 bit
+MARKS_KEEP = 40  # subframes' time marks kept per PRN (nav_decode --timemarks-file)
 # BCH(15,11) is a perfect code: every 15 bits lie one flip from a codeword, so a word always
 # "passes" after correction. A subframe is taken only when few of its 19 codewords needed a
 # flip and its SOW agrees with the clock.
@@ -184,6 +186,8 @@ class _PrnState(HistoryState):
     def __init__(self):
         super().__init__()
         self.subframes = {}  # (fra, sow) -> (stored bits, t_decoded)
+        # sow -> (host-labelled UTC of the subframe's first bit edge, FraID)
+        self.marks = {}
         self.n_sf = 0  # distinct subframes decoded
         self.n_corr = 0  # bits BCH corrected
         self.last_sow = None
@@ -237,11 +241,16 @@ class D1Predictor(SymbolHistory):
                 st.n_sf += 1
                 st.n_corr += ncorr
             st.subframes[(fra, sow)] = (sf, now)
+            st.marks[sow] = (st.grid0 + (st.s0 + i) * SYM_S, fra)
             st.last_sow = sow
             self._assemble(prn, st, fra, sow)
         st.scan = st.s0 + last + 1
         for k in [k for k, v in st.subframes.items() if now - v[1] > SF_TTL_S]:
             del st.subframes[k]
+        if len(st.marks) > MARKS_KEEP:
+            # the newest by receive time: SOW restarts at the week rollover
+            for sow in sorted(st.marks, key=lambda x: st.marks[x][0])[:-MARKS_KEEP]:
+                del st.marks[sow]
 
     def _assemble(self, prn, st, fra, sow):
         if fra > 3:
@@ -338,6 +347,11 @@ def _selftest():
     got = {k: v[0] for k, v in st.subframes.items()}
     ok = len(got) == len(sfs) and all(
         got.get((k % 3 + 1, sow0 + 6 * k)) == sfs[k] for k in range(9)
+    )
+    # each subframe's mark: its first bit's edge on the emits' clock (300 bits of 20 ms apart)
+    ok = ok and all(
+        abs(st.marks[sow0 + 6 * k][0] - 6.0 * k) < 1e-9 and st.marks[sow0 + 6 * k][1] == k % 3 + 1
+        for k in range(9)
     )
     print(
         "subframes %d/%d, corrected %d bits: %s"

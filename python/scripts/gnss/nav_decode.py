@@ -263,7 +263,8 @@ def timemarks(srcs):
     """Each CRC-checked message as a time mark, to measure the capture's time anchor against
     (gnss_skytime.py): the host-labelled UTC of its first symbol's edge, to a record (1 ms), and
     the time count it carries, as broadcast: a CNAV TOW count (6 s), an F/NAV page's TOW (s), a
-    B-CNAV2 frame's SOW count (3 s), a B-CNAV3 frame's BDT SOW (s), a GuoWang subframe's BDT SOW
+    B-CNAV2 frame's SOW count (3 s), a B-CNAV3 frame's BDT SOW (s), a D1 subframe's BDT SOW (s),
+    a GuoWang subframe's BDT SOW
     (s), a GLONASS string's start as GPS seconds of week (strings 1-4, once its satellite's
     strings are dated: glonass_nav_predictor's utc_off). With it the week number
     where the message has one (a CNAV type 10, F/NAV pages 1-3, a B-CNAV2 type 10, GuoWang page
@@ -324,6 +325,17 @@ def timemarks(srcs):
                             "t_host": round(t_host, 5),
                             "tow": sow,
                             "type": mt,
+                        }
+                    )
+            elif sig == "BDS_B3I_D1":
+                for sow, (t_host, fra) in sorted(st.marks.items()):
+                    marks.append(
+                        {
+                            "signal": sig,
+                            "prn": prn,
+                            "t_host": round(t_host, 5),
+                            "tow": sow,
+                            "type": fra,
                         }
                     )
             elif sig == "GW_1202_NAV":
