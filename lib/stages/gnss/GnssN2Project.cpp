@@ -976,26 +976,31 @@ size_t GnssN2Project::write_report(uint8_t* frame, int64_t seq, double t_utc, do
     r.seq = seq;
     r.t_utc = t_utc;
     r.wants = plan_wants;
-    for (const auto& kv : gnss::ProjBoard::instance().snapshot()) {
-        const gnss::ProjEntry& e = kv.second;
-        if (std::get<0>(kv.first) != board_group || e.src != 2 || e.xfer || e.k < 1
-            || e.coh < lane_coh_min || now_s - e.t_pub > lane_max_age_s || e.n != r.n_elem
-            || e.q.size() < (size_t)e.n)
-            continue;
-        gnss::PlanEntry p;
-        if (!gnss::fleet_plan::owner_chain_prn(e.owner, p.chain, p.prn))
-            continue;
-        p.freq_id = std::get<1>(kv.first);
-        p.held = e.held_s > 0.0;
-        p.coh = e.coh;
-        p.power = e.power;
-        p.held_s = e.held_s;
-        p.t_utc = e.t_utc;
-        std::copy(e.los, e.los + 3, p.los);
-        std::copy(e.los_rate, e.los_rate + 3, p.los_rate);
-        p.q.assign(e.q.begin(), e.q.begin() + e.n);
-        r.entries.push_back(std::move(p));
-    }
+    // Channel by channel, as get_lanes reads the board: the lock is held for one channel's
+    // entries at a time, never for a copy of the whole board.
+    std::vector<int> fids = lane_serve_freq_ids;
+    for (const auto& kv : plan_f_of_fid)
+        fids.push_back(kv.first);
+    for (const int fid : fids)
+        gnss::ProjBoard::instance().for_each(
+            board_group, fid, unique_name, now_s, lane_max_age_s, [&](const gnss::ProjEntry& e) {
+                if (e.src != 2 || e.xfer || e.k < 1 || e.coh < lane_coh_min || e.n != r.n_elem
+                    || e.q.size() < (size_t)e.n)
+                    return;
+                gnss::PlanEntry p;
+                if (!gnss::fleet_plan::owner_chain_prn(e.owner, p.chain, p.prn))
+                    return;
+                p.freq_id = fid;
+                p.held = e.held_s > 0.0;
+                p.coh = e.coh;
+                p.power = e.power;
+                p.held_s = e.held_s;
+                p.t_utc = e.t_utc;
+                std::copy(e.los, e.los + 3, p.los);
+                std::copy(e.los_rate, e.los_rate + 3, p.los_rate);
+                p.q.assign(e.q.begin(), e.q.begin() + e.n);
+                r.entries.push_back(std::move(p));
+            });
     const size_t used =
         gnss::fleet_plan::pack_report(r, frame, (size_t)report_buf->frame_size, dropped);
     std::memset(frame + used, 0, (size_t)report_buf->frame_size - used);
