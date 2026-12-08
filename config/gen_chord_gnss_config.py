@@ -1411,31 +1411,21 @@ def lane_plan_wants(cfg, args):
 
 
 def lane_plan_node_blocks(out, stage, cfg, args, gpu, core):
-    """--fleet-lane-plan on a node: GnssN2Project `stage` of GPU `gpu` reports to the gather
-    and takes its carried lanes from the plan the gather sends back. Adds the two buffers, the
-    report's sender and the plan's receiver to `out`, on `core`."""
-    wants = lane_plan_wants(cfg, args)
+    """--fleet-lane-report and --fleet-lane-plan on a node. With either, GnssN2Project `stage`
+    of GPU `gpu` reports its measured lanes to the gather: a buffer and its sender. With
+    --fleet-lane-plan it also takes its carried lanes from the plan the gather sends back: a
+    second buffer, its receiver, and what the GPU wants. All added to `out`, on `core`."""
     n_elem = len(stage["tracker_stations"])
-    report, plan = "gnss%d_lane_report_buf" % gpu, "gnss%d_lane_plan_buf" % gpu
+    report = "gnss%d_lane_report_buf" % gpu
     stage["lane_report_buf"] = report
-    stage["lane_plan_buf"] = plan
     stage["lane_plan_node"] = args.node
     stage["lane_plan_gpu"] = gpu
-    stage["lane_plan_wants"] = [
-        "%s:%s" % (c, freq_id_runs(wants[c])) for c in sorted(wants)
-    ]
     out[report] = {
         "kotekan_buffer": "standard",
         "metadata_pool": "gnss_pool",
         "num_frames": 4,
         # As the gather's: what a GPU wants is settled on the node, from its frames.
         "frame_size": lane_report_bytes(n_elem, LANE_REPORT_MAX_WANTS),
-    }
-    out[plan] = {
-        "kotekan_buffer": "standard",
-        "metadata_pool": "gnss_pool",
-        "num_frames": 4,
-        "frame_size": lane_plan_bytes(n_elem),
     }
     out["gnss%d_lane_report_send" % gpu] = {
         "kotekan_stage": "GnssFleetPlanSend",
@@ -1448,6 +1438,24 @@ def lane_plan_node_blocks(out, stage, cfg, args, gpu, core):
         "send_timeout": 2,
         "use_config_tracker": False,
         "cpu_affinity": [core],
+    }
+    if not args.fleet_lane_plan:
+        sys.stderr.write(
+            "  gpu%d: fleet lane plan: reports to %s:%d, takes no plan\n"
+            % (gpu, args.telem_host, LANE_REPORT_PORT)
+        )
+        return
+    wants = lane_plan_wants(cfg, args)
+    plan = "gnss%d_lane_plan_buf" % gpu
+    stage["lane_plan_buf"] = plan
+    stage["lane_plan_wants"] = [
+        "%s:%s" % (c, freq_id_runs(wants[c])) for c in sorted(wants)
+    ]
+    out[plan] = {
+        "kotekan_buffer": "standard",
+        "metadata_pool": "gnss_pool",
+        "num_frames": 4,
+        "frame_size": lane_plan_bytes(n_elem),
     }
     out["gnss%d_lane_plan_recv" % gpu] = {
         "kotekan_stage": "bufferRecv",
@@ -1553,8 +1561,8 @@ def lane_plan_rules(cfg):
 
 def lane_plan_gather_blocks(cfg, args, cores):
     """--lane-plan-node NODE:IP on the gather (repeatable): the fleet lane plan for that
-    node's GPUs. One bufferRecv takes every GPU's reports, plan node or not (a report is also
-    the others' source); GnssFleetLanePlan answers each plan GPU's report with its plan, sent
+    node's GPUs. One bufferRecv takes every GPU's reports, plan node or not (--fleet-lane-report:
+    a report is also the others' source); GnssFleetLanePlan answers each plan GPU's report with its plan, sent
     to IP on LANE_PLAN_PORT + gpu. The element positions are the nodes' (elem_steer_keys), so
     the instance takes the nodes' --elem-positions-file and --elem-steer-sign."""
     n_elem = 16 * len(live_tile_columns(cfg["array"]))
@@ -4834,6 +4842,14 @@ def main():
         "lanes+residual",
     )
     ap.add_argument(
+        "--fleet-lane-report",
+        action="store_true",
+        help="GnssN2Project reports its measured lanes to the gather (--telem-host), where "
+        "they are the sources of every plan node's lanes (--fleet-lane-plan), and projects as "
+        "it does without the flag. Every projecting node takes it before any node takes the "
+        "plan. Needs --n2-project-source lanes or lanes+residual",
+    )
+    ap.add_argument(
         "--fleet-lane-plan",
         action="store_true",
         help="GnssN2Project takes its carried lanes from the fleet lane plan (kotekan "
@@ -4844,7 +4860,8 @@ def main():
         "fleet-lane-transfer. The relay's lanes and the assemblers' own transfers are then "
         "not used, and a chain's own lane that the fleet's lanes beside it contradict gives "
         "way to the plan's. Without a current plan the carried channels have no lanes. Needs "
-        "--fleet-lanes, and a gather generated with --lane-plan-node for this node",
+        "--fleet-lanes, and a gather generated with --lane-plan-node for this node. The node "
+        "reports too (--fleet-lane-report is implied)",
     )
     ap.add_argument(
         "--lane-plan-node",
@@ -5873,10 +5890,11 @@ def main():
             _stage["live_freq_ids"] = sorted(_lids)
             if args.lane_serve and not args.fleet_lanes:
                 raise SystemExit("--lane-serve needs --fleet-lanes")
-            if args.fleet_lane_plan:
+            if args.fleet_lane_plan or args.fleet_lane_report:
                 if args.n2_project_source == "eigen":
                     raise SystemExit(
-                        "--fleet-lane-plan needs --n2-project-source lanes or lanes+residual"
+                        "--fleet-lane-report and --fleet-lane-plan need --n2-project-source "
+                        "lanes or lanes+residual"
                     )
                 # The telemetry sender's core (see gnss_chain_vars).
                 lane_plan_node_blocks(

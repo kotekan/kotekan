@@ -2467,7 +2467,8 @@ def test_fleet_lane_plan():
     its name and what it wants, a GnssFleetPlanSend to the gather and a bufferRecv for the plan.
     Wanted, as freq_id ranges that are the same on both GPUs: each chain's lobe, the
     --lane-transfer targets and the manifest's fleet-lane-transfer, also for a chain the config
-    does not build. Without the flag the config has none of it."""
+    does not build. --fleet-lane-report gives the report half alone. Without either flag the
+    config has none of it."""
     if kotekan_src.SRC is None:
         print("  [SKIP] node config: no kotekan tree to render the base from")
         return
@@ -2558,6 +2559,37 @@ def test_fleet_lane_plan():
     check(
         exc is not None and "--fleet-lane-plan needs --fleet-lanes" in exc,
         "--fleet-lane-plan without --fleet-lanes refused (%s)" % exc,
+    )
+    # --fleet-lane-report: the report half alone, and nothing else of the config moves.
+    exc, rep = _lane_transfer_node(xfer, exempt=live, flags=["--fleet-lane-report"])
+    check(exc is None, "a report-only node generates without --fleet-lanes (%s)" % exc)
+    if exc is not None:
+        return
+    exc, bare = _lane_transfer_node(xfer, exempt=live)
+    added = sorted(set(rep) - set(bare))
+    keys = {
+        g_: sorted(
+            set(rep["gnss_n2_project"]["proj_%d" % g_])
+            - set(bare["gnss_n2_project"]["proj_%d" % g_])
+        )
+        for g_ in (0, 1)
+    }
+    for c in (rep, bare):
+        for g_ in (0, 1):
+            for k in ("lane_report_buf", "lane_plan_node", "lane_plan_gpu"):
+                c["gnss_n2_project"]["proj_%d" % g_].pop(k, None)
+    check(
+        added
+        == [
+            "gnss0_lane_report_buf",
+            "gnss0_lane_report_send",
+            "gnss1_lane_report_buf",
+            "gnss1_lane_report_send",
+        ]
+        and keys[0] == keys[1] == ["lane_plan_gpu", "lane_plan_node", "lane_report_buf"]
+        and {k: v for k, v in rep.items() if k not in added} == bare,
+        "report-only adds a buffer and a sender per GPU and three keys on the stage, "
+        "no plan buffer, receiver or wants; the rest of the config is the same",
     )
 
 

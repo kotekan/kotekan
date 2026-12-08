@@ -1,8 +1,8 @@
 # Fleet lane plan: one choice of lane source per satellite and channel, made in the gather
 
 Status, 2026-12-08: built (GnssN2Project, GnssFleetLanePlan, GnssFleetPlanSend, the generator's
-`--fleet-lane-plan` and `--lane-plan-node`), tested in one process and as two instances over
-localhost. Not yet run on a node. It replaces the lane part of the relay of
+`--fleet-lane-report`, `--fleet-lane-plan` and `--lane-plan-node`), tested in one process and
+as two instances over localhost. Not yet run on a node. It replaces the lane part of the relay of
 docs/CHORD_FLEET_LANES.md.
 
 ## Why
@@ -58,6 +58,9 @@ Three pieces. All frames travel by bufferSend and bufferRecv; no REST in the pat
    `lane-transfer` and `lane-transfer-prns`, and the relay's table (`fleet-lane-transfer`).
    The stage asks for the live channels it holds, as its frames name them, so no config says
    which GPU holds which channel. A GnssFleetPlanSend carries the report to the gather.
+   A node with `lane_report_buf` alone (`--fleet-lane-report`) reports and projects as it
+   did: a plan node's sources are every GPU's measurements, so every node reports before
+   any takes the plan.
 
 2. **Gather.** GnssFleetLanePlan keeps the newest report of every GPU and answers each
    report of a plan GPU at once with that GPU's plan (one GnssFleetPlanSend per GPU). For
@@ -150,5 +153,12 @@ lanes are local, and its carried ones are as old as the relay's or less.
   their own lengths through GnssFleetPlanSend and bufferRecv.
 - config/test_gen_chord_gnss_config.py test_fleet_lane_plan and test_fleet_lane_plan_gather.
 
-Still to do: a replay of lane dumps through the choice of sources (how many measured lanes
-the neighbour test drops on real data), then one node with the gather as the canary.
+The neighbour test on real lanes (fixtures/fleet_lane_1208/neighbour_replay.py over cx43's
+lane dump of 2026-12-08 14:04-15:45Z, its two GPUs as the fleet, so neighbours 0.6 or 2.5 MHz
+apart): a live lane fails in 0.1 % of cases at coherence over 0.6, 0.1-3 % at 0.3-0.6, 1-6 %
+at 0.15-0.3 and 21-38 % at 0.08-0.15. Held lanes fail in half or more of the cases. The
+channels at a lobe's null fail nearly always: E5b's and B2b's lowest on comb 1 (1197.07 MHz,
+the channel of the 12-08 stripes) 100 % and 94 %, B3I's highest (1278.32 MHz) 91 %, L3OC's
+highest (1212.11 MHz) 99.7 %, against 3-12 % on the E5a, L5 and E6 edge channels.
+
+Still to do: every node reporting, then one node taking the plan as the canary.
