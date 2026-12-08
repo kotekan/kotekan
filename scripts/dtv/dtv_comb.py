@@ -58,38 +58,53 @@ def sidecar(path):
         return {}
 
 
+HOP_S = 5.12e-6  # one frame seq step = one F-engine sample hop (dtv_steer.Clock)
+
+
+def save_time(path, sd):
+    """Unix time a save was made: its F-engine start plus its frame seq (seq counts from each start, so it is not
+    comparable across starts), else the file time (rsync keeps the node's). None for derived files (a folded copy
+    keeps its source's seq under the new start; an assembled restore mixes records): they hold no record of their
+    own and are left out of the index."""
+    if "folded_from" in sd or "assembled" in sd:
+        return None
+    if sd.get("frame0_int") and sd.get("seq") is not None:
+        return float(sd["frame0_int"]) + float(sd["seq"]) * HOP_S
+    return os.path.getmtime(path)
+
+
 def index(dirs):
-    """Every state file under dirs (<dir>/<node>/st_g<g>_<tag>.bin, any depth below <dir>/<node>), newest first:
-    [{path, node, g, tag, seq, fids {fid: (lag_min, n_lag)}, n_src}]. Recency is the sidecar's frame seq when present
-    (comparable across nodes), else the file time scaled to seq units is not attempted: such files sort by mtime
-    after every file with a seq."""
+    """Every original state file under dirs (<dir>/<node>/st_g<g>_<tag>.bin, any depth below <dir>/<node>), newest
+    first: [{path, node, g, tag, t, seq, fids {fid: (lag_min, n_lag)}, n_src}], t from save_time().
+    """
     out = []
     for d in dirs:
         for p in glob.glob(
             os.path.join(d, "*", "**", "st_g[01]_*.bin"), recursive=True
         ):
+            sd = sidecar(p)
+            t = save_time(p, sd)
+            if t is None:
+                continue
             try:
                 fids, n_src = read_fids(p)
             except (OSError, ValueError, struct.error):
                 continue
             base = os.path.basename(p)
             rel = os.path.relpath(p, d).split(os.sep)
-            sd = sidecar(p)
             out.append(
                 dict(
                     path=p,
                     node=rel[0],
                     g=int(base[4]),
                     tag=base[6:-4],
+                    t=t,
                     seq=sd.get("seq"),
-                    mtime=os.path.getmtime(p),
                     fids=fids,
                     n_src=n_src,
                 )
             )
-    out.sort(
-        key=lambda e: (e["seq"] is not None, e["seq"] or 0, e["mtime"]), reverse=True
-    )
+    out.sort(key=lambda e: e["t"], reverse=True)
     return out
 
 
@@ -154,8 +169,7 @@ def assemble(live, entries, out):
             for part in ("anchor", "epochs", "sources"):
                 if kk in sd.get(part, {}):
                     side[part][kk] = sd[part][kk]
-        if e["seq"] is not None:
-            seqs.append(e["seq"])
+        seqs.append(e["t"])
         f0s.add(sd.get("frame0_int"))
     n_src = max(e["n_src"] for e in chosen.values())
     for (
@@ -170,7 +184,10 @@ def assemble(live, entries, out):
                 [r["g"], np.zeros((n_src - m,) + r["g"].shape[1:], r["g"].dtype)]
             )
     dtv_state.write_state(out, dict(n_src=n_src, recs=recs))
-    side["seq"] = min(seqs) if seqs else None
+    side["seq"] = (
+        None  # an assembled state has no frame seq of its own; save_time() leaves it out of the index
+    )
+    side["oldest_record_unix"] = min(seqs) if seqs else None
     side["frame0_int"] = f0s.pop() if len(f0s) == 1 else None
     side["assembled"] = {
         fid: "%s:%d:%s" % (e["node"], e["g"], e["tag"]) for fid, e in chosen.items()

@@ -9,12 +9,15 @@
 3. a comb that splits one GPU's channels over two old GPUs: assembled from both, provenance flagged
 4. a live channel with no record, and one whose lag window differs: refused, naming the channel
 5. keep_newest keeps the newest holder of every channel
+7. saves under different F-engine starts rank by absolute time (seq restarts at each start); derived files
+   (folded copies, assembled restores) are not indexed
 6. dtv_steer's assignment keys: node:gpu:fid:src migrated to fid:src
 """
 import argparse
 import json
 import os
 import random
+import shutil
 import sys
 import tempfile
 
@@ -210,6 +213,41 @@ def main():
     check(
         newer in keep and src not in keep and len(keep) == 16,
         "keep_newest: the newer copy kept, the older dropped, 16 kept (%d)" % len(keep),
+    )
+
+    # 7. ranking across F-engine starts: seq counts from each start, so a later start can have the smaller seq
+    d7 = os.path.join(tmp, "starts")
+    src = by_res[perm[3]]["path"]
+    sd0 = json.load(open(src[:-4] + ".json"))
+    made = {}
+    for name, f0, seq, extra in (
+        ("roll165226", 1796334003, 64129884160, {}),  # 12-07 16:52, old start
+        (
+            "roll033500",
+            1796688125,
+            2500000000,
+            {},
+        ),  # 12-08 03:35, new start, smaller seq
+        ("roll165226_f1796688125", 1796688125, 64129884160, {"folded_from": src}),
+    ):  # derived
+        q = os.path.join(d7, "cx99", "st_g0_%s.bin" % name)
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        shutil.copy(src, q)
+        json.dump(
+            dict(sd0, frame0_int=f0, seq=seq, **extra), open(q[:-4] + ".json", "w")
+        )
+        made[name] = q
+    ents = C.index([d7])
+    ch = {f: lw + (2,) for f, lw in by_res[perm[3]]["fids"].items()}
+    chosen = C.plan(ch, ents)
+    keep = C.keep_newest(ents)
+    check(
+        len(ents) == 2
+        and all(e["path"] == made["roll033500"] for e in chosen.values())
+        and keep == {made["roll033500"]},
+        "later F-engine start with the smaller seq ranks newest; plan and keep_newest take it; the folded copy is "
+        "not indexed (%d indexed, chosen %s)"
+        % (len(ents), sorted({os.path.basename(e["path"]) for e in chosen.values()})),
     )
 
     # 6. steering keys

@@ -327,6 +327,15 @@ def restore_gpu(node, g, s, dirs=None):
         p, why = fold_for_load(out)
         if why:
             print(stamp(), node, "g%d" % g, why, flush=True)
+        if why.startswith("nothing folded"):
+            print(
+                stamp(),
+                node,
+                "g%d" % g,
+                "loading UNFOLDED weights (made under an earlier F-engine start "
+                "whose steps are not measured): refold() folds them once the steps row is written",
+                flush=True,
+            )
     except (
         Exception
     ) as e:  # noqa: BLE001 - the unfolded save still beats pass-through; refold() folds it later
