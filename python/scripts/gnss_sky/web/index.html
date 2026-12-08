@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#03050b">
+<title>GNSS Sky</title>
+<link rel="stylesheet" href="style.css">
+<script src="vendor/satellite.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<canvas id="sky"></canvas>
+
+<header id="top">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13"/><circle cx="16" cy="16" r="6.5"/><path d="M16 3v26M3 16h26"/><circle class="s" cx="22.5" cy="10" r="2.4"/></svg>
+    <div><h1>GNSS Sky</h1><div id="rxname" class="sub"></div></div>
+    <button id="health-btn" class="pill-btn" aria-haspopup="true" hidden><span id="health-dot" class="dot"></span>Health</button>
+    <div id="health-menu" hidden></div>
+    <button id="pos-btn" class="pill-btn" aria-haspopup="true" hidden><svg class="pin" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 1v4M8 11v4M1 8h4M11 8h4"/></svg>Position</button>
+    <div id="pos-menu" hidden></div>
+  </div>
+  <div class="clock"><div id="utc">–</div><div id="gpst" class="sub"></div></div>
+  <div class="status">
+    <button id="layers-btn" class="pill-btn" aria-haspopup="true" title="what the sky shows">Layers</button>
+    <div id="layers-menu" hidden></div>
+    <button id="site-btn" class="pill-btn" aria-haspopup="true" title="where the sky is seen from"><svg class="pin" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 15s5-5.1 5-8.6A5 5 0 0 0 3 6.4C3 9.9 8 15 8 15z"/><circle cx="8" cy="6.4" r="1.8"/></svg><span id="site-name">Receiver</span></button>
+    <span id="live-dot" class="dot"></span><span id="live-label">connecting</span>
+    <div id="site-menu" hidden></div>
+  </div>
+</header>
+
+<aside id="side">
+  <div class="side-head">
+    <h2>Constellations</h2>
+    <button id="side-toggle" class="icon" aria-label="expand">▴</button>
+  </div>
+  <div id="systems"></div>
+  <div class="sgrip" title="drag to resize"></div>
+</aside>
+
+<section id="card" hidden></section>
+<section id="payload" hidden><div class="pgrip" title="drag to resize"></div><div id="payload-in"></div></section>
+
+<footer id="timebar">
+  <button id="btn-live" class="pill-btn on" title="follow real time">● Live</button>
+  <button id="btn-play" class="icon" title="pause / play (space)">❚❚</button>
+  <div class="speeds">
+    <button data-speed="1">1×</button><button data-speed="60">60×</button><button data-speed="600">600×</button><button data-speed="3600">3600×</button>
+  </div>
+  <input type="range" id="scrub" min="-43200" max="43200" step="60" value="0" aria-label="time offset">
+  <span id="offset">now</span>
+  <div class="toggles">
+    <button id="btn-mirror" class="pill-btn" title="map view has east on the right; looking up, on the left">Map view</button>
+  </div>
+</footer>
+
+<div id="tip" hidden></div>
+</body>
+</html>

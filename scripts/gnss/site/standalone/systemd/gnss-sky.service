@@ -7,7 +7,7 @@ After=gnss-broker.service
 Type=simple
 # a viewer: never in the receiver's way
 Nice=10
-WorkingDirectory=/home/lwlab/gnss/gnss-sky
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss_sky
 ExecStart=/usr/bin/python3 -u server/sky_server.py --port 8090 --name "gx10 bladeRF" \
     --site-yaml /home/lwlab/gnss/bladerf/broker/chains_l5.yaml \
     --broker http://localhost:12060 \

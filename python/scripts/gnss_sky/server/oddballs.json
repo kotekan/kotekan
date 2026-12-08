@@ -1,0 +1,23 @@
+{
+  "_what": "Satellites the receiver tracks that are exceptions within their constellation: the viewer marks them (asterisk in the list, a note on the card, a badge on the sky). 'norad' fetches elements by catalogue number when the constellation's group lacks them. 'chord' is CHORD's tracking as last checked.",
+  "C58": {
+    "tag": "test satellite",
+    "title": "M2-S",
+    "note": "A BeiDou test satellite (IGS C58) on BeiDou-3S codes, not the ICD's, on B2a, B2b and B3I. It is in no broadcast ephemeris: its orbit comes from a TLE, its clock from its own D1 messages on B3I.",
+    "norad": 40748,
+    "chord": "tracked on B2a, B2b and B3I (2026-12-06)"
+  },
+  "R25": {
+    "tag": "spare",
+    "title": "COSMOS 2433",
+    "note": "The spare GLONASS satellite COSMOS 2433 (R720) on frequency channel k = 8, outside the operational -7..6. It is in no broadcast ephemeris and marks itself unhealthy: its orbit comes from a TLE; its L2OF strings decode.",
+    "norad": 32275,
+    "chord": "configured on L2OF, not tracked (2026-12-06)"
+  },
+  "E09": {
+    "tag": "flagged out of service",
+    "title": "Galileo flagged out of service",
+    "note": "Its broadcast ephemeris sets signal health 1 (out of service) on E1-B, E5a and E5b, yet it transmits normally: it is tracked here on E5a, E5b and E6, and its F/NAV, I/NAV and E6-B C/NAV decode.",
+    "chord": "locks (2026-12-06)"
+  }
+}
