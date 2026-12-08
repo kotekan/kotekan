@@ -85,9 +85,10 @@ namespace gnss {
  * @conf set_nav_symbols_endpoint String. POST /set_nav_symbols, optional (empty: none). Data
  *                       symbols streamed from another receiver, a JSON array of {prn, sym0,
  *                       signs, stream_id}: signs a string of '+' and '-', sym0 the first's index
- *                       as gnss::NavSymbolRing keys it. A seed's nav_frame_at_ref is then that
- *                       index for the code period at its ref_hop, and a record whose symbols
- *                       are all held has their signs wiped from its replica.
+ *                       as gnss::NavSymbolRing keys it. A seed's nav_frame_at_ref is then the
+ *                       index of the frame its code phase 0 falls in (gnss::nav_symbol_index),
+ *                       and a record whose symbols are all held has their signs wiped from its
+ *                       replica.
  * @conf nav_frame_chips  Int, default the code length. Component chips per unit of a seed's
  *                       nav_frame_at_ref: the broker counts its primary periods (GLO_L2P: 1 ms,
  *                       5110 chips, of the 1 s code).

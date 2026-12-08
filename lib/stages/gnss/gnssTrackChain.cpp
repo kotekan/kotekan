@@ -357,11 +357,9 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
                                      sig->carrier_hz, trim_now[(size_t)p]);
             const double cm = (double)replica->comb_mult();
             const double F = cm * nav_frame_chips, S = cm * nav_symbol_chips;
-            const long long q0 =
-                gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pr.phase_ref, pr.phase_now);
+            const long long q0 = gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pr.phase_now);
             const long long n_span =
-                gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pr.phase_ref, pe.phase_now) - q0
-                + 1;
+                gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pe.phase_now) - q0 + 1;
             if (q0 >= 0 && n_span >= 1 && n_span <= GnssCudaDespread::Spec::NAV_N) {
                 std::lock_guard<std::mutex> lk(nav_mtx);
                 const auto it = nav_rings.find(prns[(size_t)p]);

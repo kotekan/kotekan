@@ -61,31 +61,40 @@ BOOST_AUTO_TEST_CASE(negative_index) {
 }
 
 BOOST_AUTO_TEST_CASE(symbol_index_one_per_code_period) {
-    // L2C CM: one frame and one symbol per 20460-chip combined period. The index is the seed's
-    // frame plus the whole periods since, whatever the phase within the period.
+    // B2b-I: one frame and one symbol per code period. The index is the seed's frame plus the
+    // whole periods since, whatever the phase within the period.
     const double L = 20460.0;
     const int64_t f = 72'000'000'000LL;
-    BOOST_TEST(gnss::nav_symbol_index(f, L, L, 1234.5, 1234.5) == f);
-    BOOST_TEST(gnss::nav_symbol_index(f, L, L, 1234.5, L - 0.01) == f);
-    BOOST_TEST(gnss::nav_symbol_index(f, L, L, 1234.5, L + 0.01) == f + 1);
-    BOOST_TEST(gnss::nav_symbol_index(f, L, L, 1234.5, 5.5 * L) == f + 5);
-    BOOST_TEST(gnss::nav_symbol_index(-1, L, L, 0.0, 0.0) == -1);
+    BOOST_TEST(gnss::nav_symbol_index(f, L, L, 1234.5) == f);
+    BOOST_TEST(gnss::nav_symbol_index(f, L, L, L - 0.01) == f);
+    BOOST_TEST(gnss::nav_symbol_index(f, L, L, L + 0.01) == f + 1);
+    BOOST_TEST(gnss::nav_symbol_index(f, L, L, 5.5 * L) == f + 5);
+    BOOST_TEST(gnss::nav_symbol_index(-1, L, L, 0.0) == -1);
 }
 
 BOOST_AUTO_TEST_CASE(symbol_index_glonass_p) {
     // GLO_L2P: the seed counts 1 ms primary periods (5110 chips) of the 1 s code, the stream 4 ms
-    // symbols (20440 chips), and the code starts on the GLONASS second, a whole GPST second.
+    // symbols (20440 chips), and the code starts on the GLONASS second, a whole GPST second. The
+    // broker ships the frame of phase 0, the second's frame 0, whatever the phase at ref_hop.
     const double F = 5110.0, S = 20440.0;
     const int64_t sec = 1'480'000'000LL; // GPST seconds
-    // ref_hop 7.3 ms into the second: frame 7 of it.
-    const double phase_ref = 7.3 * F;
-    const int64_t frame = sec * 1000 + 7;
-    // The hop at the reference is in symbol 1 of the second (4..8 ms).
-    BOOST_TEST(gnss::nav_symbol_index(frame, F, S, phase_ref, phase_ref) == sec * 250 + 1);
-    // 0.8 ms later it is in symbol 2, and at 999.9 ms in symbol 249; at 1000.1 ms the next
-    // second's symbol 0.
-    BOOST_TEST(gnss::nav_symbol_index(frame, F, S, phase_ref, phase_ref + 0.8 * F)
-               == sec * 250 + 2);
-    BOOST_TEST(gnss::nav_symbol_index(frame, F, S, phase_ref, 999.9 * F) == sec * 250 + 249);
-    BOOST_TEST(gnss::nav_symbol_index(frame, F, S, phase_ref, 1000.1 * F) == (sec + 1) * 250);
+    const int64_t frame0 = sec * 1000;
+    // A hop 7.3 ms into the second is in symbol 1 of it (4..8 ms), 0.8 ms later in symbol 2; at
+    // 999.9 ms in symbol 249, at 1000.1 ms in the next second's symbol 0.
+    BOOST_TEST(gnss::nav_symbol_index(frame0, F, S, 7.3 * F) == sec * 250 + 1);
+    BOOST_TEST(gnss::nav_symbol_index(frame0, F, S, 8.1 * F) == sec * 250 + 2);
+    BOOST_TEST(gnss::nav_symbol_index(frame0, F, S, 999.9 * F) == sec * 250 + 249);
+    BOOST_TEST(gnss::nav_symbol_index(frame0, F, S, 1000.1 * F) == (sec + 1) * 250);
+    // A phase-0 frame that is not on a symbol edge (the code starting 2 ms into a symbol).
+    BOOST_TEST(gnss::nav_symbol_index(frame0 + 2, F, S, 1.9 * F) == sec * 250);
+    BOOST_TEST(gnss::nav_symbol_index(frame0 + 2, F, S, 2.1 * F) == sec * 250 + 1);
+}
+
+BOOST_AUTO_TEST_CASE(symbol_index_b3i) {
+    // BDS_B3I_NH: the broker counts 1 ms primary periods (10230 chips) from the NH20 code's
+    // phase 0, a 20 ms boundary of BDT, and the stream sends one D1 symbol per 20 ms.
+    const double F = 10230.0, S = 204600.0;
+    const int64_t n20 = 75'000'000'000LL; // 20 ms periods of BDT
+    BOOST_TEST(gnss::nav_symbol_index(n20 * 20, F, S, 13.0 * F) == n20);
+    BOOST_TEST(gnss::nav_symbol_index(n20 * 20, F, S, 20.5 * F) == n20 + 1);
 }
