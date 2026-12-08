@@ -1092,9 +1092,12 @@ function upchan!(emitter)
                             1i32 * 0i32 + 2i32 * thread1 + 4i32 * thread0 + 8i32 * thread2 + 16i32 * thread4 + 32i32 * thread3
                         freqlo1 =
                             1i32 * 1i32 + 2i32 * thread1 + 4i32 * thread0 + 8i32 * thread2 + 16i32 * thread4 + 32i32 * thread3
+                        # `X` leaves out time bit 0, which is a spectator index for U ≥ 128, so the
+                        # odd samples miss the factor X(t)/X(t-1) = -exp(-iπ/U). Γ⁴ applies
+                        # exp(-iπ/U); step 6.5 applies the sign by swapping sum and difference.
                         (Γ⁴0, Γ⁴1) = (
-                            cispi((-2i32 * timelo * freqlo0 / $(Float32(2^(m + n)))) % 2.0f0),
-                            cispi((-2i32 * timelo * freqlo1 / $(Float32(2^(m + n)))) % 2.0f0),
+                            cispi((-(2i32 * freqlo0 + 1i32) * timelo / $(Float32(2^(m + n)))) % 2.0f0),
+                            cispi((-(2i32 * freqlo1 + 1i32) * timelo / $(Float32(2^(m + n)))) % 2.0f0),
                         )
                         (Γ⁴0, Γ⁴1)
                     end
@@ -1476,11 +1479,11 @@ function upchan!(emitter)
                         # Step 6.5 (equivalent to 6.3, but without mma): Length 2 FFT: Y = exp(...) Z
                         # Note the orientation: eqn. (62) reads `Σ_τlo Z[τlo, ulo]
                         # exp(-2πi τlo uhi / 2^n)`, i.e. the sum for `uhi = 0` and the
-                        # difference for `uhi = 1`. Here it is the other way round, so
-                        # either the two halves of `Time(:time, 1, 2)` or those of
-                        # `Freq(:freq, U/2, 2)` are labelled opposite to the note. The
-                        # self-test pins this down: with the sum in `uhi = 0` a constant
-                        # input lands in `u = 0` and `u = 63` instead of the middle two.
+                        # difference for `uhi = 1`. Here it is the other way round. This
+                        # applies the sign of the factor -exp(-iπ/U) that `X` leaves out
+                        # for the odd samples (see Γ⁴). With the sum in `uhi = 0` the two
+                        # halves of the fine channels would be swapped, and a constant
+                        # input would land in `u = 0` and `u = U-1` instead of the middle two.
                         apply!(emitter, :YYY_u0, [:ZZZ_t0, :ZZZ_t1], (ZZZ_t0, ZZZ_t1) -> :($ZZZ_t0 - $ZZZ_t1))
                         apply!(emitter, :YYY_u1, [:ZZZ_t0, :ZZZ_t1], (ZZZ_t0, ZZZ_t1) -> :($ZZZ_t0 + $ZZZ_t1))
                         merge!(emitter, :YYY, [:YYY_u0, :YYY_u1], Freq(:freq, idiv(U, 2), 2) => Register(:freq, idiv(U, 2), 2))
