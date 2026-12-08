@@ -185,6 +185,16 @@ updatable_config:
       kotekan_update_endpoint: json
       thresholds: []
       valid_at_time_ns: 0
+{%- if dtv_gate|default(false) %}
+
+  # The DTV gate (dtv.j2). DtvRfiMask and N2Accumulate apply a POST from the first frame
+  # starting at or after valid_at_time_ns; 0, or a time passed, is the next whole 5 s at
+  # least 1 s ahead. While off every gate byte is 1.
+  dtv_mask_enabled:
+      kotekan_update_endpoint: json
+      enabled: false
+      valid_at_time_ns: 0
+{%- endif %}
 
 frb:
   update_beam_offset:
@@ -433,7 +443,7 @@ numa_{{ numa }}:
 
     main_pool{{ numa_sfx }}:
         kotekan_metadata_pool: chordMetadata
-        num_metadata_objects: {{ 32 if dtv_enabled|default(false) else 30 }} * host_buffer_depth + 5 * baseband_buffer_depth
+        num_metadata_objects: {{ 30 + (2 if dtv_enabled|default(false) else 0) + (1 if dtv_gate|default(false) else 0) }} * host_buffer_depth + 5 * baseband_buffer_depth
 
     # Baseband metadata pool
     baseband_pool{{ numa_sfx }}:
@@ -702,7 +712,7 @@ numa_{{ numa }}:
           scatter_indices_name: scatter_indices
           output_voltage_name: xposed_voltage
 
-{% if dtv_enabled|default(false) %}
+{% if dtv_enabled|default(false) or dtv_gate|default(false) %}
 {% include "dtv.j2" %}
 {% endif %}
     ############################################################################
@@ -1105,6 +1115,10 @@ numa_{{ numa }}:
         in_rficounts_buf: host_n2k_RFIcounts_buffer{{ numa_sfx }}
         in_plcounts_buf: host_n2k_PLcounts_buffer{{ numa_sfx }}
         in_rfiframemask_buf: host_rfi_RFIframemask_buffer{{ numa_sfx }}
+{%- if dtv_gate|default(false) %}
+        in_dtv_gate_buf: host_dtv_gate_buffer{{ numa_sfx }}
+        dtv_mask_enabled_updatable_config: /updatable_config/dtv_mask_enabled
+{%- endif %}
         out_buf: vis_10s_buffer{{ numa_sfx }}
         packet_loss_is_scalar: True
         # dedicated cores of this NUMA domain, one per worker

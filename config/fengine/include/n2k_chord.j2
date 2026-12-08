@@ -1,7 +1,7 @@
 # -*-yaml-*-
 
 # CHORD n2k setup
-{% set n2k_rfi_name = n2k_rfi_name|default("dtv_RFImask" if dtv_apply_mask|default(false) else "rfi_RFImask") %}
+{% set n2k_rfi_name = n2k_rfi_name|default("dtv_RFImask" if dtv_apply_mask|default(false) and not dtv_gate|default(false) else "rfi_RFImask") %}
 
 ################################################################################
 
@@ -188,4 +188,7 @@ run_N2_accumulate:
     out_buf: host_n2_vis_buffer
 {% if dtv_apply_mask|default(false) %}
     dtv_mask_enabled_updatable_config: /dtv_mask_enabled
+{%- if dtv_gate|default(false) %}
+    in_dtv_gate_buf: host_dtv_gate_buffer
+{%- endif %}
 {% endif %}
