@@ -210,8 +210,10 @@
  * gather, where they are every GPU's sources); that alone changes nothing of what it projects.
  * With lane_plan_buf too it reads the plan the gather sends back: per satellite and wanted
  * channel, the one or two measured channels to take the lane from, on any GPU. The plan's
- * lanes join the board's on those channels, evaluated every fleet_lane_rebuild_s like the
- * fleet lanes (a source on this GPU from the board as it is then). No transfer made on this
+ * lanes join the board's on those channels. Each plan is evaluated once, a sixth of the
+ * channels per frame (a source on this GPU from the board as it is then), and a fast mover's
+ * lane is turned along its track to each integration as the board's are. No transfer made on
+ * this
  * GPU is then used: a carried channel has the plan's lane or none. Where the plan sends a lane
  * for a satellite the board holds a measured lane of on that channel, the gather has found the
  * board's at odds with the fleet's measurements beside it, and the plan's is used in its place
@@ -567,16 +569,18 @@ private:
     bool plan_pending_set = false;
     uint64_t plan_bad_frames = 0; ///< frames that were no plan for this GPU, under plan_mtx
     uint64_t plans_taken = 0, plan_stale_frames = 0, plan_replaced = 0, reports_written = 0;
-    gnss::LanePlan plan;       ///< main_thread's
-    double plan_t = 0.0;       ///< the data time of the report the plan answers (0 = none)
-    double plan_t_built = 0.0; ///< utc its lanes were last evaluated at (0 = never)
-    bool plan_on = false;      ///< the plan is fresh enough to use this frame
+    gnss::LanePlan plan;  ///< main_thread's
+    double plan_t = 0.0;  ///< the data time of the report the plan answers (0 = none)
+    bool plan_on = false; ///< the plan is fresh enough to use this frame
     /// One of the plan's lanes on a channel, on the stations axis
     struct PlanVec {
-        int lane;
+        std::string chain;
+        int prn;
         double power, coh;
         bool held;
         int fid_src;
+        double t_utc;               ///< the instant v and los describe
+        double los[3], los_rate[3]; ///< the nearer source's track, for a fast mover's turn
         std::vector<cd> v;
     };
     std::vector<std::vector<PlanVec>> plan_v; ///< [channel], strongest first
@@ -589,9 +593,16 @@ private:
     size_t write_report(uint8_t* frame, int64_t seq, double t_utc, double now_s, size_t& dropped);
     /// Takes the pending plan.
     void take_plan();
-    /// Evaluates the plan's lanes on their channels at @p t_utc.
+    /// Evaluates the plan's lanes at @p t_utc on the next share of the channels still due.
     void build_plan(double t_utc, double now_s);
-    std::vector<int> held_k; ///< per channel: held local lanes in the basis
+    /// Turns a fast mover's lane (LANE_RESTEER_RATE) along its track from c.t_utc to @p t_utc.
+    void turn_lane(Scratch& w, LaneCand& c, double t_utc, double f_hz);
+    /// A plan's lanes are evaluated over this many frames, a share of the channels in each
+    static constexpr size_t PLAN_BUILD_FRAMES = 6;
+    std::vector<std::vector<int>> plan_by_ch; ///< [channel]: the plan's lanes on it
+    std::vector<int> plan_chans;              ///< the live channels, in the order of their turn
+    size_t plan_next = 0, plan_due = 0; ///< whose turn it is; how many the current plan still owes
+    std::vector<int> held_k;            ///< per channel: held local lanes in the basis
     // The instrumental phase table (#246)
     const bool lane_inst_phase;
     const double lane_inst_phase_max_age_s;
