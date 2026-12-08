@@ -1064,7 +1064,7 @@ void GnssN2Project::build_plan(double t_utc, double now_s) {
                                                      l.freq_id, t_utc, fleet_sh, fleet_tmp.data(),
                                                      los_t))
                 continue;
-            const double df = (l.freq_id - src.freq_id) * 195312.5;
+            const double df = (l.freq_id - src.freq_id) * gnss::fleet_plan::CHANNEL_HZ;
             const cd* us = lane_inst_phase ? inst_u_row(src.freq_id) : nullptr;
             std::vector<cd>& v = n_ok ? vb : va;
             std::fill(v.begin(), v.end(), cd(0.0, 0.0));

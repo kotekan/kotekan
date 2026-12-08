@@ -43,6 +43,25 @@ GnssFleetLanePlan::GnssFleetLanePlan(Config& config, const std::string& unique_n
     par.neighbour_mhz = config.get_default<double>(unique_name, "neighbour_mhz", par.neighbour_mhz);
     par.reach_mhz = config.get_default<double>(unique_name, "reach_mhz", par.reach_mhz);
     par.source_max_age_s = config.get_default<double>(unique_name, "source_max_age_s", 3.0);
+    for (const std::string& e :
+         config.get_default<std::vector<std::string>>(unique_name, "chain_reach_mhz", {})) {
+        const size_t colon = e.find(':');
+        if (colon == std::string::npos || colon == 0)
+            FATAL_ERROR("GnssFleetLanePlan: chain_reach_mhz '{:s}' is not chain:MHz", e);
+        par.chain_reach_mhz[e.substr(0, colon)] = std::stod(e.substr(colon + 1));
+    }
+    for (const std::string& e :
+         config.get_default<std::vector<std::string>>(unique_name, "chain_gives_way", {})) {
+        const size_t colon = e.find(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 == e.size())
+            FATAL_ERROR("GnssFleetLanePlan: chain_gives_way '{:s}' is not chain:chain,chain", e);
+        std::vector<std::string>& to = par.gives_way[e.substr(0, colon)];
+        for (size_t at = colon + 1; at <= e.size();) {
+            const size_t comma = std::min(e.find(',', at), e.size());
+            to.push_back(e.substr(at, comma - at));
+            at = comma + 1;
+        }
+    }
     max_lanes = (size_t)config.get_default<int>(unique_name, "max_lanes", 4096);
     size_t frame = plan_bufs.empty() ? 0 : (size_t)plan_bufs[0]->frame_size;
     for (const Buffer* b : plan_bufs)

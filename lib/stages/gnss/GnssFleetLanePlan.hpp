@@ -51,6 +51,11 @@
  * @conf reach_mhz          Double. How far a source may be from its target (12.0).
  * @conf source_max_age_s   Double. A report older than this, on the data clock, gives no source
  *                          (3.0).
+ * @conf chain_reach_mhz    Array of strings "chain:MHz": a chain's own reach, where it is not
+ *                          @c reach_mhz ("gps_l1ca:400": L1 C/A's lanes carried to L2).
+ * @conf chain_gives_way    Array of strings "chain:chain,chain": the first chain gets no lane
+ *                          for a PRN on a channel where one of the others has that PRN's lane
+ *                          ("gps_l1ca:gps_l2c"). The PRNs of both name the same satellites.
  * @conf max_remote         Int. Sources from other GPUs a plan may carry; the frame must hold
  *                          them (default: what the frame holds beside @c max_lanes).
  * @conf max_lanes          Int. Lanes a plan may hold (4096).

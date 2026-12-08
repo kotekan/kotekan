@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -382,6 +383,11 @@ struct Params {
     double neighbour_mhz = 4.0;     ///< how far a neighbour may be
     double reach_mhz = 12.0;        ///< how far a source may be from its target
     double source_max_age_s = 10.0; ///< a report older than this gives no source
+    /// A chain's own reach, where it is not reach_mhz (L1 C/A's lanes carried to L2).
+    std::map<std::string, double> chain_reach_mhz;
+    /// chain -> the chains it gives way to: it gets no lane for a PRN on a channel where one
+    /// of them has a lane of that PRN. The PRNs of both must name the same satellites.
+    std::map<std::string, std::vector<std::string>> gives_way;
 };
 
 constexpr double CHANNEL_HZ = 195312.5;
@@ -419,7 +425,8 @@ inline double neighbour_overlap(const PlanEntry& a, const PlanEntry& b, const El
 /// or not). Per (chain, PRN, wanted channel): the satellite's measured lanes of that chain on
 /// any GPU that are fresh and coherent and agree with a neighbouring channel's; of those the
 /// one on the channel itself, else the nearest below and the nearest above within reach.
-/// A satellite with no such source gets no lane on that channel.
+/// A satellite with no such source gets no lane on that channel, and neither does a chain
+/// where one it gives way to has that satellite's lane.
 inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport& want,
                        const ElemSteer& geo, const Params& par, double now_utc,
                        Stats* stats = nullptr) {
@@ -495,7 +502,18 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
         }
         return s;
     };
+    struct Pick {
+        const PlanWant* w;
+        int prn;
+        const Cand *on, *lo, *hi;
+    };
+    std::vector<Pick> picks;
+    std::set<std::tuple<std::string, int, int>> have; // (chain, prn, wanted channel)
     for (const PlanWant& w : want.wants) {
+        const auto far = par.chain_reach_mhz.find(w.chain);
+        const int reach_w = far == par.chain_reach_mhz.end()
+                                ? reach
+                                : (int)std::floor(far->second * 1e6 / CHANNEL_HZ);
         for (const auto& kv : sats) {
             if (kv.first.first != w.chain)
                 continue;
@@ -507,9 +525,9 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
                 if (df == 0) {
                     if (!on || c.e->coh > on->e->coh)
                         on = &c;
-                } else if (df < 0 && -df <= reach) {
+                } else if (df < 0 && -df <= reach_w) {
                     lo = &c; // sorted: the last one below is the nearest
-                } else if (df > 0 && df <= reach && !hi) {
+                } else if (df > 0 && df <= reach_w && !hi) {
                     hi = &c;
                 }
             }
@@ -519,21 +537,32 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
             }
             if (!on && !lo && !hi)
                 continue;
-            PlanLane l;
-            l.chain = w.chain;
-            l.prn = kv.first.second;
-            l.freq_id = w.freq_id;
-            if (on) {
-                l.n_src = 1;
-                l.src[0] = source(*on);
-            } else {
-                if (lo)
-                    l.src[l.n_src++] = source(*lo);
-                if (hi)
-                    l.src[l.n_src++] = source(*hi);
-            }
-            pl.lanes.push_back(l);
+            picks.push_back(Pick{&w, kv.first.second, on, lo, hi});
+            have.insert(std::make_tuple(w.chain, kv.first.second, w.freq_id));
         }
+    }
+    for (const Pick& k : picks) {
+        const auto gw = par.gives_way.find(k.w->chain);
+        bool yields = false;
+        if (gw != par.gives_way.end())
+            for (const std::string& other : gw->second)
+                yields = yields || have.count(std::make_tuple(other, k.prn, k.w->freq_id));
+        if (yields)
+            continue;
+        PlanLane l;
+        l.chain = k.w->chain;
+        l.prn = k.prn;
+        l.freq_id = k.w->freq_id;
+        if (k.on) {
+            l.n_src = 1;
+            l.src[0] = source(*k.on);
+        } else {
+            if (k.lo)
+                l.src[l.n_src++] = source(*k.lo);
+            if (k.hi)
+                l.src[l.n_src++] = source(*k.hi);
+        }
+        pl.lanes.push_back(l);
     }
     return pl;
 }

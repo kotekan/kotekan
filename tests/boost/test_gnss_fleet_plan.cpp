@@ -175,6 +175,41 @@ BOOST_AUTO_TEST_CASE(a_lane_with_no_neighbour_is_kept) {
     BOOST_TEST(l->src[0].remote == -1);
 }
 
+// L1 C/A's lanes reach L2 with a reach of their own, and only for a satellite with no L2C lane
+// there: PRN 5 has both, PRN 16 (a Block IIR) only L1 C/A's.
+BOOST_AUTO_TEST_CASE(a_far_chain_gives_way) {
+    Sky sky;
+    PlanReport a = report("cx43", 0, 1000.0), b = report("cx44", 0, 1000.0);
+    a.entries = {sky.lane("gps_l1ca", 5, 8065, 0.9), sky.lane("gps_l1ca", 16, 8065, 0.9)};
+    b.entries = {sky.lane("gps_l2c", 5, 6286, 0.9)};
+    a.wants = {{"gps_l2c", 6270}, {"gps_l1ca", 6270}};
+    fp::Params par;
+    // Within the common reach L1 is no source at all.
+    LanePlan pl = fp::choose({a, b}, a, sky.geo, par, 1000.5);
+    BOOST_TEST(pl.lanes.size() == 1u);
+    par.chain_reach_mhz["gps_l1ca"] = 400.0;
+    pl = fp::choose({a, b}, a, sky.geo, par, 1000.5);
+    BOOST_TEST(pl.lanes.size() == 3u);
+    par.gives_way["gps_l1ca"] = {"gps_l2c"};
+    pl = fp::choose({a, b}, a, sky.geo, par, 1000.5);
+    BOOST_REQUIRE(pl.lanes.size() == 2u);
+    for (const PlanLane& l : pl.lanes) {
+        BOOST_TEST(l.freq_id == 6270);
+        BOOST_TEST(l.n_src == 1);
+        if (l.prn == 5) {
+            BOOST_TEST(l.chain == "gps_l2c");
+            BOOST_TEST(pl.remote[(size_t)l.src[0].remote].freq_id == 6286);
+        } else {
+            BOOST_TEST(l.prn == 16);
+            BOOST_TEST(l.chain == "gps_l1ca");
+            BOOST_TEST(l.src[0].freq_id == 8065);
+            BOOST_TEST(l.src[0].remote == -1); // on the receiving GPU: named, not sent
+        }
+    }
+    // The L1 lane that gave way is not carried either.
+    BOOST_TEST(pl.remote.size() == 1u);
+}
+
 BOOST_AUTO_TEST_CASE(frames_round_trip) {
     Fleet f;
     std::vector<uint8_t> buf(fp::report_bytes(N, 3, 8));
