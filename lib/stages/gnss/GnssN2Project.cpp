@@ -15,6 +15,8 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <thread>
+#include <tuple>
 #ifdef WITH_OMP
 #include <omp.h>
 #endif
@@ -261,6 +263,41 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         INFO("GnssN2Project: fleet lanes on ({:d} element positions, sign {:+.0f}), max age "
              "{:.1f} s, re-evaluated every {:.2f} s",
              (int)tracker_stations.size(), sign, fleet_lane_max_age_s, fleet_lane_rebuild_s);
+    }
+    if (config.exists(unique_name, "lane_plan_buf")) {
+        if (!fleet_lanes)
+            FATAL_ERROR("GnssN2Project: lane_plan_buf needs fleet_lanes (the element positions)");
+        report_buf = get_buffer("lane_report_buf");
+        report_buf->register_producer(unique_name);
+        plan_buf = get_buffer("lane_plan_buf");
+        plan_buf->register_consumer(unique_name);
+        lane_report_period_s = config.get_default<double>(unique_name, "lane_report_period_s", 1.0);
+        lane_plan_max_age_s = config.get_default<double>(unique_name, "lane_plan_max_age_s", 3.0);
+        plan_node = config.get<std::string>(unique_name, "lane_plan_node");
+        plan_gpu = config.get<int>(unique_name, "lane_plan_gpu");
+        for (const std::string& w :
+             config.get_default<std::vector<std::string>>(unique_name, "lane_plan_wants", {})) {
+            const size_t colon = w.find(':');
+            if (colon == std::string::npos || colon == 0)
+                FATAL_ERROR("lane_plan_wants: '{:s}' is not chain:freq_id,freq_id,...", w);
+            size_t at = colon + 1;
+            while (at < w.size()) {
+                const size_t comma = std::min(w.find(',', at), w.size());
+                plan_wants.push_back({w.substr(0, colon), std::stoi(w.substr(at, comma - at))});
+                at = comma + 1;
+            }
+        }
+        if (!(lane_report_period_s > 0.0)
+            || (size_t)report_buf->frame_size < gnss::fleet_plan::report_bytes(
+                   (int)tracker_stations.size(), 1, plan_wants.size()))
+            FATAL_ERROR("GnssN2Project: lane_report_period_s {:f} must be > 0 and {:s}'s frame "
+                        "hold the {:d} wants and a lane",
+                        lane_report_period_s, report_buf->buffer_name, (int)plan_wants.size());
+        plan_v.resize((size_t)num_local_freq);
+        INFO("GnssN2Project: fleet lane plan: {:s}/{:d} reports to {:s} every {:.2f} s and takes "
+             "its carried lanes ({:d} chain x channel) from {:s}, plans up to {:.1f} s old",
+             plan_node, plan_gpu, report_buf->buffer_name, lane_report_period_s,
+             (int)plan_wants.size(), plan_buf->buffer_name, lane_plan_max_age_s);
     }
     if (lane_inst_phase && !fleet_lanes)
         FATAL_ERROR("GnssN2Project: lane_inst_phase needs fleet_lanes: the table and the delays "
@@ -524,6 +561,24 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
                 c.t_utc = fleet[l].t_utc;
                 std::copy(fleet[l].los, fleet[l].los + 3, c.los);
                 std::copy(fleet[l].los_rate, fleet[l].los_rate + 3, c.los_rate);
+            }
+        }
+    // The plan's lanes on a carried channel, strongest first: the board's go ahead of them too.
+    if (plan_on)
+        for (const PlanVec& pv : plan_v[(size_t)f]) {
+            cand.emplace_back();
+            LaneCand& c = cand.back();
+            c.power = pv.power;
+            c.coh = pv.coh;
+            c.held = pv.held;
+            c.v = pv.v;
+            c.src = 1;
+            c.xfer = 1;
+            c.fid_src = pv.fid_src;
+            c.carried = true;
+            if (dump || probe) {
+                const gnss::PlanLane& l = plan.lanes[(size_t)pv.lane];
+                c.owner = "plan/" + l.chain + "/lane/" + std::to_string(l.prn);
             }
         }
     if (cand.empty()) {
@@ -867,6 +922,168 @@ void GnssN2Project::build_fleet(double t_utc) {
     fleet_t_built = t_utc;
 }
 
+void GnssN2Project::plan_reader() {
+    int id = 0;
+    while (!stop_thread) {
+        const uint8_t* frame = plan_buf->wait_for_full_frame(unique_name, id);
+        if (frame == nullptr)
+            break;
+        gnss::LanePlan pl;
+        const bool ok = gnss::fleet_plan::unpack_plan(frame, (size_t)plan_buf->frame_size, pl)
+                        && pl.n_elem == (int)tracker_stations.size();
+        {
+            std::lock_guard<std::mutex> lk(plan_mtx);
+            if (ok) {
+                plan_pending = std::move(pl);
+                plan_pending_set = true;
+            } else
+                ++plan_bad_frames;
+        }
+        plan_buf->mark_frame_empty(unique_name, id);
+        id = (id + 1) % plan_buf->num_frames;
+    }
+}
+
+size_t GnssN2Project::write_report(uint8_t* frame, int64_t seq, double t_utc, double now_s,
+                                   size_t& dropped) {
+    gnss::PlanReport r;
+    r.node = plan_node;
+    r.gpu = plan_gpu;
+    r.n_elem = (int)tracker_stations.size();
+    r.seq = seq;
+    r.t_utc = t_utc;
+    r.wants = plan_wants;
+    for (const auto& kv : gnss::ProjBoard::instance().snapshot()) {
+        const gnss::ProjEntry& e = kv.second;
+        if (std::get<0>(kv.first) != board_group || e.src != 2 || e.xfer || e.k < 1
+            || e.coh < lane_coh_min || now_s - e.t_pub > lane_max_age_s || e.n != r.n_elem
+            || e.q.size() < (size_t)e.n)
+            continue;
+        gnss::PlanEntry p;
+        if (!gnss::fleet_plan::owner_chain_prn(e.owner, p.chain, p.prn))
+            continue;
+        p.freq_id = std::get<1>(kv.first);
+        p.held = e.held_s > 0.0;
+        p.coh = e.coh;
+        p.power = e.power;
+        p.held_s = e.held_s;
+        p.t_utc = e.t_utc;
+        std::copy(e.los, e.los + 3, p.los);
+        std::copy(e.los_rate, e.los_rate + 3, p.los_rate);
+        p.q.assign(e.q.begin(), e.q.begin() + e.n);
+        r.entries.push_back(std::move(p));
+    }
+    const size_t used =
+        gnss::fleet_plan::pack_report(r, frame, (size_t)report_buf->frame_size, dropped);
+    std::memset(frame + used, 0, (size_t)report_buf->frame_size - used);
+    return used;
+}
+
+void GnssN2Project::take_plan() {
+    std::lock_guard<std::mutex> lk(plan_mtx);
+    if (!plan_pending_set)
+        return;
+    plan = std::move(plan_pending);
+    plan_pending = gnss::LanePlan();
+    plan_pending_set = false;
+    plan_t = Telescope::instance().to_time_ns((uint64_t)plan.seq) * 1e-9;
+    plan_t_built = 0.0;
+}
+
+void GnssN2Project::build_plan(double t_utc, double now_s) {
+    const int n = (int)stations.size();
+    const int n_e = (int)tracker_stations.size();
+    const double* inst =
+        inst_delay_s.size() == (size_t)n_e && !lane_inst_phase ? inst_delay_s.data() : nullptr;
+    for (std::vector<PlanVec>& pv : plan_v)
+        pv.clear();
+    // The board's lanes the plan names on this GPU, by (channel, chain, PRN).
+    std::map<std::tuple<int, std::string, int>, gnss::ProjEntry> own;
+    std::set<int> own_fids;
+    for (const gnss::PlanLane& l : plan.lanes)
+        for (int s = 0; s < l.n_src; ++s)
+            if (l.src[s].remote < 0)
+                own_fids.insert(l.src[s].freq_id);
+    for (const int fid : own_fids)
+        gnss::ProjBoard::instance().for_each(
+            board_group, fid, unique_name, now_s, lane_max_age_s, [&](const gnss::ProjEntry& e) {
+                std::string chain;
+                int prn = 0;
+                if (e.src == 2 && !e.xfer && e.k >= 1 && e.n == n_e && e.q.size() >= (size_t)e.n
+                    && gnss::fleet_plan::owner_chain_prn(e.owner, chain, prn))
+                    own[std::make_tuple(fid, chain, prn)] = e;
+            });
+    std::vector<cd> va((size_t)n), vb((size_t)n);
+    fleet_tmp.resize((size_t)n_e);
+    for (size_t li = 0; li < plan.lanes.size(); ++li) {
+        const gnss::PlanLane& l = plan.lanes[li];
+        const auto fit = plan_f_of_fid.find(l.freq_id);
+        if (fit == plan_f_of_fid.end())
+            continue;
+        const cd* uf = lane_inst_phase ? inst_u_row(l.freq_id) : nullptr;
+        PlanVec pv;
+        pv.lane = (int)li;
+        int n_ok = 0, d[2] = {0, 0};
+        for (int s = 0; s < l.n_src; ++s) {
+            const gnss::PlanSource& src = l.src[s];
+            double coh, power, t_src, los_t[3];
+            const double *los, *los_rate;
+            const std::complex<float>* q;
+            bool held;
+            if (src.remote < 0) {
+                const auto it = own.find(std::make_tuple(src.freq_id, l.chain, l.prn));
+                if (it == own.end())
+                    continue; // the board no longer holds it
+                const gnss::ProjEntry& e = it->second;
+                coh = e.coh, power = e.power, t_src = e.t_utc, held = e.held_s > 0.0;
+                los = e.los, los_rate = e.los_rate, q = e.q.data();
+            } else {
+                const gnss::PlanEntry& e = plan.remote[(size_t)src.remote];
+                coh = e.coh, power = e.power, t_src = e.t_utc, held = e.held;
+                los = e.los, los_rate = e.los_rate, q = e.q.data();
+            }
+            if (!gnss::fleet_plan::source_on_channel(src.freq_id, t_src, los, los_rate, q, geo,
+                                                     l.freq_id, t_utc, fleet_sh, fleet_tmp.data(),
+                                                     los_t))
+                continue;
+            const double df = (l.freq_id - src.freq_id) * 195312.5;
+            const cd* us = lane_inst_phase ? inst_u_row(src.freq_id) : nullptr;
+            std::vector<cd>& v = n_ok ? vb : va;
+            std::fill(v.begin(), v.end(), cd(0.0, 0.0));
+            for (int el = 0; el < n_e; ++el) {
+                const int a = e2a[(size_t)el];
+                if (a < 0)
+                    continue;
+                cd x = fleet_tmp[(size_t)el];
+                if (inst)
+                    x *= std::polar(1.0, 2.0 * M_PI * df * inst[el]);
+                v[(size_t)a] = lane_conj ? std::conj(x) : x;
+                if (us)
+                    v[(size_t)a] *= uf[el] * std::conj(us[el]);
+            }
+            // The nearer source's numbers stand for the lane.
+            d[n_ok] = std::abs(l.freq_id - src.freq_id);
+            if (n_ok == 0 || d[1] < d[0]) {
+                pv.power = power;
+                pv.coh = coh;
+                pv.fid_src = src.freq_id;
+            }
+            pv.held = (n_ok ? pv.held : false) || held;
+            ++n_ok;
+        }
+        if (n_ok == 0)
+            continue;
+        if (n_ok == 2)
+            gnss::fleet_plan::mix_sources(n, va.data(), vb.data(), d[0], d[1], va.data());
+        pv.v = va;
+        plan_v[(size_t)fit->second].push_back(std::move(pv));
+    }
+    for (std::vector<PlanVec>& pv : plan_v)
+        std::sort(pv.begin(), pv.end(),
+                  [](const PlanVec& a, const PlanVec& b) { return a.power > b.power; });
+    plan_t_built = t_utc;
+}
+
 void GnssN2Project::get_lanes_callback(kotekan::connectionInstance& conn) {
     // Per owner, the measured entry of best coherence on this GPU's board (its live channels
     // and lane_serve_freq_ids), with its track; the transfers are left out. freq_ids and
@@ -1118,6 +1335,20 @@ void GnssN2Project::main_thread() {
                                                     unique_name, {"freq_id"});
     auto& g_held_k = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_held_k",
                                                    unique_name, {"freq_id"});
+    auto& g_plan_lanes =
+        Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_plan_lanes", unique_name);
+    auto& g_plan_age =
+        Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_plan_age_s", unique_name);
+    auto& c_plan_stale = Metrics::instance().add_counter(
+        "kotekan_gnss_n2project_lane_plan_stale_frames_total", unique_name);
+    auto& c_report_drop = Metrics::instance().add_counter(
+        "kotekan_gnss_n2project_lane_report_dropped_total", unique_name);
+    auto& g_report_lanes =
+        Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_report_lanes", unique_name);
+    if (plan_buf) {
+        c_plan_stale.inc(0); // served from the start
+        c_report_drop.inc(0);
+    }
     auto& g_ranked = Metrics::instance().add_gauge("kotekan_gnss_n2project_lane_ranked",
                                                    unique_name, {"freq_id"});
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>* g_inch_k = nullptr;
@@ -1164,6 +1395,16 @@ void GnssN2Project::main_thread() {
     int64_t dump_block = -1;
     int dump_id = 0;
     int basis_id = 0;
+    // The plan's report: the same frames on every node, as the dump's.
+    const int64_t report_period_seq =
+        std::max<int64_t>(1, std::llround(lane_report_period_s / (samples_per_data_set * tick_s)))
+        * samples_per_data_set;
+    int64_t report_block = -1;
+    int report_id = 0;
+    double plan_warned_s = 0.0;
+    std::thread plan_thread;
+    if (plan_buf)
+        plan_thread = std::thread(&GnssN2Project::plan_reader, this);
     // The time from the empty output frame to the frame's end, per metric period and in all
     double busy_s = 0.0, busy_all_s = 0.0, loop_s = 0.0;
     int busy_frames = 0;
@@ -1240,6 +1481,9 @@ void GnssN2Project::main_thread() {
             }
             live_ch_resolved = true;
             labelled_pub.store(true);
+            for (int f = 0; f < num_local_freq; ++f)
+                if (live_ch[f])
+                    plan_f_of_fid[freq_ids[f]] = f;
             INFO("GnssN2Project: live writes restricted to {:d} of {:d} channels, the eigen "
                  "path on {:d}",
                  n_live_ch, num_local_freq, n_eig);
@@ -1300,6 +1544,46 @@ void GnssN2Project::main_thread() {
                                 .count();
                 if (fleet_t_built <= 0.0 || t_utc - fleet_t_built >= fleet_lane_rebuild_s)
                     build_fleet(t_utc);
+            }
+        }
+        if (plan_buf) {
+            take_plan();
+            // The plan's age is on the data clock: the frame it answers against this one.
+            plan_on = plan_t > 0.0 && t_frame > 0.0 && t_frame - plan_t <= lane_plan_max_age_s;
+            if (plan_on) {
+                if (plan_t_built <= 0.0 || t_frame - plan_t_built >= fleet_lane_rebuild_s)
+                    build_plan(t_frame, now_s);
+            } else {
+                c_plan_stale.inc();
+                if (now_s - plan_warned_s >= 60.0) {
+                    plan_warned_s = now_s;
+                    WARN("GnssN2Project: no lane plan younger than {:.1f} s (the last answers a "
+                         "frame {:.1f} s old): the carried channels have no lanes",
+                         lane_plan_max_age_s, plan_t > 0.0 ? t_frame - plan_t : -1.0);
+                }
+            }
+            if (meta && meta->get_fpga_seq_num() / report_period_seq != report_block) {
+                // The report never waits: a full buffer drops it.
+                const int64_t seq = meta->get_fpga_seq_num();
+                report_block = seq / report_period_seq;
+                if (report_buf->is_frame_empty(report_id)) {
+                    uint8_t* fr = report_buf->wait_for_empty_frame(unique_name, report_id);
+                    if (fr == nullptr)
+                        break;
+                    size_t dropped = 0;
+                    const size_t used = write_report(fr, seq, t_frame, now_s, dropped);
+                    g_report_lanes.set(
+                        used > 0 ? (double)((used - gnss::fleet_plan::REPORT_HEADER
+                                             - plan_wants.size() * gnss::fleet_plan::WANT_BYTES)
+                                            / gnss::fleet_plan::entry_bytes(
+                                                (int)tracker_stations.size()))
+                                 : 0.0);
+                    if (dropped > 0)
+                        c_report_drop.inc((double)dropped);
+                    report_buf->mark_frame_full(unique_name, report_id);
+                    report_id = (report_id + 1) % report_buf->num_frames;
+                } else
+                    c_report_drop.inc();
             }
         }
         // The dump never waits: an empty frame now cannot block, a full buffer drops the dump.
@@ -1667,6 +1951,10 @@ void GnssN2Project::main_thread() {
                 g_lane_dup.set((double)lane_dup);
                 g_fleet_lanes.set(fleet_on ? (double)fleet.size() : 0.0);
                 g_fleet_age.set(fleet.empty() ? -1.0 : now_s - fleet_t_rx);
+                if (plan_buf) {
+                    g_plan_lanes.set(plan_on ? (double)plan.lanes.size() : 0.0);
+                    g_plan_age.set(plan_t > 0.0 && t_frame > 0.0 ? t_frame - plan_t : -1.0);
+                }
                 g_inst_knots.set((double)inst_phase.fids.size());
                 g_inst_age.set(inst_phase.empty() ? -1.0 : now_s - inst_phase_t_rx);
             }
@@ -1678,6 +1966,8 @@ void GnssN2Project::main_thread() {
         }
         in_buf->mark_frame_empty(unique_name, in_id++);
     }
+    if (plan_thread.joinable())
+        plan_thread.join();
     if (use_lanes)
         INFO("GnssN2Project {:s}: {:d} frames; lane directions used {:d}, duplicates {:d}", source,
              (int)frame_count, (int)lane_used, (int)lane_dup);

@@ -13,6 +13,7 @@
 #include "bufferContainer.hpp"
 #include "gnssElemSteer.hpp"
 #include "gnssFleetLane.hpp"
+#include "gnssFleetPlan.hpp" // for LanePlan, PlanWant
 #include "gnssN2ProjectMath.hpp"
 #include "gnssProjSubspace.hpp"
 #include "restServer.hpp"
@@ -203,6 +204,23 @@
  * after projection, dB of correlator units, so a spectrum of what the projection removed
  * can be drawn from the gauges (null_db is a ratio of coherent components, not of power).
  *
+ * Fleet lane plan (docs/CHORD_FLEET_LANE_PLAN.md). With lane_plan_buf the stage reports, every
+ * lane_report_period_s, the lanes the board holds that a chain measured itself (lane_report_buf,
+ * to the gather), and reads the plan the gather sends back: per satellite and carried channel,
+ * the one or two measured channels to take the lane from, on any GPU. The plan's lanes join the
+ * board's on those channels, evaluated every fleet_lane_rebuild_s like the fleet lanes (a source
+ * on this GPU from the board as it is then). A plan older than lane_plan_max_age_s on the data
+ * clock is not used: the carried channels then have no lanes of their own satellites, and
+ * lane_plan_stale_frames_total counts the frames. The stage never waits on either buffer.
+ * @buffer lane_report_buf  With lane_plan_buf. gnssFleetPlan.hpp report frames, no metadata.
+ * @buffer lane_plan_buf    Optional. gnssFleetPlan.hpp plan frames. Needs fleet_lanes.
+ * @conf lane_report_period_s Double. Seconds between reports (1.0), in whole frames.
+ * @conf lane_plan_max_age_s  Double. The oldest plan used, from the frame it answers (3.0).
+ * @conf lane_plan_node       String. This node's name in the reports.
+ * @conf lane_plan_gpu        Int. This GPU's index in the reports.
+ * @conf lane_plan_wants      Array of strings "chain:freq_id,freq_id,...": the carried channels
+ *                            of each chain, where this GPU needs the plan's lanes.
+ *
  * Lane dump. With lane_dump_buf (and lanes), the first frame of every lane_dump_period_s block
  * of sequence numbers (so every node dumps the same frames) records, per live channel, the raw
  * live block of the frame's first integration and every lane candidate build_lanes tested
@@ -357,8 +375,8 @@ private:
 
     gnss_n2proj::Layout layout;
     std::vector<uint32_t> xtab; ///< extract_table(layout, stations)
-    gnss::ProjSubspace sub; ///< the raw live block's subspace
-    gnss::ProjSubspace nul; ///< the projected block's (for null_db)
+    gnss::ProjSubspace sub;     ///< the raw live block's subspace
+    gnss::ProjSubspace nul;     ///< the projected block's (for null_db)
     std::vector<int> k_cur, on;
     std::vector<double> lam0_rel, frac0, null_db, mean_auto, pr0;
     std::vector<int> q_use; ///< per channel: the solved components the gates accepted, in order
@@ -427,7 +445,7 @@ private:
     struct Scratch {
         std::vector<cd> V, W, M, q, X, Y;
         gnss_n2proj::LaneBasis lanes; ///< the channel's lane basis, rebuilt every frame
-        gnss::ProjBasis probe; ///< lane_probe: the lane basis continued past the cap
+        gnss::ProjBasis probe;        ///< lane_probe: the lane basis continued past the cap
         std::vector<LaneCand> cand;
         size_t cand_n_local = 0; ///< build_lanes: the board's candidates (the fleet's follow)
         std::vector<gnss::ElemSteer::cf> lane_sh; ///< lane_resteer scratch [n_elem]
@@ -439,8 +457,8 @@ private:
         gnss_n2proj::XhandLane xl;
         std::vector<cd> xv;    ///< lane_inchannel: the basis' lanes, measured where detected [k][n]
         std::vector<char> xup; ///< ... per lane: replaced
-        std::vector<int32_t> xf;   ///< lane_inchannel_successive: per lane, a transfer
-        gnss_n2proj::XhandSucc xs; ///< ... and its scratch
+        std::vector<int32_t> xf;        ///< lane_inchannel_successive: per lane, a transfer
+        gnss_n2proj::XhandSucc xs;      ///< ... and its scratch
         gnss_n2proj::XhandSuccFull xsf; ///< ... with whole-vector deflation
         std::vector<cd> xw, xa; ///< lane_protect: the sources' directions; protect_dirs' result
         std::vector<double> xo; ///< orth_rows scratch
@@ -516,6 +534,40 @@ private:
     std::vector<gnss::ElemSteer::cf> fleet_sh;         ///< scratch
     std::vector<cd> fleet_tmp;                         ///< scratch [n_elem]
     std::vector<int> fleet_k;                          ///< per channel: fleet lanes in the basis
+    // The fleet lane plan (docs/CHORD_FLEET_LANE_PLAN.md)
+    Buffer* report_buf = nullptr;
+    Buffer* plan_buf = nullptr;
+    double lane_report_period_s = 1.0;
+    double lane_plan_max_age_s = 3.0;
+    std::string plan_node;
+    int plan_gpu = 0;
+    std::vector<gnss::PlanWant> plan_wants;
+    std::mutex plan_mtx; ///< guards the pending plan between plan_reader and main_thread
+    gnss::LanePlan plan_pending;
+    bool plan_pending_set = false;
+    uint64_t plan_bad_frames = 0; ///< frames that were no plan for this GPU, under plan_mtx
+    gnss::LanePlan plan;          ///< main_thread's
+    double plan_t = 0.0;          ///< the data time of the report the plan answers (0 = none)
+    double plan_t_built = 0.0;    ///< utc its lanes were last evaluated at (0 = never)
+    bool plan_on = false;         ///< the plan is fresh enough to use this frame
+    /// One of the plan's lanes on a channel, on the stations axis
+    struct PlanVec {
+        int lane;
+        double power, coh;
+        bool held;
+        int fid_src;
+        std::vector<cd> v;
+    };
+    std::vector<std::vector<PlanVec>> plan_v; ///< [channel], strongest first
+    std::map<int, int> plan_f_of_fid;         ///< live channel index by freq_id
+    /// Reads plan_buf until shutdown, leaving the newest plan in plan_pending.
+    void plan_reader();
+    /// The board's measured lanes and this GPU's wants, into a report frame.
+    size_t write_report(uint8_t* frame, int64_t seq, double t_utc, double now_s, size_t& dropped);
+    /// Takes the pending plan.
+    void take_plan();
+    /// Evaluates the plan's lanes on their channels at @p t_utc.
+    void build_plan(double t_utc, double now_s);
     std::vector<int> held_k; ///< per channel: held local lanes in the basis
     // The instrumental phase table (#246)
     const bool lane_inst_phase;
