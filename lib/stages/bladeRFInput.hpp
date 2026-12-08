@@ -43,9 +43,10 @@
  * show that the device dropped samples, the stage writes zeros in their place, so frame
  * @c k always holds samples @c k*N to @c (k+1)*N-1 of the stream, where N is the frame
  * length in samples. A gap longer than @c max_gap_fill_ms stops kotekan. After some dropouts
- * the second read starts a few samples before the first one ended, so one of them is misdated:
- * the first read after a dropout is then written as zeros up to where the second starts. Any
- * other step back in the timestamps stops kotekan.
+ * the second read starts a few samples before the first one ended. The first read after a
+ * dropout is kept only if the next read follows it exactly or repeats the overlapping samples;
+ * otherwise it is written as zeros up to where the next read starts. Any other step back in the
+ * timestamps stops kotekan.
  *
  * This producer depends on ``libbladeRF`` 2.5 or later, and needs FPGA 0.15.1 or later
  * for correct timestamps with 8-bit samples.

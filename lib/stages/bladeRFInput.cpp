@@ -46,6 +46,8 @@ constexpr uint32_t MAX_BANDWIDTH = 56000000;
 const bladerf_channel RX_CH = BLADERF_CHANNEL_RX(0);
 /// Bytes per complex 8-bit sample.
 constexpr size_t BYTES_PER_SAMPLE = 2;
+// Bounds MHz settings well inside the 64-bit Hz values they are rounded to.
+constexpr double MAX_MHZ = 1e6;
 // The most a read may start before the read held after a dropout ended.
 constexpr uint64_t MAX_BACKSTEP_SAMPLES = 16;
 
@@ -80,9 +82,10 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
     const double freq = config.get_default<double>(unique_name, "freq", 1225.0);
     const double sample_bw = config.get_default<double>(unique_name, "sample_bw", 122.88);
     const double ref_in_freq = config.get_default<double>(unique_name, "ref_in_freq", 0);
-    if (!(freq > 0) || !(sample_bw > 0) || ref_in_freq < 0 || sample_bw > UINT32_MAX / 1e6) {
+    if (!(freq > 0) || !(sample_bw > 0) || ref_in_freq < 0 || sample_bw > UINT32_MAX / 1e6
+        || !(freq < MAX_MHZ) || !(ref_in_freq < MAX_MHZ)) {
         FATAL_ERROR("bladeRFInput: freq and sample_bw must be positive, sample_bw below 4294 "
-                    "MHz, and ref_in_freq not negative.");
+                    "MHz, ref_in_freq not negative, and freq and ref_in_freq below 1e6 MHz.");
         return;
     }
     _freq = std::llround(freq * 1e6);
@@ -238,7 +241,11 @@ bool bladeRFInput::open_device() {
         }
     }
     status = bladerf_is_fpga_configured(dev);
-    if (status <= 0) {
+    if (status < 0) {
+        FATAL_ERROR("bladerf_is_fpga_configured() failed: {:s}", bladerf_strerror(status));
+        return false;
+    }
+    if (status == 0) {
         FATAL_ERROR("The bladeRF has no FPGA image loaded. Set fpga_image, or install one "
                     "where libbladeRF autoloads it (e.g. /usr/local/share/Nuand/bladeRF/"
                     "hostedxA4.rbf).");
@@ -385,6 +392,7 @@ bool bladeRFInput::configure_device() {
         FATAL_ERROR("bladerf_set_rx_mux() failed: {:s}", bladerf_strerror(status));
         return false;
     }
+    // The AD9361 is reset on every open, so its registers start from libbladeRF's values.
     if (_data_port_delay >= 0) {
         if (!write_rfic_register(0x006, _data_port_delay))
             return false;
@@ -513,8 +521,9 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
                         kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
-    if (has_freq && !(freq_mhz > 0)) {
-        conn.send_error("freq must be positive.", kotekan::HTTP_RESPONSE::BAD_REQUEST);
+    if (has_freq && !(freq_mhz > 0 && freq_mhz < MAX_MHZ)) {
+        conn.send_error("freq must be positive and below 1e6 MHz.",
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
     const uint64_t freq = std::llround(freq_mhz * 1e6);
@@ -544,9 +553,12 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
     if (status == 0 && has_gain) {
         status = bladerf_set_gain(dev, RX_CH, gain);
         if (status == 0) {
-            _gain = gain;
+            // libbladeRF clamps a gain outside the device's range.
+            bladerf_gain actual = gain;
+            bladerf_get_gain(dev, RX_CH, &actual);
+            _gain = actual;
             applied += " gain";
-            INFO("Gain set to {:d} dB", _gain);
+            INFO("Gain set to {:d} dB ({:d} asked)", _gain, gain);
         } else {
             failed = "gain";
         }
@@ -608,8 +620,8 @@ void bladeRFInput::stream() {
 
     std::vector<int8_t> chunk(BYTES_PER_SAMPLE * _buffer_size);
     // After some dropouts the read that follows the first one starts a few samples before it
-    // ended, so one of the two is misdated. The first read after a dropout is therefore held
-    // until the next read shows whether it overlaps.
+    // ended. The first read after a dropout is therefore held until the next read shows
+    // whether its timestamp holds.
     std::vector<int8_t> held(BYTES_PER_SAMPLE * _buffer_size);
     size_t n_held = 0;
     bool have_timestamp = false;
@@ -660,13 +672,13 @@ void bladeRFInput::stream() {
             restarted = true;
             continue;
         }
-        consecutive_errors = 0;
-        any_samples = true;
-
         if (to_discard > 0) {
             to_discard -= std::min<uint64_t>(to_discard, meta.actual_count);
             continue;
         }
+        // Only a kept read counts: stale reads after a restart do not end a run of failures.
+        consecutive_errors = 0;
+        any_samples = true;
         if (!have_timestamp) {
             have_timestamp = true;
             next_timestamp = meta.timestamp;
@@ -682,23 +694,29 @@ void bladeRFInput::stream() {
                 return;
             }
         }
+        size_t skip = 0;
         if (n_held > 0) {
-            if (back > 0) {
-                // The held read or this one is misdated, and which is not known, so the held
-                // read becomes zeros, up to where this read starts. Whether its last samples
-                // repeat this read's first tells the two cases apart.
-                const bool repeat = memcmp(held.data() + BYTES_PER_SAMPLE * (n_held - back),
-                                           chunk.data(), BYTES_PER_SAMPLE * back)
-                                    == 0;
-                WARN("The bladeRF timestamp went back {:d} samples after a dropout; the {:d} "
-                     "samples read before are zeros (their last {:d} {:s} this read's first).",
-                     back, n_held, back, repeat ? "repeat" : "differ from");
+            // The held read is kept only if this read starts where it ends, or overlaps it with
+            // the same samples. Otherwise it may be misdated, so it becomes zeros up to where
+            // this read starts.
+            const bool repeat = back > 0 && back <= meta.actual_count
+                                && memcmp(held.data() + BYTES_PER_SAMPLE * (n_held - back),
+                                          chunk.data(), BYTES_PER_SAMPLE * back)
+                                       == 0;
+            if (back > 0)
+                WARN("The bladeRF timestamp went back {:d} samples after a dropout; they {:s}.",
+                     back,
+                     repeat ? "repeat the read before, which is kept"
+                            : "differ from the read before, which is written as zeros");
+            if (meta.timestamp == next_timestamp || repeat) {
+                if (!write_samples(held.data(), n_held))
+                    return;
+                skip = back;
+            } else {
                 if (!write_samples(nullptr, n_held - back))
                     return;
                 n_dropped += n_held - back;
                 dropped_metric.inc(n_held - back);
-            } else if (!write_samples(held.data(), n_held)) {
-                return;
             }
             n_held = 0;
         }
@@ -728,7 +746,8 @@ void bladeRFInput::stream() {
         if (gap_now) {
             memcpy(held.data(), chunk.data(), BYTES_PER_SAMPLE * meta.actual_count);
             n_held = meta.actual_count;
-        } else if (!write_samples(chunk.data(), meta.actual_count)) {
+        } else if (!write_samples(chunk.data() + BYTES_PER_SAMPLE * skip,
+                                  meta.actual_count - skip)) {
             return;
         }
         next_timestamp = meta.timestamp + meta.actual_count;
