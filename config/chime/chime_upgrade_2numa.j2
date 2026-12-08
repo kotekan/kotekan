@@ -1307,12 +1307,13 @@ numa_{{ numa }}:
         # channels of U = 128 (extrapolating at the edges) and take their square
         # root for voltages; reversed order because of the inverted counting of
         # the sub-frequencies.  upchan.jl's gain for noise scales as 1/sqrt(U), so
-        # the factor sqrt(8) keeps the output noise level of U = 16.
+        # 4 * sqrt(8) matches the gain 4 of U = 16, about 1.5 LSB rms in the 4-bit
+        # output; gain 1 leaves it at 0.4 LSB and loses a third of the FRB S/N.
 {%- set upchan_bandpass = [0.52225748, 0.58330915, 0.6868705, 0.80121821,
                            0.89386546, 0.95477358, 0.98662733, 0.99942558,
                            0.99988676, 0.98905127, 0.95874124, 0.90094667,
                            0.81113021, 0.6999944, 0.59367968, 0.52614263] | reverse | list %}
-        upchan_gain: [{% for u in range(128) %}{% set x = (u + 0.5) / 8 - 0.5 %}{% set i = [[x | int, 0] | max, 14] | min %}{{ (8 / (upchan_bandpass[i] + (x - i) * (upchan_bandpass[i + 1] - upchan_bandpass[i]))) ** 0.5 }}{{ ", " if not loop.last }}{% endfor %}]
+        upchan_gain: [{% for u in range(128) %}{% set x = (u + 0.5) / 8 - 0.5 %}{% set i = [[x | int, 0] | max, 14] | min %}{{ (128 / (upchan_bandpass[i] + (x - i) * (upchan_bandpass[i + 1] - upchan_bandpass[i]))) ** 0.5 }}{{ ", " if not loop.last }}{% endfor %}]
         upchan_gain_buffer: host_upchan_U128_gain_buffer{{ numa_sfx }}
         # The frequencies of this domain (in GPU buffer order) are taken from
         # the metadata of the first frame of each of these buffers.
@@ -1385,7 +1386,7 @@ numa_{{ numa }}:
         upchan_factor: factor_upchan_out
         frb1_swap_MN: true
         conjugate_gains: true
-        scaling_factor: 1.0
+        scaling_factor: 1.0 / 32.
         gain_buffers:
           - host_frb1_phase_buffer{{ numa_sfx }}
         # This reads the mask on the host side, as a flat array of num_elements
