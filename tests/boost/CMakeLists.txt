@@ -124,6 +124,10 @@ target_include_directories(test_gnss_pol_combine PRIVATE ../../lib/stages ../../
 add_executable(test_gnss_lane_direction test_gnss_lane_direction.cpp)
 target_include_directories(test_gnss_lane_direction PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The fleet lane plan's frames and choice of sources (docs/CHORD_FLEET_LANE_PLAN.md): header-only.
+add_executable(test_gnss_fleet_plan test_gnss_fleet_plan.cpp)
+target_include_directories(test_gnss_fleet_plan PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # GnssN2Project's projection arithmetic against brute force: header-only.
 add_executable(test_gnss_n2project_math test_gnss_n2project_math.cpp)
 target_include_directories(test_gnss_n2project_math PRIVATE ../../lib/stages ../../lib/stages/gnss)
