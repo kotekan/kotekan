@@ -12,6 +12,10 @@
 7. saves under different F-engine starts rank by absolute time (seq restarts at each start); derived files
    (folded copies, assembled restores) are not indexed
 6. dtv_steer's assignment keys: node:gpu:fid:src migrated to fid:src
+8. covers: a state file loaded by hand is refused, naming the channels, when it lacks a live channel or holds it with
+   another lag window; a save from another comb is refused for all of them
+9. dtv_polstep.pairs: saves either side of an F-engine start pair per freq_id across a comb change (before under one
+   node/GPU, after under another); a save too soon after the start is not taken
 """
 import argparse
 import json
@@ -248,6 +252,74 @@ def main():
         "later F-engine start with the smaller seq ranks newest; plan and keep_newest take it; the folded copy is "
         "not indexed (%d indexed, chosen %s)"
         % (len(ents), sorted({os.path.basename(e["path"]) for e in chosen.values()})),
+    )
+
+    # 8. covers
+    e8 = by_res[perm[4]]
+    ch8 = {f: lw + (2,) for f, lw in e8["fids"].items()}
+    f8 = sorted(ch8)[0]
+    ch_bad = dict(ch8)
+    ch_bad[9999] = (-16, 64, 2)
+    ch_bad[f8] = (ch8[f8][0] - 2, ch8[f8][1], 2)
+
+    def refusal(path, live):
+        try:
+            C.covers(path, live)
+            return ""
+        except C.CombError as e:
+            return str(e)
+
+    m_ok, m_bad = refusal(e8["path"], ch8), refusal(e8["path"], ch_bad)
+    m_other = refusal(by_res[perm[5]]["path"], ch8)
+    check(
+        m_ok == ""
+        and "9999 (not in the file)" in m_bad
+        and "%d (file window" % f8 in m_bad
+        and "%d of %d" % (len(ch8), len(ch8)) in m_other,
+        "covers: own channels pass; a missing channel and a window mismatch named; another comb's save refused for "
+        "all %d (%s)" % (len(ch8), m_bad[:120]),
+    )
+
+    # 9. dtv_polstep.pairs across a comb change
+    import dtv_polstep
+
+    d9b, d9a = os.path.join(tmp, "p9b"), os.path.join(tmp, "p9a")
+    sd8 = json.load(open(e8["path"][:-4] + ".json"))
+    f_new = 1796688125
+    made = {}
+    for name, d, node, g, f0, seq in (
+        ("before", d9b, "cx98", 0, 1796334003, 64129884160),  # old start, old comb
+        (
+            "after",
+            d9a,
+            "cx99",
+            1,
+            f_new,
+            2500000000,
+        ),  # new start, the channels on another GPU
+        (
+            "early",
+            d9a,
+            "cx97",
+            0,
+            f_new,
+            10000000,
+        ),  # 51 s after the start: not refitted yet
+    ):
+        q = os.path.join(d, node, "st_g%d_roll%s.bin" % (g, name))
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        shutil.copy(e8["path"], q)
+        json.dump(dict(sd8, frame0_int=f0, seq=seq), open(q[:-4] + ".json", "w"))
+        made[name] = q
+    pr = dtv_polstep.pairs(d9b, d9a, f_new, 4e9)
+    check(
+        pr == [(made["before"], made["after"], sorted(ch8))],
+        "dtv_polstep.pairs: one pair across the comb change, cx98 g0 -> cx99 g1, all %d channels; the early save "
+        "left out (%s)"
+        % (
+            len(ch8),
+            [(os.path.basename(p), os.path.basename(q), len(f)) for p, q, f in pr],
+        ),
     )
 
     # 6. steering keys

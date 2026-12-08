@@ -7,6 +7,9 @@ channels, when a live channel has no record or its lag window or source slots di
 
     dtv_comb.py index [DIR ...]                          # what each saved state holds (default STATES)
     dtv_comb.py plan --nodes cx19,cx27 [--from DIR ...]  # per live GPU: which save each channel would come from
+
+A state file loaded by hand goes through covers() first: the stage matches records by freq_id and leaves a live
+channel the file lacks off, without an error.
 """
 import argparse
 import glob
@@ -153,6 +156,27 @@ def plan(live, entries):
     return chosen
 
 
+def covers(path, live):
+    """Raise CombError naming every live channel the state file lacks, or holds with another lag window or fewer
+    source slots: a load leaves a channel it lacks off, and refuses a window mismatch.
+    """
+    fids, n_src = read_fids(path)
+    bad = []
+    for fid, (lo, nl, ns) in sorted(live.items()):
+        if fid not in fids:
+            bad.append("%d (not in the file)" % fid)
+        elif fids[fid] != (lo, nl) or n_src < ns:
+            bad.append(
+                "%d (file window %s, %d slots; live %s, %d)"
+                % (fid, fids[fid], n_src, (lo, nl), ns)
+            )
+    if bad:
+        raise CombError(
+            "%s does not cover %d of %d live channel(s): %s"
+            % (os.path.basename(path), len(bad), len(live), ", ".join(bad))
+        )
+
+
 def assemble(live, entries, out):
     """Write a state for the live channel list to out (+ its sidecar) from the newest records; return
     {"node:g tag": [freq_ids]}, the provenance to log."""
@@ -243,7 +267,7 @@ def main():
             print(
                 "%s %s g%d %-14s seq %s: %d ch, residues %s"
                 % (
-                    time.strftime("%m-%dT%H:%M", time.gmtime(e["mtime"])),
+                    time.strftime("%m-%dT%H:%M", time.gmtime(e["t"])),
                     e["node"],
                     e["g"],
                     e["tag"],

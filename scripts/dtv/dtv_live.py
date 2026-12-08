@@ -4,7 +4,7 @@
     dtv_live.py --node cx51 status
     dtv_live.py --node cx51 window --seconds 20 --tag base [--beam]   # arm the dtv (and beam-dump) gates
     dtv_live.py --node cx51 start --source 0 [--frames 24]            # eigen start on both GPUs
-    dtv_live.py --node cx51 fit --source 0 --tag s0 [--state-tag prev] [--freq g0:2903 g1:2909]
+    dtv_live.py --node cx51 fit --source 0 --tag s0 [--state-tag prev] [--freq 2903,2909]
     dtv_live.py --node cx51 load --tag s0                             # load each GPU's state
     dtv_live.py --node cx51 clear [--source 0]
     dtv_live.py --node cx51 report --tag after                        # power removed + beam-dump lambda
@@ -27,6 +27,7 @@ sys.path.insert(0, GNSS)
 import numpy as np  # noqa: E402
 
 import dtv_state  # noqa: E402
+import dtv_comb  # noqa: E402
 
 WORK = os.environ.get(
     "DTV_WORK", "/var/tmp/kvand-dtvlive"
@@ -189,9 +190,36 @@ def cmd_start(a):
         )
 
 
+def live_channels(a):
+    """{gpu: {freq_id: (lag_min, n_lag, sources)}} of the node's GPUs as they run now."""
+    return {
+        g: dtv_comb.live_channels(get(a, cmd_path(a, g) + "/status")) for g in gpus(a)
+    }
+
+
 def cmd_fit(a):
+    """--freq F,F fits only those channels, on whichever GPU holds each now. A --state-tag file must cover the
+    GPU's live channels, unless the caller made it from them (setup: check=False)."""
     os.makedirs(os.path.join(STATES, a.node), exist_ok=True)
-    only = dict(x.split(":") for x in a.freq) if a.freq else {}
+    check = getattr(a, "check", True)
+    want = None
+    if a.freq:  # "F,F", or the older "gN:F,F" (the GPU named there is not used)
+        want = {int(f) for x in a.freq for f in x.split(":")[-1].split(",") if f}
+    live = live_channels(a) if want or (check and a.state_tag) else {}
+    if want:
+        lost = want - set().union(*(set(ch) for ch in live.values()))
+        if lost:
+            raise SystemExit(
+                "--freq %s: not a channel of %s GPU %s now; nothing fitted"
+                % (sorted(lost), a.node, list(gpus(a)))
+            )
+    if check and a.state_tag:
+        for g in gpus(a):
+            p = os.path.join(STATES, a.node, "st_g%d_%s.bin" % (g, a.state_tag))
+            try:
+                dtv_comb.covers(p, live[g])
+            except dtv_comb.CombError as e:
+                raise SystemExit("gpu%d --state-tag: %s; nothing fitted" % (g, e))
     fr = {}
     for g in gpus(a):
         files = tag_files(a, a.tag, g)
@@ -205,8 +233,12 @@ def cmd_fit(a):
                 "--state",
                 os.path.join(STATES, a.node, "st_g%d_%s.bin" % (g, a.state_tag)),
             ]
-        if "g%d" % g in only:
-            cmd += ["--freq", only["g%d" % g]]
+        if want:
+            mine = sorted(want & set(live[g]))
+            if not mine:
+                print("gpu%d: holds none of --freq %s: not fitted" % (g, sorted(want)))
+                continue
+            cmd += ["--freq", ",".join(str(f) for f in mine)]
         r = subprocess.run(cmd + files, capture_output=True, text=True)
         print("gpu%d:\n%s%s" % (g, r.stdout, r.stderr[-500:] if r.returncode else ""))
         fr[g] = [
@@ -218,12 +250,25 @@ def cmd_fit(a):
 
 
 def cmd_load(a):
+    """Load each GPU's tag file; refused for a GPU whose live channels the file does not cover, unless the caller
+    made it from them (setup: check=False)."""
+    live = live_channels(a) if getattr(a, "check", True) else {}
+    refused = 0
     for g in gpus(a):
         p = os.path.join(STATES, a.node, "st_g%d_%s.bin" % (g, a.tag))
+        if g in live:
+            try:
+                dtv_comb.covers(p, live[g])
+            except dtv_comb.CombError as e:
+                print("gpu%d load REFUSED: %s" % (g, e))
+                refused += 1
+                continue
         print(
             "gpu%d load %s: %s"
             % (g, os.path.basename(p), post(a, cmd_path(a, g) + "/load", {"file": p}))
         )
+    if refused:
+        raise SystemExit("%d GPU(s) not loaded" % refused)
 
 
 def cmd_clear(a):
@@ -319,9 +364,17 @@ def cmd_setup(a):
         time.sleep(3)
         cmd_window(sub_args(a, seconds=a.seconds, tag=t + "s%d" % k, beam=False))
         cmd_fit(
-            sub_args(a, source=k, tag=t + "s%d" % k, state_tag=prev, freq=None, gpus=on)
+            sub_args(
+                a,
+                source=k,
+                tag=t + "s%d" % k,
+                state_tag=prev,
+                freq=None,
+                gpus=on,
+                check=False,
+            )
         )
-        cmd_load(sub_args(a, tag=t + "s%d" % k, gpus=on))
+        cmd_load(sub_args(a, tag=t + "s%d" % k, gpus=on, check=False))
         for g in set((0, 1)) - set(on):
             carry(a, g, prev, t + "s%d" % k)
         prev = t + "s%d" % k
@@ -450,7 +503,9 @@ def main():
     p.add_argument("--source", type=int, required=True)
     p.add_argument("--tag", required=True)
     p.add_argument("--state-tag")
-    p.add_argument("--freq", nargs="*", help="g0:F,F g1:F,F")
+    p.add_argument(
+        "--freq", nargs="*", help="F,F ... (each on the GPU that holds it now)"
+    )
     p.set_defaults(fn=cmd_fit)
     p = sub.add_parser("load")
     p.add_argument("--tag", required=True)

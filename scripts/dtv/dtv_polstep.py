@@ -11,10 +11,11 @@ steps taken out, the two halves differ by 2 pi f h Ts. Each ATSC channel's first
 sit near +-6 samples, where 6 steps come to about one turn). The later sources are left out: on the 11-26 start most of
 their g did not turn with the inputs, and they pull h towards 0.
 
-Pairs: per node directory and GPU, the newest save in BEFORE made before the start (FRAME0_INT is its unix time) and
-the newest in AFTER made AFTER_S or more after it (and before --until); a source counts when its w is the same in both.
-A GPU is left out when taking the steps out makes its inputs less coherent: its fit was frozen across the start, so g
-did not turn. When no input moved this cannot be told, and a frozen GPU reads 0.
+Pairs: per freq_id, wherever the comb had the channel (dtv_comb.index), the newest save in BEFORE made before the
+start (FRAME0_INT is its unix time) and the newest in AFTER made AFTER_S or more after it (and before --until); a
+source counts when its w is the same in both. A pair of saves is left out when taking the steps out makes its inputs
+less coherent: its fit was frozen across the start, so g did not turn. When no input moved this cannot be told, and a
+frozen GPU reads 0.
 
 Prints h, its score and the runner-up, and exits 0 only when the fit is clear (MIN_SCORE, MIN_MARGIN). It does not
 write the table: fengine_steps.py pol-step FRAME0_INT N.
@@ -32,6 +33,7 @@ import numpy as np
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gnss")
 )
+import dtv_comb  # noqa: E402
 import dtv_fold  # noqa: E402
 import dtv_state  # noqa: E402
 
@@ -54,12 +56,27 @@ def pick(d, g, lo, hi):
     return max(fs, key=os.path.getmtime) if fs else None
 
 
-def ratios(before, after):
+def pairs(before, after, frame0, until):
+    """[(before save, after save, [freq_id])]: per freq_id the newest original save in the before dir made before
+    frame0 and the newest in the after dir from frame0 + AFTER_S to until, wherever the comb had the channel.
+    """
+    b = [e for e in dtv_comb.index([before]) if e["t"] < frame0]
+    a = [e for e in dtv_comb.index([after]) if frame0 + AFTER_S <= e["t"] < until]
+    out = {}
+    for fid in sorted({f for e in a for f in e["fids"]}):
+        p = next((e["path"] for e in b if fid in e["fids"]), None)
+        q = next(e["path"] for e in a if fid in e["fids"])
+        if p:
+            out.setdefault((p, q), []).append(fid)
+    return [(p, q, fids) for (p, q), fids in sorted(out.items())]
+
+
+def ratios(before, after, fids=None):
     """[(freq Hz, per-input sum over lags of g_after conj(g_before), NaN where either is dark)] of the ATSC channels'
-    first source, where its w is the same in both."""
+    first source (of fids, when given), where its w is the same in both."""
     a, b = dtv_state.read_state(before)["recs"], dtv_state.read_state(after)["recs"]
     out = []
-    for fid in sorted(set(a) & set(b)):
+    for fid in sorted(set(a) & set(b) & set(a if fids is None else fids)):
         f = dtv_fold.fid_hz(fid)
         if not F_LO <= f <= F_HI:
             continue
@@ -131,42 +148,31 @@ def main():
     n0 = np.where(np.isfinite(n), 0.0, np.nan)
     moved = np.nansum(n != 0)
     print("table steps: %d inputs read, %d moved" % (np.isfinite(n).sum(), moved))
-    nodes = sorted(os.path.basename(p) for p in glob.glob(os.path.join(a.after, "cx*")))
     bands = []
-    for node in nodes:
-        for g in (0, 1):
-            p = pick(os.path.join(a.before, node), g, 0, a.frame0)
-            q = pick(os.path.join(a.after, node), g, a.frame0 + AFTER_S, until)
-            if not p or not q:
-                continue
-            r = ratios(p, q)
-            if not r:
-                print(
-                    "%s g%d: no ATSC channel with the same w in %s and %s"
-                    % (node, g, p, q)
-                )
-                continue
-            # a GPU whose fit was frozen (a satellite pass) has not turned g for the moved inputs
-            hk, sk, _, coh = fit(r, n, ts)
-            c1, c0 = np.median(coh), np.median(fit(r, n0, ts)[3])
-            use = c1 > c0 or not moved
-            print(
-                "%s g%d: %d ATSC channels, %s -> %s; half coherence %.3f with the steps, %.3f without; %+d (%.3f)%s"
-                % (
-                    node,
-                    g,
-                    len(r),
-                    os.path.basename(p),
-                    os.path.basename(q),
-                    c1,
-                    c0,
-                    hk,
-                    sk[hk],
-                    "" if use else "; left out: g not refitted since the start",
-                )
+    for p, q, fids in pairs(a.before, a.after, a.frame0, until):
+        r = ratios(p, q, fids)
+        name = "%s -> %s" % (os.path.relpath(p, a.before), os.path.relpath(q, a.after))
+        if not r:
+            print("%s: no ATSC channel with the same w" % name)
+            continue
+        # a GPU whose fit was frozen (a satellite pass) has not turned g for the moved inputs
+        hk, sk, _, coh = fit(r, n, ts)
+        c1, c0 = np.median(coh), np.median(fit(r, n0, ts)[3])
+        use = c1 > c0 or not moved
+        print(
+            "%s: %d ATSC channels; half coherence %.3f with the steps, %.3f without; %+d (%.3f)%s"
+            % (
+                name,
+                len(r),
+                c1,
+                c0,
+                hk,
+                sk[hk],
+                "" if use else "; left out: g not refitted since the start",
             )
-            if use:
-                bands += r
+        )
+        if use:
+            bands += r
     if not bands:
         raise SystemExit("no pairs of saves either side of %d" % a.frame0)
     h, score, res, coh = fit(bands, n, ts)
@@ -181,7 +187,7 @@ def main():
             second[1],
             second[0],
             np.degrees(np.angle(np.exp(1j * res).mean())),
-            np.degrees(np.sqrt((res ** 2).mean())),
+            np.degrees(np.sqrt((res**2).mean())),
             len(res),
             np.median(coh[:, 0]),
             np.median(coh[:, 1]),
