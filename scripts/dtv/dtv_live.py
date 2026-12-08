@@ -256,6 +256,8 @@ def cmd_load(a):
     refused = 0
     for g in gpus(a):
         p = os.path.join(STATES, a.node, "st_g%d_%s.bin" % (g, a.tag))
+        # the stage refuses a file without a record for every channel unless partial (setup's fit can lack one)
+        body = {"file": p} if live else {"file": p, "partial": True}
         if g in live:
             try:
                 dtv_comb.covers(p, live[g])
@@ -265,7 +267,7 @@ def cmd_load(a):
                 continue
         print(
             "gpu%d load %s: %s"
-            % (g, os.path.basename(p), post(a, cmd_path(a, g) + "/load", {"file": p}))
+            % (g, os.path.basename(p), post(a, cmd_path(a, g) + "/load", body))
         )
     if refused:
         raise SystemExit("%d GPU(s) not loaded" % refused)
