@@ -535,7 +535,8 @@ uncompressed.
      - (:math:`N_f`, :math:`N_t`)
      - uint64
      - FPGA ticks excised by RFI only (excluding ticks also lost to packet
-       loss).
+       loss). Ticks skipped by the optional ``N2Accumulate`` DTV gate are not
+       counted.
    * - ``pl_fpga_count``
      - (:math:`N_f`, :math:`N_t`)
      - uint64
