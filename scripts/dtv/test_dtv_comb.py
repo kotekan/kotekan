@@ -13,7 +13,8 @@
    (folded copies, assembled restores) are not indexed
 6. dtv_steer's assignment keys: node:gpu:fid:src migrated to fid:src
 8. covers: a state file loaded by hand is refused, naming the channels, when it lacks a live channel or holds it with
-   another lag window; a save from another comb is refused for all of them
+   another lag window; a save from another comb is refused for all of them; an empty live list is refused (covers and
+   plan)
 9. dtv_polstep.pairs: saves either side of an F-engine start pair per freq_id across a comb change (before under one
    node/GPU, after under another); a save too soon after the start is not taken
 """
@@ -271,6 +272,17 @@ def main():
 
     m_ok, m_bad = refusal(e8["path"], ch8), refusal(e8["path"], ch_bad)
     m_other = refusal(by_res[perm[5]]["path"], ch8)
+    m_empty = refusal(e8["path"], {})
+    try:
+        C.plan({}, entries)
+        p_empty = ""
+    except C.CombError as e:
+        p_empty = str(e)
+    check(
+        "no live channels" in m_empty and "no live channels" in p_empty,
+        "an empty live list (a /status without channels) refused by covers and plan: %s"
+        % m_empty,
+    )
     check(
         m_ok == ""
         and "9999 (not in the file)" in m_bad

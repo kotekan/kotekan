@@ -119,10 +119,20 @@ def live_channels(status):
     }
 
 
+def no_live(live):
+    """CombError for an empty live list: a /status without channels (node restarting, stage down, an error reply)
+    says nothing about what the GPU holds."""
+    if not live:
+        raise CombError(
+            "no live channels: the GPU's /status listed none (node restarting, stage down or an error reply)"
+        )
+
+
 def plan(live, entries):
     """{freq_id: entry} choosing, per live channel, the newest save that holds it with the same lag window and at
     least as many source slots (a load leaves a channel's slots beyond its own off). CombError lists every channel
-    without one."""
+    without one, or when the live list is empty."""
+    no_live(live)
     chosen, missing = {}, []
     for fid, (lo, nl, ns) in sorted(live.items()):
         e = next(
@@ -158,8 +168,9 @@ def plan(live, entries):
 
 def covers(path, live):
     """Raise CombError naming every live channel the state file lacks, or holds with another lag window or fewer
-    source slots: a load leaves a channel it lacks off, and refuses a window mismatch.
+    source slots: a load leaves a channel it lacks off, and refuses a window mismatch. An empty live list is refused.
     """
+    no_live(live)
     fids, n_src = read_fids(path)
     bad = []
     for fid, (lo, nl, ns) in sorted(live.items()):
