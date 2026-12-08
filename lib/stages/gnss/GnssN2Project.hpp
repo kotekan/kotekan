@@ -223,9 +223,11 @@
  * @conf lane_plan_max_age_s  Double. The oldest plan used, from the frame it answers (3.0).
  * @conf lane_plan_node       String. This node's name in the reports.
  * @conf lane_plan_gpu        Int. This GPU's index in the reports.
- * @conf lane_plan_wants      Array of strings "chain:freq_id,freq_id,...": the channels where
- *                            this GPU needs the plan's lanes of each chain, for the satellites
- *                            the board holds no measured lane of there.
+ * @conf lane_plan_wants      Array of strings "chain:lo-hi,lo-hi,..." (freq_id ranges; a bare
+ *                            id is one channel): where the plan's lanes of each chain are
+ *                            wanted, for the satellites the board holds no measured lane of
+ *                            there. The ranges are the fleet's: the stage asks for the live
+ *                            channels it holds, as the frames name them.
  * @conf lane_plan_skirt      Array of strings, as lane_plan_wants: a chain's own channels where
  *                            its signal is weak. Wanted too, and the board's lane of the chain
  *                            there is neither used nor reported.
@@ -550,8 +552,14 @@ private:
     double lane_plan_max_age_s = 3.0;
     std::string plan_node;
     int plan_gpu = 0;
-    std::vector<gnss::PlanWant> plan_wants; ///< every wanted pair, the skirt's among them
-    std::vector<gnss::PlanWant> plan_skirt;
+    /// A chain's wanted freq_ids lo..hi, on whichever GPU holds them
+    struct PlanRange {
+        std::string chain;
+        int lo, hi;
+    };
+    std::vector<PlanRange> plan_want_ranges, plan_skirt_ranges;
+    /// The pairs wanted on this GPU's live channels, the skirt's among them
+    std::vector<gnss::PlanWant> plan_wants;
     std::mutex plan_mtx; ///< guards the pending plan between plan_reader and main_thread
     gnss::LanePlan plan_pending;
     bool plan_pending_set = false;

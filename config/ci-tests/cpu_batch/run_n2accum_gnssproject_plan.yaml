@@ -331,8 +331,9 @@ gnss_n2_project:
         lane_plan_max_age_s: 3.0
         lane_plan_node: t
         lane_plan_gpu: 0
+        # A range past the channels this instance holds: it asks for 6 and 7.
         lane_plan_wants:
-            - "gal_e5b:6,7"
+            - "gal_e5b:6-40"
         # 5 as the lobe's skirt: the publisher's lane there is not used, the plan's is.
         lane_plan_skirt:
             - "gal_e5b:5"
