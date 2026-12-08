@@ -176,7 +176,9 @@ def reload(sky, asg):
         sky.mtime = m
         new = Sky(sky.tle)
     except (OSError, ValueError) as x:
-        print("%s %s: %s; the TLEs read before stay" % (stamp(), sky.tle, x), flush=True)
+        print(
+            "%s %s: %s; the TLEs read before stay" % (stamp(), sky.tle, x), flush=True
+        )
         return sky
     gone = sorted({e["sat"] for e in asg.values()} - set(new.sats))
     if gone:
@@ -186,7 +188,9 @@ def reload(sky, asg):
             flush=True,
         )
         return sky
-    print("%s TLEs read again from %s: %s" % (stamp(), sky.tle, new.epochs()), flush=True)
+    print(
+        "%s TLEs read again from %s: %s" % (stamp(), sky.tle, new.epochs()), flush=True
+    )
     return new
 
 
@@ -199,9 +203,22 @@ def turn(r, fid, s0, s1):
     return SIGN * 2 * np.pi * fid_hz(fid) / C * (r @ (s1 - s0))
 
 
+def migrate_keys(asg):
+    """Assignments keyed "node:gpu:fid:src" (before 12-08) -> "fid:src": a channel is on one GPU at a time, and which
+    GPU holds it changes with the F-engine comb. On a collision the newest anchor wins.
+    """
+    out = {}
+    for kk, e in asg.items():
+        parts = kk.split(":")
+        k2 = ":".join(parts[-2:])
+        if k2 not in out or e.get("anchor_seq", -1) > out[k2].get("anchor_seq", -1):
+            out[k2] = e
+    return out
+
+
 def load_assign():
     p = os.path.join(WORK, "steer_assign.json")
-    return json.load(open(p)) if os.path.exists(p) else {}
+    return migrate_keys(json.load(open(p))) if os.path.exists(p) else {}
 
 
 def save_assign(a):
@@ -213,7 +230,8 @@ def save_assign(a):
 
 
 def key(node, g, fid, k):
-    return "%s:%d:%d:%d" % (node, g, fid, k)
+    """Assignment key: the channel and source only, so an assignment survives a change of the F-engine comb."""
+    return "%d:%d" % (fid, k)
 
 
 def anchor_utc(e, clock):
@@ -224,7 +242,8 @@ def valid_sources(node, g, st, asg, clock):
     """{"fid:k": {"sat", "valid_utc"}} of the GPU's assigned sources still on the weights they were
     identified on: the time their weights in use are valid for. A steered source's weights carry its
     turn at the latest frame (a save keeps it); an unsteered one's are as they were set. {} when the
-    latest frame is not in the past of the wall clock under this frame0 (a re-base not yet synced)."""
+    latest frame is not in the past of the wall clock under this frame0 (a re-base not yet synced).
+    """
     seq = st.get("seq", -1)
     d = clock.utc(seq) - time.time()
     if seq < 0 or not -6 * 3600 < d < 30.0:
@@ -314,7 +333,8 @@ def pull_save(node, g, tag, clock):
 def borrow(pending, named, weights, near, min_match):
     """{key: (satellite, coherence)} for the pending [(key, freq_id, source)]: the satellite of the
     named {(freq_id, source): satellite} on channels within near whose weights match the source's
-    (coherence >= min_match), when only one satellite's do. weights {freq_id: w [n_src, inputs]}."""
+    (coherence >= min_match), when only one satellite's do. weights {freq_id: w [n_src, inputs]}.
+    """
     out = {}
     for kk, fid, k in pending:
         if fid not in weights:
@@ -614,7 +634,9 @@ def main():
     )
     ap.add_argument("--nodes", required=True, type=lambda s: s.split(","))
     ap.add_argument(
-        "--freq", default="1844-1944", help="the target's freq_ids",
+        "--freq",
+        default="1844-1944",
+        help="the target's freq_ids",
     )
     ap.add_argument("--tle", default=os.path.join(WORK, "muos.tle"))
     ap.add_argument(

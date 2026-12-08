@@ -6,6 +6,7 @@
     dtv_roll.py --nodes cx51 freeze 0 1 1                        # per source: 1 = hold g
     dtv_roll.py --nodes cx19,cx51 status
     dtv_roll.py --nodes cx51 save            # the state in use -> STATES/<node>/st_g<g>_roll<HHMMSS>.bin, current
+    dtv_roll.py --nodes cx19,cx27 restore [--from DIR] [--dry-run]   # pass-through GPUs from their channels' records
     dtv_roll.py --nodes cx19,cx27,... watch [--every 60] [--save-every 600] [--protect-min 25]
         [--protect NAME:RA:DEC ...] [--rearm] [--restore] [--min-explained F]
         [--pass-tle FILE [--pass-freq 1886-1893] [--pass-pad 60]]
@@ -17,7 +18,8 @@ meridian at --boresight-dec), so the blind sources do not fit it as it crosses t
 freezes every source on the GPUs holding a --pass-freq channel while a satellite of that file is above the
 horizon, from --pass-pad s before its rise to as long after its set, so the fit does not follow the
 satellite's burst and trip when it ends (CHUANGXIN 1-03/1-04 at 369 MHz); with --rearm, re-enables a GPU that subtracts with the rolling fit off (a node restart loses it); with
---restore, first loads the node's current state on a GPU in pass-through 600..30000 frames after a restart,
+--restore, first loads a GPU in pass-through 600..30000 frames after a restart from the saved records of its LIVE
+channels, wherever the F-engine comb had them before (dtv_comb; refused, and logged, when a channel has none),
 and records which satellite each loaded source follows and when its weights are valid for (from the save's
 .json beside it, written at each save from dtv_steer's assignments) in dtv_steer's WORK/restored/, so
 dtv_steer run steers them again without an identify; a save folded to the current F-engine start first when its
@@ -66,7 +68,9 @@ def get(node, g, ep="status"):
     try:
         with urllib.request.urlopen(url(node, g, ep), timeout=5) as r:
             return json.loads(r.read())
-    except Exception as e:  # noqa: BLE001 - a node that does not answer is reported, not fatal
+    except (
+        Exception
+    ) as e:  # noqa: BLE001 - a node that does not answer is reported, not fatal
         dtv_state.forget_stage(node, g)
         return {"error": str(e)[:120]}
 
@@ -209,15 +213,16 @@ def fold_for_load(p):
 
 def refold(node, g, tried):
     """A subtracting GPU whose weights were made under an earlier F-engine start: once that start's steps are
-    measured, save what runs, fold it and load it (at most once per start and steps file)."""
+    measured, save what runs, fold it and load it (at most once per start and steps file).
+    """
     import dtv_fold
 
-    try:
-        tag = open(os.path.join(STATES, node, "current")).read().strip()
-    except OSError:
+    p0 = newest_save(node, g)
+    if p0 is None:
         return
     d = dtv_fold.frame0_now(FRAME0)
-    if not dtv_fold.stale(side(node, g, tag), d):
+    q0 = p0[:-4] + ".json"
+    if not dtv_fold.stale(json.load(open(q0)) if os.path.exists(q0) else {}, d):
         return
     m = os.path.getmtime(dtv_fold.STEPS) if os.path.exists(dtv_fold.STEPS) else 0
     if (node, g, d, m) in tried:
@@ -291,6 +296,68 @@ def note_restore(node, g, p, st):
     return len(out)
 
 
+def restore_gpu(node, g, s, dirs=None):
+    """Load a pass-through GPU from the saved records of ITS LIVE channels, wherever they were saved
+    (dtv_comb: the F-engine comb decides which node/GPU holds which channel, and changes). Folded to the current
+    start when the records were made under an earlier one. False, with the reason logged, when a live channel has no
+    usable record: the GPU stays in pass-through rather than taking a state made for other channels.
+    """
+    import dtv_comb
+
+    out = os.path.join(
+        STATES, node, "st_g%d_asm%s.bin" % (g, time.strftime("%H%M%S", time.gmtime()))
+    )
+    try:
+        prov = dtv_comb.assemble(
+            dtv_comb.live_channels(s), dtv_comb.index(dirs or [STATES]), out
+        )
+    except dtv_comb.CombError as e:
+        print(stamp(), node, "g%d" % g, "RESTORE REFUSED:", e, flush=True)
+        return False
+    print(
+        stamp(),
+        node,
+        "g%d" % g,
+        "restore assembled:",
+        dtv_comb.describe(node, g, prov),
+        flush=True,
+    )
+    p = out
+    try:
+        p, why = fold_for_load(out)
+        if why:
+            print(stamp(), node, "g%d" % g, why, flush=True)
+    except (
+        Exception
+    ) as e:  # noqa: BLE001 - the unfolded save still beats pass-through; refold() folds it later
+        print(stamp(), node, "g%d" % g, "fold failed:", e, flush=True)
+    print(
+        stamp(),
+        node,
+        "g%d" % g,
+        "load %s ->" % os.path.basename(p),
+        post(node, g, "load", {"file": p}),
+        flush=True,
+    )
+    time.sleep(2)
+    s2 = get(node, g)
+    if "error" not in s2:
+        print(
+            stamp(),
+            node,
+            "g%d" % g,
+            "steering kept for %d sources" % note_restore(node, g, p, s2),
+            flush=True,
+        )
+    return True
+
+
+def newest_save(node, g):
+    """The newest state file of this GPU (save, assembled restore or folded copy), or None."""
+    fs = glob.glob(os.path.join(STATES, node, "st_g%d_*.bin" % g))
+    return max(fs, key=os.path.getmtime) if fs else None
+
+
 def save(node, gpus):
     # kotekan cannot write /home (root-squashed NFS, or another account): the node writes to its local NODE_DIR,
     # world-writable so either account works, and we pull the file.
@@ -323,7 +390,9 @@ def save(node, gpus):
             if os.path.exists(p):
                 try:
                     save_steer(node, g, p, side(node, g, last) if last else {})
-                except Exception as e:  # noqa: BLE001 - the save stands without it; a restore then needs an identify
+                except (
+                    Exception
+                ) as e:  # noqa: BLE001 - the save stands without it; a restore then needs an identify
                     print(
                         "%s %s g%d steering note failed: %s" % (stamp(), node, g, e),
                         flush=True,
@@ -339,7 +408,14 @@ def save(node, gpus):
             key=os.path.getmtime,
         )[:-3]
         d = json.load(open(FRAME0))[-1]["frame0_int"]
+        import dtv_comb
+
+        keep = dtv_comb.keep_newest(dtv_comb.index([STATES]))
         for p0 in old:
+            # a save that still holds the newest record of a channel stays (after a comb change that channel's new GPU
+            # has not saved it yet)
+            if any(p0.replace("st_g0_", "st_g%d_" % g) in keep for g in (0, 1)):
+                continue
             # the last saves of an earlier F-engine start stay: the next start's steps are measured against them
             if side(node, 0, os.path.basename(p0)[6:-4]).get("frame0_int") not in (
                 None,
@@ -405,6 +481,21 @@ def main():
     p.add_argument("flags", nargs="+", type=int)
     sub.add_parser("status")
     sub.add_parser("save")
+    p = sub.add_parser(
+        "restore",
+        help="load pass-through GPUs from the saved records of their live channels (any node, any comb)",
+    )
+    p.add_argument(
+        "--from",
+        dest="dirs",
+        action="append",
+        help="state directory to take records from (repeatable; default STATES)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print where each channel would come from, load nothing",
+    )
     p = sub.add_parser("watch")
     p.add_argument("--every", type=float, default=60.0)
     p.add_argument("--save-every", type=float, default=600.0)
@@ -427,7 +518,7 @@ def main():
     p.add_argument(
         "--restore",
         action="store_true",
-        help="load STATES/<node>/current on a restarted pass-through GPU",
+        help="load a restarted pass-through GPU from the saved records of its live channels (dtv_comb)",
     )
     p.add_argument(
         "--min-explained",
@@ -464,10 +555,12 @@ def main():
                         n,
                         g,
                         json.dumps(body),
-                        r
-                        if "error" in r
-                        else "enable %s tau %s freeze %s"
-                        % (r["enable"], r["tau_s"], r["freeze"]),
+                        (
+                            r
+                            if "error" in r
+                            else "enable %s tau %s freeze %s"
+                            % (r["enable"], r["tau_s"], r["freeze"])
+                        ),
                     )
                 )
     elif a.cmd == "status":
@@ -477,8 +570,54 @@ def main():
     elif a.cmd == "save":
         for n in a.nodes:
             print(stamp(), n, "saved", save(n, a.gpus))
+    elif a.cmd == "restore":
+        import dtv_comb
+
+        entries = dtv_comb.index(a.dirs or [STATES])
+        for n in a.nodes:
+            for g in a.gpus:
+                s = get(n, g)
+                if "error" in s:
+                    print(stamp(), n, "g%d" % g, s["error"], flush=True)
+                    continue
+                if not all(int(c["act"][0]) == 0 for c in s["channels"]):
+                    print(
+                        stamp(),
+                        n,
+                        "g%d" % g,
+                        "not in pass-through: left alone",
+                        flush=True,
+                    )
+                    continue
+                if a.dry_run:
+                    try:
+                        ch = dtv_comb.plan(dtv_comb.live_channels(s), entries)
+                        prov = {}
+                        for fid, e in ch.items():
+                            prov.setdefault(
+                                "%s:%d %s" % (e["node"], e["g"], e["tag"]), []
+                            ).append(fid)
+                        print(
+                            stamp(),
+                            n,
+                            "g%d" % g,
+                            "would assemble:",
+                            dtv_comb.describe(n, g, prov),
+                            flush=True,
+                        )
+                    except dtv_comb.CombError as e:
+                        print(
+                            stamp(),
+                            n,
+                            "g%d" % g,
+                            "RESTORE WOULD BE REFUSED:",
+                            e,
+                            flush=True,
+                        )
+                    continue
+                restore_gpu(n, g, s, a.dirs)
     elif a.cmd == "watch":
-        prev, last_save, tried = {}, time.time(), set()
+        prev, last_save, tried, refused = {}, time.time(), set(), {}
         sky = None
         if a.pass_tle:
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -527,47 +666,27 @@ def main():
                     passthru = bool(s["channels"]) and all(
                         int(c["act"][0]) == 0 for c in s["channels"]
                     )
-                    if a.restore and passthru and 600 <= s.get("frames", 0) <= 30000:
+                    if (
+                        a.restore
+                        and passthru
+                        and 600 <= s.get("frames", 0) <= 30000
+                        # refused in this run of the node: not again until it restarts (its frame count drops)
+                        and not 0 <= refused.get((n, g), -1) <= s.get("frames", 0)
+                    ):
                         # a node that restarted minutes ago (a deliberate /clear on a long-running node is left alone)
-                        tag = open(os.path.join(STATES, n, "current")).read().strip()
-                        p = os.path.join(STATES, n, "st_g%d_%s.bin" % (g, tag))
-                        try:
-                            p, why = fold_for_load(p)
-                            if why:
-                                print(stamp(), n, "g%d" % g, why, flush=True)
-                        except Exception as e:  # noqa: BLE001 - the unfolded save still beats pass-through
-                            print(stamp(), n, "g%d" % g, "fold failed:", e, flush=True)
                         print(
                             stamp(),
                             n,
                             "g%d" % g,
-                            "restarted (%d frames, pass-through): load %s ->"
-                            % (s["frames"], tag),
-                            post(n, g, "load", {"file": p}),
+                            "restarted (%d frames, pass-through)" % s["frames"],
                             flush=True,
                         )
-                        time.sleep(2)
+                        if not restore_gpu(n, g, s):
+                            refused[(n, g)] = s.get("frames", 0)
+                            continue
                         s = get(n, g)
                         if "error" in s:
                             continue
-                        try:
-                            print(
-                                stamp(),
-                                n,
-                                "g%d" % g,
-                                "steering kept for %d sources"
-                                % note_restore(n, g, p, s),
-                                flush=True,
-                            )
-                        except Exception as e:  # noqa: BLE001
-                            print(
-                                stamp(),
-                                n,
-                                "g%d" % g,
-                                "restore note failed:",
-                                e,
-                                flush=True,
-                            )
                     subtracting = any(2 in c["act"] for c in s["channels"])
                     if a.restore and subtracting:
                         try:
