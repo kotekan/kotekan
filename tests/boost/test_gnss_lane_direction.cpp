@@ -614,7 +614,7 @@ BOOST_AUTO_TEST_CASE(refresh_keeps_a_fast_track_current) {
     ElemSteer exact(pos, {f_mhz}, 1, 1.0, 120.0);
     std::vector<ElemSteer::cf> tab((size_t)n), want((size_t)n);
     for (int slot = 0; slot < 2; ++slot) {
-        double err = 0.0, built_prev = t0, e[3], edot[3], built;
+        double err = 0.0, built_prev = t0, e[3] = {}, edot[3] = {}, built = t0;
         int rebuilds = 0;
         for (int k = 1; k <= 190; ++k) {
             const double t = t0 + k * dt_rec;
