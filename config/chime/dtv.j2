@@ -1,8 +1,13 @@
 {#-
   dtv.j2
-  Optional DTV detector for the CHIME upgrade, detect only. Included by
-  chime_upgrade_2numa.j2 in each NUMA domain when dtv_enabled is set, so every
-  name here carries numa_sfx. No visibility or weight consumer reads the outputs.
+  Optional DTV detector and gate for the CHIME upgrade. Included by
+  chime_upgrade_2numa.j2 in each NUMA domain when dtv_enabled or dtv_gate is set, so
+  every name here carries numa_sfx. dtv_enabled runs the detector, detect only unless
+  dtv_gate is also set.
+  dtv_gate (default false) adds the gate N2Accumulate reads (in_dtv_gate_buf): DtvRfiMask
+  writes the detector's decision on each bound pilot frequency and 1 on every other
+  frequency, or 1 everywhere without the detector, and leaves the RFImask unchanged.
+  /updatable_config/dtv_mask_enabled switches it; while off every byte is 1.
   Bundle profiles must use chime_freq_id; see docs/sphinx/user/modules/pilotproxy.rst.
   The detector zeroes the inputs flagged by bufferBadInputs.
   dtv_write_enabled (default false) writes the mask and the fine_decision_v3 statistic
@@ -12,6 +17,7 @@
 -#}
 {% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") %}
 {% set dtv_output_dir = dtv_output_dir|default("/scratch/dtv") %}
+{%- if dtv_enabled|default(false) %}
     ############################################################################
     # DTV detector
 
@@ -88,3 +94,36 @@
             allow_ndarray: true
 {% endfor %}
 {% endif %}
+{%- endif %}
+{%- if dtv_gate|default(false) %}
+
+    ############################################################################
+    # DTV gate
+
+    # One frame per correlation frame, 1 to keep a frequency and 0 to skip it. As deep as
+    # the correlation buffer.
+    host_dtv_gate_buffer{{ numa_sfx }}:
+        kotekan_buffer: ndarray
+        num_frames: gpu_buffer_depth
+        value_type: uint8
+        extents: [samples_per_data_set / n2k_sub_integration_ntime, num_freq_gpu_buf]
+        quantity_name: "dtv_gate"
+        dimnames: ["Tc", "F"]
+        dimscalings: [n2k_sub_integration_ntime, 1]
+        metadata_pool: main_pool{{ numa_sfx }}
+
+    write_dtv_gate:
+        kotekan_stage: DtvRfiMask
+        num_local_freq: num_freq_gpu_buf
+        num_times: samples_per_data_set
+        rfi_buf: host_rfi_RFImask_buffer{{ numa_sfx }}
+        out_dtv_gate_buf: host_dtv_gate_buffer{{ numa_sfx }}
+{%- if dtv_enabled|default(false) %}
+        dtv_buf: host_dtv_mask_buffer{{ numa_sfx }}
+        stat_buf: host_dtv_stat_buffer{{ numa_sfx }}
+        mask_control: {{ dtv_mask_control|default(false)|lower }}
+        # switching the mask on is refused unless every bound channel is qualified
+        pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
+{%- endif %}
+        enabled_updatable_config: /updatable_config/dtv_mask_enabled
+{%- endif %}

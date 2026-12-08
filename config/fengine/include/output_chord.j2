@@ -504,7 +504,7 @@ write_data:
         in_buf: host_dtv_stat_buffer
         file_name: dtv_stat
 {% endif %}
-{% if dtv_apply_mask|default(false) %}
+{% if dtv_apply_mask|default(false) and not dtv_gate|default(false) %}
     write_dtv_RFImask:
         kotekan_stage: hdf5FileWrite
         in_buf: host_dtv_RFImask_buffer
