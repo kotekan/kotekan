@@ -178,11 +178,11 @@ std::map<int, bool> calibrated_channels(const std::string& path) {
  *          in [0,CHORD_META_MAX_FREQ) at the reject-all limit (default []).
  * @conf    require_fine_freq_ids List of unique integer receiver coarse-frequency IDs
  *          in [0,CHORD_META_MAX_FREQ) that must have an evaluated fine decision (default []).
- *          Requires fine_support_buf when nonempty. Both lists must be disjoint and
- *          contain only IDs in the input frequency assignment. While the mask is on, every
- *          bound channel of the bundle in the frame, and the control with mask_control,
- *          must also be evaluated unless it is permanently masked; under v1 and v2 this is
- *          read from fine_support_buf.
+ *          An ID without a fine_decision_v3 word requires fine_support_buf. Both lists
+ *          must be disjoint and contain only IDs in the input frequency assignment. While the mask
+ * is on, every bound channel of the bundle in the frame, and the control with mask_control, must
+ * also be evaluated unless it is permanently masked; a row without a fine_decision_v3 word is read
+ * from fine_support_buf.
  * @conf    pilot_profiles_path String. pilot_profiles.json of the detector's runtime bundle.
  *          The mask can be on only when every bound channel in it carries the
  *          mask_qualification record of pilotproxy's bind-fixed-words. Otherwise the stage

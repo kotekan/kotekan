@@ -1,8 +1,9 @@
 # -*-yaml-*-
 
 # PilotProxy DTV detector for CHORD (docs/sphinx/user/modules/pilotproxy.rst).
-# Local coarse_freq IDs are bound to the chord_channel_id entries of the runtime
-# bundle, and non-pilot channels emit a zero mask.
+# Local coarse_freq IDs are bound to the receiver_channel_id entries of the
+# fine_decision_v3 runtime bundle. The detector writes the statistic [n_peak, d_rho]
+# and DtvRfiMask applies the words; the detector's mask is 0 on every channel.
 # One 8192-sample block is 41.94304 ms at the CHORD sample rate of 195.3125 kHz.
 # It holds 128 detector windows of 64 samples and is aligned with one n2k integration.
 # Every cudaProcess on a GPU shares one set of CUDA streams. The F-engine and
@@ -73,7 +74,6 @@ run_dtv_detector:
           permanent_mask_freq_ids: {{ dtv_permanent_mask_freq_ids|default([]) }}
           pilot_profiles_path: {{ dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") }}/pilot_profiles.json
           weights_path: {{ dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") }}/weights.bin
-          mask_control: {{ dtv_mask_control|default(false)|lower }}
         - name: cudaSyncOutput
           cuda_stream: 4
         - name: cudaOutputData
