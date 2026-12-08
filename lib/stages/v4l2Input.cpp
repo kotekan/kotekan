@@ -228,11 +228,17 @@ void v4l2Input::open_device() {
         if (xioctl(fd, VIDIOC_G_PARM, &sp) == 0 && sp.parm.capture.timeperframe.numerator > 0)
             actual = (double)sp.parm.capture.timeperframe.denominator
                      / sp.parm.capture.timeperframe.numerator;
-        if (actual > 0 && actual > _fps * 1.01) {
+        if (actual > _fps * 1.01) {
             _soft_fps = _fps;
             INFO("Driver frame rate is {:.3f} fps; skipping frames in software to deliver {:.3f} fps",
                  actual, _fps);
-        } else if (actual > 0 && actual < _fps * 0.99) {
+        } else if (actual <= 0) {
+            // The driver does not report a rate (no S_PARM/G_PARM, e.g. the Tegra VI): cap in software
+            // anyway; a source slower than _fps passes every frame.
+            _soft_fps = _fps;
+            INFO("Driver reports no frame rate; skipping frames in software to deliver at most {:.3f} fps",
+                 _fps);
+        } else if (actual < _fps * 0.99) {
             WARN("Driver frame rate is {:.3f} fps, below the requested {:.3f}", actual, _fps);
         } else {
             INFO("Driver frame rate {:.3f} fps (requested {:.3f})", actual, _fps);
