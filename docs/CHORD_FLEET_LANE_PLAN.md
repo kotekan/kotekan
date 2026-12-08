@@ -1,12 +1,15 @@
 # Fleet lane plan: one choice of lane source per satellite and channel, made in the gather
 
-Status: design, 2026-12-08. Not built. Replaces the relay of docs/CHORD_FLEET_LANES.md.
+Status, 2026-12-08: built (GnssN2Project, GnssFleetLanePlan, GnssFleetPlanSend, the generator's
+`--fleet-lane-plan` and `--lane-plan-node`), tested in one process and as two instances over
+localhost. Not yet run on a node. It replaces the lane part of the relay of
+docs/CHORD_FLEET_LANES.md.
 
 ## Why
 
 A lane is a tracked satellite's per-element response on one channel. A chain measures it on
-its own channels of one GPU; every other channel gets it by a carry. Today the carry is
-decided inside each GPU: a transfer target takes the nearest channel that GPU's chain
+its own channels of one GPU; every other channel gets it by a carry. Without the plan the
+carry is decided inside each GPU: a transfer target takes the nearest channel that GPU's chain
 published this round (gnssRecordChain.cpp), whatever its quality. Two consequences, both seen
 on cx43 on 2026-12-08 (fixtures/fleet_lane_1208):
 
@@ -23,22 +26,24 @@ or a fit over the lobe is worse than the nearest channel, and its extrapolation 
 Between a channel below and one above, linear interpolation beats the nearer one alone
 (0.91 to 0.94 in the middle of a 12.5 MHz bracket).
 
-So a GPU projects a chain's own channels from its own measurement, as now: nothing knows
-those channels better, and nothing has to travel. Every other channel, a carried channel,
-takes its lane from a source chosen once for the whole fleet out of every GPU's measurements:
-the nearest good channel below and the nearest above. The combs together cover every channel,
-so that source is rarely more than a channel or two inside the lobe's edge.
+So a GPU projects a satellite from its own measurement wherever it has a good one: nothing
+knows that channel better, and nothing has to travel. Everywhere else the lane comes from a
+source chosen once for the whole fleet out of every GPU's measurements: the nearest good
+channel below and the nearest above. The combs together cover every channel, so that source
+is rarely more than a channel or two inside the lobe's edge.
 
-That only holds if "own" means a channel where the chain's signal is strong. Today a chain owns
-every channel of its main lobe, down to the null. The generator will leave the skirt out
-(`lane-own-min-db`, the code spectrum's level below the lobe's peak, about -10 dB): a skirt
-channel is a carried channel like those of the gap.
+"Good" is measured, not modelled: a lane is a source only if it agrees with the fleet's lanes
+of the same satellite on the channels beside it. The same test decides whether a GPU's own
+lane stands. A chain's channel at the edge of its lobe keeps its own lane while that lane
+follows its satellite, and takes the plan's when it does not. (A threshold on the code's
+spectrum was tried first and dropped: it needs each signal's spectrum, and the plain sinc^2
+of the descriptor's chip rate is wrong for a time-multiplexed code such as L2C CL.)
 
 The relay (scripts/gnss/site/lane_relay.py) is outside kotekan: it polls sixteen GPUs over
 REST and its cycles average 1.9 s, a quarter of them over 2 s. A node that stops hearing from
 it drops the relayed lanes after 10 s and carries on with its own transfers, without a sign.
-The plan path moves into kotekan buffers, and a node without a current plan projects its own
-channels only: the carried channels pass as they came, and it says so.
+The plan path is kotekan buffers, and a node without a current plan projects its own
+measurements only: the carried channels pass as they came, and it says so.
 
 ## What
 
@@ -48,35 +53,43 @@ Three pieces. All frames travel by bufferSend and bufferRecv; no REST in the pat
    frames, on the same sequence numbers on every node), a report frame: every measured
    (not carried) lane entry on its GPU's board that passes `lane_coh_min`, live or held, with
    its channel, coherence, power, hold age, track and direction on the element axis; and the
-   list of (chain, channel) pairs this GPU needs a lane for: each chain's carried channels
-   (`lane_plan_wants`, today's `lane_transfer_freq_ids` plus the skirt). A bufferSend carries
-   it to the gather.
+   (chain, channel) pairs this GPU wants lanes for. `lane_plan_wants` gives those as ranges
+   of freq_ids per chain, the same on every GPU: each chain's lobe, the targets of
+   `lane-transfer` and `lane-transfer-prns`, and the relay's table (`fleet-lane-transfer`).
+   The stage asks for the live channels it holds, as its frames name them, so no config says
+   which GPU holds which channel. A GnssFleetPlanSend carries the report to the gather.
 
-2. **Gather.** A new stage, GnssFleetLanePlan, keeps the newest report of every GPU. On each
-   report sequence number, once every GPU expected has reported or `plan_wait_ms` has passed,
-   it builds one plan per GPU and sends it back (one bufferSend per GPU). For every
-   (chain, PRN, target channel) that GPU asked for:
-   - candidates are that satellite's measured entries of the same chain on any GPU, fresher
-     than `plan_source_max_age_s`;
-   - a candidate is dropped if its coherence is under `plan_coh_min`, or if it disagrees with
-     the fleet's measurements on the channels next to it: turned to its neighbour's channel by
-     the geometric delay, overlap^2 under `plan_neighbour_min` (0.5) with the neighbour below
-     and with the neighbour above, where both exist within `plan_neighbour_mhz` (4);
-   - of what is left, the nearest channel below the target and the nearest above, each
-     within `plan_reach_mhz` (12) of it.
-   The plan names each source by (node, GPU, chain, PRN, channel). A source on the receiving
-   GPU is named only: that GPU uses its own board entry, with no trip through the gather. A
-   source on another GPU travels with its direction and track.
+2. **Gather.** GnssFleetLanePlan keeps the newest report of every GPU and answers each
+   report of a plan GPU at once with that GPU's plan (one GnssFleetPlanSend per GPU). For
+   every (chain, PRN, wanted channel):
+   - candidates are that satellite's measured entries of the same chain on any GPU, in a
+     report fresher than `source_max_age_s` and with coherence of at least `coh_min`;
+   - a candidate is dropped if it disagrees with the fleet's measurements on the channels
+     next to it: turned to its neighbour's channel by the geometric delay, overlap^2 under
+     `neighbour_min` (0.5) with the nearest below and with the nearest above within
+     `neighbour_mhz` (4). One with no neighbour stays;
+   - if a candidate that passed is on the wanted channel itself, the GPU measures the
+     satellite there and gets no lane;
+   - otherwise the lane's sources are the nearest candidate below the channel and the
+     nearest above, each within the chain's reach: `reach_mhz` (12), or what the chain's
+     tables ask for (`chain_reach_mhz`: E5b's lanes go 30 MHz, L1 C/A's 369 MHz to L2).
+   Two rules keep what the relay and the generator did before. `chain_gives_way`: L1 C/A's
+   lane is left out where L2C has that satellite's lane (it is for the satellites with no
+   L2C). `chain_prn_only`: on E6's channels only E14 and E18 get an E5b lane.
+   The plan names each source by (node, GPU, channel). A source on the receiving GPU is
+   named only: that GPU uses its own board entry. A source on another GPU travels with its
+   direction and track.
 
-3. **Node, receiving side.** GnssN2Project reads the plan frames. On a chain's own channels
-   the lanes are the board's, as now. While the stage holds a plan younger than
-   `lane_plan_max_age_s`, the plan's lanes join them on the carried channels: per (satellite,
-   channel) the one or two sources, each turned to the channel and the frame's time as a fleet
-   lane is today (gnssFleetLane.hpp: geometry along the track, the instrumental phase table),
-   and with two sources their mean weighted by the distance to the other (the common phase of
-   the second aligned on the first). The assemblers publish no transfers of their own
-   (`lane_transfer_freq_ids` empty in a plan config), so a carried channel has the plan's lanes
-   or none. The in-channel update and the protected sources work on the lanes as before.
+3. **Node, receiving side.** GnssN2Project reads the plan frames. While it holds a plan
+   younger than `lane_plan_max_age_s` (3.0, on the data clock), the plan's lanes join the
+   board's: per (satellite, channel) the one or two sources, each turned to the channel and
+   the frame's time as a fleet lane is (gnssFleetLane.hpp: geometry along the track, the
+   instrumental phase table), and with two sources their mean weighted by the distance to
+   the other. A plan lane for a satellite the board holds a measured lane of on that channel
+   takes the board's place: the gather sends one only when the board's failed the neighbour
+   test (`lane_plan_replaced_total`). The assemblers' own transfers stay on the board and
+   are not used, nor are lanes posted at `set_lanes`. The in-channel update and the
+   protected sources work on the lanes as before.
 
    Without a current plan the carried channels get no lanes: they pass as they came, and the
    stage says so (`lane_plan_stale_frames_total`, a WARN once a minute, the projector
@@ -84,8 +97,8 @@ Three pieces. All frames travel by bufferSend and bufferRecv; no REST in the pat
 
 ## Frames
 
-Little-endian, version 1. Both carry the F-engine sequence number of the frame they were
-built on.
+Little-endian, version 1 (gnssFleetPlan.hpp). Both carry the F-engine sequence number of the
+frame they were built on.
 
 Report (node to gather): header `magic "LNRP", version, node (char[8]), gpu, n_elem, n_entry,
 n_want, seq (int64), t_utc (double)`; `n_entry` entries `chain (char[24]), prn, freq_id,
@@ -97,14 +110,18 @@ Plan (gather to node): header `magic "LNPL", version, n_elem, n_lane, n_remote, 
 `node (char[8]), gpu, freq_id, remote (index into the remote block, -1 = the receiver's own
 board)`; `n_remote` source entries as in the report.
 
-The frame sizes are fixed by config (`lane_report_max_entries`, `lane_plan_max_lanes`,
-`lane_plan_max_remote`); a set that does not fit is truncated by lowest coherence and counted.
+The buffers are sized for the most a frame may hold (the generator's LANE_REPORT_MAX_ENTRIES
+2048, LANE_PLAN_MAX_LANES 4096, LANE_PLAN_MAX_REMOTE 2048); a set that does not fit is cut by
+lowest coherence and counted. GnssFleetPlanSend sends each frame at the length its header
+counts, and the receivers take short frames. Reports go to the gather on 11062; GPU g of a
+node listens for its plan on 11080 + g.
 
 ## What stays outside
 
 The instrumental phase table, the pooled delays and the protected sources change slowly
 (tens of seconds to hours) and stay on `set_lanes` (docs/CHORD_FLEET_LANES.md), posted by the
-relay with its lanes switched off. They can move into the gather later.
+relay. They can move into the gather later, and the relay's lanes be switched off once every
+node takes the plan.
 
 ## Lag
 
@@ -112,27 +129,26 @@ A source on the receiver's own GPU has none: the plan only names it. A source fr
 GPU is a report period plus one hop old, and is turned along its track to the frame's time
 at the node, so what ages is the element response, which the lane average already smooths
 over `elem_dir_tau_s`. A LEO near the beam is the case that needs seconds; its own-channel
-lanes are local, and its carried ones are as old as the relay's are today or less.
+lanes are local, and its carried ones are as old as the relay's or less.
 
 ## Failure
 
 | what fails | what happens |
 |---|---|
-| the gather, or the link | every GPU's plan ages out in `lane_plan_max_age_s`; own channels are projected, carried channels nowhere; gauges and the record show it |
-| one node's reports | its measurements leave every plan after `plan_source_max_age_s`; the others' targets fall to the next nearest source; that node gets no plan and projects its own channels only |
-| one node's plan link | that node projects its own channels only |
+| the gather, or the link | every GPU's plan ages out in `lane_plan_max_age_s`; each GPU projects what it measures, carried channels nowhere; gauges and the record show it |
+| one node's reports | its measurements leave every plan after `source_max_age_s`; the others' targets fall to the next nearest source; that node gets no plan and projects its own measurements only |
+| one node's plan link | that node projects its own measurements only |
 | a source goes bad | the neighbour test drops it; the target takes the next nearest |
 
-## Build order
+## Tests
 
-1. `gnssFleetPlan.hpp`: the frames (pack, unpack) and the choice of sources as plain
-   functions; boost tests on synthetic boards (nearest free channel; the neighbour test; own
-   sources named, not sent; truncation).
-2. GnssN2Project: the report frame; the plan frame, its lanes on the carried channels, none
-   there without a plan; gauges.
-3. GnssFleetLanePlan, the gather stage.
-4. Generator and fleet yaml (`fleet-lane-plan: true`, `lane-own-min-db`): own channels
-   without the skirt, the wants, the buffers, the bufferSend and bufferRecv pairs and ports,
-   the gather's stage; the relay's `--no-lanes`.
-5. A replay of lane dumps through the choice of sources (fixtures), then one node pair as
-   the canary: a plan config on one node's two GPUs with a gather of its own.
+- tests/boost/test_gnss_fleet_plan.cpp: the frames, the choice of sources, the neighbour
+  test, a far chain that gives way, a range for some PRNs only.
+- config/ci-tests/cpu_batch/run_n2accum_gnssproject_plan.yaml: report, gather stage and plan
+  in one process.
+- The same two halves as two instances over localhost (not in CI): reports and plans at
+  their own lengths through GnssFleetPlanSend and bufferRecv.
+- config/test_gen_chord_gnss_config.py test_fleet_lane_plan and test_fleet_lane_plan_gather.
+
+Still to do: a replay of lane dumps through the choice of sources (how many measured lanes
+the neighbour test drops on real data), then one node with the gather as the canary.

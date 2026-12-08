@@ -89,7 +89,8 @@ private:
     gnss::ElemSteer geo;
     gnss::fleet_plan::Params par;
     size_t max_lanes, max_remote;
-    std::map<std::string, gnss::PlanReport> reports; ///< newest, by "node/gpu"
+    std::vector<gnss::PlanReport> reports;   ///< every GPU's newest
+    std::map<std::string, size_t> report_of; ///< its place in reports, by "node/gpu"
 };
 
 #endif // GNSS_FLEET_LANE_PLAN_HPP

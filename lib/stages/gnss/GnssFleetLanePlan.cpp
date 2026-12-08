@@ -120,7 +120,6 @@ void GnssFleetLanePlan::main_thread() {
     auto& g_unfilled = m.add_gauge("kotekan_gnss_fleet_lane_plan_unfilled", unique_name, {"gpu"});
     c_bad.inc(0);
     std::vector<int> out_id(plan_bufs.size(), 0);
-    std::vector<gnss::PlanReport> all;
     int in_id = 0;
     uint64_t n_reports = 0, n_plans = 0;
     while (!stop_thread) {
@@ -140,16 +139,16 @@ void GnssFleetLanePlan::main_thread() {
         c_reports.labels({who}).inc();
         ++n_reports;
         const double now = r.t_utc; // the data clock: the reports' own time
-        reports[who] = std::move(r);
+        const auto at = report_of.emplace(who, reports.size());
+        if (at.second)
+            reports.emplace_back();
+        const gnss::PlanReport& mine = reports[at.first->second] = std::move(r);
         const size_t g =
             (size_t)(std::find(plan_gpus.begin(), plan_gpus.end(), who) - plan_gpus.begin());
         if (g == plan_gpus.size())
             continue; // a source only
-        all.clear();
-        for (const auto& kv : reports)
-            all.push_back(kv.second);
         fp::Stats st;
-        const gnss::LanePlan pl = fp::choose(all, reports[who], geo, par, now, &st);
+        const gnss::LanePlan pl = fp::choose(reports, mine, geo, par, now, &st);
         g_cand.set((double)st.candidates);
         g_rej.set((double)st.rejected);
         g_unfilled.labels({who}).set((double)st.unfilled);
