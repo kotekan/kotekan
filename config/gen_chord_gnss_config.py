@@ -31,6 +31,7 @@ import copy
 import datetime
 import glob
 import hashlib
+import ipaddress
 import json
 import math
 import os
@@ -178,6 +179,30 @@ TELEM_HOST_DEPTH = 3
 # The gather's local stream to the Python broker.
 GATHER_SERVE_HOST = "127.0.0.1"
 GATHER_SERVE_PORT = 11061
+
+# The fleet lane plan (--fleet-lane-plan; kotekan docs/CHORD_FLEET_LANE_PLAN.md). Every plan
+# GPU reports its measured lanes to the gather on LANE_REPORT_PORT, and the gather sends GPU g
+# of a node its plan on LANE_PLAN_PORT + g; clear of TELEM_PORT, GATHER_SERVE_PORT and
+# CUBE_PORT. The counts size the frames at both ends (each frame is sent at its own length):
+# changing one means regenerating the gather and the nodes and restarting both.
+LANE_REPORT_PORT = 11062
+LANE_PLAN_PORT = 11080
+LANE_REPORT_MAX_ENTRIES = 2048
+LANE_REPORT_MAX_WANTS = 2048
+LANE_PLAN_MAX_LANES = 4096
+LANE_PLAN_MAX_REMOTE = 2048
+# How far a chain's lane is carried unless its tables ask for more (lane_plan_rules).
+LANE_PLAN_REACH_MHZ = 12.0
+
+
+def lane_report_bytes(n_elem, n_want):
+    """gnss::fleet_plan::report_bytes (lib/stages/gnss/gnssFleetPlan.hpp) for a full report."""
+    return 48 + LANE_REPORT_MAX_ENTRIES * (120 + 8 * n_elem) + 32 * n_want
+
+
+def lane_plan_bytes(n_elem):
+    """gnss::fleet_plan::plan_bytes for a full plan."""
+    return 40 + 88 * LANE_PLAN_MAX_LANES + LANE_PLAN_MAX_REMOTE * (120 + 8 * n_elem)
 
 # GnssFleetTrim (the gather's fast code loop). The trim store lets a restart skip the pull-in;
 # a store older than the max age (s) is refused, because a trim corrects the broker's model and
@@ -1310,6 +1335,298 @@ def lane_transfer_keys(cfg, node, gpu, chain, freq_ids, args):
         keys["lane_transfer_prns"] = sorted(prns)
         keys["lane_transfer_prn_freq_ids"] = sorted(prn_out - out)
     return keys
+
+
+def lane_manifest_tables():
+    """The manifest's lane tables, each a list of specs: lane-transfer and fleet-lane-transfer
+    (CHAIN:LO-HI, MHz) and lane-transfer-prns (CHAIN:LO-HI:PRN+PRN). fleet-lane-transfer is
+    the lane relay's table, which no generator flag carries."""
+    with open(gnss_chain_table.MANIFEST) as f:
+        common = (yaml.safe_load(f) or {}).get("common") or {}
+    return tuple(
+        [str(x) for x in common.get(k) or []]
+        for k in ("lane-transfer", "fleet-lane-transfer", "lane-transfer-prns")
+    )
+
+
+def lane_band_ids(cfg, band):
+    """The science band's freq_ids centred in the band LO-HI (MHz), as lane_transfer_keys
+    reads it, on any comb."""
+    lo, _, hi = band.partition("-")
+    w = cfg["fengine"]["channel_width_hz"] / 1e6
+    sb = cfg["science_band"]
+    return {
+        f
+        for f in range(sb["min_freq_id"], sb["max_freq_id"] + 1)
+        if float(lo) <= f * w <= float(hi)
+    }
+
+
+def freq_id_runs(ids):
+    """Sorted freq_ids as runs: 'lo-hi,lo-hi,...', the form freq_id_ranges reads."""
+    runs = []
+    for f in sorted(ids):
+        if runs and f == runs[-1][1] + 1:
+            runs[-1][1] = f
+        else:
+            runs.append([f, f])
+    return ",".join("%d-%d" % (a, b) for a, b in runs)
+
+
+def lane_plan_wants(cfg, args):
+    """--fleet-lane-plan: where a GPU asks the plan for each chain's lanes, {chain: freq_ids}.
+    It holds on any comb: GnssN2Project asks for the live channels it finds in its frames, so
+    the config does not say which GPU holds which.
+
+    A chain's lobe (its covering channels), every --lane-transfer and --lane-transfer-prns
+    target and the relay's table (the manifest's fleet-lane-transfer). On a channel the plan
+    gives the lanes of the satellites the GPU does not measure there itself, or measures at
+    odds with the fleet's lanes beside it; a satellite it measures well keeps its own."""
+    table = signal_table()
+    width = cfg["fengine"]["channel_width_hz"]
+    sb = cfg["science_band"]
+    chans = [
+        (f, f * width, width) for f in range(sb["min_freq_id"], sb["max_freq_id"] + 1)
+    ]
+    wants = {}
+    specs = [cfg["signals"]["primary"] + ":"] + list(args.extra_signal or [])
+    for name, _, prns in (e.partition(":") for e in specs):
+        wants.setdefault(broker_chain_name(name), set()).update(
+            chain_covering_channels(
+                chans,
+                table[name],
+                float(cfg["signals"]["max_doppler_hz"]),
+                parse_slots(prns)[1] if prns else None,
+            )
+        )
+    for spec in (
+        (args.lane_transfer or [])
+        + (args.lane_transfer_prns or [])
+        + lane_manifest_tables()[1]
+    ):
+        chain, band = [x.strip() for x in spec.split(":")[:2]]
+        wants.setdefault(chain, set()).update(lane_band_ids(cfg, band))
+    live = n2_project_live_ids(args)
+    return {c: f & live for c, f in wants.items() if f & live}
+
+
+def lane_plan_node_blocks(out, stage, cfg, args, gpu, core):
+    """--fleet-lane-plan on a node: GnssN2Project `stage` of GPU `gpu` reports to the gather
+    and takes its carried lanes from the plan the gather sends back. Adds the two buffers, the
+    report's sender and the plan's receiver to `out`, on `core`."""
+    wants = lane_plan_wants(cfg, args)
+    n_elem = len(stage["tracker_stations"])
+    report, plan = "gnss%d_lane_report_buf" % gpu, "gnss%d_lane_plan_buf" % gpu
+    stage["lane_report_buf"] = report
+    stage["lane_plan_buf"] = plan
+    stage["lane_plan_node"] = args.node
+    stage["lane_plan_gpu"] = gpu
+    stage["lane_plan_wants"] = [
+        "%s:%s" % (c, freq_id_runs(wants[c])) for c in sorted(wants)
+    ]
+    out[report] = {
+        "kotekan_buffer": "standard",
+        "metadata_pool": "gnss_pool",
+        "num_frames": 4,
+        # As the gather's: what a GPU wants is settled on the node, from its frames.
+        "frame_size": lane_report_bytes(n_elem, LANE_REPORT_MAX_WANTS),
+    }
+    out[plan] = {
+        "kotekan_buffer": "standard",
+        "metadata_pool": "gnss_pool",
+        "num_frames": 4,
+        "frame_size": lane_plan_bytes(n_elem),
+    }
+    out["gnss%d_lane_report_send" % gpu] = {
+        "kotekan_stage": "GnssFleetPlanSend",
+        "buf": report,
+        "server_ip": args.telem_host,
+        "server_port": LANE_REPORT_PORT,
+        # A gather that is down costs the carried channels' lanes and nothing else.
+        "drop_frames": True,
+        "reconnect_time": 5,
+        "send_timeout": 2,
+        "use_config_tracker": False,
+        "cpu_affinity": [core],
+    }
+    out["gnss%d_lane_plan_recv" % gpu] = {
+        "kotekan_stage": "bufferRecv",
+        "buf": plan,
+        "listen_port": LANE_PLAN_PORT + gpu,
+        "num_threads": 1,
+        "drop_frames": True,
+        # A plan is sent at its own length.
+        "allow_short_frames": True,
+        "use_config_tracker": False,
+        "cpu_affinity": [core],
+    }
+    sys.stderr.write(
+        "  gpu%d: fleet lane plan: %d chains wanted over %d (chain, freq_id); reports to "
+        "%s:%d, plans on %d\n"
+        % (
+            gpu,
+            len(wants),
+            sum(len(f) for f in wants.values()),
+            args.telem_host,
+            LANE_REPORT_PORT,
+            LANE_PLAN_PORT + gpu,
+        )
+    )
+
+
+def lane_plan_rules(cfg):
+    """GnssFleetLanePlan's rules, from the manifest's lane tables.
+
+    chain_reach_mhz: a chain's lanes are carried as far as its tables ask, from its carrier
+    (an FDMA chain's farthest) to its farthest target, where that is past LANE_PLAN_REACH_MHZ.
+    chain_gives_way: of two chains of one system with PRNs in common whose relay targets
+    overlap, the one whose carrier is farther from the overlap gives way (L1 C/A's lanes at
+    L2 to L2C's), as the relay sends only the lane measured nearer. chain_prn_only: lane-transfer-prns' ranges,
+    less the chain's targets for every PRN."""
+    xfer, relay, prn = lane_manifest_tables()
+    table = signal_table()
+    rows = {broker_chain_name(r.descriptor): r for r in chain_rows()}
+
+    def carriers(chain):
+        s = table[rows[chain].descriptor]
+        ks = parse_slots(rows[chain].prns)[1]
+        return [
+            (s["carrier_hz"] + k * L2OF_CHANNEL_SPACING_HZ) / 1e6 for k in ks or [0]
+        ]
+
+    def band(spec):
+        chain, b = [x.strip() for x in spec.split(":")[:2]]
+        if chain not in rows:
+            raise SystemExit(
+                "the manifest's lane tables name %r, not a chain of the chains table" % chain
+            )
+        lo, _, hi = b.partition("-")
+        return chain, float(lo), float(hi)
+
+    reach = {}
+    for spec in xfer + relay + prn:
+        chain, lo, hi = band(spec)
+        far = max(abs(e - c) for e in (lo, hi) for c in carriers(chain))
+        reach[chain] = max(reach.get(chain, 0.0), far)
+    gives_way = {}
+    for a in relay:
+        for b in relay:
+            (ca, lo_a, hi_a), (cb, lo_b, hi_b) = band(a), band(b)
+            # One system's chains may number different satellites (GPS, QZSS): only chains
+            # with PRNs in common.
+            if (
+                ca == cb
+                or rows[ca].proj_sys != rows[cb].proj_sys
+                or max(lo_a, lo_b) > min(hi_a, hi_b)
+                or not set(parse_slots(rows[ca].prns)[0]) & set(parse_slots(rows[cb].prns)[0])
+            ):
+                continue
+            mid = 0.5 * (max(lo_a, lo_b) + min(hi_a, hi_b))
+            if min(abs(c - mid) for c in carriers(ca)) > min(
+                abs(c - mid) for c in carriers(cb)
+            ):
+                gives_way.setdefault(ca, set()).add(cb)
+    prn_only = []
+    for spec in prn:
+        chain = band(spec)[0]
+        ids = lane_band_ids(cfg, spec.split(":")[1])
+        for other in xfer + relay:
+            if band(other)[0] == chain:
+                ids -= lane_band_ids(cfg, other.split(":")[1])
+        prn_only += [
+            "%s:%s:%s" % (chain, run, spec.split(":")[2].strip())
+            for run in freq_id_runs(ids).split(",")
+            if run
+        ]
+    return {
+        "chain_reach_mhz": [
+            "%s:%d" % (c, math.ceil(r))
+            for c, r in sorted(reach.items())
+            if r > LANE_PLAN_REACH_MHZ
+        ],
+        "chain_gives_way": [
+            "%s:%s" % (c, ",".join(sorted(o))) for c, o in sorted(gives_way.items())
+        ],
+        "chain_prn_only": prn_only,
+    }
+
+
+def lane_plan_gather_blocks(cfg, args, cores):
+    """--lane-plan-node NODE:IP on the gather (repeatable): the fleet lane plan for that
+    node's GPUs. One bufferRecv takes every GPU's reports, plan node or not (a report is also
+    the others' source); GnssFleetLanePlan answers each plan GPU's report with its plan, sent
+    to IP on LANE_PLAN_PORT + gpu. The element positions are the nodes' (elem_steer_keys), so
+    the instance takes the nodes' --elem-positions-file and --elem-steer-sign."""
+    n_elem = 16 * len(live_tile_columns(cfg["array"]))
+    steer = elem_steer_keys(args, cfg["array"], n_elem)
+    blocks = {
+        "lane_report_buf": {
+            "kotekan_buffer": "standard",
+            "metadata_pool": "gnss_pool",
+            # ~2 s of the fleet's reports, one per GPU per second.
+            "num_frames": 32,
+            "frame_size": lane_report_bytes(n_elem, LANE_REPORT_MAX_WANTS),
+        },
+        "lane_report_recv": {
+            "kotekan_stage": "bufferRecv",
+            "buf": "lane_report_buf",
+            "listen_port": LANE_REPORT_PORT,
+            "num_threads": 2,
+            "drop_frames": True,
+            # A report is sent at its own length.
+            "allow_short_frames": True,
+            "use_config_tracker": False,
+            "cpu_affinity": list(cores[:2]),
+        },
+    }
+    plan_bufs, plan_gpus = [], []
+    for ent in args.lane_plan_node:
+        node, _, ip = ent.partition(":")
+        try:
+            ipaddress.IPv4Address(ip)
+        except ValueError:
+            raise SystemExit(
+                "--lane-plan-node %s: expected NODE:IPv4 (bufferSend takes an address, not "
+                "a name), e.g. cx43:10.222.1.43" % ent
+            )
+        if node not in cfg["nodes"]:
+            raise SystemExit("--lane-plan-node %s: %s is not in the node file" % (ent, node))
+        for gpu in range(len(cfg["nodes"][node]["gpu_offsets_mod16"])):
+            buf = "lane_plan_%s_%d_buf" % (node, gpu)
+            blocks[buf] = {
+                "kotekan_buffer": "standard",
+                "metadata_pool": "gnss_pool",
+                "num_frames": 4,
+                "frame_size": lane_plan_bytes(n_elem),
+            }
+            blocks["lane_plan_%s_%d_send" % (node, gpu)] = {
+                "kotekan_stage": "GnssFleetPlanSend",
+                "buf": buf,
+                "server_ip": ip,
+                "server_port": LANE_PLAN_PORT + gpu,
+                # A node that is down costs its own plans and nothing else.
+                "drop_frames": True,
+                "reconnect_time": 5,
+                "send_timeout": 2,
+                "use_config_tracker": False,
+                "cpu_affinity": [cores[3 % len(cores)]],
+            }
+            plan_bufs.append(buf)
+            plan_gpus.append("%s/%d" % (node, gpu))
+    blocks["fleet_lane_plan"] = {
+        "kotekan_stage": "GnssFleetLanePlan",
+        "in_buf": "lane_report_buf",
+        "plan_bufs": plan_bufs,
+        "plan_gpus": plan_gpus,
+        "elem_positions_enu": steer["elem_positions_enu"],
+        "elem_steer_sign": steer["elem_steer_sign"],
+        "reach_mhz": LANE_PLAN_REACH_MHZ,
+        "max_lanes": LANE_PLAN_MAX_LANES,
+        "max_remote": LANE_PLAN_MAX_REMOTE,
+        **lane_plan_rules(cfg),
+        "cpu_affinity": [cores[2 % len(cores)]],
+    }
+    return blocks
 
 
 def elem_proj_keys(args):
@@ -3392,6 +3709,8 @@ def build_gather_instance(cfg, args, port):
         "post_threads": 4,
         "cpu_affinity": [cores[5 % len(cores)]],
     }
+    if getattr(args, "lane_plan_node", None):
+        out.update(lane_plan_gather_blocks(cfg, args, cores))
     return out
 
 
@@ -4515,6 +4834,29 @@ def main():
         "lanes+residual",
     )
     ap.add_argument(
+        "--fleet-lane-plan",
+        action="store_true",
+        help="GnssN2Project takes its carried lanes from the fleet lane plan (kotekan "
+        "docs/CHORD_FLEET_LANE_PLAN.md): it reports its measured lanes to the gather "
+        "(--telem-host) and gets back, per satellite and wanted channel, the nearest good "
+        "measured channel below and above on any GPU. Wanted: each chain's lobe, the "
+        "--lane-transfer and --lane-transfer-prns targets and the manifest's "
+        "fleet-lane-transfer. The relay's lanes and the assemblers' own transfers are then "
+        "not used, and a chain's own lane that the fleet's lanes beside it contradict gives "
+        "way to the plan's. Without a current plan the carried channels have no lanes. Needs "
+        "--fleet-lanes, and a gather generated with --lane-plan-node for this node",
+    )
+    ap.add_argument(
+        "--lane-plan-node",
+        action="append",
+        default=[],
+        metavar="NODE:IP",
+        help="with --gather-instance, repeatable: the gather makes the fleet lane plan for "
+        "NODE's GPUs (a node generated with --fleet-lane-plan) and sends it to IP on "
+        "%d + gpu; every GPU's reports arrive on %d. Takes the nodes' --elem-positions-file "
+        "and --elem-steer-sign" % (LANE_PLAN_PORT, LANE_REPORT_PORT),
+    )
+    ap.add_argument(
         "--lane-inst-phase",
         action="store_true",
         help="GnssN2Project carries every transferred lane, its board's and the relay's, through "
@@ -5184,6 +5526,16 @@ def main():
             file=sys.stderr,
         )
         print(f"  frame    {nbytes} B", file=sys.stderr)
+        if "fleet_lane_plan" in out:
+            print(
+                "  lane plan for %s; reports on %d, plans to %d + gpu"
+                % (
+                    ", ".join(out["fleet_lane_plan"]["plan_gpus"]),
+                    LANE_REPORT_PORT,
+                    LANE_PLAN_PORT,
+                ),
+                file=sys.stderr,
+            )
         print(f"  rest     {port}", file=sys.stderr)
         return
 
@@ -5499,6 +5851,8 @@ def main():
                     raise SystemExit("--lane-resteer needs --fleet-lanes")
                 elif args.lane_inst_phase:
                     raise SystemExit("--lane-inst-phase needs --fleet-lanes")
+                if args.fleet_lane_plan and not args.fleet_lanes:
+                    raise SystemExit("--fleet-lane-plan needs --fleet-lanes")
                 _missing = sorted(
                     set(_stage["tracker_stations"])
                     - set(_st)
@@ -5519,6 +5873,15 @@ def main():
             _stage["live_freq_ids"] = sorted(_lids)
             if args.lane_serve and not args.fleet_lanes:
                 raise SystemExit("--lane-serve needs --fleet-lanes")
+            if args.fleet_lane_plan:
+                if args.n2_project_source == "eigen":
+                    raise SystemExit(
+                        "--fleet-lane-plan needs --n2-project-source lanes or lanes+residual"
+                    )
+                # The telemetry sender's core (see gnss_chain_vars).
+                lane_plan_node_blocks(
+                    out, _stage, cfg, args, _gpu, _pool[(_gpu + 6) % len(_pool)]
+                )
             # The lane dump (GnssN2Project.hpp): a slot per live channel on this GPU, gated by
             # seq like the beam dump and written under <record_dir>/lanedump.
             _off = cfg["nodes"][args.node]["gpu_offsets_mod16"][_gpu]

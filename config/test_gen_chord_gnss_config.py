@@ -2462,6 +2462,188 @@ def test_upper_l_band_node():
         )
 
 
+def test_fleet_lane_plan():
+    """--fleet-lane-plan on a node: each GPU's GnssN2Project gets its report and plan buffers,
+    its name and what it wants, a GnssFleetPlanSend to the gather and a bufferRecv for the plan.
+    Wanted, as freq_id ranges that are the same on both GPUs: each chain's lobe, the
+    --lane-transfer targets and the manifest's fleet-lane-transfer, also for a chain the config
+    does not build. Without the flag the config has none of it."""
+    if kotekan_src.SRC is None:
+        print("  [SKIP] node config: no kotekan tree to render the base from")
+        return
+    xfer = "gps_l5:1160.0-1166.2"
+    live = "5940-6400"
+    lanes = ["--fleet-lanes"]
+    exc_off, off = _lane_transfer_node(xfer, exempt=live, flags=lanes)
+    exc, on = _lane_transfer_node(
+        xfer, exempt=live, flags=lanes + ["--fleet-lane-plan"]
+    )
+    check(
+        exc is None and exc_off is None,
+        "the node configs generate (%s, %s)" % (exc_off, exc),
+    )
+    if exc is not None or exc_off is not None:
+        return
+    check(
+        not any("lane_plan" in k or "lane_report" in k for k in off)
+        and not any(
+            k.startswith("lane_plan") or k.startswith("lane_report")
+            for g_ in (0, 1)
+            for k in off["gnss_n2_project"]["proj_%d" % g_]
+        ),
+        "without --fleet-lane-plan: no plan buffer, stage or key",
+    )
+    projs = [on["gnss_n2_project"]["proj_%d" % g_] for g_ in (0, 1)]
+    check(
+        projs[0]["lane_plan_wants"] == projs[1]["lane_plan_wants"],
+        "both GPUs want the same ranges: the config names no comb",
+    )
+    wants = {
+        c: g.freq_id_ranges(r)
+        for c, _, r in (w.partition(":") for w in projs[0]["lane_plan_wants"])
+    }
+    l2 = {f for f in range(5940, 6401) if 1207.1 <= f * 0.1953125 <= 1248.1}
+    check(
+        not any(re.fullmatch(r"gnss\d_gps_l2c_n2assemble", k) for k in on)
+        and wants.get("gps_l2c") == l2,
+        "gps_l2c is wanted on the relay table's channels (%d), a chain the config does not "
+        "build" % len(l2),
+    )
+    for g_ in (0, 1):
+        proj = projs[g_]
+        asm = on["gnss%d_gps_l5_n2assemble" % g_]
+        own = {f for f in asm["channel_ids"] if 5940 <= f <= 6400}
+        check(
+            proj["lane_plan_node"] == "cx51"
+            and proj["lane_plan_gpu"] == g_
+            and own
+            and own | set(asm["lane_transfer_freq_ids"]) <= wants["gps_l5"],
+            "gpu%d: named cx51/%d; gps_l5 is wanted on its %d own channels and its %d "
+            "transfer targets" % (g_, g_, len(own), len(asm["lane_transfer_freq_ids"])),
+        )
+        n_el = len(proj["tracker_stations"])
+        rep, plan = (on["gnss%d_lane_%s_buf" % (g_, k)] for k in ("report", "plan"))
+        check(
+            proj["lane_report_buf"] == "gnss%d_lane_report_buf" % g_
+            and proj["lane_plan_buf"] == "gnss%d_lane_plan_buf" % g_
+            and rep["frame_size"] == g.lane_report_bytes(n_el, g.LANE_REPORT_MAX_WANTS)
+            and plan["frame_size"] == g.lane_plan_bytes(n_el)
+            and rep["metadata_pool"] == plan["metadata_pool"] == "gnss_pool",
+            "gpu%d: the report frame holds %d entries and %d wants, the plan frame %d lanes"
+            % (
+                g_,
+                g.LANE_REPORT_MAX_ENTRIES,
+                g.LANE_REPORT_MAX_WANTS,
+                g.LANE_PLAN_MAX_LANES,
+            ),
+        )
+        send = on["gnss%d_lane_report_send" % g_]
+        recv = on["gnss%d_lane_plan_recv" % g_]
+        check(
+            send["kotekan_stage"] == "GnssFleetPlanSend"
+            and (send["server_ip"], send["server_port"]) == ("gnss", g.LANE_REPORT_PORT)
+            and send["drop_frames"] is True
+            and recv["kotekan_stage"] == "bufferRecv"
+            and recv["listen_port"] == g.LANE_PLAN_PORT + g_
+            and recv["allow_short_frames"] is True,
+            "gpu%d: reports to the gather on %d, the plan arrives on %d"
+            % (g_, g.LANE_REPORT_PORT, g.LANE_PLAN_PORT + g_),
+        )
+    check(
+        g.freq_id_runs([5, 3, 4, 9]) == "3-5,9-9"
+        and g.freq_id_ranges(g.freq_id_runs([5, 3, 4, 9])) == {3, 4, 5, 9},
+        "freq_id_runs writes what freq_id_ranges reads",
+    )
+    exc, _ = _lane_transfer_node(xfer, exempt=live, flags=["--fleet-lane-plan"])
+    check(
+        exc is not None and "--fleet-lane-plan needs --fleet-lanes" in exc,
+        "--fleet-lane-plan without --fleet-lanes refused (%s)" % exc,
+    )
+
+
+def test_fleet_lane_plan_gather():
+    """--lane-plan-node on the gather: one bufferRecv for every GPU's reports,
+    GnssFleetLanePlan with a plan buffer and a GnssFleetPlanSend per GPU of the node, and the
+    rules the manifest's lane tables give. A node without an address is refused."""
+    base = (
+        "--base",
+        BASE,
+        "--node",
+        "cx19",
+        "--gather-instance",
+        "--elem-steer-sign",
+        "1.0",
+    )
+    rc, out, err = run_gen(*base)
+    check(
+        rc == 0 and "fleet_lane_plan" not in yaml.safe_load(out),
+        "without --lane-plan-node the gather has no plan stage (rc %d)" % rc,
+    )
+    rc, out, err = run_gen(*base, "--lane-plan-node", "cx43:10.222.1.43")
+    check(
+        rc == 0, "the gather generates with a plan node (rc %d: %s)" % (rc, err[-300:])
+    )
+    if rc != 0:
+        return
+    cfg = yaml.safe_load(out)
+    plan, recv = cfg["fleet_lane_plan"], cfg["lane_report_recv"]
+    n_el = len(plan["elem_positions_enu"]) // 3
+    check(
+        plan["plan_gpus"] == ["cx43/0", "cx43/1"]
+        and plan["plan_bufs"] == ["lane_plan_cx43_0_buf", "lane_plan_cx43_1_buf"]
+        and all(
+            cfg[b]["frame_size"] == g.lane_plan_bytes(n_el) for b in plan["plan_bufs"]
+        )
+        and plan["max_lanes"] == g.LANE_PLAN_MAX_LANES
+        and plan["max_remote"] == g.LANE_PLAN_MAX_REMOTE,
+        "a plan buffer per GPU of cx43, sized as the nodes' (%d elements)" % n_el,
+    )
+    check(
+        [
+            (cfg["lane_plan_cx43_%d_send" % g_]["server_ip"],)
+            + (cfg["lane_plan_cx43_%d_send" % g_]["server_port"],)
+            for g_ in (0, 1)
+        ]
+        == [("10.222.1.43", g.LANE_PLAN_PORT), ("10.222.1.43", g.LANE_PLAN_PORT + 1)]
+        and cfg["lane_plan_cx43_0_send"]["kotekan_stage"] == "GnssFleetPlanSend",
+        "the plans go to 10.222.1.43 on %d and %d"
+        % (g.LANE_PLAN_PORT, g.LANE_PLAN_PORT + 1),
+    )
+    check(
+        recv["listen_port"] == g.LANE_REPORT_PORT
+        and recv["allow_short_frames"] is True
+        and cfg["lane_report_buf"]["frame_size"]
+        == g.lane_report_bytes(n_el, g.LANE_REPORT_MAX_WANTS)
+        and g.LANE_REPORT_PORT not in (g.TELEM_PORT, g.GATHER_SERVE_PORT, g.CUBE_PORT),
+        "the reports arrive on %d, clear of the other ports, in a frame that holds any "
+        "node's" % g.LANE_REPORT_PORT,
+    )
+    reach = dict(r.split(":") for r in plan["chain_reach_mhz"])
+    check(
+        plan["chain_gives_way"] == ["gps_l1ca:gps_l2c"]
+        and int(reach["gps_l1ca"]) >= 368
+        and int(reach["gps_l2c"]) >= 20
+        and "cs_1176" not in reach,
+        "L1 C/A reaches L2 (%s MHz) and gives way to L2C; a chain within %g MHz of its "
+        "targets keeps the common reach"
+        % (reach.get("gps_l1ca"), g.LANE_PLAN_REACH_MHZ),
+    )
+    only = [p.split(":") for p in plan["chain_prn_only"]]
+    check(
+        len(only) == 1
+        and only[0][0] == "gal_e5b"
+        and only[0][2] == "14+18"
+        and [round(int(f) * 0.1953125, 1) for f in only[0][1].split("-")]
+        == [1248.4, 1304.9],
+        "E14 and E18's E5b lanes alone over E6 (%s)" % plan["chain_prn_only"],
+    )
+    for bad in ("cx43", "cx43:gnss", "cx99:10.222.1.99"):
+        rc, _, err = run_gen(*base, "--lane-plan-node", bad)
+        check(
+            rc != 0 and "--lane-plan-node" in err, "--lane-plan-node %s refused" % bad
+        )
+
+
 def _inject_dll_spacing(cfg):
     """{chain key: dll_spacing} of every cudaGnssInject in a node config, per GPU."""
     return {
