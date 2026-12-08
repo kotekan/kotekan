@@ -56,6 +56,9 @@
  * @conf chain_gives_way    Array of strings "chain:chain,chain": the first chain gets no lane
  *                          for a PRN on a channel where one of the others has that PRN's lane
  *                          ("gps_l1ca:gps_l2c"). The PRNs of both name the same satellites.
+ * @conf chain_prn_only     Array of strings "chain:freq_id-freq_id:prn+prn": on the chain's
+ *                          wanted channels in that range only those PRNs get a lane
+ *                          ("gal_e5b:6392-6681:14+18").
  * @conf max_remote         Int. Sources from other GPUs a plan may carry; the frame must hold
  *                          them (default: what the frame holds beside @c max_lanes).
  * @conf max_lanes          Int. Lanes a plan may hold (4096).

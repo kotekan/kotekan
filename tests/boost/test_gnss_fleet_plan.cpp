@@ -116,12 +116,10 @@ BOOST_AUTO_TEST_CASE(nearest_good_channel_from_any_gpu) {
     BOOST_TEST(st.rejected == 1); // 6129
     BOOST_TEST(st.wanted == 7);   // the gal_e5b wants; gal_e5a has no lane anywhere
     BOOST_TEST(st.unfilled == 1); // 6020
-    // An own channel with a good lane is named, not sent.
-    const PlanLane* l = find(pl, 10, 6145);
-    BOOST_REQUIRE(l);
-    BOOST_TEST(l->n_src == 1);
-    BOOST_TEST(l->src[0].freq_id == 6145);
-    BOOST_TEST(l->src[0].remote == -1);
+    // A channel the GPU measures the satellite on needs no lane: its board has it.
+    BOOST_TEST(find(pl, 10, 6145) == nullptr);
+    BOOST_TEST(find(pl, 10, 6161) == nullptr);
+    const PlanLane* l = nullptr;
     // 6129's own lane matches no neighbour: the channel takes the other GPU's 6142, and so do
     // the gap channels below it, which the local carry would have filled from 6129.
     for (int fid : {6129, 6113, 6097}) {
@@ -208,6 +206,28 @@ BOOST_AUTO_TEST_CASE(a_far_chain_gives_way) {
     }
     // The L1 lane that gave way is not carried either.
     BOOST_TEST(pl.remote.size() == 1u);
+    // It gives way to an L2C lane the GPU measures on the channel itself, too.
+    a.entries.push_back(sky.lane("gps_l2c", 16, 6270, 0.9));
+    pl = fp::choose({a, b}, a, sky.geo, par, 1000.5);
+    BOOST_REQUIRE(pl.lanes.size() == 1u);
+    BOOST_TEST(pl.lanes[0].prn == 5);
+}
+
+// A target range limited to some PRNs: E14 and E18 send no E6 pilot, so their E5b lanes go
+// over E6's channels, and no other satellite's do.
+BOOST_AUTO_TEST_CASE(a_range_for_some_prns_only) {
+    Sky sky;
+    PlanReport a = report("cx43", 0, 1000.0);
+    a.entries = {sky.lane("gal_e5b", 14, 6177, 0.9), sky.lane("gal_e5b", 10, 6177, 0.9)};
+    a.wants = {{"gal_e5b", 6145}, {"gal_e5b", 6545}};
+    fp::Params par;
+    par.chain_reach_mhz["gal_e5b"] = 100.0;
+    par.prn_only.push_back({"gal_e5b", 6392, 6681, {14, 18}});
+    const LanePlan pl = fp::choose({a}, a, sky.geo, par, 1000.5);
+    BOOST_TEST(find(pl, 14, 6145) != nullptr);
+    BOOST_TEST(find(pl, 10, 6145) != nullptr);
+    BOOST_TEST(find(pl, 14, 6545) != nullptr);
+    BOOST_TEST(find(pl, 10, 6545) == nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(frames_round_trip) {

@@ -388,6 +388,13 @@ struct Params {
     /// chain -> the chains it gives way to: it gets no lane for a PRN on a channel where one
     /// of them has a lane of that PRN. The PRNs of both must name the same satellites.
     std::map<std::string, std::vector<std::string>> gives_way;
+    /// A chain's wanted channels lo..hi that only the PRNs listed get a lane on.
+    struct PrnOnly {
+        std::string chain;
+        int lo = 0, hi = 0;
+        std::set<int> prns;
+    };
+    std::vector<PrnOnly> prn_only;
 };
 
 constexpr double CHANNEL_HZ = 195312.5;
@@ -424,9 +431,9 @@ inline double neighbour_overlap(const PlanEntry& a, const PlanEntry& b, const El
 /// The plan for the GPU that sent @p want, from every GPU's newest report (@p want among them
 /// or not). Per (chain, PRN, wanted channel): the satellite's measured lanes of that chain on
 /// any GPU that are fresh and coherent and agree with a neighbouring channel's; of those the
-/// one on the channel itself, else the nearest below and the nearest above within reach.
-/// A satellite with no such source gets no lane on that channel, and neither does a chain
-/// where one it gives way to has that satellite's lane.
+/// nearest below the channel and the nearest above, within reach. No lane where the GPU
+/// measures the satellite on the wanted channel itself (its board has that one), where no
+/// source is in reach, or where a chain it gives way to has the satellite's lane.
 inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport& want,
                        const ElemSteer& geo, const Params& par, double now_utc,
                        Stats* stats = nullptr) {
@@ -505,7 +512,7 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
     struct Pick {
         const PlanWant* w;
         int prn;
-        const Cand *on, *lo, *hi;
+        const Cand *lo, *hi;
     };
     std::vector<Pick> picks;
     std::set<std::tuple<std::string, int, int>> have; // (chain, prn, wanted channel)
@@ -514,22 +521,25 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
         const int reach_w = far == par.chain_reach_mhz.end()
                                 ? reach
                                 : (int)std::floor(far->second * 1e6 / CHANNEL_HZ);
+        const std::set<int>* only = nullptr;
+        for (const Params::PrnOnly& p : par.prn_only)
+            if (p.chain == w.chain && p.lo <= w.freq_id && w.freq_id <= p.hi)
+                only = &p.prns;
         for (const auto& kv : sats) {
-            if (kv.first.first != w.chain)
+            if (kv.first.first != w.chain || (only && !only->count(kv.first.second)))
                 continue;
-            const Cand *on = nullptr, *lo = nullptr, *hi = nullptr;
+            const Cand *lo = nullptr, *hi = nullptr;
+            bool on = false;
             for (const Cand& c : kv.second) {
                 if (!c.ok)
                     continue;
                 const int df = c.e->freq_id - w.freq_id;
-                if (df == 0) {
-                    if (!on || c.e->coh > on->e->coh)
-                        on = &c;
-                } else if (df < 0 && -df <= reach_w) {
+                if (df == 0)
+                    on = true;
+                else if (df < 0 && -df <= reach_w)
                     lo = &c; // sorted: the last one below is the nearest
-                } else if (df > 0 && df <= reach_w && !hi) {
+                else if (df > 0 && df <= reach_w && !hi)
                     hi = &c;
-                }
             }
             if (stats) {
                 ++stats->wanted;
@@ -537,8 +547,9 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
             }
             if (!on && !lo && !hi)
                 continue;
-            picks.push_back(Pick{&w, kv.first.second, on, lo, hi});
             have.insert(std::make_tuple(w.chain, kv.first.second, w.freq_id));
+            if (!on)
+                picks.push_back(Pick{&w, kv.first.second, lo, hi});
         }
     }
     for (const Pick& k : picks) {
@@ -553,15 +564,10 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
         l.chain = k.w->chain;
         l.prn = k.prn;
         l.freq_id = k.w->freq_id;
-        if (k.on) {
-            l.n_src = 1;
-            l.src[0] = source(*k.on);
-        } else {
-            if (k.lo)
-                l.src[l.n_src++] = source(*k.lo);
-            if (k.hi)
-                l.src[l.n_src++] = source(*k.hi);
-        }
+        if (k.lo)
+            l.src[l.n_src++] = source(*k.lo);
+        if (k.hi)
+            l.src[l.n_src++] = source(*k.hi);
         pl.lanes.push_back(l);
     }
     return pl;

@@ -210,9 +210,9 @@
  * to the gather), and reads the plan the gather sends back: per satellite and carried channel,
  * the one or two measured channels to take the lane from, on any GPU. The plan's lanes join the
  * board's on those channels, evaluated every fleet_lane_rebuild_s like the fleet lanes (a source
- * on this GPU from the board as it is then). On a channel a chain wants carried the board's lane
- * of that chain is not used, and no transfer made on this GPU is used anywhere: such a channel
- * has the plan's lane or none. A plan older than lane_plan_max_age_s on the data
+ * on this GPU from the board as it is then). No transfer made on this GPU is used, nor a
+ * chain's own lane on its skirt (lane_plan_skirt): a carried channel has the plan's lane or
+ * none. A plan older than lane_plan_max_age_s on the data
  * clock is not used: the carried channels then have no lanes of their own satellites, and
  * lane_plan_stale_frames_total counts the frames. Lanes posted at set_lanes are not used (its
  * delays, phase table and protected sources are). The stage never waits on either buffer.
@@ -223,8 +223,12 @@
  * @conf lane_plan_max_age_s  Double. The oldest plan used, from the frame it answers (3.0).
  * @conf lane_plan_node       String. This node's name in the reports.
  * @conf lane_plan_gpu        Int. This GPU's index in the reports.
- * @conf lane_plan_wants      Array of strings "chain:freq_id,freq_id,...": the carried channels
- *                            of each chain, where this GPU needs the plan's lanes.
+ * @conf lane_plan_wants      Array of strings "chain:freq_id,freq_id,...": the channels where
+ *                            this GPU needs the plan's lanes of each chain, for the satellites
+ *                            the board holds no measured lane of there.
+ * @conf lane_plan_skirt      Array of strings, as lane_plan_wants: a chain's own channels where
+ *                            its signal is weak. Wanted too, and the board's lane of the chain
+ *                            there is neither used nor reported.
  *
  * Lane dump. With lane_dump_buf (and lanes), the first frame of every lane_dump_period_s block
  * of sequence numbers (so every node dumps the same frames) records, per live channel, the raw
@@ -546,7 +550,8 @@ private:
     double lane_plan_max_age_s = 3.0;
     std::string plan_node;
     int plan_gpu = 0;
-    std::vector<gnss::PlanWant> plan_wants;
+    std::vector<gnss::PlanWant> plan_wants; ///< every wanted pair, the skirt's among them
+    std::vector<gnss::PlanWant> plan_skirt;
     std::mutex plan_mtx; ///< guards the pending plan between plan_reader and main_thread
     gnss::LanePlan plan_pending;
     bool plan_pending_set = false;
@@ -566,8 +571,8 @@ private:
     };
     std::vector<std::vector<PlanVec>> plan_v; ///< [channel], strongest first
     std::map<int, int> plan_f_of_fid;         ///< live channel index by freq_id
-    /// Per channel: the chains whose lane there is carried (lane_plan_wants)
-    std::vector<std::set<std::string>> plan_want_chains;
+    /// Per channel: the chains whose own lane there is not used (lane_plan_skirt)
+    std::vector<std::set<std::string>> plan_skirt_chains;
     /// Reads plan_buf until shutdown, leaving the newest plan in plan_pending.
     void plan_reader();
     /// The board's measured lanes and this GPU's wants, into a report frame.

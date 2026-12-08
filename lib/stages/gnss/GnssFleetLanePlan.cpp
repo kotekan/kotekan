@@ -62,6 +62,25 @@ GnssFleetLanePlan::GnssFleetLanePlan(Config& config, const std::string& unique_n
             at = comma + 1;
         }
     }
+    for (const std::string& e :
+         config.get_default<std::vector<std::string>>(unique_name, "chain_prn_only", {})) {
+        fp::Params::PrnOnly p;
+        const size_t c1 = e.find(':'), c2 = e.find(':', c1 + 1), dash = e.find('-', c1 + 1);
+        if (c1 == std::string::npos || c2 == std::string::npos || dash == std::string::npos
+            || dash > c2 || c2 + 1 == e.size())
+            FATAL_ERROR("GnssFleetLanePlan: chain_prn_only '{:s}' is not "
+                        "chain:freq_id-freq_id:prn+prn",
+                        e);
+        p.chain = e.substr(0, c1);
+        p.lo = std::stoi(e.substr(c1 + 1, dash - c1 - 1));
+        p.hi = std::stoi(e.substr(dash + 1, c2 - dash - 1));
+        for (size_t at = c2 + 1; at <= e.size();) {
+            const size_t plus = std::min(e.find('+', at), e.size());
+            p.prns.insert(std::stoi(e.substr(at, plus - at)));
+            at = plus + 1;
+        }
+        par.prn_only.push_back(p);
+    }
     max_lanes = (size_t)config.get_default<int>(unique_name, "max_lanes", 4096);
     size_t frame = plan_bufs.empty() ? 0 : (size_t)plan_bufs[0]->frame_size;
     for (const Buffer* b : plan_bufs)
