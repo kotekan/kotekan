@@ -363,6 +363,14 @@ struct Params {
 
 constexpr double CHANNEL_HZ = 195312.5;
 
+/// What one choose() saw, for the gauges.
+struct Stats {
+    int candidates = 0; ///< fresh, coherent measured lanes on any GPU
+    int rejected = 0;   ///< ... that matched no neighbouring channel
+    int wanted = 0;     ///< (satellite, wanted channel) pairs with a candidate of the chain
+    int unfilled = 0;   ///< ... that got no source within reach
+};
+
 /// overlap^2 of lane @p a, turned from its channel to @p b's by the geometric delay along
 /// a's line of sight, with lane @p b. @p sh is scratch.
 inline double neighbour_overlap(const PlanEntry& a, const PlanEntry& b, const ElemSteer& geo,
@@ -390,7 +398,8 @@ inline double neighbour_overlap(const PlanEntry& a, const PlanEntry& b, const El
 /// one on the channel itself, else the nearest below and the nearest above within reach.
 /// A satellite with no such source gets no lane on that channel.
 inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport& want,
-                       const ElemSteer& geo, const Params& par, double now_utc) {
+                       const ElemSteer& geo, const Params& par, double now_utc,
+                       Stats* stats = nullptr) {
     struct Cand {
         const PlanReport* r;
         const PlanEntry* e;
@@ -432,8 +441,13 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
             if (n_seen > 0 && n_agree == 0)
                 ok[i] = 0;
         }
-        for (size_t i = 0; i < c.size(); ++i)
+        for (size_t i = 0; i < c.size(); ++i) {
             c[i].ok = ok[i];
+            if (stats) {
+                ++stats->candidates;
+                stats->rejected += !ok[i];
+            }
+        }
     }
     LanePlan pl;
     pl.n_elem = want.n_elem;
@@ -475,6 +489,10 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
                 } else if (df > 0 && df <= reach && !hi) {
                     hi = &c;
                 }
+            }
+            if (stats) {
+                ++stats->wanted;
+                stats->unfilled += !on && !lo && !hi;
             }
             if (!on && !lo && !hi)
                 continue;

@@ -110,7 +110,12 @@ struct Fleet {
 
 BOOST_AUTO_TEST_CASE(nearest_good_channel_from_any_gpu) {
     Fleet f;
-    const LanePlan pl = fp::choose(f.reports, f.reports[0], f.sky.geo, fp::Params(), 1001.0);
+    fp::Stats st;
+    const LanePlan pl = fp::choose(f.reports, f.reports[0], f.sky.geo, fp::Params(), 1001.0, &st);
+    BOOST_TEST(st.candidates == 7);
+    BOOST_TEST(st.rejected == 1); // 6129
+    BOOST_TEST(st.wanted == 7);   // the gal_e5b wants; gal_e5a has no lane anywhere
+    BOOST_TEST(st.unfilled == 1); // 6020
     // An own channel with a good lane is named, not sent.
     const PlanLane* l = find(pl, 10, 6145);
     BOOST_REQUIRE(l);
