@@ -31,7 +31,8 @@ under catnum + 10000) and per pass:
   prior   else the slow product: the satellite's frame and clock line, with the dt of the same
           pass on an earlier day (the ground track repeats every dt_repeat_s; a pass within
           --match-min minutes of k repeats, the smallest k first; k = 0 is the same orbit seen
-          at the other site). The product lists only passes it could measure well, so a pass
+          at the other site), plus k times the satellite's own dt drift per repeat where two
+          pairs of passes a repeat apart give one. The product lists only passes it could measure well, so a pass
           may be missing: then the dt the rest of the train had on that orbit (the satellites
           follow one ground track minutes apart and share most of dt) plus this satellite's
           usual offset from the train, else the median dt of its passes.
@@ -146,6 +147,19 @@ def train_dt(sats, norad, tca, repeat_s, match_s, max_k=4):
     return None
 
 
+def repeat_drift(passes, repeat_s, match_s):
+    """dt's change over one ground-track repeat (s), the median over this satellite's pairs of
+    the same pass one repeat apart; 0 with fewer than two pairs. Against fixed elements dt
+    drifts with their mean-motion error: -0.015 to -0.067 s a day on 12-08."""
+    d = []
+    for q in passes:
+        c = [p for p in passes if abs(q["t_unix"] - (p["t_unix"] + repeat_s)) <= match_s]
+        if c:
+            p = min(c, key=lambda p: abs(q["t_unix"] - (p["t_unix"] + repeat_s)))
+            d.append(q["dt_s"] - p["dt_s"])
+    return statistics.median(d) if len(d) >= 2 else 0.0
+
+
 def prior_term(rec, sat, repeat_s, match_s, max_k=4, sats=None, norad=None):
     """(corr, None) from the slow product's entry `sat` for this record, or (None, reason)."""
     if sat.get("status") != "ok" or "clock" not in sat or "frame" not in sat:
@@ -162,7 +176,12 @@ def prior_term(rec, sat, repeat_s, match_s, max_k=4, sats=None, norad=None):
         cand = [p for p in passes if abs(tca - (p["t_unix"] + k * repeat_s)) <= match_s]
         if cand:
             p = min(cand, key=lambda p: abs(tca - (p["t_unix"] + k * repeat_s)))
-            best = (p["dt_s"], "pass %s + %d repeats" % (p["t_utc"], k), p.get("dt_err_s"))
+            drift = repeat_drift(passes, repeat_s, match_s) if k else 0.0
+            best = (
+                p["dt_s"] + k * drift,
+                "pass %s + %d repeats" % (p["t_utc"], k) + (" %+.3f s drift" % (k * drift) if drift else ""),
+                p.get("dt_err_s"),
+            )
             break
     if best is None and sats is not None:
         tr = train_dt(sats, norad, tca, repeat_s, max(match_s, TRAIN_S), max_k)

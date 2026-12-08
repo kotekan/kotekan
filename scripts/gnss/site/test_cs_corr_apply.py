@@ -118,6 +118,22 @@ class TestApply(unittest.TestCase):
             with self.assertRaises(ValueError):
                 [int(r["prn"]) for r in ca.load_json(p)["records"]]
 
+    def test_prior_follows_the_daily_drift(self):
+        # two pairs of passes a repeat apart, each 0.04 s more negative the second day: the pass
+        # one repeat on gets yesterday's dt less 0.04
+        pr = prior()
+        t1 = T0 + 300.0 - REPEAT
+        mk = lambda t, d: dict(t_utc=ca.iso(t), t_unix=t, dt_s=d, dt_err_s=0.004)
+        pr["satellites"]["69582"]["passes"] = [
+            mk(t1 - REPEAT, -0.160), mk(t1 - REPEAT + 6600, -0.110), mk(t1, -0.200), mk(t1 + 6600, -0.150)]
+        doc, _ = ca.apply(staging(), pr, None, DB)
+        c = doc["records_corr"][0]["corr"]
+        self.assertAlmostEqual(c["along_dt_s"], -0.240, places=3)
+        self.assertIn("drift", c["dt_from"])
+        # one pair only: no drift taken
+        pr["satellites"]["69582"]["passes"] = [mk(t1 - REPEAT, -0.160), mk(t1, -0.200)]
+        self.assertAlmostEqual(ca.apply(staging(), pr, None, DB)[0]["records_corr"][0]["corr"]["along_dt_s"], -0.200, places=3)
+
     def test_live_needs_high_rows(self):
         doc, _ = ca.apply(staging(), prior(), live(dt_basis="all"), DB)
         c = doc["records_corr"][0]["corr"]
