@@ -154,6 +154,15 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     if (in_bad_feed_mask_buf != nullptr)
         in_bad_feed_mask_buf->register_consumer(unique_name);
 
+    // Optional DTV gate, consumed 1:1 with the correlation frames.
+    in_dtv_gate_buf =
+        config.exists(unique_name, "in_dtv_gate_buf") ? get_buffer("in_dtv_gate_buf") : nullptr;
+    if (in_dtv_gate_buf != nullptr) {
+        in_dtv_gate_buf->register_consumer(unique_name);
+        n_dtv_gauge = &Metrics::instance().add_gauge(
+            "kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv", unique_name, {"freq_id"});
+    }
+
     // Sanity checks on initialization
     {
         // number of frequencies in incoming frames from n2k
@@ -248,6 +257,7 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     _n_usable_variance_pairs = std::vector<int32_t>(_num_freq_per_n2k_frame, 0);
     _n_rfi_samples_in_vis = std::vector<uint64_t>(_num_freq_per_n2k_frame, 0);
     _n_pl_samples_in_vis = std::vector<uint64_t>(_num_freq_per_n2k_frame, 0);
+    _n_dtv_samples_in_vis = std::vector<uint64_t>(_num_freq_per_n2k_frame, 0);
     _accum_bad_feed_mask = std::vector<uint8_t>(_num_elements, 1u);
 
     _vis_samples_in_out_frame = 0;
@@ -291,6 +301,11 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     in_rfiframemask_buf->require_frame_desc(kotekan::GenericNDArray::describe(
         kotekan::uint8, "RFIFrameMask", {_n_integrations_per_n2k_frame, _num_freq_per_n2k_frame},
         {"Tc", "F"}, {_n_fpga_samples_per_n2k_correlation, 1}));
+
+    if (in_dtv_gate_buf != nullptr)
+        in_dtv_gate_buf->require_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::uint8, "dtv_gate", {_n_integrations_per_n2k_frame, _num_freq_per_n2k_frame},
+            {"Tc", "F"}, {_n_fpga_samples_per_n2k_correlation, 1}));
 
     if (in_bad_feed_mask_buf != nullptr) {
         // The mask is consumed 1:1 with the correlation frames, so each mask frame must be
@@ -342,6 +357,17 @@ void N2Accumulate::main_thread() {
         "kotekan_N2accumulate_samples_in_accumulated_out_frame", unique_name);
     auto& skipped_input_frames = Metrics::instance().add_gauge(
         "kotekan_N2accumulate_skipped_frames", unique_name, {"freq_id", "reason"});
+    // DTV gate frames full when a correlation frame is taken, and how often the correlation
+    // buffer was full after waiting for the gate; registered only with the gate input
+    kotekan::prometheus::Gauge* dtv_gate_full_frames_metric = nullptr;
+    kotekan::prometheus::Counter* dtv_gate_stalls_metric = nullptr;
+    uint64_t dtv_gate_stalls = 0;
+    if (in_dtv_gate_buf != nullptr) {
+        dtv_gate_full_frames_metric = &Metrics::instance().add_gauge(
+            "kotekan_N2accumulate_dtv_gate_full_frames", unique_name);
+        dtv_gate_stalls_metric = &Metrics::instance().add_counter(
+            "kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total", unique_name);
+    }
 
     frameID in_frame_id(in_buf);
     frameID in_counts_frame_id(in_counts_buf);
@@ -349,6 +375,7 @@ void N2Accumulate::main_thread() {
     frameID in_plcounts_frame_id(in_plcounts_buf);
     frameID in_rfiframemask_frame_id(in_rfiframemask_buf);
     int in_bad_feed_mask_frame_id = 0; // only used when the mask input is wired
+    int in_dtv_gate_frame_id = 0;      // only used when the gate input is wired
     frameID out_frame_id(out_buf);
 
     int previous_in_frame_id = -1;
@@ -357,6 +384,7 @@ void N2Accumulate::main_thread() {
     int previous_in_plcounts_frame_id = -1;
     int previous_in_rfiframemask_frame_id = -1;
     int previous_in_bad_feed_mask_frame_id = -1; // only used when the mask input is wired
+    int previous_in_dtv_gate_frame_id = -1;      // only used when the gate input is wired
     bool have_previous_seq = false;
     int64_t previous_seq = 0;
     std::vector<int> coarse_freq_order;
@@ -380,6 +408,8 @@ void N2Accumulate::main_thread() {
     const int32_t* plcounts_t1 = nullptr;
     const uint8_t* rfiframemask_t0 = nullptr;
     const uint8_t* rfiframemask_t1 = nullptr;
+    const uint8_t* dtv_gate_t0 = nullptr;
+    const uint8_t* dtv_gate_t1 = nullptr;
 
     // EOP at target fringestop time.
     EOP target_eop = eop_null;
@@ -396,6 +426,7 @@ void N2Accumulate::main_thread() {
 
     // track the number of skipped input frames per frequency
     std::vector<uint64_t> _vis_input_frames_skipped_rfi(_num_freq_per_n2k_frame, 0);
+    std::vector<uint64_t> _vis_input_frames_skipped_dtv(_num_freq_per_n2k_frame, 0);
 
 #ifdef WITH_OMP
     [[maybe_unused]] double prof_last_time = omp_get_wtime();
@@ -454,6 +485,26 @@ void N2Accumulate::main_thread() {
                 break;
         }
 
+        // Fetch the DTV gate of this frame, when wired. The producer runs beside the GPU
+        // chain, so its frame is normally full before the correlation frame; a wait here
+        // holds correlation frames, and the GPU stalls when none is free.
+        const uint8_t* dtv_gate = nullptr;
+        if (in_dtv_gate_buf != nullptr) {
+            dtv_gate_full_frames_metric->set(in_dtv_gate_buf->get_num_full_frames());
+            DEBUG("Waiting for new DTV gate frame {:s}[{:d}].", in_dtv_gate_buf->buffer_name,
+                  in_dtv_gate_frame_id);
+            dtv_gate = in_dtv_gate_buf->wait_for_full_frame(unique_name, in_dtv_gate_frame_id);
+            if (dtv_gate == nullptr)
+                break;
+            if (in_buf->get_num_full_frames() == in_buf->num_frames) {
+                if (dtv_gate_stalls++ == 0)
+                    WARN("Correlation buffer {:s} is full after the wait for DTV gate frame "
+                         "{:s}[{:d}]; further cases are only counted",
+                         in_buf->buffer_name, in_dtv_gate_buf->buffer_name, in_dtv_gate_frame_id);
+                dtv_gate_stalls_metric->inc();
+            }
+        }
+
         // Get metadata for all incoming frames.
         std::shared_ptr<chordMetadata> frame_metadata = get_chord_metadata(in_buf, in_frame_id);
 
@@ -507,13 +558,27 @@ void N2Accumulate::main_thread() {
             }
         }
 
+        std::shared_ptr<chordMetadata> dtv_gate_metadata;
+        if (in_dtv_gate_buf != nullptr) {
+            dtv_gate_metadata = get_chord_metadata(in_dtv_gate_buf, in_dtv_gate_frame_id);
+            if (frame_metadata->get_fpga_seq_num() != dtv_gate_metadata->get_fpga_seq_num()) {
+                FATAL_ERROR("Correlation buffer {:s}[{:d}] seq={:d} has lost synchronization with "
+                            "DTV gate buffer {:s}[{:d}] seq={:d}",
+                            in_buf->buffer_name, in_frame_id, frame_metadata->get_fpga_seq_num(),
+                            in_dtv_gate_buf->buffer_name, in_dtv_gate_frame_id,
+                            dtv_gate_metadata->get_fpga_seq_num());
+            }
+        }
+
         // Counts and masks must refer to the same times and frequencies as the correlations.
-        const std::array<std::pair<const char*, std::shared_ptr<chordMetadata>>, 5> stream_metadata{
-            {{"correlation", frame_metadata},
-             {"counts", counts_metadata},
-             {"RFI counts", rficounts_metadata},
-             {"packet-loss counts", plcounts_metadata},
-             {"RFI frame mask", rfiframemask_metadata}}};
+        std::vector<std::pair<const char*, std::shared_ptr<chordMetadata>>> stream_metadata{
+            {"correlation", frame_metadata},
+            {"counts", counts_metadata},
+            {"RFI counts", rficounts_metadata},
+            {"packet-loss counts", plcounts_metadata},
+            {"RFI frame mask", rfiframemask_metadata}};
+        if (in_dtv_gate_buf != nullptr)
+            stream_metadata.emplace_back("DTV gate", dtv_gate_metadata);
         for (const auto& stream : stream_metadata) {
             if (!stream.second->has_coarse_freq()) {
                 FATAL_ERROR("N2Accumulate missing coarse-frequency metadata in {} stream",
@@ -713,6 +778,8 @@ void N2Accumulate::main_thread() {
                 rficounts_t0 = rficounts + rfipl_offset_t;
                 plcounts_t0 = plcounts + rfipl_offset_t;
                 rfiframemask_t0 = rfiframemask + rfipl_offset_t;
+                if (dtv_gate != nullptr)
+                    dtv_gate_t0 = dtv_gate + rfipl_offset_t;
                 continue;
             }
 
@@ -722,6 +789,8 @@ void N2Accumulate::main_thread() {
             rficounts_t1 = rficounts + rfipl_offset_t;
             plcounts_t1 = plcounts + rfipl_offset_t;
             rfiframemask_t1 = rfiframemask + rfipl_offset_t;
+            if (dtv_gate != nullptr)
+                dtv_gate_t1 = dtv_gate + rfipl_offset_t;
 
             EOP eop_t0 =
                 _tel.get_EOP_at_time(_tel.to_time(seq - _n_fpga_samples_per_n2k_correlation / 2));
@@ -742,6 +811,14 @@ void N2Accumulate::main_thread() {
                 if ((!rfiframemask_t0[f]) || (!rfiframemask_t1[f])) {
                     _n_rfi_samples_in_vis[f] += n_samples_per_pair;
                     _vis_input_frames_skipped_rfi.at(f) += 1;
+                    continue;
+                }
+
+                // DTV gate, the same skip. Lost samples stay in the packet-loss count.
+                if (dtv_gate != nullptr && ((!dtv_gate_t0[f]) || (!dtv_gate_t1[f]))) {
+                    _n_dtv_samples_in_vis[f] +=
+                        n_samples_per_pair - plcounts_t0[f] - plcounts_t1[f];
+                    _vis_input_frames_skipped_dtv.at(f) += 1;
                     continue;
                 }
 
@@ -787,6 +864,9 @@ void N2Accumulate::main_thread() {
                 for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
                     skipped_input_frames.labels({std::to_string(coarse_freq.at(f)), "rfi"})
                         .set(_vis_input_frames_skipped_rfi.at(f));
+                    if (in_dtv_gate_buf != nullptr)
+                        skipped_input_frames.labels({std::to_string(coarse_freq.at(f)), "dtv"})
+                            .set(_vis_input_frames_skipped_dtv.at(f));
                 }
                 output_and_reset(in_frame_id, in_rfiframemask_frame_id, out_frame_id);
 
@@ -795,6 +875,8 @@ void N2Accumulate::main_thread() {
                 _n_dtv_mask_enabled_ticks = 0;
                 std::fill(_vis_input_frames_skipped_rfi.begin(),
                           _vis_input_frames_skipped_rfi.end(), 0);
+                std::fill(_vis_input_frames_skipped_dtv.begin(),
+                          _vis_input_frames_skipped_dtv.end(), 0);
                 _accum_fpga_start_tick = seq + _n_fpga_samples_per_n2k_correlation;
                 _accum_bin_idx = next_bin_idx;
                 target_eop = get_accum_bin_EOP(next_bin_idx);
@@ -840,6 +922,12 @@ void N2Accumulate::main_thread() {
             previous_in_bad_feed_mask_frame_id = in_bad_feed_mask_frame_id;
             in_bad_feed_mask_frame_id =
                 (in_bad_feed_mask_frame_id + 1) % in_bad_feed_mask_buf->num_frames;
+        }
+        if (in_dtv_gate_buf != nullptr) {
+            if (previous_in_dtv_gate_frame_id != -1)
+                in_dtv_gate_buf->mark_frame_empty(unique_name, previous_in_dtv_gate_frame_id);
+            previous_in_dtv_gate_frame_id = in_dtv_gate_frame_id;
+            in_dtv_gate_frame_id = (in_dtv_gate_frame_id + 1) % in_dtv_gate_buf->num_frames;
         }
     }
 }
@@ -1310,8 +1398,8 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         meta->frame_length_fpga_ticks = ticks_in_accum;
         meta->n_valid_fpga_ticks = _n_valid_fpga_samples_in_vis.at(f);
         meta->n_rfi_fpga_ticks = _n_rfi_samples_in_vis.at(f);
-        meta->n_rfi_only_fpga_ticks =
-            ticks_in_accum - _n_valid_fpga_samples_in_vis.at(f) - _n_pl_samples_in_vis.at(f);
+        meta->n_rfi_only_fpga_ticks = ticks_in_accum - _n_valid_fpga_samples_in_vis.at(f)
+                                      - _n_pl_samples_in_vis.at(f) - _n_dtv_samples_in_vis.at(f);
         meta->n_pl_fpga_ticks = _n_pl_samples_in_vis.at(f);
         meta->n_rfi_first_stage_enabled_fpga_ticks = _n_rfi_first_stage_enabled_ticks;
         meta->n_dtv_mask_enabled_fpga_ticks = _n_dtv_mask_enabled_ticks;
@@ -1335,6 +1423,9 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         n_pl_gauge.labels({fid}).set(static_cast<float>(meta->n_pl_fpga_ticks) / ticks_in_accum);
         n_rfi_gauge.labels({fid}).set(static_cast<float>(meta->n_rfi_fpga_ticks) / ticks_in_accum);
         n_rfi_only_gauge.labels({fid}).set(static_cast<float>(meta->n_rfi_only_fpga_ticks)
+                                           / ticks_in_accum);
+        if (n_dtv_gauge != nullptr)
+            n_dtv_gauge->labels({fid}).set(static_cast<float>(_n_dtv_samples_in_vis.at(f))
                                            / ticks_in_accum);
 
         // Sample numbers for normalizing variaces/weights
@@ -1512,6 +1603,7 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
     std::fill(_n_usable_variance_pairs.begin(), _n_usable_variance_pairs.end(), 0);
     std::fill(_n_rfi_samples_in_vis.begin(), _n_rfi_samples_in_vis.end(), 0);
     std::fill(_n_pl_samples_in_vis.begin(), _n_pl_samples_in_vis.end(), 0);
+    std::fill(_n_dtv_samples_in_vis.begin(), _n_dtv_samples_in_vis.end(), 0);
     std::fill(_accum_bad_feed_mask.begin(), _accum_bad_feed_mask.end(), 1u);
 
 #ifdef WITH_OMP
