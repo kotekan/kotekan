@@ -60,6 +60,30 @@ else()
 endif()
 
 
+# CUDA for the SBC F-engine only (cudaFengine, Jetson): the CUDA language and toolkit without the CUDA GPU
+# framework (USE_CUDA builds lib/cuda and defines WITH_CUDA). Detected whenever the framework is off; on the
+# Jetson nvcc is not on PATH, so configure with -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc.
+if(NOT CUDAToolkit_FOUND)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(CMAKE_CUDA_COMPILER)
+        if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND "$ENV{CUDAARCHS}" STREQUAL "" AND CMAKE_VERSION
+                                                                                     VERSION_GREATER_EQUAL 3.24)
+            set(CMAKE_CUDA_ARCHITECTURES
+                native
+                CACHE STRING "CUDA architectures to build")
+        endif()
+        enable_language(CUDA)
+        find_package(CUDAToolkit QUIET)
+        if(CUDAToolkit_FOUND)
+            kmsg_status("CUDA compiler found: cudaFengine (SBC F-engine) can be built (CUDA framework off).")
+        endif()
+        # Keep the imported targets (CUDA::cudart, CUDA::cufft) but not CUDAToolkit_FOUND: it switches on the
+        # CUDA framework (lib/cuda, external, metadata).
+        unset(CUDAToolkit_FOUND)
+    endif()
+endif()
+
 # HIP
 if("${USE_HIP}" STREQUAL "AUTO" OR "${USE_HIP}" STREQUAL "ON")
     find_package(HIP)

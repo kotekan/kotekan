@@ -146,12 +146,26 @@ if(FFTW_FOUND)
     target_link_libraries(kotekan_stages PRIVATE ${FFTW_LIBRARIES})
 endif()
 
-# Mali F-engine: the SBC GPU's own OpenCL driver through the ICD loader; independent of USE_OPENCL
-# (which builds lib/opencl for CHIME).
+# SBC GPU F-engines on a shared base (adcFengine), each independent of USE_OPENCL / USE_CUDA (which build the
+# CHIME/CHORD GPU frameworks in lib/opencl and lib/cuda):
+#   maliFengine: the SBC GPU's own OpenCL driver through the ICD loader (Orange Pi 5 Pro, Mali-G610);
+#   cudaFengine: CUDA + cuFFT (Jetson Orin Nano), when the CUDA language is enabled (FeatureGPU.cmake).
+set(ADC_FENGINE OFF)
 find_package(OpenCL QUIET)
 if(OpenCL_FOUND)
     target_sources(kotekan_stages PRIVATE maliFengine.cpp maliFengineKernel.cpp)
     target_link_libraries(kotekan_stages PRIVATE OpenCL::OpenCL)
+    set(ADC_FENGINE ON)
+endif()
+get_property(_enabled_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+if("CUDA" IN_LIST _enabled_languages AND TARGET CUDA::cufft)
+    target_sources(kotekan_stages PRIVATE cudaFengine.cpp cudaFengineKernel.cu)
+    target_link_libraries(kotekan_stages PRIVATE CUDA::cudart CUDA::cufft)
+    set_source_files_properties(cudaFengineKernel.cu PROPERTIES COMPILE_OPTIONS "-O3")
+    set(ADC_FENGINE ON)
+endif()
+if(ADC_FENGINE)
+    target_sources(kotekan_stages PRIVATE adcFengine.cpp)
 endif()
 
 if(ASDF_CXX_FOUND)
