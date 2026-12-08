@@ -491,6 +491,7 @@ void v4l2Input::run_zero_copy() {
     uint64_t frame_count = 0, expected_seq = 0;
     bool first = true;
     int waited_ms = 0;
+    double next_qbuf = 0; // fps cap (zero copy): earliest CLOCK_MONOTONIC time for the next QBUF
     while (!stop_thread) {
         pollfd p = {fd, POLLIN, 0};
         int r = poll(&p, 1, 100);
@@ -513,31 +514,16 @@ void v4l2Input::run_zero_copy() {
                 continue;
             FATAL_ERROR("v4l2Input: VIDIOC_DQBUF failed: {:s}", strerror(errno));
         }
-        if (!keep_frame(b.timestamp)) {
-            // Under the fps cap: hand the same kotekan frame straight back to the driver, deliver nothing.
-            decimated.inc();
-            if (!first && b.sequence > expected_seq)
-                dropped.inc(b.sequence - expected_seq);
-            first = false;
-            expected_seq = b.sequence + 1;
-            v4l2_buffer rq;
-            memset(&rq, 0, sizeof rq);
-            rq.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-            rq.memory = mem;
-            rq.index = b.index;
-            set_mem(rq, frame_of[b.index], ptr_of[b.index]);
-            rq.length = buf->frame_size;
-            if (xioctl(fd, VIDIOC_QBUF, &rq) < 0)
-                FATAL_ERROR("v4l2Input: VIDIOC_QBUF({:s}) failed: {:s}", _io_mode, strerror(errno));
-            continue;
-        }
+        // Every dequeued frame is delivered: consumers take the ring's frames in order, so a skipped
+        // frame handed back to the driver would let the frames queued behind it be marked full first
+        // and stall the ring on it. The fps cap instead paces the driver (below, before QBUF).
         int frame_id = frame_of[b.index];
         if (b.bytesused != buf->frame_size)
             WARN("Short frame: {:d} of {:d} bytes", b.bytesused, buf->frame_size);
         if (b.flags & V4L2_BUF_FLAG_ERROR)
             WARN("Driver flagged frame sequence {:d} as corrupt", b.sequence);
         if (!first && b.sequence > expected_seq)
-            dropped.inc(b.sequence - expected_seq);
+            (_soft_fps > 0 ? decimated : dropped).inc(b.sequence - expected_seq);
         first = false;
         expected_seq = b.sequence + 1;
 
@@ -550,6 +536,21 @@ void v4l2Input::run_zero_copy() {
         if (_num_frames >= 0 && (int64_t)frame_count >= _num_frames) {
             INFO("Captured the requested number of frames ({:d}) - exiting", _num_frames);
             break;
+        }
+        // fps cap: hand buffers back to the driver no faster than _soft_fps, so it fills at most that
+        // many frames per second and skips the rest itself.
+        if (_soft_fps > 0) {
+            timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            double t = now.tv_sec + 1e-9 * now.tv_nsec;
+            if (next_qbuf == 0)
+                next_qbuf = t;
+            while (t < next_qbuf && !stop_thread) {
+                usleep((useconds_t)std::min(1e5, 1e6 * (next_qbuf - t)));
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                t = now.tv_sec + 1e-9 * now.tv_nsec;
+            }
+            next_qbuf = std::max(t - 1.0 / _soft_fps, next_qbuf) + 1.0 / _soft_fps;
         }
         // Hand the driver the next empty frame in this slot. This blocks if the consumer is
         // slow; the driver keeps filling its other buffers (and drops if it runs out).

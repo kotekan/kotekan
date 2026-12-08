@@ -74,10 +74,13 @@
  * @conf   fps              Float (default 0). Frame rate to deliver; 0 leaves the device's own rate. The stage
  *                          asks the driver with VIDIOC_S_PARM and reads back what it granted. If the driver
  *                          stays faster than @c fps (e.g. vivid's HDMI input is fixed at its DV timings' rate),
- *                          or reports no rate (the Tegra VI has no S_PARM/G_PARM), the stage skips frames
- *                          evenly in software to deliver at most @c fps on average; skipped frames are
- *                          counted in kotekan_v4l2input_decimated_frames_total (not as drops) and the delivered
- *                          frames keep their driver sequence numbers, so the sequence has deliberate gaps.
+ *                          or reports no rate (the Tegra VI has no S_PARM/G_PARM), the stage caps the rate
+ *                          itself. mmap: it skips frames evenly (no copy). userptr/dmabuf: it hands buffers back
+ *                          to the driver no faster than @c fps, so the driver skips the rest (every dequeued
+ *                          frame is delivered, which keeps the ring in order). Skipped frames that show as
+ *                          driver sequence gaps are counted in kotekan_v4l2input_decimated_frames_total (not as
+ *                          drops; the Tegra VI numbers delivered buffers, so its skips leave no gap); the
+ *                          delivered frames keep their driver sequence numbers.
  *                          Use it to keep the stream under what the link carries.
  * @conf   io_mode          String (default "userptr"). "userptr" or "dmabuf" (zero copy) or "mmap"
  *                          (one copy).
