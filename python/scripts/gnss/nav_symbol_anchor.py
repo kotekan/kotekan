@@ -98,6 +98,12 @@ LABEL_AGREE_S = 2e-3
 BRDC_RELOAD_S = 900.0
 MIN_CORR = 0.8  # correlation per symbol a mark's symbols must reach
 REPOST_S = 60.0  # every anchor is posted again this often
+# A stream whose marks give it SIGN_FLIPS sign changes within FLIP_WINDOW_S is posted unresolved
+# (the relay drops it) until its sign has held for FLIP_HOLD_S: on weak B2b-I streams (~11 dB)
+# the sign changed every few seconds (12-08).
+SIGN_FLIPS = 2
+FLIP_WINDOW_S = 300.0
+FLIP_HOLD_S = 600.0
 FORGET_S = 600.0  # an anchor whose stream has not been seen this long is forgotten
 
 
@@ -265,6 +271,8 @@ def get_json(url, body=None):
 def run(a):
     anchors = {}  # (sig, prn, stream_id) -> (k, sv, sign, resolved)
     seen = {}  # (sig, prn, stream_id) -> when its stream was last in a status
+    flips = {}  # (sig, prn, stream_id) -> times its marks changed its sign
+    unstable = set()  # streams posted unresolved for their sign flips
     t_post = 0.0
     marks_cache = {}
     rx = site_ecef(a.broker_yaml)
@@ -328,8 +336,23 @@ def run(a):
                         "%s %s%02d stream %d: anchored, symbol %d = satellite-time index %d, "
                         "sign %+d" % (ep, sysc, prn, sid, got[0], got[1], got[2])
                     )
-                anchors[key] = got + (True,)
+                if old is not None and got[2] != old[2]:
+                    ft = [x for x in flips.get(key, []) if t - x <= FLIP_WINDOW_S] + [t]
+                    flips[key] = ft
+                    if len(ft) >= SIGN_FLIPS and key not in unstable:
+                        unstable.add(key)
+                        log(
+                            "%s %s%02d stream %d: sign UNSTABLE (%d changes in %.0f s), posted "
+                            "unresolved until it holds %.0f s"
+                            % (ep, sysc, prn, sid, len(ft), FLIP_WINDOW_S, FLIP_HOLD_S)
+                        )
+                anchors[key] = got + (key not in unstable,)
                 post.append(key)
+        for key in [k for k in unstable if k in anchors and t - flips[k][-1] > FLIP_HOLD_S]:
+            unstable.discard(key)
+            anchors[key] = anchors[key][:3] + (True,)
+            post.append(key)
+            log("sig %d prn %d stream %d: sign held %.0f s, resolved again" % (key + (FLIP_HOLD_S,)))
         if t - t_brdc >= BRDC_RELOAD_S:
             try:
                 recs = ge.parse_rinex_nav(gnss_brdc_supply.fetch_brdc())
@@ -439,6 +462,8 @@ def run(a):
                 )
         for key in [k for k in anchors if t - seen.get(k, t) > FORGET_S]:
             del anchors[key]
+            flips.pop(key, None)
+            unstable.discard(key)
         if time.time() - t_post >= REPOST_S:
             t_post = time.time()
             post = list(anchors)
