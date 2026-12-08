@@ -50,10 +50,11 @@ PORT = 12048
 MAGIC = 0x4D59534E
 HEAD = struct.Struct("<IHIBBHIHHqddd")
 # The chain descriptor of each stream signal CHORD wipes, and every signal's symbol period
-SIG_DESC = {1: "GPS_L2C_CM", 2: "BDS_B2B_I", 10: "GLO_L2P"}
-# Signals whose symbols go out unresolved: the wipe needs them coherent within a record only, and
-# a sign common to a whole stream is a constant carrier phase the fleet loop takes up. The gx10
-# sends GLONASS P's signs unresolved (no message to check them against).
+SIG_DESC = {1: "GPS_L2C_CM", 2: "BDS_B2B_I", 7: "BDS_B3I_NH", 10: "GLO_L2P"}
+# Signals whose unresolved symbols go out too: the wipe needs them coherent within a record
+# only, and a sign common to a whole stream is a constant carrier phase the fleet loop takes up.
+# The gx10 resolves GLONASS P's signs from the frame sync of the P message; a stream it has not
+# locked to that yet comes unresolved.
 ACCEPT_UNRESOLVED = {10}
 SIG_NAME = {
     1: "L2C_CM",
@@ -67,7 +68,17 @@ SIG_NAME = {
     9: "GW_1202",
     10: "GLO_L2P",
 }
-SIG_T = {1: 0.02, 2: 0.001, 3: 0.01, 4: 0.02, 5: 0.004, 6: 0.005, 7: 0.02, 8: 0.01, 10: 0.004}
+SIG_T = {
+    1: 0.02,
+    2: 0.001,
+    3: 0.01,
+    4: 0.02,
+    5: 0.004,
+    6: 0.005,
+    7: 0.02,
+    8: 0.01,
+    10: 0.004,
+}
 GPS_EPOCH_UNIX = 315964800.0
 GPS_MINUS_UTC_S = 18.0  # leap seconds since the GPS epoch, unchanged since 2017
 BDT_MINUS_GPST_S = -14.0

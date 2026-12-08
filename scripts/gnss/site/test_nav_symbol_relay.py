@@ -138,8 +138,16 @@ class EndToEnd(unittest.TestCase):
             "http://127.0.0.1:%d/gnss1_glo_l2p_inject/set_nav_symbols"
             % node.server_port
         )
+        url_3 = (
+            "http://127.0.0.1:%d/gnss0_bds_b3i_inject/set_nav_symbols"
+            % node.server_port
+        )
         orig = R.targets
-        R.targets = lambda root, nodes=None: {"BDS_B2B_I": [url], "GLO_L2P": [url_p]}
+        R.targets = lambda root, nodes=None: {
+            "BDS_B2B_I": [url],
+            "GLO_L2P": [url_p],
+            "BDS_B3I_NH": [url_3],
+        }
         try:
             with tempfile.TemporaryDirectory() as cap:
                 a = types.SimpleNamespace(
@@ -166,11 +174,14 @@ class EndToEnd(unittest.TestCase):
                     + R.pack(4, "G", 3, 9, 0, True, 500, [1])  # L5: no CHORD target
                     # GLONASS P: unresolved, and passed anyway (ACCEPT_UNRESOLVED).
                     + R.pack(5, "R", 10, 12, 7, False, 370000000000, [1, -1, -1])
+                    # B3I D1: 20 ms symbols on BDT, resolved from the subframe preamble.
+                    + R.pack(6, "C", 7, 24, 9, True, 70000000000, [-1, 1])
+                    + R.pack(7, "C", 7, 25, 9, False, 70000000000, [1])  # held back
                 )
                 a_sock.close()
                 th.join(2.0)
                 t0 = time.time()
-                while len(got) < 2 and time.time() - t0 < 2.0:
+                while len(got) < 3 and time.time() - t0 < 2.0:
                     time.sleep(0.01)
                 caps = [
                     r
@@ -180,7 +191,7 @@ class EndToEnd(unittest.TestCase):
         finally:
             R.targets = orig
             node.shutdown()
-        self.assertEqual(len(got), 2)
+        self.assertEqual(len(got), 3)
         posts = dict(got)
         self.assertEqual(
             posts["/gnss0_bds_b2b_inject/set_nav_symbols"],
@@ -190,7 +201,11 @@ class EndToEnd(unittest.TestCase):
             posts["/gnss1_glo_l2p_inject/set_nav_symbols"],
             [dict(prn=12, sym0=370000000000, signs="+--", stream_id=7)],
         )
-        self.assertEqual([r["seq"] for r in caps], [1, 2, 3, 4, 5])
+        self.assertEqual(
+            posts["/gnss0_bds_b3i_inject/set_nav_symbols"],
+            [dict(prn=24, sym0=70000000000, signs="-+", stream_id=9)],
+        )
+        self.assertEqual([r["seq"] for r in caps], [1, 2, 3, 4, 5, 6, 7])
         self.assertEqual(relay.gaps, 0)
 
 

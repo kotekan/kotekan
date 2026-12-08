@@ -2118,8 +2118,12 @@ def gpu_rows_form(blocks, merged, injects, corr, outputs, out_buffers, pres, gpu
 # Streamed data symbols that are not one code period, by tracker descriptor, in component chips:
 # the unit of the broker's nav_frame_at_ref (its primary period) and the symbol the stream sends
 # (gnssTrackChain.hpp nav_frame_chips, nav_symbol_chips). GLONASS P: 1 ms periods of a 1 s code,
-# 4 ms symbols on the GLONASS second.
-NAV_SYMBOL_CHIPS = {"GLO_L2P": {"nav_frame_chips": 5110, "nav_symbol_chips": 20440}}
+# 4 ms symbols on the GLONASS second. B3I: 1 ms periods of the NH20-tiled 20 ms code, one D1
+# symbol per 20 ms.
+NAV_SYMBOL_CHIPS = {
+    "GLO_L2P": {"nav_frame_chips": 5110, "nav_symbol_chips": 20440},
+    "BDS_B3I_NH": {"nav_frame_chips": 10230, "nav_symbol_chips": 204600},
+}
 
 # The keys a chain's injector keeps in its row of a hosted cudaGnssInject (--inject-host): those
 # cudaGnssChordTrackState requires in every row, then those a row may set. Every other key is

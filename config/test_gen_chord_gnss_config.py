@@ -660,20 +660,21 @@ def test_recipe_lines():
 
 
 def test_nav_symbol_lengths():
-    """A chain named in --nav-symbols gets set_nav_symbols_endpoint, and GLO_L2P also its frame
-    and symbol lengths (NAV_SYMBOL_CHIPS: 1 ms frames, 4 ms symbols); L2C CM keeps the default
-    of one code period, so its injector carries neither key."""
+    """A chain named in --nav-symbols gets set_nav_symbols_endpoint, and GLO_L2P and BDS_B3I_NH
+    also their frame and symbol lengths (NAV_SYMBOL_CHIPS: 1 ms frames, 4 ms and 20 ms
+    symbols); B2b-I keeps the default of one code period, so its injector carries neither key."""
     if kotekan_src.SRC is None:
         print("  [SKIP] node config: no kotekan tree to render the base from")
         return
     rows = {r.descriptor: r for r in gnss_chain_table.load()}
-    sigs = ["%s:%s" % (d, rows[d].prns) for d in ("GPS_L2C_CM", "GLO_L2P")]
+    names = ("BDS_B2B_I", "GLO_L2P", "BDS_B3I_NH")
+    sigs = ["%s:%s" % (d, rows[d].prns) for d in names]
     exc, cfg = _lane_transfer_node(
         signals=sigs,
         exempt="5940-6626,7982-8144",
-        flags=["--epl-from-prompt", "--nav-symbols", "GPS_L2C_CM,GLO_L2P"],
+        flags=["--epl-from-prompt", "--nav-symbols", ",".join(names)],
     )
-    check(exc is None, "cx51 generates with L2C CM and L2 P taking symbols (%s)" % exc)
+    check(exc is None, "cx51 generates with B2b-I, L2 P and B3I taking symbols (%s)" % exc)
     if exc is not None:
         return
     inj = {}
@@ -681,20 +682,30 @@ def test_nav_symbol_lengths():
         for c in cfg["gnss%d_n2dual" % gpu]["commands"]:
             if c["name"] == "cudaGnssInject":
                 inj.setdefault(c["signal"], c)
-    p, c = inj.get("GLO_L2P", {}), inj.get("GPS_L2C_CM", {})
-    check(
-        p.get("set_nav_symbols_endpoint", "").endswith("glo_l2p_inject/set_nav_symbols")
-        and (p.get("nav_frame_chips"), p.get("nav_symbol_chips")) == (5110, 20440),
-        "GLO_L2P takes symbols, 5110-chip frames, 20440-chip symbols (%s)"
-        % {k: v for k, v in p.items() if k.startswith(("nav", "set_nav"))},
-    )
+
+    def nav(c):
+        return {k: v for k, v in c.items() if k.startswith(("nav", "set_nav"))}
+
+    for desc, tag, lengths in (
+        ("GLO_L2P", "glo_l2p", (5110, 20440)),
+        ("BDS_B3I_NH", "bds_b3i", (10230, 204600)),
+    ):
+        c = inj.get(desc, {})
+        check(
+            c.get("set_nav_symbols_endpoint", "").endswith(
+                tag + "_inject/set_nav_symbols"
+            )
+            and (c.get("nav_frame_chips"), c.get("nav_symbol_chips")) == lengths,
+            "%s takes symbols, %d-chip frames, %d-chip symbols (%s)"
+            % ((desc,) + lengths + (nav(c),)),
+        )
+    c = inj.get("BDS_B2B_I", {})
     check(
         "set_nav_symbols_endpoint" in c
         and "nav_frame_chips" not in c
         and "nav_symbol_chips" not in c,
-        "GPS_L2C_CM takes symbols at one per code period (no length keys)",
+        "BDS_B2B_I takes symbols at one per code period (no length keys: %s)" % nav(c),
     )
-
 
 def test_psi_synth_needs_epl():
     """--psi-synth is refused without --epl-from-prompt, before anything is probed."""
