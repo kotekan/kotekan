@@ -185,6 +185,28 @@ public:
                         if (!isfinite(scale))
                             FATAL_ERROR("Found non-finite scale {}", scale);
 
+                        // A chunk whose valid values are all equal and finite has scale 0, and its
+                        // offset is that value
+                        int nvalid = 0;
+                        bool is_constant = true;
+                        float constant_value = 0.0f;
+                        for (int time = 0; time < chunk_size; ++time) {
+                            if (!valid(freq, chunk * chunk_size + time))
+                                continue;
+                            const float x = input.at(chunk * chunk_size + time
+                                                     + ntimes * (freq + nfreqs * beam));
+                            if (nvalid++ == 0)
+                                constant_value = x;
+                            else
+                                is_constant &= x == constant_value;
+                        }
+                        is_constant &= nvalid > 0 && isfinite(constant_value);
+                        if (is_constant && !(scale == 0.0f && offset == constant_value))
+                            FATAL_ERROR(
+                                "Found constant chunk with offset {}, scale {}; want offset "
+                                "{}, scale 0: beam {}, freq {}, chunk {}",
+                                offset, scale, constant_value, beam, freq, chunk);
+
                         // Check relative error of offset
                         bool offset_is_good =
                             fabs(offset - expected_offset)
