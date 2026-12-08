@@ -1,0 +1,21 @@
+[Unit]
+Description=GuoWang high-rate (CSK) message decoder (guowang_csk.py live)
+PartOf=gnss.target
+After=gnss-kotekan.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+ExecStart=/usr/bin/taskset -c 4 /usr/bin/python3 -u guowang_csk.py live \
+    --log-dir /home/lwlab/gnss/bladerf/gw/csk \
+    --relay-out /home/lwlab/gnss/bladerf/gw/gw_relay.json \
+    --eph-out /home/lwlab/gnss/bladerf/gw/gw_relay_eph.json \
+    --decode-health-file /home/lwlab/gnss/bladerf/decode_health/gw_csk.json \
+    --progress-file /home/lwlab/gnss/bladerf/navprog/nav_progress_gw_csk.json
+StandardOutput=append:/home/lwlab/gnss/bladerf/gw/csk/gw_csk.log
+StandardError=inherit
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=kotekan: the bladeRF GNSS receiver (config/bladerf_gnss.yaml)
+PartOf=gnss.target
+# The broker must restart whenever kotekan does, or the dead-reckoned chains strand: it is bound
+# to this unit (gnss-broker.service), and this unit keeps it running.
+Upholds=gnss-broker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/bladerf
+ExecStart=/home/lwlab/gnss/wt-chord-gnss/build-rel/kotekan/kotekan -c /home/lwlab/gnss/wt-chord-gnss/config/bladerf_gnss.yaml
+KillSignal=SIGINT
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=gnss.target

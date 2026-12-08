@@ -1,0 +1,14 @@
+[Unit]
+Description=Nav-symbol feed anchors: each symbol stream's satellite time and sign, posted to kotekan's navsym_send (nav_symbol_anchor.py)
+PartOf=gnss.target
+After=gnss-kotekan.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+ExecStart=/home/lwlab/gnss/venv-ft/bin/python -u nav_symbol_anchor.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

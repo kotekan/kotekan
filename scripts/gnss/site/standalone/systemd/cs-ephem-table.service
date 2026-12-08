@@ -1,0 +1,9 @@
+[Unit]
+Description=CentiSpace-1 TLE table for the broker's cs_1176 chain (bladerf/cs)
+
+[Service]
+EnvironmentFile=%h/gnss/bladerf/site.env
+Type=oneshot
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/scripts/gnss/site
+# gw_ephem_table.py on the CentiSpace elements and code database: PRN = B1I G2 shift + 1, clk_s = -theta.
+ExecStart=/usr/bin/python3 gw_ephem_table.py --hours 3 --site ${GNSS_SITE} --boresight 0,90 --sep-deg 90 --el-min 0 --elements /home/lwlab/gnss/bladerf/cs/cs05.tle --db /home/lwlab/gnss/bladerf/cs/cs_db.json --out /home/lwlab/gnss/bladerf/cs/cs_ephem.json

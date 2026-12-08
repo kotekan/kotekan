@@ -1,0 +1,45 @@
+[Unit]
+Description=GNSS sky viewer (gnss-sky, port 8090)
+PartOf=gnss.target
+After=gnss-broker.service
+
+[Service]
+Type=simple
+# a viewer: never in the receiver's way
+Nice=10
+WorkingDirectory=/home/lwlab/gnss/gnss-sky
+ExecStart=/usr/bin/python3 -u server/sky_server.py --port 8090 --name "gx10 bladeRF" \
+    --site-yaml /home/lwlab/gnss/bladerf/broker/chains_l5.yaml \
+    --broker http://localhost:12060 \
+    --decode-health-dir /home/lwlab/gnss/bladerf/decode_health \
+    --navdec-dir /home/lwlab/gnss/bladerf/navdec \
+    --gw-table /home/lwlab/gnss/bladerf/gw/gw_ephem.json \
+    --gw-db /home/lwlab/gnss/bladerf/gw/guowang_1202_db.json \
+    --gw-relay /home/lwlab/gnss/bladerf/gw/gw_relay.json \
+    --nav-sources "/home/lwlab/gnss/bladerf/systemd/nav_decode/*.env" \
+    --nav-progress-dir /home/lwlab/gnss/bladerf/navprog \
+    --symbols-source GW_1202=http://localhost:12048/gw_symbols \
+    --csk-url http://localhost:12048/gw_csk \
+    --data-source gps_l5:L5-I=http://localhost:12048/l5i_symbols \
+    --data-source gal_e5a:E5a-I=http://localhost:12048/e5ai_symbols \
+    --data-source bds_b2a:B2a-D=http://localhost:12048/b2ad_symbols \
+    --data-source gal_e5b:E5b-I=http://localhost:12048/e5bi_symbols \
+    --data-source gal_e6:E6-B=http://localhost:12048/e6b_symbols \
+    --data-source gps_l2c:L2C-CM=http://localhost:12048/l2cm_symbols \
+    --data-source cs_1176:1176-D=http://localhost:12048/cs_halves \
+    --data-source gw_1202:CSK=http://localhost:12048/gw_csk \
+    --data-source glo_l3oc:L3OC-D=http://localhost:12048/l3ocd_symbols \
+    --kotekan-rest http://localhost:12048 \
+    --payload-dir /home/lwlab/gnss/bladerf/navpay \
+    --gw-decoded-log /home/lwlab/gnss/bladerf/gw/decoded.jsonl \
+    --csk-log-dir /home/lwlab/gnss/bladerf/gw/csk \
+    --cs-tle /home/lwlab/gnss/bladerf/cs/cs05.tle \
+    --cs-db /home/lwlab/gnss/bladerf/cs/cs_db.json \
+    --obs-glob "/home/lwlab/gnss/bladerf/obs/*_20[0-9]*.jsonl"
+StandardOutput=append:/home/lwlab/gnss/bladerf/runs/live/gnss_sky.log
+StandardError=inherit
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

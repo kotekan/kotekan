@@ -1,0 +1,9 @@
+[Unit]
+Description=CentiSpace prior: live-tracker clock lines + dt per pass over the last 3 days, pushed to the site (cs_orbit_product.py)
+After=gnss-obs.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/lwlab/gnss/bladerf/cs/feed
+ExecStart=/usr/bin/python3 -u cs_orbit_product.py --days 3 --push
+Nice=10

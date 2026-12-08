@@ -1,0 +1,15 @@
+[Unit]
+Description=GNSS pointing records from TLEs for satellites in no BRDC (gnss_oddsat_pointing.py)
+PartOf=gnss.target
+Before=gnss-broker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+# COSMOS 2433 (GLONASS spare) on L2OF slots 25 (k=8) and 28 (k=7); BeiDou-3S M2-S on C56-58.
+ExecStart=/usr/bin/python3 -u -W ignore gnss_oddsat_pointing.py --out /home/lwlab/gnss/bladerf/oddsat/pointing.rnx --sats R25:32275:8,R28:32275:7,C56:40748,C57:40748,C58:40748 --decoded /home/lwlab/.cache/kotekan_gps/decoded
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=gnss.target

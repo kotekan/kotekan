@@ -1,0 +1,20 @@
+[Unit]
+Description=Symbol recorder for signals not decoded yet (gnss_symbol_log.py -> bladerf/symlog)
+PartOf=gnss.target
+After=gnss-kotekan.service
+
+[Service]
+Type=simple
+Nice=10
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+# One --source per symbol stage to record: GLONASS L2 P (research) and L3OC-d.
+ExecStart=/usr/bin/python3 -u gnss_symbol_log.py --out-dir /home/lwlab/gnss/bladerf/symlog \
+    --source l2p=http://localhost:12048/l2p_symbols \
+    --source l3ocd=http://localhost:12048/l3ocd_symbols
+StandardOutput=append:/home/lwlab/gnss/bladerf/runs/live/gnss_symlog.log
+StandardError=inherit
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

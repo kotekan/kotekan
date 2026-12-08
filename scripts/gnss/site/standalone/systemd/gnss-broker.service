@@ -1,0 +1,21 @@
+[Unit]
+# gnss_bootstrap.py holds the broker off while it acquires with no model: kotekan's Upholds
+# would restart it at once otherwise.
+ConditionPathExists=!/home/lwlab/gnss/bladerf/broker/HOLD
+Description=GNSS broker (bladerf/broker/chains_l5.yaml)
+PartOf=gnss.target
+BindsTo=gnss-kotekan.service
+After=gnss-kotekan.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss
+# Start once kotekan's REST server answers.
+ExecStartPre=/bin/sh -c 'until curl -s -m 1 -o /dev/null http://localhost:12048/status; do sleep 1; done'
+TimeoutStartSec=180
+ExecStart=/home/lwlab/gnss/venv-ft/bin/python scripts/gnss/broker_multi.py /home/lwlab/gnss/bladerf/broker/chains_l5.yaml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=gnss.target

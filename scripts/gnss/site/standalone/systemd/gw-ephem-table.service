@@ -1,0 +1,10 @@
+[Unit]
+Description=GuoWang table (CelesTrak OMM) for gw_nav_table.py (bladerf/gw/README.md)
+
+[Service]
+EnvironmentFile=%h/gnss/bladerf/site.env
+Type=oneshot
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/scripts/gnss/site
+# --fetch refreshes the OMM cache (~/.cache/guowang/gp_hulianwang_*.csv) at most every 2 h
+# and keeps the newest CSV when a fetch fails.
+ExecStart=/usr/bin/python3 gw_ephem_table.py --fetch --hours 3 --site ${GNSS_SITE} --boresight 0,90 --sep-deg 90 --el-min 0 --db /home/lwlab/gnss/bladerf/gw/guowang_1202_db.json --out /home/lwlab/gnss/bladerf/gw/gw_ephem_tle.json --sweep /home/lwlab/gnss/bladerf/gw/gw_implied.json

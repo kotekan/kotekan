@@ -1,0 +1,9 @@
+[Unit]
+Description=bladeRF GNSS receiver: kotekan, broker, nav decoders, observables, viewer
+Wants=gnss-kotekan.service gnss-broker.service gnss-viewer.service gnss-obs.service gw-nav-table.service
+Wants=gnss-nav-decode@inav.service gnss-nav-decode@bcnav3.service gnss-nav-decode@misc.service
+Wants=gnss-nav-decode@fnav.service gnss-nav-decode@bcnav2.service gnss-nav-decode@l2c.service
+Wants=gnss-nav-decode@d1.service gnss-nav-decode@glo.service gnss-sky.service gnss-gw-csk.service gnss-bootstrap-watch.service gnss-oddsat-pointing.service gnss-oddsat-nav.service
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=nav_decode %i (bladerf/systemd/nav_decode/%i.env)
+PartOf=gnss.target
+After=gnss-kotekan.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+# CORE: the core it is pinned to; ARGS: its --source options and pacing.
+EnvironmentFile=/home/lwlab/gnss/bladerf/systemd/nav_decode/%i.env
+ExecStart=/usr/bin/taskset -c ${CORE} /usr/bin/python3 -u nav_decode.py $ARGS --eph-out /home/lwlab/gnss/bladerf/navdec/nav_eph_%i.json --payload-file /home/lwlab/gnss/bladerf/navpay/nav_payload_%i.json --decode-health-file /home/lwlab/gnss/bladerf/decode_health/nav_decode_%i.json --progress-file /home/lwlab/gnss/bladerf/navprog/nav_progress_%i.json
+StandardOutput=append:/home/lwlab/gnss/bladerf/runs/live/nav_decode_%i.log
+StandardError=inherit
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=gnss.target

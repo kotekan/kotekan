@@ -1,0 +1,22 @@
+[Unit]
+Description=CentiSpace table corrections, shadow (cs_corr_apply.py: cs_ephem.json + gx10 products -> cs_ephem_corr.json)
+# Prototype of the site's automation: rewrites the corrected table whenever the uncorrected
+# table (cs-ephem-table.timer) or a product (gnss-cs-orbit.timer, gnss-cs-feed.service) changes.
+# The broker does NOT read cs_ephem_corr.json; nothing here touches kotekan or the broker.
+PartOf=gnss.target
+
+[Service]
+Type=simple
+Nice=10
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/scripts/gnss/site
+ExecStart=/usr/bin/python3 -u cs_corr_apply.py --watch 2 \
+    --staging /home/lwlab/gnss/bladerf/cs/cs_ephem.json \
+    --out /home/lwlab/gnss/bladerf/cs/cs_ephem_corr.json \
+    --prior /home/lwlab/gnss/bladerf/cs/feed/outbox/gx10_cs_orbit.json \
+    --live /home/lwlab/gnss/bladerf/cs/feed/outbox/gx10_cs_live.json \
+    --db /home/lwlab/gnss/bladerf/cs/cs_db.json
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

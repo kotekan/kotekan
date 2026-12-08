@@ -1,0 +1,15 @@
+[Unit]
+Description=CentiSpace per-pass feed: fit each locked pass's dt/clock against the prior and push it to the site (cs_pass_feed.py; prototype of the on-site clone's feed)
+PartOf=gnss.target
+After=gnss-obs.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/bladerf/cs/feed
+# Reads obs/cs_1176_*.jsonl + gps_l2c_*.jsonl only; writes outbox/gx10_cs_live.json; rsyncs it to gnss_tunnel's gx10_nav/ on confirm/move/end (>= 20 s apart). No kotekan/broker contact: restart any time.
+ExecStart=/usr/bin/python3 -u cs_pass_feed.py --push
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=gnss.target

@@ -1,0 +1,51 @@
+{
+ "what": "CentiSpace-1 G05 orbit frame for the gx10 live clock fits: dR (radial) and dN (orbit normal) offsets from the elements, held in fitlive.py",
+ "source": "two-day capture fit (12-06 + 12-07 raw captures, fitall.py; 69588 12-07 only), bladerf/cs/clock_fit_20261207_full.json",
+ "elements": "bladerf/cs/analysis/cs05.tle",
+ "created_utc": "2026-12-07T14:16:25Z",
+ "lines": {
+  "69582": {
+   "dR_m": -252,
+   "dN_m": -89,
+   "dR_err": 25,
+   "dN_err": 6
+  },
+  "69583": {
+   "dR_m": -226,
+   "dN_m": 40,
+   "dR_err": 29,
+   "dN_err": 8
+  },
+  "69588": {
+   "dR_m": -305,
+   "dN_m": -119,
+   "dR_err": 28,
+   "dN_err": 7
+  },
+  "69584": {
+   "dR_m": -137,
+   "dN_m": -30,
+   "dR_err": 20,
+   "dN_err": 5
+  },
+  "69636": {
+   "dR_m": -313,
+   "dN_m": -11,
+   "dR_err": 46,
+   "dN_err": 13
+  },
+  "69587": {
+   "dR_m": -167,
+   "dN_m": -12,
+   "dR_err": 23,
+   "dN_err": 7
+  }
+ },
+ "since_utc": {
+  "69588": "2026-12-07T00:00:00Z",
+  "all": "2026-12-07T00:00:00Z"
+ },
+ "since_note": "69588's clock jumped between 12-06 and 12-07: fit it from 12-07 only",
+ "min_el_deg": 30.0,
+ "notes": "12-07: rows from 12-07 00:00Z only (the tracker was still being reworked on 12-06) and above 30 deg elevation: per-pass dt from those rows matches DRAO's own to 0.014 s rms (8 passes), where rows down to 15 deg gave 0.040 s and one low pass 0.11 s off."
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=GNSS bootstrap watch: gnss_bootstrap.py when nothing is locked (gnss_bootstrap_watch.py)
+PartOf=gnss.target
+After=gnss-broker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+# A run holds the broker and restarts kotekan; stopping this unit mid-run releases the broker
+# (gnss_bootstrap's SIGTERM handler).
+ExecStart=/home/lwlab/gnss/venv-ft/bin/python gnss_bootstrap_watch.py
+Restart=on-failure
+RestartSec=60
+TimeoutStopSec=60
+
+[Install]
+WantedBy=gnss.target

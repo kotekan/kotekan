@@ -1,0 +1,14 @@
+[Unit]
+Description=GNSS observables loggers (bladerf/run_obs.sh)
+PartOf=gnss.target
+After=gnss-broker.service
+
+[Service]
+Type=simple
+# run_obs.sh starts one gnss_observables.py per chain and exits when any of them does.
+ExecStart=/bin/bash /home/lwlab/gnss/bladerf/run_obs.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

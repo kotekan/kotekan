@@ -1,0 +1,15 @@
+[Unit]
+Description=Decoded nav records of satellites in no BRDC, as RINEX for CHORD (gnss_oddsat_rinex.py)
+PartOf=gnss.target
+After=gnss-nav-decode@glo.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+# COSMOS 2433 on slot 25, k = 8 from its measured carrier. Synced to gnss_tunnel's home on the site NFS (CHORD copies from there).
+ExecStart=/usr/bin/python3 -u -W ignore gnss_oddsat_rinex.py --sats R25:8 --decoded /home/lwlab/.cache/kotekan_gps/decoded --outbox /home/lwlab/gnss/bladerf/oddsat/outbox --dest chord-gnss:/home/gnss_tunnel/oddsats/gx10_nav/ --ssh-config /home/lwlab/.ssh/chord_gnss_tunnel.config
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=gnss.target

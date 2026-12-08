@@ -1,0 +1,478 @@
+---
+# One-receiver broker: the 1176.45 MHz chains of config/bladerf_gnss.yaml.
+# lat/lon/alt are the airspy setup's position (config/run_live.sh on
+# kv/chord-gnss-develop-merge; its self-survey matched it to ~9 m). The antenna moves there on
+# 2026-11-20 from a window ~10 m NW.
+common:
+    rest-url: http://localhost:12048
+    time0-endpoint: telescope/time0_ns
+    hops-per-sec: 1920000
+    interval: 1.0
+    publish-port: 12060
+    almanac: true
+    almanac-source: brdc
+    # The antenna position (WGS84 deg, deg, m), surveyed at this site: set before starting.
+    lat: null
+    lon: null
+    alt: null
+    mask-deg: 0
+    narrow-search: true
+    # With no network, the BRDC, the almanacs and the TLEs may all be missing for a
+    # constellation the cache holds only a few satellites of (or none): search the PRNs nothing
+    # predicts, two at a time over the whole MEO Doppler range, and seed what they find (11-24).
+    warm-search-prns: 2
+    # Seed every visible satellite the search has not detected from BRDC plus the receiver
+    # clock solved from the detected ones, as at CHORD. Needs the antenna's position (above).
+    dead-reckon: true
+    # The bladeRF's VCTCXO runs free (no GPSDO yet), so the receiver clock walks ~2 chips/s at
+    # L5. Run the dead-reckon clock at the solved carrier bias instead of differenced solves.
+    dr-drift-source: bias
+    # The clock-frequency bias from the joint state's clock rate whenever this chain solved none
+    # (almanac.adopt_freq_bias). With every visible satellite locked the search detects
+    # nothing, no chain re-solved the bias, and from 11-25 every unlocked satellite was
+    # searched +-3000 Hz (bias STALE) instead of +-500.
+    freq-bias-joint: true
+    # The GPSDO on REFIN locks the LO (since 11-20), so the true offset is ~0 and the solved
+    # bias (a median of a few detections) only walks the seeds off peak. Hints keep it.
+    seed-bias-source: zero
+    # A tracker-fed joint clock with no accepted measurement coasts at its rate (~0.3 chips in
+    # 5 min); the search-fed one sits 0.3-1.5 chips off, so falling back after 30 s stepped
+    # every chain. Unfit (absent, too few satellites) still falls back at once.
+    joint-trk-stale-s: 300
+    # Sample 0 is timed by NTP (a few ms), not PPS: dead-reckoned seeds on long codes (E5a's
+    # 100 ms, L5's 20 ms) take the clock's whole periods from gps_l5's NH joint fit.
+    dr-clock-long: true
+    # One receiver: the fleet code loop and fleet coherence run on its one combiner (CHORD
+    # needs 2 and 3 instances). The broker's published table, which the viewer reads, comes
+    # from that loop. The presence gate's noise floor needs >= 3 signal-free probe PRNs.
+    dll-min-instances: 1
+    coh-min-instances: 1
+    noise-probes: 3
+    # One detection per 1 s cycle: 40 snapshots span ~39 s, past fit_maturity_span_s (30 s), so
+    # cp fits mature. With the default 8 (7 s) none did: GPS L5 never published its code-rate
+    # clock (l-a), E5a/B2a seeds shipped code_phase_rate 0 and their DLL held.
+    fit-hist-len: 40
+    # One patch antenna, no dish: no boresight, so every transit guard (the D3 veto, the clock's
+    # transit freeze and holds) stays off, without the 300 s wait for a pointing read.
+    boresight: none
+    # kotekan's GnssTelemGather (bladerf_gnss.yaml telem_gather): every record of a window, for the
+    # tracker code residual and the joint state it feeds.
+    telem-gather: 127.0.0.1:11061
+    # 768 of our 4 ms telemetry windows, ~3 s: the fleet ADR folds every window since its
+    # last pass, and the default 256 is only ~1 s here.
+    telem-depth: 768
+    # The fast code loop runs in kotekan (fleet_trim, GnssFleetTrim), as at the site: the
+    # trims, which carry each band's delay, survive a broker restart and are stored across
+    # a kotekan one. The broker posts the policy and reads the standing trims back.
+    fleet-trim-url: http://127.0.0.1:12048/fleet_trim
+    fleet-trim-readback: 1
+    # The combiner's newest record is ~40 ms old here, and its status is fetched ~0.1 s into the
+    # cycle, so at the default 0.05 s the newest row was dropped as "future" ~150 times an hour
+    # and the clock solve froze each time (11-22). No forecast lead here (dr-forecast-lead-s 0).
+    fe-axis-future-s: 0.5
+    # Automatic garbage collection stopped this one-interpreter broker every 6-8 s long enough
+    # (> 200 ms) that kotekan's telemetry gather dropped its connection, ~8 times a minute
+    # (11-23). Collect on a schedule instead, as the site (gnss_broker/gcpace.py).
+    gc-interval-s: 21600
+    # Nav decoding runs in run_nav_decode.sh's nav_decode.py jobs, not here: in this one-process
+    # broker it took ~1 core and starved the dead-reckoned chains (11-22). Their decoded
+    # ephemerides back the decoded-ephemeris fallback while no BRDC is loaded.
+    nav-bits: 0
+    # The receiver's own decoded orbits (eph_cache.py: every nav_decode writes there), then
+    # GuoWang's relay, which stands behind them.
+    decoded-eph-file: /home/lwlab/.cache/kotekan_gps/decoded,/home/lwlab/gnss/bladerf/gw/gw_relay_eph.json
+    # TLE-derived pointing records (gnss-oddsat-pointing.service) for satellites in no BRDC:
+    # the GLONASS spare COSMOS 2433 (R25 k=8, R28 k=7) and BeiDou-3S M2-S (C56-58). Their clock
+    # is unknown (POINTING_MARK), so they are search-seeded and out of the clock solves. 11-27.
+    extra-nav: /home/lwlab/gnss/bladerf/oddsat/pointing.rnx
+    # 0539ab1f4 put these two behind options (default off, for CHORD); gx10 has run both since
+    # 11-21 (183c5bffa, 54bb9d0db).
+    dr-drift-joint: true
+    joint-clk-coast-bound: true
+chains:
+    gps_l5:
+        signal: gps_l5
+        # Search only unlocked satellites: a locked one is handed to the dead-reckon stage and
+        # slewed from the tracker-fed joint state, as on gal_e5a (11-21).
+        hint-skip-dr: true
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        # The tracker-fed clock is the level, the search only a bootstrap (joint step 4,
+        # 11-25): the search solve's 2-3 night-time satellites no longer gate it.
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        detectors: http://localhost:12048/l5_search
+        trackers: http://localhost:12048/l5_track
+        combiner: http://localhost:12048/l5_combine
+        dll-combiners: http://localhost:12048/l5_combine
+        # Probes from the IIR/IIR-M satellites first: they carry no L5 at any elevation.
+        probe-dark: true
+        acquire-snr: 6
+        # Detections below SNR ~9 are noise (pure-noise ceiling ~7.3) and moved the clock-freq
+        # bias every chain adopts by tens of Hz, and flapped the time-base check (11-23). 20, not
+        # 12: with the bias stale the search widens to +-3000 Hz and noise reaches ~13.
+        bias-min-snr: 20
+        warm-search-min-snr: 20
+        # L5 is on IIF and GPS III only; without this the IIR and IIR-M satellites are hinted
+        # and dead-reckoned too, as at CHORD.
+        signal-capability: gps_l5
+        # The clock solve sees only the 1 ms primary; the joint NH20 fit measures the receiver
+        # clock mod 20 ms from the detections' overlay, which gal_e5a's 100 ms code needs, as
+        # at CHORD. This 20 ms tiled search measures the overlay directly, so votes from SNR 15.
+        nh-joint: apply
+        nh-joint-min-snr: 15
+        nh-period-debounce: 2
+        # Dead-reckoned seeds also carry the phase at their own epoch, as at CHORD: sample 0
+        # is hours back, so a phase referred to it moves ~400 chips per Hz of Doppler error.
+        seed-phase-transport: true
+        # CNAV from I5, demodulated against Q5 by l5i_symbols: decoded, and each ephemeris
+        # cross-checked against BRDC (navbits.py).
+        cnav-combiner: http://localhost:12048/l5i_symbols
+    # Galileo E5a-Q, no search: every satellite is dead-reckoned on the receiver clock the L5
+    # chain solves, adopted in-process (dr-clock-adopt), as CHORD runs it. Same carrier as L5,
+    # so no inter-band delay enters.
+    gal_e5a:
+        signal: gal_e5a
+        # Clock, rate and slew from the tracker-fed joint state, as at CHORD (11-21).
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/e5a_track
+        combiner: http://localhost:12048/e5a_combine
+        dll-combiners: http://localhost:12048/e5a_combine
+        # F/NAV from E5a-I, demodulated against E5a-Q by e5ai_symbols.
+        fnav-combiner: http://localhost:12048/e5ai_symbols
+        dr-clock-adopt: true
+        seed-phase-transport: true
+        # 1 ms search (11-24): finds what the model cannot seed. nh_sync gives the whole 100 ms
+        # phase; its 500 Hz grid measures no bias (freq-bias-adopt).
+        detectors: http://localhost:12048/e5a_search
+        hint-skip-dr: true
+        freq-bias-adopt: true
+        acquire-snr: 3
+        warm-search-min-snr: 8
+    # BeiDou B2a pilot, dead-reckoned on the L5 chain's clock as gal_e5a: same carrier, so no
+    # inter-band delay. `signal` sets constellation C and the BDS-3 capability gate. No
+    # probe-dark, as at CHORD: the satellites it excludes (C09, C10) are not in the tracker's
+    # slots, which hold enough PRNs below the horizon for the probes.
+    bds_b2a:
+        signal: bds_b2a
+        # Noise probes only from PRNs the tracker holds, as bds_b3i: on 11-25 04:32 C56 (no
+        # slot, the tracker's PRNs end at C42) became a probe, never reported, and the presence
+        # gate admitted nobody until 07:10.
+        prn-reconfig: read
+        probe-require-slot: true
+        # Clock, rate and slew from the tracker-fed joint state, as at CHORD (11-21).
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/b2a_track
+        combiner: http://localhost:12048/b2a_combine
+        dll-combiners: http://localhost:12048/b2a_combine
+        # B-CNAV2 from B2a-D, demodulated against B2a-P by b2ad_symbols.
+        bcnav2-combiner: http://localhost:12048/b2ad_symbols
+        dr-clock-adopt: true
+        seed-phase-transport: true
+        # 1 ms search (11-24): finds what the model cannot seed. nh_sync gives the whole 100 ms
+        # phase; its 500 Hz grid measures no bias (freq-bias-adopt).
+        detectors: http://localhost:12048/b2a_search
+        hint-skip-dr: true
+        freq-bias-adopt: true
+        acquire-snr: 3
+        warm-search-min-snr: 8
+    # 1207.14 MHz (11-22), no search: dead-reckoned on the L5 chain's clock across bands, as
+    # the mid band. E5b is E5a's upper sideband, the same PRNs; B2b-I is data only, its
+    # B-CNAV3 decoded from its own combiner's bit decisions.
+    gal_e5b:
+        signal: gal_e5b
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/e5b_track
+        combiner: http://localhost:12048/e5b_combine
+        dll-combiners: http://localhost:12048/e5b_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+        # I/NAV from E5b-I, demodulated against E5b-Q by e5bi_symbols.
+        inav-combiner: http://localhost:12048/e5bi_symbols
+    bds_b2b:
+        signal: bds_b2b
+        # As bds_b2a (same PRN slots, same 11-25 C56 probe).
+        prn-reconfig: read
+        probe-require-slot: true
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/b2b_track
+        combiner: http://localhost:12048/b2b_combine
+        dll-combiners: http://localhost:12048/b2b_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+        nav-decoder: bcnav3
+        # C58 (BeiDou-3S M2-S): no orbit or clock good to half a chip, so seeded from its
+        # bds_b2a track (search-found there) rather than dead-reckoned.
+        seed-from-chain: bds_b2a
+        seed-from-prns: "58"
+    # The mid band (11-21), no search: dead-reckoned on the L5 chain's clock across bands, as
+    # CHORD runs bds_b3i and gal_e6; each band's tracker-fed joint state takes over once fit.
+    bds_b3i:
+        signal: bds_b3i
+        # Noise probes only from PRNs the tracker holds: the darkest BeiDou can be C09/C10, which
+        # it has no slot for, and on 11-23 07:58 probe 9 never reported, the presence gate had
+        # 2 of its 3 probes and nobody was admitted for an hour.
+        prn-reconfig: read
+        probe-require-slot: true
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/b3i_track
+        # C58 (BeiDou-3S M2-S): no orbit or clock good to half a chip, so seeded from its
+        # bds_b2a track (search-found there) rather than dead-reckoned.
+        seed-from-chain: bds_b2a
+        seed-from-prns: "58"
+        combiner: http://localhost:12048/b3i_combine
+        dll-combiners: http://localhost:12048/b3i_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+    gal_e6:
+        signal: gal_e6
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/e6_track
+        combiner: http://localhost:12048/e6_combine
+        dll-combiners: http://localhost:12048/e6_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+    # GPS L2C CM: on the tracker-fed joint state, as the other dead-reckoned chains. The
+    # adopted clock is gps_l5's search solve, which hint-skip-dr starves of detections.
+    gps_l2c:
+        signal: gps_l2c
+        signal-capability: gps_l2c
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        joint-clk-primary: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/l2c_track
+        combiner: http://localhost:12048/l2c_combine
+        dll-combiners: http://localhost:12048/l2c_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+    # GuoWang 1202.025 MHz (bladerf/gw/README.md).
+    gw_1202:
+        signal: gw_1202
+        # Search only what the model cannot seed (gnss_broker/searchhint.py), 11-21.
+        hint-skip-dr: true
+        gw-table: /home/lwlab/gnss/bladerf/gw/gw_ephem.json
+        # Short cp fits: a straight line over GuoWang's fast LEO Doppler is biased by
+        # +-0.1 chips/s at 40 points, and each search seed rides its own fit's slope, so the
+        # replica walked off peak in ~10 s. At 8 points (~4 s) the slopes are +-0.002-0.04
+        # and never mature, so the chain also takes GPS L5's code-rate clock (l-a).
+        fit-hist-len: 8
+        detectors: http://localhost:12048/gw_search
+        trackers: http://localhost:12048/gw_track
+        combiner: http://localhost:12048/gw_combine
+        dll-combiners: http://localhost:12048/gw_combine
+        dr-clock-adopt: true
+        # The receiver's frequency bias, from gps_l5: GuoWang's Doppler residuals carry the TLE
+        # error and, at ~100 Hz/s, the detection's age.
+        freq-bias-adopt: true
+        # The receiver clock and its rate from the tracker-fed joint state, as the other chains
+        # (joint-clk-primary). This chain's own clock is its search median over satellites whose
+        # TLE clocks are known to ~5 us, and on 11-25 it wandered +-1.2 us (+-2.4 chips) from the
+        # joint clock; dead-reckoned satellites then sat 2-3 chips off peak and dropped. Its
+        # median still picks the millisecond of the 2 ms code. joint-no-feed keeps its detections
+        # out of the search-fed joint state; it has no joint-trk-feed either.
+        joint-source: trk
+        joint-consume: clk,rate
+        joint-clk-primary: true
+        joint-no-feed: true
+        # A LEO clock solve (its own band delay, broadcast-orbit errors) solves first after a
+        # restart and became every other band's bootstrap donor (11-22 22:59, 11-23 07:58: E5a,
+        # B2b, B3I, E6, L2C), which then did not lock. Keep it here.
+        dr-clock-publish: 0
+        # gw-table is gw_nav_table.py's: each satellite's own broadcast orbit and clock once
+        # decoded, else its TLE and library theta. A TLE record's clock is known to ~5 us
+        # (clk_sigma_s), so it stays out of the clock solve and its satellite is seeded from
+        # the search; a decoded satellite is dead-reckoned.
+        probe-dark: true
+        probe-dark-prns: "1,2,3"
+    # CentiSpace-1 (1176.45 MHz): the B1I-family code pairs of the G05 train, one PRN per code
+    # (G2 shift + 1), on the TLE table of cs-ephem-table.timer (bladerf/cs), theta as the clock.
+    # As gw_1202: hinted searches, the joint clock adopted from the trackers.
+    cs_1176:
+        signal: cs_1176
+        hint-skip-dr: true
+        gw-table: /home/lwlab/gnss/bladerf/cs/cs_ephem.json
+        fit-hist-len: 8
+        detectors: http://localhost:12048/cs_search
+        trackers: http://localhost:12048/cs_track
+        combiner: http://localhost:12048/cs_combine
+        dll-combiners: http://localhost:12048/cs_combine
+        dr-clock-adopt: true
+        freq-bias-adopt: true
+        joint-source: trk
+        joint-consume: clk,rate
+        joint-clk-primary: true
+        joint-no-feed: true
+        dr-clock-publish: 0
+        probe-dark: true
+        probe-dark-prns: "1000,1001,1002"
+    # SBAS L5: the WAAS GEOs, model-primary from the BRDC S records (no search), the joint clock
+    # adopted, as CHORD's sbas_l5 chain. The noise probes are the GAGAN and MSAS GEOs, always
+    # deep below the horizon here, taken only from the tracker's slots (read back from it):
+    # without that the probes went to slotless GEOs, never reported, and presence never
+    # anchored, so nothing was trimmed.
+    sbas_l5:
+        signal: sbas_l5
+        # A search for the GEOs not locked: a seed that drifted off its GEO (a clock step left
+        # 133 and 135 10196 chips from their model on 11-23) comes back only by a detection.
+        detectors: http://localhost:12048/sbas_search
+        hint-skip-dr: true
+        prn-reconfig: read
+        prn-reconfig-prns: "131,133,135,132,128,129"
+        probe-require-slot: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/sbas_track
+        combiner: http://localhost:12048/sbas_combine
+        dll-combiners: http://localhost:12048/sbas_combine
+        dr-clock-adopt: true
+        # The 2 ms Manchester pair is this chain's overlay, and the search cannot see it: in 1 ms
+        # windows both halves correlate alike, and the half it reports follows the snapshot's
+        # alignment (all three GEOs flipped together, 11-23). Each flip stepped the seed a whole
+        # code period and broke the pairing for the DFMC decoder (~10 steps a minute on 131
+        # overnight). 'model' takes every detection's half from the prediction plus the
+        # receiver clock, known mod 20 ms from gps_l5's NH20 fit.
+        nh-joint: model
+        # The search's Doppler is its 50 Hz grid (raw residuals +-25 Hz), so a bias solved from it
+        # wandered -14..+18 Hz; seeds rode it, the code walked 0.1-0.2 chips/s and the DLL let go
+        # in seconds. It was also published: after the 11-22 22:59 restart gal_e5a adopted -50 Hz
+        # from here and the dead-reckoned chains did not lock for 4 min. Take gps_l5's instead.
+        freq-bias-adopt: true
+        # Its clock solve carries the GEOs' common model offset (~16 chips): after the 11-23
+        # 07:25 restart B3I bootstrapped from it and stayed unlocked for 30 min. Keep it here.
+        dr-clock-publish: 0
+        # CHORD trims SBAS through its fleet DLL service; here, as the other dead-reckoned
+        # chains, the per-satellite slew comes from the tracker-fed joint state, which this chain
+        # feeds: the GEOs sit ~16 chips off their BRDC model in common (11-23), and without
+        # their own bias the slew drags each locked seed back onto the model and off the GEO.
+        joint-trk-feed: true
+        joint-source: trk
+        joint-consume: clk,rate,slew
+        seed-phase-transport: true
+    # GLONASS L2OF (FDMA, bladerf_gnss.yaml glo_track): every satellite's C/A on its own carrier,
+    # 1246.0 + k x 0.4375 MHz, k from BRDC here (signals.fdma_offsets) and in the tracker's
+    # config, which must agree. Seeded from BRDC and the joint clock, kept mod 20 ms from
+    # gps_l5's NH20 fit as gps_l2c's. The tracker pins its slots (no live swap on an FDMA bank),
+    # so the map is read. New here: it neither feeds the joint state nor publishes its clock
+    # until it has shown it tracks (the 11-23 donor lesson).
+    glo_l2of:
+        signal: glo_l2of
+        prn-reconfig: read
+        # Its search's Doppler residuals spread for FDMA reasons (near-horizon detections at mask 0,
+        # twin slots on one carrier: R13 -296 Hz at 28 deg): it raised 42 of 43 time-base verdicts
+        # on 11-25, and each blanked every chain's geometry for 1.5-9 min. It no longer votes.
+        no-timebase-vote: true
+        probe-require-slot: true
+        joint-source: trk
+        joint-consume: clk,rate
+        # The tracker-fed joint clock is the level, as on the other chains (11-25). GLONASS
+        # time differs from GPS time by whole seconds (leap seconds, +3 h), which vanish mod
+        # the code periods; L2OF agreed with the joint to ~0.3 chips.
+        joint-clk-primary: true
+        dr-clock-publish: 0
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/glo_track
+        combiner: http://localhost:12048/glo_combine
+        dll-combiners: http://localhost:12048/glo_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+        # The L2OF search (kotekan glo_search, the 20 ms meander-tiled code): unlocked satellites
+        # only, as gal_e5a; the frequency bias from another chain (11-24).
+        detectors: http://localhost:12048/glo_search
+        hint-skip-dr: true
+        freq-bias-adopt: true
+        acquire-snr: 5
+        # The time-base check and the clock-frequency bias take only detections this strong:
+        # the 20 ms search's noise reads ~7 anywhere in its hint window, and every detection
+        # (the default) raised the process-wide time-base verdict for every chain (11-24).
+        bias-min-snr: 10
+        warm-search-min-snr: 10
+        # A wide 20 ms search costs ~40 narrow hints: one slot at a time until the almanac.
+        warm-search-prns: 1
+    # GLONASS L3OC-p (CDMA, 1202.025 MHz, bladerf_gnss.yaml l3oc_track): the K generations and
+    # the modernised M+ (signal-capability from the IGS registry); PRN = code index = slot.
+    # Model-primary like the other dead-reckoned chains. New here, so as glo_l2of it neither
+    # feeds the joint state nor publishes its clock.
+    glo_l3oc:
+        signal: glo_l3oc
+        signal-capability: glo_l3oc
+        prn-reconfig: read
+        probe-require-slot: true
+        joint-source: trk
+        joint-consume: clk,rate
+        # The tracker-fed joint clock is the level, as on the other chains (11-25). GLONASS
+        # time differs from GPS time by whole seconds (leap seconds, +3 h), which vanish mod
+        # the code periods; L2OF agreed with the joint to ~0.3 chips.
+        joint-clk-primary: true
+        dr-clock-publish: 0
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/l3oc_track
+        combiner: http://localhost:12048/l3oc_combine
+        dll-combiners: http://localhost:12048/l3oc_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+    # GLONASS L2OC-p (CDMA, 1248.06 MHz, l2oc_track): the K generations only. The M+ slots in
+    # its list carry L3OC alone, so they are its noise probes at any elevation (probe-dark),
+    # as on CHORD.
+    glo_l2oc:
+        signal: glo_l2oc
+        signal-capability: glo_l2oc
+        probe-dark: true
+        prn-reconfig: read
+        joint-source: trk
+        joint-consume: clk,rate
+        # The tracker-fed joint clock is the level, as on the other chains (11-25). GLONASS
+        # time differs from GPS time by whole seconds (leap seconds, +3 h), which vanish mod
+        # the code periods; L2OF agreed with the joint to ~0.3 chips.
+        joint-clk-primary: true
+        dr-clock-publish: 0
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/l2oc_track
+        combiner: http://localhost:12048/l2oc_combine
+        dll-combiners: http://localhost:12048/l2oc_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true
+    # GLONASS L2P (FDMA on L2OF's carriers, 5.11 Mcps, l2p_track in bladerf_gnss.yaml): one 1 s
+    # code on every satellite, kept mod its first millisecond (GLO_L2P_MS) with the millisecond
+    # placed from absolute time, as L2OC's 20 ms. No search: seeded from the dead-reckoned
+    # state, as glo_l3oc. New here, so it neither votes on the time base nor publishes its clock.
+    glo_l2p:
+        signal: glo_l2p
+        prn-reconfig: read
+        no-timebase-vote: true
+        probe-require-slot: true
+        joint-source: trk
+        joint-consume: clk,rate
+        joint-clk-primary: true
+        dr-clock-publish: 0
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/l2p_track
+        combiner: http://localhost:12048/l2p_combine
+        dll-combiners: http://localhost:12048/l2p_combine
+        dr-clock-adopt: true
+        seed-phase-transport: true

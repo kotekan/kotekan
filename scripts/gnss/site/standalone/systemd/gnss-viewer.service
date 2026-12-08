@@ -1,0 +1,15 @@
+[Unit]
+Description=GNSS viewer (livebeam_server.py, bladerf/run_viewer.sh)
+PartOf=gnss.target
+After=gnss-broker.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/lwlab/gnss/bladerf/run_viewer.sh
+StandardOutput=append:/home/lwlab/gnss/bladerf/runs/live/viewer.log
+StandardError=inherit
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

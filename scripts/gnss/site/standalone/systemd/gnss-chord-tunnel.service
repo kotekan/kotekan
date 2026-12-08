@@ -1,0 +1,16 @@
+[Unit]
+Description=CHORD nav-symbol tunnel: 127.0.0.1:12080 to the site gnss VM's 127.0.0.1:12080 (ssh via gateway.chord)
+PartOf=gnss.target
+After=network-online.target
+
+[Service]
+Type=simple
+# ~/.ssh/chord_gnss_tunnel.config holds the hosts, the key and the strict host-key file. The
+# second gateway (chord-gnss-alt) is left out until gnss_tunnel's password is set there: until
+# then its login fails, and a fallback would fail a login there at every restart.
+ExecStart=/usr/bin/ssh -F %h/.ssh/chord_gnss_tunnel.config -N -L 127.0.0.1:12080:127.0.0.1:12080 chord-gnss
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=gnss.target

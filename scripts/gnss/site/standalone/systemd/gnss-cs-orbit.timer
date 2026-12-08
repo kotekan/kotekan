@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the CentiSpace prior hourly (cs_orbit_product.py)
+
+[Timer]
+OnCalendar=*-*-* *:50:00 UTC
+Persistent=false
+
+[Install]
+WantedBy=timers.target
