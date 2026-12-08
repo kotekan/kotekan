@@ -84,6 +84,7 @@ void GnssFleetLanePlan::main_thread() {
     std::vector<int> out_id(plan_bufs.size(), 0);
     std::vector<gnss::PlanReport> all;
     int in_id = 0;
+    uint64_t n_reports = 0, n_plans = 0;
     while (!stop_thread) {
         const uint8_t* frame = in_buf->wait_for_full_frame(unique_name, in_id);
         if (frame == nullptr)
@@ -99,6 +100,7 @@ void GnssFleetLanePlan::main_thread() {
         }
         const std::string who = r.node + "/" + std::to_string(r.gpu);
         c_reports.labels({who}).inc();
+        ++n_reports;
         const double now = r.t_utc; // the data clock: the reports' own time
         reports[who] = std::move(r);
         const size_t g =
@@ -128,7 +130,10 @@ void GnssFleetLanePlan::main_thread() {
         out->mark_frame_full(unique_name, out_id[g]);
         out_id[g] = (out_id[g] + 1) % out->num_frames;
         c_plans.labels({who}).inc();
+        ++n_plans;
         g_lanes.labels({who}).set((double)(pl.lanes.size() - cut));
         g_cut.labels({who}).set((double)cut);
     }
+    INFO("GnssFleetLanePlan: {:d} reports from {:d} GPUs, {:d} plans sent", (int)n_reports,
+         (int)reports.size(), (int)n_plans);
 }

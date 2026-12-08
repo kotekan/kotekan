@@ -294,6 +294,7 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
                         "hold the {:d} wants and a lane",
                         lane_report_period_s, report_buf->buffer_name, (int)plan_wants.size());
         plan_v.resize((size_t)num_local_freq);
+        plan_want_chains.resize((size_t)num_local_freq);
         INFO("GnssN2Project: fleet lane plan: {:s}/{:d} reports to {:s} every {:.2f} s and takes "
              "its carried lanes ({:d} chain x channel) from {:s}, plans up to {:.1f} s old",
              plan_node, plan_gpu, report_buf->buffer_name, lane_report_period_s,
@@ -460,6 +461,18 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             if (e.src != 2 || e.k < 1 || e.coh < lane_coh_min || (size_t)e.n != e2a.size()
                 || e.q.size() < (size_t)e.n)
                 return;
+            // Under a plan a chain's carried channels take the plan's lane: not a transfer
+            // made on this GPU, nor the chain's own lane on a channel it wants carried.
+            if (plan_buf) {
+                if (e.xfer)
+                    return;
+                const std::set<std::string>& carried = plan_want_chains[(size_t)f];
+                std::string chain;
+                int prn = 0;
+                if (!carried.empty() && gnss::fleet_plan::owner_chain_prn(e.owner, chain, prn)
+                    && carried.count(chain))
+                    return;
+            }
             cand.emplace_back();
             LaneCand& c = cand.back();
             c.power = e.power;
@@ -963,6 +976,10 @@ size_t GnssN2Project::write_report(uint8_t* frame, int64_t seq, double t_utc, do
         if (!gnss::fleet_plan::owner_chain_prn(e.owner, p.chain, p.prn))
             continue;
         p.freq_id = std::get<1>(kv.first);
+        // A channel this GPU wants carried is no source for anyone.
+        const auto fit = plan_f_of_fid.find(p.freq_id);
+        if (fit != plan_f_of_fid.end() && plan_want_chains[(size_t)fit->second].count(p.chain))
+            continue;
         p.held = e.held_s > 0.0;
         p.coh = e.coh;
         p.power = e.power;
@@ -988,6 +1005,7 @@ void GnssN2Project::take_plan() {
     plan_pending_set = false;
     plan_t = Telescope::instance().to_time_ns((uint64_t)plan.seq) * 1e-9;
     plan_t_built = 0.0;
+    ++plans_taken;
 }
 
 void GnssN2Project::build_plan(double t_utc, double now_s) {
@@ -1484,6 +1502,11 @@ void GnssN2Project::main_thread() {
             for (int f = 0; f < num_local_freq; ++f)
                 if (live_ch[f])
                     plan_f_of_fid[freq_ids[f]] = f;
+            for (const gnss::PlanWant& w : plan_wants) {
+                const auto fit = plan_f_of_fid.find(w.freq_id);
+                if (fit != plan_f_of_fid.end())
+                    plan_want_chains[(size_t)fit->second].insert(w.chain);
+            }
             INFO("GnssN2Project: live writes restricted to {:d} of {:d} channels, the eigen "
                  "path on {:d}",
                  n_live_ch, num_local_freq, n_eig);
@@ -1532,7 +1555,8 @@ void GnssN2Project::main_thread() {
                         inst_u_row(freq_ids[f]);
                 inst_u_stale = false;
             }
-            fleet_on = !fleet.empty() && now_s - fleet_t_rx <= fleet_lane_max_age_s;
+            // With a plan buffer the carried lanes are the plan's: a relay's are not used.
+            fleet_on = !plan_buf && !fleet.empty() && now_s - fleet_t_rx <= fleet_lane_max_age_s;
             protect_on = lane_protect && !protect_src.empty()
                          && now_s - protect_t_rx <= fleet_lane_max_age_s;
             if (fleet_on || protect_on) {
@@ -1555,6 +1579,7 @@ void GnssN2Project::main_thread() {
                     build_plan(t_frame, now_s);
             } else {
                 c_plan_stale.inc();
+                ++plan_stale_frames;
                 if (now_s - plan_warned_s >= 60.0) {
                     plan_warned_s = now_s;
                     WARN("GnssN2Project: no lane plan younger than {:.1f} s (the last answers a "
@@ -1968,6 +1993,11 @@ void GnssN2Project::main_thread() {
     }
     if (plan_thread.joinable())
         plan_thread.join();
+    if (plan_buf)
+        INFO("GnssN2Project: fleet lane plan: {:d} plans taken ({:d} lanes in the last), {:d} "
+             "frames without a current one, {:d} frames that were no plan",
+             (int)plans_taken, (int)plan.lanes.size(), (int)plan_stale_frames,
+             (int)plan_bad_frames);
     if (use_lanes)
         INFO("GnssN2Project {:s}: {:d} frames; lane directions used {:d}, duplicates {:d}", source,
              (int)frame_count, (int)lane_used, (int)lane_dup);

@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -209,9 +210,12 @@
  * to the gather), and reads the plan the gather sends back: per satellite and carried channel,
  * the one or two measured channels to take the lane from, on any GPU. The plan's lanes join the
  * board's on those channels, evaluated every fleet_lane_rebuild_s like the fleet lanes (a source
- * on this GPU from the board as it is then). A plan older than lane_plan_max_age_s on the data
+ * on this GPU from the board as it is then). On a channel a chain wants carried the board's lane
+ * of that chain is not used, and no transfer made on this GPU is used anywhere: such a channel
+ * has the plan's lane or none. A plan older than lane_plan_max_age_s on the data
  * clock is not used: the carried channels then have no lanes of their own satellites, and
- * lane_plan_stale_frames_total counts the frames. The stage never waits on either buffer.
+ * lane_plan_stale_frames_total counts the frames. Lanes posted at set_lanes are not used (its
+ * delays, phase table and protected sources are). The stage never waits on either buffer.
  * @buffer lane_report_buf  With lane_plan_buf. gnssFleetPlan.hpp report frames, no metadata.
  * @buffer lane_plan_buf    Optional. gnssFleetPlan.hpp plan frames. Needs fleet_lanes.
  * @conf lane_report_period_s Double. Seconds between reports (1.0), in whole frames.
@@ -546,10 +550,11 @@ private:
     gnss::LanePlan plan_pending;
     bool plan_pending_set = false;
     uint64_t plan_bad_frames = 0; ///< frames that were no plan for this GPU, under plan_mtx
-    gnss::LanePlan plan;          ///< main_thread's
-    double plan_t = 0.0;          ///< the data time of the report the plan answers (0 = none)
-    double plan_t_built = 0.0;    ///< utc its lanes were last evaluated at (0 = never)
-    bool plan_on = false;         ///< the plan is fresh enough to use this frame
+    uint64_t plans_taken = 0, plan_stale_frames = 0;
+    gnss::LanePlan plan;       ///< main_thread's
+    double plan_t = 0.0;       ///< the data time of the report the plan answers (0 = none)
+    double plan_t_built = 0.0; ///< utc its lanes were last evaluated at (0 = never)
+    bool plan_on = false;      ///< the plan is fresh enough to use this frame
     /// One of the plan's lanes on a channel, on the stations axis
     struct PlanVec {
         int lane;
@@ -560,6 +565,8 @@ private:
     };
     std::vector<std::vector<PlanVec>> plan_v; ///< [channel], strongest first
     std::map<int, int> plan_f_of_fid;         ///< live channel index by freq_id
+    /// Per channel: the chains whose lane there is carried (lane_plan_wants)
+    std::vector<std::set<std::string>> plan_want_chains;
     /// Reads plan_buf until shutdown, leaving the newest plan in plan_pending.
     void plan_reader();
     /// The board's measured lanes and this GPU's wants, into a report frame.
