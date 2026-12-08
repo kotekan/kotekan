@@ -497,6 +497,67 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
     return pl;
 }
 
+/// The chain and PRN of a lane's board owner, "/<gpu tag>_<chain>_n2assemble/lane/<prn>" (the
+/// generator's stage names: "/gnss0_gal_e5b_n2assemble/lane/10" is gal_e5b, 10). False for any
+/// other owner.
+inline bool owner_chain_prn(const std::string& owner, std::string& chain, int& prn) {
+    static const std::string tail = "_n2assemble/lane/";
+    const size_t t = owner.find(tail);
+    const size_t u = owner.find('_');
+    if (owner.empty() || owner[0] != '/' || t == std::string::npos || u == std::string::npos
+        || u + 1 >= t || t + tail.size() >= owner.size())
+        return false;
+    for (size_t i = t + tail.size(); i < owner.size(); ++i)
+        if (owner[i] < '0' || owner[i] > '9')
+            return false;
+    chain = owner.substr(u + 1, t - u - 1);
+    prn = std::stoi(owner.substr(t + tail.size()));
+    return true;
+}
+
+/// A measured lane (its channel @p fid_src, track and @p q, n = geo.n_elem() elements) on the
+/// channel @p fid at time @p t, raw frame: turned by the geometric delay from its channel and
+/// along its track, as gnssFleetLane.hpp fleet_lane_direction; on its own channel the track
+/// alone moves it. @p los_t gets the line of sight at @p t. False if the track is degenerate.
+inline bool source_on_channel(int fid_src, double t_utc, const double* los, const double* los_rate,
+                              const std::complex<float>* q, const ElemSteer& geo, int fid, double t,
+                              std::vector<ElemSteer::cf>& sh, std::complex<double>* out,
+                              double* los_t) {
+    const double dt = t_utc > 0.0 ? t - t_utc : 0.0;
+    double n2 = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        los_t[i] = los[i] + los_rate[i] * dt;
+        n2 += los_t[i] * los_t[i];
+    }
+    if (!(n2 > 0.0))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        los_t[i] /= std::sqrt(n2);
+    const int n = geo.n_elem();
+    sh.resize((size_t)n * 2);
+    geo.shift(los, fid_src * CHANNEL_HZ, sh.data());   // D(f_src, e): undoes the source's steering
+    geo.shift(los_t, fid * CHANNEL_HZ, sh.data() + n); // D(f, e(t))
+    for (int i = 0; i < n; ++i)
+        out[i] = std::complex<double>(q[i]) * std::complex<double>(sh[(size_t)i])
+                 * std::conj(std::complex<double>(sh[(size_t)n + i]));
+    return true;
+}
+
+/// A lane on a channel between its two sources: @p a from the source @p da channels away and
+/// @p b from the one @p db away, each already on the channel; the nearer one counts for more
+/// (linear in frequency) and @p b's common phase is put on @p a's first. @p out may be @p a.
+inline void mix_sources(int n, const std::complex<double>* a, const std::complex<double>* b, int da,
+                        int db, std::complex<double>* out) {
+    std::complex<double> g(0.0, 0.0);
+    for (int i = 0; i < n; ++i)
+        g += std::conj(a[i]) * b[i];
+    const double mag = std::abs(g);
+    const std::complex<double> turn = mag > 0.0 ? std::conj(g) / mag : std::complex<double>(1.0);
+    const double wa = (double)db / (double)(da + db), wb = (double)da / (double)(da + db);
+    for (int i = 0; i < n; ++i)
+        out[i] = wa * a[i] + wb * turn * b[i];
+}
+
 } // namespace fleet_plan
 } // namespace gnss
 

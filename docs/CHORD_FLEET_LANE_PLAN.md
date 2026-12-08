@@ -23,16 +23,22 @@ or a fit over the lobe is worse than the nearest channel, and its extrapolation 
 Between a channel below and one above, linear interpolation beats the nearer one alone
 (0.91 to 0.94 in the middle of a 12.5 MHz bracket).
 
-So the source of each lane on each channel is chosen once, for the whole fleet, from every
-GPU's measurements: the nearest good channel below and the nearest above. The combs together
-cover every channel, so the nearest measurement is rarely more than a channel or two away
-inside a lobe.
+So a GPU projects a chain's own channels from its own measurement, as now: nothing knows
+those channels better, and nothing has to travel. Every other channel, a carried channel,
+takes its lane from a source chosen once for the whole fleet out of every GPU's measurements:
+the nearest good channel below and the nearest above. The combs together cover every channel,
+so that source is rarely more than a channel or two inside the lobe's edge.
+
+That only holds if "own" means a channel where the chain's signal is strong. Today a chain owns
+every channel of its main lobe, down to the null. The generator will leave the skirt out
+(`lane-own-min-db`, the code spectrum's level below the lobe's peak, about -10 dB): a skirt
+channel is a carried channel like those of the gap.
 
 The relay (scripts/gnss/site/lane_relay.py) is outside kotekan: it polls sixteen GPUs over
 REST and its cycles average 1.9 s, a quarter of them over 2 s. A node that stops hearing from
-it drops the relayed lanes after 10 s and projects on with its local ones, without a sign.
-The plan path moves into kotekan buffers, and a node without a current plan does not
-project.
+it drops the relayed lanes after 10 s and carries on with its own transfers, without a sign.
+The plan path moves into kotekan buffers, and a node without a current plan projects its own
+channels only: the carried channels pass as they came, and it says so.
 
 ## What
 
@@ -42,8 +48,9 @@ Three pieces. All frames travel by bufferSend and bufferRecv; no REST in the pat
    frames, on the same sequence numbers on every node), a report frame: every measured
    (not carried) lane entry on its GPU's board that passes `lane_coh_min`, live or held, with
    its channel, coherence, power, hold age, track and direction on the element axis; and the
-   list of (chain, channel) pairs this GPU needs a lane for: each chain's own channels and
-   its `lane_transfer_freq_ids`. A bufferSend carries it to the gather.
+   list of (chain, channel) pairs this GPU needs a lane for: each chain's carried channels
+   (`lane_plan_wants`, today's `lane_transfer_freq_ids` plus the skirt). A bufferSend carries
+   it to the gather.
 
 2. **Gather.** A new stage, GnssFleetLanePlan, keeps the newest report of every GPU. On each
    report sequence number, once every GPU expected has reported or `plan_wait_ms` has passed,
@@ -55,26 +62,25 @@ Three pieces. All frames travel by bufferSend and bufferRecv; no REST in the pat
      the fleet's measurements on the channels next to it: turned to its neighbour's channel by
      the geometric delay, overlap^2 under `plan_neighbour_min` (0.5) with the neighbour below
      and with the neighbour above, where both exist within `plan_neighbour_mhz` (4);
-   - of what is left, the nearest channel at or below the target and the nearest above, each
-     within `plan_reach_mhz` (12) of it. A candidate on the target channel itself is used
-     alone.
+   - of what is left, the nearest channel below the target and the nearest above, each
+     within `plan_reach_mhz` (12) of it.
    The plan names each source by (node, GPU, chain, PRN, channel). A source on the receiving
    GPU is named only: that GPU uses its own board entry, with no trip through the gather. A
    source on another GPU travels with its direction and track.
 
-3. **Node, receiving side.** GnssN2Project reads the plan frames. While it holds a plan
-   younger than `lane_plan_max_age_frames`, the lanes of every channel are exactly the
-   plan's: per (satellite, channel) the one or two sources, each turned to the channel and
-   the frame's time as a fleet lane is today (gnssFleetLane.hpp: geometry along the track,
-   the instrumental phase table), and with two sources their mean weighted by the distance to
-   the other (the common phase of the second aligned on the first). The board's entries the
-   plan does not name are not used, on own channels too; the assemblers' local transfers
-   are not published (`lane_transfer_freq_ids` empty in a plan config). The in-channel update
-   and the protected sources work on the lanes as before.
+3. **Node, receiving side.** GnssN2Project reads the plan frames. On a chain's own channels
+   the lanes are the board's, as now. While the stage holds a plan younger than
+   `lane_plan_max_age_s`, the plan's lanes join them on the carried channels: per (satellite,
+   channel) the one or two sources, each turned to the channel and the frame's time as a fleet
+   lane is today (gnssFleetLane.hpp: geometry along the track, the instrumental phase table),
+   and with two sources their mean weighted by the distance to the other (the common phase of
+   the second aligned on the first). The assemblers publish no transfers of their own
+   (`lane_transfer_freq_ids` empty in a plan config), so a carried channel has the plan's lanes
+   or none. The in-channel update and the protected sources work on the lanes as before.
 
-   Without a current plan the stage builds no lanes: nothing is projected, the frames pass
-   as they came, and it says so (`lane_plan_stale_frames_total`, a WARN once a minute, the
-   projector record's rank of zero). There is no fallback to the local lanes.
+   Without a current plan the carried channels get no lanes: they pass as they came, and the
+   stage says so (`lane_plan_stale_frames_total`, a WARN once a minute, the projector
+   record's rank there). There is no fallback to a local transfer.
 
 ## Frames
 
@@ -112,9 +118,9 @@ lanes are local, and its carried ones are as old as the relay's are today or les
 
 | what fails | what happens |
 |---|---|
-| the gather, or the link | every GPU's plan ages out in `lane_plan_max_age_frames`; nothing is projected anywhere; gauges and the record show it |
-| one node's reports | its measurements leave every plan after `plan_source_max_age_s`; the others' targets fall to the next nearest source; that node gets no plan and does not project |
-| one node's plan link | that node does not project |
+| the gather, or the link | every GPU's plan ages out in `lane_plan_max_age_s`; own channels are projected, carried channels nowhere; gauges and the record show it |
+| one node's reports | its measurements leave every plan after `plan_source_max_age_s`; the others' targets fall to the next nearest source; that node gets no plan and projects its own channels only |
+| one node's plan link | that node projects its own channels only |
 | a source goes bad | the neighbour test drops it; the target takes the next nearest |
 
 ## Build order
@@ -122,10 +128,11 @@ lanes are local, and its carried ones are as old as the relay's are today or les
 1. `gnssFleetPlan.hpp`: the frames (pack, unpack) and the choice of sources as plain
    functions; boost tests on synthetic boards (nearest free channel; the neighbour test; own
    sources named, not sent; truncation).
-2. GnssN2Project: the report frame; the plan frame, the plan in place of the board, no plan
-   no lanes; gauges.
+2. GnssN2Project: the report frame; the plan frame, its lanes on the carried channels, none
+   there without a plan; gauges.
 3. GnssFleetLanePlan, the gather stage.
-4. Generator and fleet yaml (`fleet-lane-plan: true`): the buffers, the bufferSend and
-   bufferRecv pairs and ports, the gather's stage; the relay's `--no-lanes`.
+4. Generator and fleet yaml (`fleet-lane-plan: true`, `lane-own-min-db`): own channels
+   without the skirt, the wants, the buffers, the bufferSend and bufferRecv pairs and ports,
+   the gather's stage; the relay's `--no-lanes`.
 5. A replay of lane dumps through the choice of sources (fixtures), then one node pair as
    the canary: a plan config on one node's two GPUs with a gather of its own.

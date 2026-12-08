@@ -220,3 +220,61 @@ BOOST_AUTO_TEST_CASE(frames_round_trip) {
         for (int s = 0; s < x.n_src; ++s)
             BOOST_TEST(x.src[s].remote < 1);
 }
+
+BOOST_AUTO_TEST_CASE(owner_names) {
+    std::string chain;
+    int prn = 0;
+    BOOST_TEST(fp::owner_chain_prn("/gnss0_gal_e5b_n2assemble/lane/10", chain, prn));
+    BOOST_TEST(chain == "gal_e5b");
+    BOOST_TEST(prn == 10);
+    BOOST_TEST(fp::owner_chain_prn("/gnss1_gw_1202_n2assemble/lane/1941", chain, prn));
+    BOOST_TEST(chain == "gw_1202");
+    BOOST_TEST(prn == 1941);
+    BOOST_TEST(!fp::owner_chain_prn("/gnss0_gal_e5b_n2assemble/probe", chain, prn));
+    BOOST_TEST(!fp::owner_chain_prn("/gnss0_gal_e5b_n2assemble", chain, prn));
+    BOOST_TEST(!fp::owner_chain_prn("cx27//gnss0_gal_e5b_n2assemble/lane/10x", chain, prn));
+}
+
+BOOST_AUTO_TEST_CASE(a_source_on_another_channel) {
+    Sky sky;
+    // The response here has delays of a few ns, so a carry over 16 channels (3.1 MHz) is good
+    // to a few degrees per element, and the two sources either side meet in the middle.
+    const PlanEntry lo = sky.lane("gal_e5b", 10, 6150, 0.9),
+                    hi = sky.lane("gal_e5b", 10, 6182, 0.9),
+                    truth = sky.lane("gal_e5b", 10, 6166, 0.9);
+    std::vector<ElemSteer::cf> sh;
+    std::vector<cd> a((size_t)N), b((size_t)N), t((size_t)N), mix((size_t)N);
+    double e[3];
+    BOOST_REQUIRE(fp::source_on_channel(lo.freq_id, lo.t_utc, lo.los, lo.los_rate, lo.q.data(),
+                                        sky.geo, 6166, 1000.0, sh, a.data(), e));
+    BOOST_REQUIRE(fp::source_on_channel(hi.freq_id, hi.t_utc, hi.los, hi.los_rate, hi.q.data(),
+                                        sky.geo, 6166, 1000.0, sh, b.data(), e));
+    BOOST_REQUIRE(fp::source_on_channel(truth.freq_id, truth.t_utc, truth.los, truth.los_rate,
+                                        truth.q.data(), sky.geo, 6166, 1000.0, sh, t.data(), e));
+    auto ov2 = [&](const std::vector<cd>& x) {
+        cd d(0.0, 0.0);
+        double nx = 0.0, nt = 0.0;
+        for (int i = 0; i < N; ++i) {
+            d += std::conj(x[(size_t)i]) * t[(size_t)i];
+            nx += std::norm(x[(size_t)i]);
+            nt += std::norm(t[(size_t)i]);
+        }
+        return std::norm(d) / (nx * nt);
+    };
+    // On its own channel and at its own time a lane is itself.
+    for (int i = 0; i < N; ++i)
+        BOOST_TEST(std::abs(t[(size_t)i] - cd(truth.q[(size_t)i])) < 1e-6);
+    BOOST_TEST(ov2(a) > 0.99);
+    BOOST_TEST(ov2(b) > 0.99);
+    // The carried sources miss by the element delays over 3.1 MHz, in opposite senses; their
+    // mean is nearer the lane measured there than either.
+    fp::mix_sources(N, a.data(), b.data(), 16, 16, mix.data());
+    BOOST_TEST(ov2(mix) > ov2(a));
+    BOOST_TEST(ov2(mix) > ov2(b));
+    BOOST_TEST(ov2(mix) > 0.9999);
+    // Without the geometric turn the carry fails: the array is tens of metres across.
+    std::vector<cd> raw((size_t)N);
+    for (int i = 0; i < N; ++i)
+        raw[(size_t)i] = cd(lo.q[(size_t)i]);
+    BOOST_TEST(ov2(raw) < 0.5);
+}
