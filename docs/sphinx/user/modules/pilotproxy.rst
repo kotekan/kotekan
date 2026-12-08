@@ -228,6 +228,45 @@ both to off. The ``DtvRfiMask`` log line ``DTV mask on``
 or ``off`` confirms a mask change.
 
 
+DTV gate
+========
+
+With ``dtv_gate: true`` (default false), ``DtvRfiMask`` writes its decision to
+a gate buffer, ``dtv_gate`` (``uint8[Tc, F]``, one row per correlation frame),
+in place of ``dtv_RFImask``. n2k and ``RfiMaskSum`` then read the SK mask
+``rfi_RFImask``, so no block is masked twice. ``N2Accumulate`` reads the gate
+as ``in_dtv_gate_buf``, one gate frame for each correlation frame, with the
+same ``fpga_seq_num``, ``coarse_freq`` and time-downsampling checks as its
+other inputs. A gate byte of 1 keeps the frequency and 0 skips it. A pair of
+frames with either byte 0 adds nothing to the visibilities, the variance or
+the valid count, as with the RFI frame mask. Its received ticks are left out of
+``n_rfi_only_fpga_ticks`` and are reported only in the metrics
+``kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv`` and
+``kotekan_N2accumulate_skipped_frames{reason="dtv"}``; the N2 metadata has no
+DTV field. A pair that the RFI frame mask also skips is counted as RFI. Without
+``in_dtv_gate_buf``, ``N2Accumulate`` reads no gate.
+
+A bound pilot frequency gets the ``pilotproxy_v3_keep`` decision, and every
+other frequency gets 1. With ``/dtv_mask_enabled`` off, every byte is 1, and a
+switch applies from the same frame as described above. An untested row of a
+frequency that must be tested is skipped, counted in
+``kotekan_dtvrfimask_untested_frames_total``, and does not stop the run. A node
+with no ``dtv_buf`` or ``stat_buf`` (a regular node) writes 1 everywhere,
+clocked by the SK mask.
+
+The gate buffer is as deep as the correlation buffer, 4 frames on CHIME. The
+gauge ``kotekan_N2accumulate_dtv_gate_full_frames`` shows the gate frames
+waiting, and ``kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total``
+counts the frames for which ``N2Accumulate`` found the correlation buffer full
+while it waited for the gate; a rising count means the gate holds back the GPU.
+
+The flag is set in ``config/chord/dtv.j2`` with ``config/chord/pathfinder.j2``,
+in ``config/fengine/include/dtv_chord.j2`` (with ``dtv_apply_mask``), and in
+``config/chime/dtv.j2`` with ``chime_upgrade_2numa.j2``. On CHIME, the gate
+runs with or without ``dtv_enabled``, and adds the
+``/updatable_config/dtv_mask_enabled`` switch.
+
+
 GPU streams
 ===========
 
