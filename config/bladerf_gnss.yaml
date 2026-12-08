@@ -1527,6 +1527,16 @@ b2b_combine:
     bit_export: true
     bit_export_track: 100
 
+# B3I's D1 bits for the nav-symbol feed (NSYM sig 7): no pilot, decided as GuoWang's are. The
+# tracker's code holds the NH20, so its 20 ms period is one D1 bit and the period's boundary
+# the bit edge. nav_symbol_anchor.py anchors a stream from the D1 decoder's subframe marks.
+b3id_symbols:
+    kotekan_stage: GnssNavSymbols
+    data_buf: b3i_rec_buf
+    n_prn: 32
+    symbol_records: 20
+    out_buf: b3id_navsym_buf
+
 # B2b-I has no pilot: its symbols are decided as GuoWang's are, against the squared periods, for
 # the nav-symbol feed (the combiner's bit_export above feeds the B-CNAV3 decoder).
 b2bi_symbols:
@@ -1554,14 +1564,15 @@ b2ad_navsym_buf: *navsym_buf
 l2cm_navsym_buf: *navsym_buf
 b2bi_navsym_buf: *navsym_buf
 l2p_navsym_buf: *navsym_buf
+b3id_navsym_buf: *navsym_buf
 navsym_send:
     kotekan_stage: GnssNavSymbolSend
     in_bufs: [l2cm_navsym_buf, b2bi_navsym_buf, l5i_navsym_buf, e5ai_navsym_buf, b2ad_navsym_buf,
-              l2p_navsym_buf]
-    sys: [G, C, G, E, C, R]
-    # NSYM signal codes: 1 L2C_CM, 2 B2B_I, 3 L5_I, 4 E5A_I, 6 B2A_D, 10 GLO_L2P (sign open:
-    # nav_symbol_anchor.py anchors it from geometry)
-    sig: [1, 2, 3, 4, 6, 10]
+              l2p_navsym_buf, b3id_navsym_buf]
+    sys: [G, C, G, E, C, R, C]
+    # NSYM signal codes: 1 L2C_CM, 2 B2B_I, 3 L5_I, 4 E5A_I, 6 B2A_D, 7 B3I_D1, 10 GLO_L2P
+    # (anchored from geometry by nav_symbol_anchor.py, its sign from the stage's frame sync)
+    sig: [1, 2, 3, 4, 6, 10, 7]
     server_ip: 127.0.0.1
     server_port: 12080
     # A stall on the path (~1 s seen 11-24) holds the send; keep the connection through it, the
