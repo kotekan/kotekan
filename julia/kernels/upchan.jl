@@ -1807,6 +1807,13 @@ function main(;
     #
     # with `0 ≤ s < M U`.
     #
+    # The kernel treats every Nyquist zone alike. In an even zone (CHIME) the
+    # frequency in MHz falls with the coarse frequency index, and it then also
+    # falls with `u`, so the fine frequencies come out in the same order as
+    # the coarse frequencies without any reordering. Code that needs the
+    # frequency in MHz of a fine frequency takes the sign from
+    # `Telescope::nyquist_zone()`, as `calcFRB2Weights` and `HFBTranspose` do.
+    #
     # The sign of the exponent is *measured*, not read off the PDF: a tone
     # swept across all fine frequencies on an A40 lands in
     # `u = (U-1)/2 + ν U`, for every `U` in {2, 8, 16, 32, 64}. It agrees with
