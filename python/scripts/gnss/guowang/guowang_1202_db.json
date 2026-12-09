@@ -5275,6 +5275,15 @@
    "evidence": "off heading south at 59.7-59.8 N, on heading north at 58.2-59.8 N; switch within one 2 ms frame, 25-36 dB (guowang session 2026-12-09)",
    "utc": "2026-12-09T00:00:00Z",
    "catnum": 65173
+  },
+  "DIGUI-82": {
+   "lat_deg": 59.8,
+   "kind": "declared",
+   "on_north_deg": [58.2, 59.8],
+   "off_south_deg": [59.7, 59.8],
+   "evidence": "off heading south at 59.7-59.8 N, on heading north at 58.2-59.8 N; switch within one 2 ms frame, 25-36 dB (guowang session 2026-12-09)",
+   "utc": "2026-12-09T00:00:00Z",
+   "catnum": 65817
   }
  }
 }
