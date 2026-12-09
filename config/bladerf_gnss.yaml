@@ -1836,3 +1836,26 @@ mirror:
         # local only for now: mirror_sink.py
         server_ip: 127.0.0.1
         server_port: 12090
+
+# ---- Semi-codeless GPS P(Y) on L2 (GnssPwDespread) ----
+# Each L2C-tracked satellite's voltage despread with its P code at its own code phase and dumped
+# over its W bits (22 chips), as WBIT records for CHORD; the models come from l2c's tracker
+# (python/scripts/gnss/pw_models.py). The valve keeps a slow despread from holding input_buf: it
+# drops frames instead.
+pw_in_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 4
+    frame_size: frame_samples * 2
+pw_valve:
+    kotekan_stage: Valve
+    in_buf: input_buf
+    out_buf: pw_in_buf
+pw_despread:
+    kotekan_stage: GnssPwDespread
+    in_buf: pw_in_buf
+    freq: 1225.
+    carrier_hz: 1227.6e6
+    # local only for now: mirror_sink.py --wbit-port
+    server_ip: 127.0.0.1
+    server_port: 12094

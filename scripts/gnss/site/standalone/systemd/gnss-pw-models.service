@@ -1,0 +1,14 @@
+[Unit]
+Description=Semi-codeless P(Y) models from the L2C tracker, to kotekan's pw_despread (pw_models.py)
+PartOf=gnss.target
+After=gnss-kotekan.service gnss-broker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+ExecStart=/usr/bin/python3 -u pw_models.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

@@ -49,3 +49,14 @@ sends the per-satellite rotation models (MPHS) to 127.0.0.1:12091. The CHORD mir
 (gnss-broker scripts/gnss/site/mirror_relay.py) runs on the same box, takes 12090/12091 and serves
 the nodes on 12092/12093. GnssMirrorBand's fftw_wisdom is the gx10's (Arm); on another CPU make one
 with `fftwf-wisdom -m cof393216` (without it the transform is ~1.6x slower).
+
+## The semi-codeless P(Y) feed (to CHORD)
+
+kotekan's pw_despread (GnssPwDespread, in bladerf_gnss.yaml behind pw_valve) despreads each L2C
+satellite's raw L2 voltage with its P code and sends a dump per W bit (22 chips) as WBIT records
+to `server_ip:server_port`: at the site, the mirror relay's WBIT port. gnss-pw-models feeds it
+each satellite's code phase and carrier from the broker's L2C chain (pw_models.py); with it
+stopped the satellites stop after 10 s. `get_status` on the stage shows each satellite's state,
+code offset and C/N0, and mirror_sink.py `--wbit-port` checks the records. The stage needs about
+a third of a core for six satellites; give it a core of its own where the pool is busy.
+

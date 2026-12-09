@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""A test receiver for the mirror streams: GnssMirrorSend's MIRR records and mirror_phase.py's
-MPHS records, each on its own port, checked and timed.
+"""A test receiver for the mirror streams: GnssMirrorSend's MIRR records, mirror_phase.py's
+MPHS records and GnssPwDespread's WBIT records, each on its own port, checked and timed.
 
 For MIRR it checks each record's layout, that its first sample follows on from the last
-record's, and its scales; for MPHS, the layout and each model's time. Every --every-s it prints
-per stream the records, rate, gaps and lag: arrival (host UTC as GPS time) less the GPS time of
-the record's last sample (MIRR) or of the model (MPHS). --dump-s writes the first that many
-seconds of MIRR records, as received, to --dump.
+record's, and its scales; for MPHS, the layout and each model's time; for WBIT, the layout,
+each PRN's seq, and per PRN the axis, the code offset and the dumps' C/N0 from their power
+along the axis against across it. Every --every-s it prints per stream the records, rate, gaps
+and lag: arrival (host UTC as GPS time) less the GPS time of the record's last sample (MIRR),
+of the model (MPHS), or of its last dump's transmission (WBIT, so ~0.07 s more). --dump-s
+writes the first that many seconds of MIRR records, as received, to --dump.
 
-    mirror_sink.py [--mirr-port 12090] [--mphs-port 12091] [--dump FILE --dump-s S]
+    mirror_sink.py [--mirr-port 12090] [--mphs-port 12091] [--wbit-port 12094]
+                   [--dump FILE --dump-s S]
 """
 
 import argparse
@@ -26,6 +29,9 @@ MIRR_MAGIC = 0x5252494D
 MPHS = struct.Struct("<IIHHIBBHIqqiqddddff")
 MPHS_MAGIC = 0x5348504D
 PERIOD_NS = 5120
+WBIT_HEAD = struct.Struct("<IHHIBBHHHqIfffd")
+WBIT_MAGIC = 0x54494257
+P_CHIP_RATE_HZ = 10.23e6
 
 
 def now_gps():
@@ -148,10 +154,70 @@ def mphs(rec, t, stats, state):
     state["seq"] = seq
 
 
+def wbit(rec, t, stats, state):
+    (
+        magic,
+        ver,
+        flags,
+        seq,
+        sys_,
+        sig,
+        prn,
+        week,
+        n_chips,
+        j0,
+        n_samp,
+        scale,
+        off,
+        axis,
+        t_out,
+    ) = WBIT_HEAD.unpack_from(rec)
+    ok = (
+        magic == WBIT_MAGIC
+        and ver == 1
+        and 1 <= prn <= 37
+        and n_chips > 0
+        and len(rec) == WBIT_HEAD.size + n_samp
+    )
+    codes = np.frombuffer(rec, np.uint8, n_samp, WBIT_HEAD.size)
+    z = (2.0 * (codes & 3) - 3) + 1j * (2.0 * (codes >> 2 & 3) - 3)
+    proj = z * np.exp(-2j * np.pi * axis)
+    sats = state.setdefault("sats", {})
+    with stats.lock:
+        stats.n += 1
+        stats.bytes += len(rec) + 4
+        stats.bad += not ok
+        last = sats.get(prn)
+        if last is not None and (seq != last["seq"] + 1 or j0 != last["j0"] + n_samp):
+            stats.gaps += 1
+        t_tx = week * 604800.0 + (j0 + n_samp) * n_chips / P_CHIP_RATE_HZ
+        stats.lag.append(t - t_tx)
+        p = sats.setdefault(prn, {"x": 0.0, "y": 0.0, "n": 0, "cn0": float("nan")})
+        p.update(seq=seq, j0=j0, axis=axis, off=off)
+        p["x"] += float(np.sum(proj.real**2))
+        p["y"] += float(np.sum(proj.imag**2))
+        p["n"] += 1
+        if p["n"] == 64:
+            # Along the axis the power is noise plus W's; across it, noise alone.
+            snr = (p["x"] / p["y"] - 1) / 2
+            p["cn0"] = (
+                10 * np.log10(snr * P_CHIP_RATE_HZ / n_chips)
+                if snr > 0
+                else float("nan")
+            )
+            p["x"] = p["y"] = 0.0
+            p["n"] = 0
+        stats.note = "prn:C/N0/axis/offset " + " ".join(
+            "%d:%.1f/%+.3f/%+.2f" % (k, v["cn0"], v["axis"], v["off"])
+            for k, v in sorted(sats.items())
+        )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--mirr-port", type=int, default=12090)
     ap.add_argument("--mphs-port", type=int, default=12091)
+    ap.add_argument("--wbit-port", type=int, default=12094)
     ap.add_argument("--every-s", type=float, default=5.0)
     ap.add_argument("--dump", default="")
     ap.add_argument("--dump-s", type=float, default=0.0)
@@ -160,18 +226,20 @@ def main():
     dump = None
     if a.dump and a.dump_s > 0:
         dump = {"fh": open(a.dump, "wb"), "s": a.dump_s, "until": None}
-    sm, sp = Stats("MIRR"), Stats("MPHS")
+    sm, sp, sw = Stats("MIRR"), Stats("MPHS"), Stats("WBIT")
     threading.Thread(
         target=serve,
         args=(a.mirr_port, lambda r, t, s, st: mirr(r, t, s, st, dump), sm),
         daemon=True,
     ).start()
     threading.Thread(target=serve, args=(a.mphs_port, mphs, sp), daemon=True).start()
+    threading.Thread(target=serve, args=(a.wbit_port, wbit, sw), daemon=True).start()
     while True:
         time.sleep(a.every_s)
         stamp = time.strftime("%H:%M:%SZ", time.gmtime())
         print(stamp, sm.line(a.every_s), flush=True)
         print(stamp, sp.line(a.every_s), flush=True)
+        print(stamp, sw.line(a.every_s), flush=True)
 
 
 if __name__ == "__main__":
