@@ -1,6 +1,8 @@
 #define BOOST_TEST_MODULE "test_gnss_pw_code"
 
+#include "gnssPwBoard.hpp"
 #include "gnssPwCode.hpp"
+#include "gnssPwRecord.hpp"
 
 #include <boost/test/included/unit_test.hpp>
 #include <random>
@@ -125,4 +127,54 @@ BOOST_AUTO_TEST_CASE(the_epoch_comes_from_coarse_time) {
     // the first.
     BOOST_CHECK_EQUAL(pw::x1_epoch_chip(-0.01, 1.49 * 10.23e6), 403199 * gps_p::X1_CHIPS);
     BOOST_CHECK_EQUAL(pw::x1_epoch_chip(0.11, 0.1 * 10.23e6), 0);
+}
+
+BOOST_AUTO_TEST_CASE(a_wbit_record_reaches_the_board) {
+    // One record of 6975 dumps for PRN 20, as the sender packs it.
+    const uint32_t n = 6975;
+    const int64_t j0 = 4321 * pw::W_PER_X1 + 6975 * 3;
+    std::vector<uint8_t> rec(pw::WBIT_HEAD + n);
+    auto put = [&](size_t at, const void* v, size_t len) { std::memcpy(rec.data() + at, v, len); };
+    const uint32_t magic = pw::WBIT_MAGIC, seq = 77;
+    const uint16_t ver = 1, flags = 0, prn = 20, week = 2448, nch = 22;
+    const float scale = 1.5f, off = -5.0f, axis = 0.02f;
+    const double t_out = 1480890000.25;
+    put(0, &magic, 4);
+    put(4, &ver, 2);
+    put(6, &flags, 2);
+    put(8, &seq, 4);
+    rec[12] = 'G';
+    rec[13] = 3;
+    put(14, &prn, 2);
+    put(16, &week, 2);
+    put(18, &nch, 2);
+    put(20, &j0, 8);
+    put(28, &n, 4);
+    put(32, &scale, 4);
+    put(36, &off, 4);
+    put(40, &axis, 4);
+    put(44, &t_out, 8);
+    for (uint32_t k = 0; k < n; ++k)
+        rec[pw::WBIT_HEAD + k] = (uint8_t)((k % 4) | (((k / 4) % 4) << 2));
+    pw::WbitHead h;
+    BOOST_CHECK_EQUAL(pw::parse_wbit(rec.data(), rec.size(), h), "");
+    BOOST_CHECK_EQUAL(h.prn, 20);
+    BOOST_CHECK_EQUAL(h.j0, j0);
+    BOOST_CHECK_EQUAL(h.n_samp, n);
+    BOOST_CHECK_EQUAL(h.t_out, t_out);
+    BOOST_CHECK_EQUAL(pw::parse_wbit(rec.data(), rec.size() - 1, h).substr(0, 6), "length");
+    std::vector<int8_t> di, dq;
+    pw::wbit_dumps(rec.data(), h, di, dq);
+    BOOST_CHECK_EQUAL((int)di[0], -3);
+    BOOST_CHECK_EQUAL((int)di[3], 3);
+    BOOST_CHECK_EQUAL((int)dq[4], -1);
+    pw::Board& b = pw::Board::instance();
+    b.push(h.prn, h.j0, di.data(), dq.data(), di.size(), h.axis_cycles);
+    std::vector<int8_t> lv(10);
+    // Two dumps before the record, then its first eight, along an axis near I.
+    BOOST_CHECK_EQUAL(b.levels(20, j0 - 2, 10, lv.data()), 8);
+    BOOST_CHECK_EQUAL((int)lv[0], 0);
+    BOOST_CHECK_EQUAL((int)lv[2], (int)pw::on_axis(di[0], dq[0], std::cos(2 * (float)M_PI * axis),
+                                                   std::sin(2 * (float)M_PI * axis)));
+    BOOST_CHECK_EQUAL(b.levels(21, j0, 10, lv.data()), 0);
 }
