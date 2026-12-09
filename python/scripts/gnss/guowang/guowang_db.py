@@ -55,10 +55,12 @@ evidence at all (its passes in a no-sky period or rejected) is removed.
 """
 import argparse
 import datetime as dt
+import fcntl
 import json
 import os
 import re
 import sys
+import time
 
 DB_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "guowang_1202_db.json"
@@ -636,6 +638,28 @@ def cmd_show(a):
         )
 
 
+# Every library writer (this CLI, guowang_db_sync.sh, guowang_census_fold.py) holds this lock on the
+# gnss VM while it reads, changes and saves the library. A caller that already holds it (the sync
+# script) sets GUOWANG_DB_LOCK_HELD=1.
+LOCK_PATH = "/var/tmp/gnss-guowang-db/lock"
+LOCK_WAIT_S = 60.0
+
+
+def take_lock(path=LOCK_PATH, wait_s=LOCK_WAIT_S):
+    """The open lock file once flock() holds it; exits after wait_s."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fh = open(path, "a")
+    t0 = time.monotonic()
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fh
+        except BlockingIOError:
+            if time.monotonic() - t0 >= wait_s:
+                sys.exit("%s: held by another writer for %.0f s" % (path, wait_s))
+            time.sleep(1.0)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -694,7 +718,12 @@ def main():
     r.set_defaults(func=cmd_reject)
     s.set_defaults(func=cmd_show)
     a = ap.parse_args()
+    lock = None
+    if a.cmd != "show" and not os.environ.get("GUOWANG_DB_LOCK_HELD"):
+        lock = take_lock()
     a.func(a)
+    if lock is not None:
+        lock.close()
 
 
 if __name__ == "__main__":

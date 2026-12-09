@@ -52,7 +52,7 @@ for src in $SOURCES; do
     [ "$src" != "$h" ] && tag=${h}_$(basename "${src#*:}")
     [ -f "$C/reduce_log_$tag.jsonl" ] && logs+=(--reduce-log "$C/reduce_log_$tag.jsonl")
 done
-"$PY" python/scripts/gnss/guowang/guowang_db.py --db "$DB" update "${logs[@]}" \
+GUOWANG_DB_LOCK_HELD=1 "$PY" python/scripts/gnss/guowang/guowang_db.py --db "$DB" update "${logs[@]}" \
     --proposals /home/kvand/gnss/builds/gw1202/db_proposals.jsonl \
     --message-out "$C/msg.txt" > "$C/update.out" 2>&1 || {
     echo "$(now) update failed:"; cat "$C/update.out"; exit 1; }
