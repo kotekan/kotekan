@@ -188,6 +188,24 @@ inline constexpr SignalDescriptor GPS_L2PW = {
     /*tdm_phase=*/0,
 };
 
+/// GPS L2 P(Y)'s 20 ms segment, the broker's primary for the gps_l2pw pair as GPS_L2C_CM is
+/// gps_l2c's: 204600 chips, 75 to the X1 epoch. The broker keeps the chain's clock mod this
+/// and places the segment in the epoch from absolute time. No node despreads it (the table is
+/// zeros, as GPS_L2PW's).
+inline constexpr SignalDescriptor GPS_L2PW_SEG = {
+    "GPS_L2PW_SEG",
+    1227.6e6,
+    10.23e6,
+    204600,
+    20e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/75,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
 /// GPS L5 I5 (1176.45 MHz), the data component (CNAV): 10230 chips at 10.23 Mcps (1 ms), with
 /// the shared NH10 overlay (10 ms). Code: gpsL5Code (XA x per-PRN-shifted XB).
 inline constexpr SignalDescriptor GPS_L5_I = {
@@ -1153,7 +1171,8 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
     &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
     &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
-    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC,  &QZSS_L6D,      &QZSS_L6E,      &GPS_L2PW};
+    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC,  &QZSS_L6D,      &QZSS_L6E,      &GPS_L2PW,
+    &GPS_L2PW_SEG};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {

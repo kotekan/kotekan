@@ -307,11 +307,12 @@ std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
             throw std::out_of_range(name + ": PRN " + std::to_string(prn) + " is the other code's");
         return qzss::generate_l6_code(prn);
     }
-    if (name == "GPS_L2PW") {
+    if (name == "GPS_L2PW" || name == "GPS_L2PW_SEG") {
         // P times the measured W: written per record (gnssPwCode.hpp), nothing until then.
         if (prn < 1 || prn > 37)
             throw std::out_of_range(name + ": PRN " + std::to_string(prn) + " has no P code here");
-        return std::vector<int8_t>((size_t)GPS_L2PW.code_length, 0);
+        return std::vector<int8_t>(
+            (size_t)(name == "GPS_L2PW" ? GPS_L2PW : GPS_L2PW_SEG).code_length, 0);
     }
     if (name == "GPS_L1CA_BIT") // twenty identical periods, one 20 ms LNAV bit
         return bake_secondary(gps::generate_ca_code(prn), std::vector<int8_t>(20, 1));
