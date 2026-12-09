@@ -14,7 +14,7 @@
 /**
  * @brief Implementation for an ICEboard like telescope with a Casper PFB.
  *
- * @conf  sample_rate     int.     The sampling rate in MHz.
+ * @conf  sampling_rate   double.  The sampling rate in MHz. Default: 800
  * @conf  fft_length      int.     The FFT frame length in samples. Note this is the length of a
  *                                 basic FFT, the ICEBoard uses a PFB with a 8096 sample window,
  *                                 but the effective length is 2048 for computing the number
@@ -26,6 +26,8 @@
  * @conf  gps_host        string.  The GPS server IP address
  * @conf  gps_port        uint.    The port number on the GPS server. Default: 54321
  * @conf  gps_endpoint    string.  The endpoint with the GPS time
+ * @conf  inst_lat        double.  The latitude of the telescope in degrees. Default: 0
+ * @conf  inst_long       double.  The longitude of the telescope in degrees. Default: 0
  **/
 class ICETelescope : public Telescope {
 public:
