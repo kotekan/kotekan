@@ -12,6 +12,7 @@
 #include "NDArrayRingBuffer.hpp" // for NDArrayRingBuffer
 #include "cudaCommand.hpp"
 #include "cudaGnssChordTrack.hpp" // for cudaGnssChordTrackState
+#include "cudaGnssPwFill.hpp"     // for PwFillJob
 #include "gnssGpuRows.hpp"        // for GpuRow
 
 #include <memory>  // for shared_ptr
@@ -88,6 +89,8 @@
  *                             channels. The control block goes at the row's ctl_offset in the
  *                             half's shared array @c gnss_rows_ctl_name, with the row tag in
  *                             FrameHdr::_pad1.
+ * @conf  gps_utc_leap_s       Int (default 18). GPS less UTC, s: a GPS_L2PW row's X1 epoch
+ *                             comes from the frame's time in the GPS week.
  * @conf  chains               Map, optional. The rows this command hosts, each with its chain's
  *                             keys (cudaGnssChordTrackState); gnss_row is required in each.
  */
@@ -126,6 +129,16 @@ private:
         size_t ctl_offset, ctl_bytes, ctl_off_energy;
         int* slot2spec; ///< in _stage, [n_rec][n_prn]
         bool uploaded_static = false;
+        /// A GPS_L2PW row (semi-codeless P(Y)): its code table is written per record from the W
+        /// dumps on gnss::pw::Board (enqueue_pw_fill). pw_n chips are written per satellite and
+        /// record (the record's span and the filter's reach either side), from at most pw_lvl
+        /// dumps; the jobs and levels are staged here per record, [n_rec][n_prn].
+        bool pw = false, pw_uploaded = false;
+        int pw_n = 0, pw_lvl = 0;
+        std::vector<gnss_cuda::PwFillJob> pw_jobs;
+        std::vector<int8_t> pw_levels;
+        /// Satellite-records filled, and those with no dump at all (a zero replica).
+        uint64_t pw_filled = 0, pw_empty = 0;
         uint64_t frames = 0;
         /// This frame's jobs and the device energy rows they wrote, [n_jobs * ROWS_PLAIN][n_chan].
         int n_jobs = 0;
@@ -139,6 +152,11 @@ private:
     /// _stage.
     void enqueue_row(Row& row, const cudaPipelineState& pipestate, long long hop0_frame,
                      unsigned char* d_synth, cudaStream_t stream);
+    /// A GPS_L2PW row's record @p r: the chips @p specs' replicas will read, P times the W dumps
+    /// held now, into the despread's code table on @p stream, before the record's synthesis.
+    void enqueue_pw_fill(Row& row, const std::vector<GnssCudaDespread::Spec>& specs,
+                         long long wstart, int r, const cudaPipelineState& pipestate,
+                         cudaStream_t stream);
 
     std::vector<Row> _rows;
     const bool _hosted;
@@ -150,6 +168,13 @@ private:
     const std::string _gnss_synth_name;
     /// Synth array layout (see the @conf list).
     const std::int32_t _synth_lane_pitch;
+    /// GPS_L2PW rows: GPS less UTC, s (gps_utc_leap_s), which with the F-engine's start time
+    /// says which X1 epoch of the week a record is in.
+    int _gps_utc_s = 18;
+    /// Chips written either side of a record's own: the filter's span (at most 212 chips) and
+    /// the early and late trials.
+    static constexpr int PW_REACH = 1024;
+    static constexpr double GPS_EPOCH_UNIX_S = 315964800.0;
     std::vector<std::int32_t> _gnss_synth_channels;
     std::int32_t _synth_n_chan; ///< the synth array's channel axis
 

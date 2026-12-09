@@ -5,6 +5,7 @@
 #include "cudaGnssPsiSynth.hpp"       // for PsiJob (the Psi path's per-record slots)
 #include "cudaUtils.hpp"              // for CHECK_CUDA_ERROR
 #include "gnssGpuChain.hpp"           // for max_specs
+#include "gnssPwBoard.hpp"            // for Board (GPS_L2PW rows)
 #include "gnssSeedTransport.hpp"      // for propagate_seed
 #include "kotekanLogging.hpp"
 #include "kotekanTrackers.hpp" // for KotekanTrackers
@@ -39,6 +40,7 @@ cudaGnssInject::cudaGnssInject(Config& config, const std::string& unique_name,
                                           _num_elements / 2},
             std::array<std::string, 4>{"T", "F", "P", "D"},
             std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this) {
+    _gps_utc_s = config.get_default<int>(unique_name, "gps_utc_leap_s", 18);
     // The synth array's channel axis is the correlator's comb (gnss_synth_compact).
     _synth_n_chan = (int)_gnss_synth_channels.size();
 
@@ -142,6 +144,23 @@ cudaGnssInject::cudaGnssInject(Config& config, const std::string& unique_name,
             arrays.insert(arrays.end(), {"_pjobs", "_theta"});
         else
             arrays.push_back("_wave");
+        row.pw = S.sig != nullptr && std::string(S.sig->name) == "GPS_L2PW";
+        if (row.pw) {
+            if (S.psi_synth)
+                FATAL_ERROR("cudaGnssInject: {:s}GPS_L2PW has no fixed code table: it cannot take "
+                            "psi_synth",
+                            row.label);
+            // The chips a record's hops advance (the fastest code Doppler included), and
+            // PW_REACH either side for the filter's span and the early and late trials.
+            const double cps = S.sig->chip_rate_hz / S.sample_rate * (1.0 + 2e-5);
+            row.pw_n =
+                (int)std::ceil(cps * (double)S.fft_len * (double)S.hops_per_record) + 2 * PW_REACH;
+            row.pw_lvl = row.pw_n / gnss::pw::W_CHIPS + 3;
+            row.pw_jobs.resize((size_t)n_rec * S.n_prn);
+            row.pw_levels.resize((size_t)n_rec * S.n_prn * row.pw_lvl);
+            arrays.insert(arrays.end(), {"_pw_x1", "_pw_x2", "_pw_jobs", "_pw_levels"});
+            gnss::pw::Board::instance().tables(); // built here, not in the first frame
+        }
         for (const std::string& a : arrays)
             device.register_gpu_memory_name(row.name + a);
         if (_hosted) {
@@ -249,6 +268,70 @@ cudaEvent_t cudaGnssInject::execute(cudaPipelineState& pipestate, const std::vec
     }
 
     return record_end_event();
+}
+
+void cudaGnssInject::enqueue_pw_fill(Row& row, const std::vector<GnssCudaDespread::Spec>& specs,
+                                     long long wstart, int r, const cudaPipelineState& pipestate,
+                                     cudaStream_t stream) {
+    gnss::TrackChain& S = *row.chain;
+    gnss::pw::Board& board = gnss::pw::Board::instance();
+    const gps_p::Tables& tables = board.tables();
+    const int n_rec = S.n_hops_frame / S.hops_per_record;
+    auto* d_x1 = (uint8_t*)device.get_gpu_memory(row.name + "_pw_x1", tables.x1.size());
+    auto* d_x2 = (uint8_t*)device.get_gpu_memory(row.name + "_pw_x2", tables.x2.size());
+    if (!row.pw_uploaded) {
+        // The board's tables live as long as the process.
+        CHECK_CUDA_ERROR(cudaMemcpyAsync(d_x1, tables.x1.data(), tables.x1.size(),
+                                         cudaMemcpyHostToDevice, stream));
+        CHECK_CUDA_ERROR(cudaMemcpyAsync(d_x2, tables.x2.data(), tables.x2.size(),
+                                         cudaMemcpyHostToDevice, stream));
+        row.pw_uploaded = true;
+    }
+    const size_t rec0 = (size_t)r * S.n_prn;
+    auto* d_jobs = (gnss_cuda::PwFillJob*)device.get_gpu_memory_array(
+        row.name + "_pw_jobs", pipestate.gpu_frame_id, _gpu_buffer_depth,
+        (size_t)n_rec * S.n_prn * sizeof(gnss_cuda::PwFillJob));
+    auto* d_levels = (int8_t*)device.get_gpu_memory_array(row.name + "_pw_levels",
+                                                          pipestate.gpu_frame_id, _gpu_buffer_depth,
+                                                          (size_t)n_rec * S.n_prn * row.pw_lvl);
+    gnss_cuda::PwFillJob* jobs = row.pw_jobs.data() + rec0;
+    int8_t* levels = row.pw_levels.data() + rec0 * row.pw_lvl;
+    const long L = S.despread->code_length();
+    // The record's transmit time in the GPS week, to well within the X1 epoch's half (0.75 s):
+    // the light time is 67-86 ms and the satellite clocks are within a millisecond.
+    const double gpst =
+        S.frame0_utc + (double)wstart / S.sample_rate + (double)_gps_utc_s - GPS_EPOCH_UNIX_S;
+    const double t_tx = std::fmod(gpst, 604800.0) - 0.075;
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const GnssCudaDespread::Spec& sp = specs[i];
+        const double phase = S.despread->code_phase_at(sp, wstart);
+        const long c0 = (long)std::floor(phase) - PW_REACH;
+        const int prn = S.prns[(size_t)sp.p];
+        gnss_cuda::PwFillJob& j = jobs[i];
+        j.first = (int)(((c0 % L) + L) % L);
+        j.n = row.pw_n;
+        j.code_offset = S.despread->code_offset(sp.p);
+        j.prn = prn;
+        j.lvl_offset = (int)((rec0 + i) * row.pw_lvl);
+        // Without the F-engine's start time the epoch is unknown: every chip is written as zero.
+        j.k0 = S.frame0_utc > 0.0 ? gnss::pw::x1_epoch_chip(t_tx, phase) + c0 : -(int64_t)row.pw_n;
+        j.j0 = (j.k0 > 0 ? j.k0 : 0) / gnss::pw::W_CHIPS;
+        j.n_lvl = row.pw_lvl;
+        const int held =
+            S.frame0_utc > 0.0 ? board.levels(prn, j.j0, row.pw_lvl, levels + i * row.pw_lvl) : 0;
+        if (held == 0)
+            std::fill(levels + i * row.pw_lvl, levels + (i + 1) * row.pw_lvl, int8_t(0));
+        ++row.pw_filled;
+        row.pw_empty += held == 0;
+    }
+    CHECK_CUDA_ERROR(cudaMemcpyAsync(d_jobs + rec0, jobs,
+                                     specs.size() * sizeof(gnss_cuda::PwFillJob),
+                                     cudaMemcpyHostToDevice, stream));
+    CHECK_CUDA_ERROR(cudaMemcpyAsync(d_levels + rec0 * row.pw_lvl, levels,
+                                     specs.size() * row.pw_lvl, cudaMemcpyHostToDevice, stream));
+    CHECK_CUDA_ERROR(gnss_cuda::launch_pw_fill(d_x1, d_x2, d_levels, d_jobs + rec0,
+                                               (int)specs.size(), row.pw_n, (int)L,
+                                               (int8_t*)S.despread->device_code(), stream));
 }
 
 void cudaGnssInject::enqueue_row(Row& row, const cudaPipelineState& pipestate, long long hop0_frame,
@@ -378,9 +461,12 @@ void cudaGnssInject::enqueue_row(Row& row, const cudaPipelineState& pipestate, l
                                          row.lanes_per_slot, d_chan_map, _synth_n_chan,
                                          row.num_synth, row.lane_base, _synth_lane_pitch, d_energy0,
                                          d_energy_r, d_synth_rec, (void*)stream);
-        else if (!specs.empty())
+        else if (!specs.empty()) {
+            if (row.pw)
+                enqueue_pw_fill(row, specs, wstart, r, pipestate, stream);
             S.despread->enqueue_waveform(wstart, specs, d_jobs_r, d_wave, d_energy_r,
                                          (void*)stream);
+        }
         S.record_built(specs, pctl + (size_t)r * S.n_prn);
         n_jobs_frame += (int)specs.size();
 
