@@ -2615,7 +2615,8 @@
    ]
   },
   "DIGUI-121": {
-   "status": "transmitting",
+   "status": "no_transmission",
+   "status_basis": "site census stop: site C 12-09T16:55Z el87 exp52.3/thr41.0 cov710s; site C 12-09T18:49Z el59 exp52.6/thr39.7 cov720s; site C 12-09T20:42Z el21 exp47.4/thr41.5 cov410s (2026-12-09T20:51:25Z)",
    "catnum": 67061,
    "g2_phase": 1292,
    "theta_us": 7.2726,
@@ -5238,6 +5239,9 @@
   ],
   "DIGUI-156": [
    ["2026-12-09T20:43:25Z", false, "site census stop: site C 12-09T16:45Z el79 exp51.8/thr40.7 cov760s; site C 12-09T18:39Z el85 exp52.9/thr40.7 cov710s; site C 12-09T20:33Z el65 exp53.0/thr41.5 cov740s"]
+  ],
+  "DIGUI-121": [
+   ["2026-12-09T20:51:25Z", false, "site census stop: site C 12-09T16:55Z el87 exp52.3/thr41.0 cov710s; site C 12-09T18:49Z el59 exp52.6/thr39.7 cov720s; site C 12-09T20:42Z el21 exp47.4/thr41.5 cov410s"]
   ]
  },
  "rejected": {
