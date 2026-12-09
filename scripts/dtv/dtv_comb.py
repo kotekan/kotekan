@@ -35,6 +35,13 @@ class CombError(Exception):
 
 def read_fids(path):
     """{freq_id: (lag_min, n_lag)} and n_src of a state file, from its headers only."""
+    fids, n_src, _ = read_header(path)
+    return fids, n_src
+
+
+def read_header(path):
+    """read_fids(), and the set of freq_ids whose record was subtracting when it was saved (a tripped channel
+    saves as not subtracting)."""
     with open(path, "rb") as fh:
         hdr = fh.read(dtv_state.ST_HDR.size)
         magic, version, n_chan, n_inputs, n_lag, lag_min, n_src, _ = (
@@ -44,13 +51,15 @@ def read_fids(path):
             raise ValueError("%s: not a DTV state file" % path)
         lags = version == dtv_state.ST_VERSION_LAGS
         rs = dtv_state.ST_REC_LAGS if lags else dtv_state.ST_REC
-        out = {}
+        out, sub = {}, set()
         for _ in range(n_chan):
             r = rs.unpack(fh.read(rs.size))
             fid, lo, nl = (r[0], r[3], r[4]) if lags else (r[0], lag_min, n_lag)
             out[int(fid)] = (int(lo), int(nl))
+            if r[2]:
+                sub.add(int(fid))
             fh.seek(8 * n_src * NI + 8 * n_src * nl * NI, os.SEEK_CUR)
-    return out, int(n_src)
+    return out, int(n_src), sub
 
 
 def sidecar(path):
@@ -78,7 +87,8 @@ def save_time(path, sd):
 
 def index(dirs):
     """Every original state file under dirs (<dir>/<node>/st_g<g>_<tag>.bin, any depth below <dir>/<node>), newest
-    first: [{path, node, g, tag, t, seq, fids {fid: (lag_min, n_lag)}, n_src}], t from save_time().
+    first: [{path, node, g, tag, t, seq, fids {fid: (lag_min, n_lag)}, n_src, sub {fid subtracting}}], t from
+    save_time().
     """
     out = []
     for d in dirs:
@@ -90,7 +100,7 @@ def index(dirs):
             if t is None:
                 continue
             try:
-                fids, n_src = read_fids(p)
+                fids, n_src, sub = read_header(p)
             except (OSError, ValueError, struct.error):
                 continue
             base = os.path.basename(p)
@@ -105,6 +115,7 @@ def index(dirs):
                     seq=sd.get("seq"),
                     fids=fids,
                     n_src=n_src,
+                    sub=sub,
                 )
             )
     out.sort(key=lambda e: e["t"], reverse=True)
@@ -248,14 +259,30 @@ def describe(node, g, prov):
 
 
 def keep_newest(entries):
-    """Paths that hold the newest record of at least one freq_id (never pruned, whatever node they sit under)."""
-    seen, keep = set(), set()
+    """Paths that hold the newest record, or the newest subtracting record, of at least one freq_id (never pruned,
+    whatever node they sit under): after a trip the newest record saves the channel as off, and the one before it
+    is what brings it back."""
+    seen, seen_sub, keep = set(), set(), set()
     for e in entries:
-        new = set(e["fids"]) - seen
-        if new:
+        new, new_sub = set(e["fids"]) - seen, e["sub"] - seen_sub
+        if new or new_sub:
             keep.add(e["path"])
             seen |= new
+            seen_sub |= new_sub
     return keep
+
+
+def newest_subtracting(fid, live, entries):
+    """The newest entry whose record of fid was subtracting, with the live lag window and enough source slots."""
+    lo, nl, ns = live[fid]
+    return next(
+        (
+            e
+            for e in entries
+            if fid in e["sub"] and e["fids"][fid] == (lo, nl) and e["n_src"] >= ns
+        ),
+        None,
+    )
 
 
 def main():

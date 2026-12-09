@@ -15,6 +15,8 @@
 8. covers: a state file loaded by hand is refused, naming the channels, when it lacks a live channel or holds it with
    another lag window; a save from another comb is refused for all of them; an empty live list is refused (covers and
    plan)
+10. a tripped channel (saved as not subtracting): keep_newest keeps the older save that still subtracts it, and
+   newest_subtracting takes it from there while the other channels come from the newer save
 9. dtv_polstep.pairs: saves either side of an F-engine start pair per freq_id across a comb change (before under one
    node/GPU, after under another); a save too soon after the start is not taken
 """
@@ -253,6 +255,36 @@ def main():
         "later F-engine start with the smaller seq ranks newest; plan and keep_newest take it; the folded copy is "
         "not indexed (%d indexed, chosen %s)"
         % (len(ents), sorted({os.path.basename(e["path"]) for e in chosen.values()})),
+    )
+
+    # 10. a trip: the newer save holds f10 as not subtracting
+    d10 = os.path.join(tmp, "trip")
+    e10 = by_res[perm[5]]
+    sd10 = json.load(open(e10["path"][:-4] + ".json"))
+    st10 = dtv_state.read_state(e10["path"])
+    f10 = sorted(fid for fid, r in st10["recs"].items() if r["subtract"])[0]
+    old10 = os.path.join(d10, "cx99", "st_g0_roll100000.bin")
+    new10 = os.path.join(d10, "cx99", "st_g0_roll101000.bin")
+    os.makedirs(os.path.dirname(old10))
+    dtv_state.write_state(old10, st10)
+    st10["recs"][f10]["subtract"] = 0
+    dtv_state.write_state(new10, st10)
+    for q, seq in ((old10, 10**9), (new10, 2 * 10**9)):
+        json.dump(dict(sd10, seq=seq), open(q[:-4] + ".json", "w"))
+    ents = C.index([d10])
+    ch10 = {f: lw + (2,) for f, lw in e10["fids"].items()}
+    by_path = {e["path"]: e for e in ents}
+    pick = {f: C.newest_subtracting(f, ch10, ents) for f in ch10}
+    check(
+        f10 not in by_path[new10]["sub"]
+        and f10 in by_path[old10]["sub"]
+        and C.keep_newest(ents) == {old10, new10}
+        and pick[f10]["path"] == old10
+        and all(
+            pick[f]["path"] == new10 for f in ch10 if f != f10 and pick[f] is not None
+        ),
+        "trip: %d read as off in the newer save; keep_newest keeps both; newest_subtracting takes %d from the "
+        "older and the rest from the newer" % (f10, f10),
     )
 
     # 8. covers

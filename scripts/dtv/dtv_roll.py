@@ -24,7 +24,10 @@ and records which satellite each loaded source follows and when its weights are 
 .json beside it, written at each save from dtv_steer's assignments) in dtv_steer's WORK/restored/, so
 dtv_steer run steers them again without an identify; a save folded to the current F-engine start first when its
 weights were made under an earlier one (dtv_fold.py: the start's sample steps), and a running GPU is saved, folded
-and loaded again once the steps of its start are measured;
+and loaded again once the steps of its start are measured; and a live channel the stage stopped subtracting (a
+trip, or a restore from a save made after one) is brought back from its newest subtracting record while that record
+is young enough (MUOS_MAX_AGE_S, ATSC_MAX_AGE_S: older MUOS weights trip again within minutes): the GPU is saved,
+the channel's record replaced, and the result loaded, once per RETRY_S; an older record is logged as needing a setup;
 with --min-explained, sets the rolling fit's hold on a GPU that reports another value (a node restart brings
 back its config's). Saves go through the node's local /tmp/gnss/dtvroll (kotekan cannot write /home).
 REST calls only: safe on the VM.
@@ -361,6 +364,102 @@ def restore_gpu(node, g, s, dirs=None):
     return True
 
 
+MUOS_FID_MAX = 2000  # freq_ids below are the MUOS channels (360-380 MHz)
+MUOS_MAX_AGE_S = 15 * 60
+ATSC_MAX_AGE_S = 4 * 3600
+RETRY_S = 3600
+
+
+def recover(node, g, s, tries):
+    """Bring back the live channels of a subtracting GPU that are off but have a young enough subtracting record:
+    save the GPU, put each such channel's record into the save, load it and keep the steering. tries
+    {(node, g, fid): unix time} limits each channel to one attempt (or one 'too old' line) per RETRY_S.
+    """
+    import dtv_comb
+
+    live = dtv_comb.live_channels(s)
+    off = [int(c["freq_id"]) for c in s["channels"] if 2 not in c["act"]]
+    now, entries, todo = time.time(), None, []
+    for fid in off:
+        if now - tries.get((node, g, fid), 0) < RETRY_S:
+            continue
+        if entries is None:
+            entries = dtv_comb.index([STATES])
+        e = dtv_comb.newest_subtracting(fid, live, entries)
+        if e is None:
+            continue  # never subtracted here: its setup left it off
+        tries[(node, g, fid)] = now
+        age = now - e["t"]
+        limit = MUOS_MAX_AGE_S if fid < MUOS_FID_MAX else ATSC_MAX_AGE_S
+        if age > limit:
+            print(
+                stamp(),
+                node,
+                "g%d" % g,
+                "%d is off; its newest subtracting record (%s:%d %s) is %.0f min old, over %.0f: needs a setup"
+                % (fid, e["node"], e["g"], e["tag"], age / 60, limit / 60),
+                flush=True,
+            )
+            continue
+        todo.append((fid, e))
+    if not todo:
+        return
+    tag = save(node, [g])
+    if not tag:
+        print(stamp(), node, "g%d" % g, "recovery: save failed, not loaded", flush=True)
+        return
+    base = os.path.join(STATES, node, "st_g%d_%s.bin" % (g, tag))
+    st, sd = dtv_state.read_state(base), dtv_comb.sidecar(base)
+    done = {}
+    for fid, e in todo:
+        dn, dsd = dtv_state.read_state(e["path"]), dtv_comb.sidecar(e["path"])
+        if dn["n_src"] != st["n_src"]:
+            continue
+        st["recs"][fid] = dn["recs"][fid]
+        for k in range(st["n_src"]):
+            kk = "%d:%d" % (fid, k)
+            for part in ("anchor", "epochs", "sources"):
+                sd.setdefault(part, {}).pop(kk, None)
+                if kk in dsd.get(part, {}):
+                    sd[part][kk] = dsd[part][kk]
+        done[fid] = "%s:%d:%s" % (e["node"], e["g"], e["tag"])
+    if not done:
+        return
+    out = os.path.join(
+        STATES, node, "st_g%d_rec%s.bin" % (g, time.strftime("%H%M%S", time.gmtime()))
+    )
+    dtv_state.write_state(out, st)
+    # an assembled file: dtv_comb.index() leaves it out, so it never stands as a record of its own
+    sd["assembled"] = {f: done.get(f, "%s:%d:%s" % (node, g, tag)) for f in st["recs"]}
+    with open(out[:-4] + ".json", "w") as fh:
+        json.dump(sd, fh, indent=1, sort_keys=True)
+    p, why = fold_for_load(out)
+    print(
+        stamp(),
+        node,
+        "g%d" % g,
+        "recovery: %s from %s%s; load %s ->"
+        % (
+            " ".join(str(f) for f in done),
+            ", ".join(sorted(set(done.values()))),
+            "; " + why if why else "",
+            os.path.basename(p),
+        ),
+        post(node, g, "load", {"file": p}),
+        flush=True,
+    )
+    time.sleep(2)
+    s2 = get(node, g)
+    if "error" not in s2:
+        print(
+            stamp(),
+            node,
+            "g%d" % g,
+            "steering kept for %d sources" % note_restore(node, g, p, s2),
+            flush=True,
+        )
+
+
 def newest_save(node, g):
     """The newest state file of this GPU (save, assembled restore or folded copy), or None."""
     fs = glob.glob(os.path.join(STATES, node, "st_g%d_*.bin" % g))
@@ -626,7 +725,7 @@ def main():
                     continue
                 restore_gpu(n, g, s, a.dirs)
     elif a.cmd == "watch":
-        prev, last_save, tried, refused = {}, time.time(), set(), {}
+        prev, last_save, tried, refused, tries = {}, time.time(), set(), {}, {}
         sky = None
         if a.pass_tle:
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -703,6 +802,13 @@ def main():
                         except Exception as e:  # noqa: BLE001 - the weights in use stay
                             print(
                                 stamp(), n, "g%d" % g, "refold failed:", e, flush=True
+                            )
+                    if a.restore and subtracting:
+                        try:
+                            recover(n, g, s, tries)
+                        except Exception as e:  # noqa: BLE001 - the weights in use stay
+                            print(
+                                stamp(), n, "g%d" % g, "recovery failed:", e, flush=True
                             )
                     if a.rearm and subtracting and not r["enable"]:
                         print(
