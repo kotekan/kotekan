@@ -59,7 +59,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("days", nargs="+")
     ap.add_argument("--since", type=float, default=0.0, help="unix: drop rows before (e.g. a clock jump)")
-    ap.add_argument("--since-69588", type=float, default=None)
+    ap.add_argument("--since-sat", action="append", default=[], metavar="NORAD=UNIX",
+                    help="drop this satellite's rows before UNIX (its clock stepped then)")
     ap.add_argument("--min-el", type=float, default=15.0)
     ap.add_argument("--min-pass-rows", type=int, default=60)
     ap.add_argument("--max-pass-rms", type=float, default=1.0)
@@ -72,7 +73,7 @@ def main():
     res = {"what": "CentiSpace-1 G05 joint fit on live tracker theta", "days": a.days, "min_el": a.min_el,
            "lines": {}, "passes": []}
     for name in SATS:
-        since = a.since_69588 if (name == "69588" and a.since_69588) else a.since
+        since = max([a.since] + [float(v.split("=")[1]) for v in a.since_sat if v.split("=")[0] == name])
         D = load(name, a.days, since, a.min_el)
         if len(D["t"]) == 0:
             continue

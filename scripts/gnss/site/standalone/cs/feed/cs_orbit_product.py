@@ -188,8 +188,10 @@ def main():
         args += ["--min-el", str(frame["min_el_deg"])]
     if frame.get("since_utc", {}).get("all"):
         args += ["--since", str(dt.datetime.fromisoformat(frame["since_utc"]["all"].replace("Z", "+00:00")).timestamp())]
-    if frame.get("since_utc", {}).get("69588"):
-        args += ["--since-69588", str(dt.datetime.fromisoformat(frame["since_utc"]["69588"].replace("Z", "+00:00")).timestamp())]
+    # A satellite whose clock stepped (at an upload) has its line fitted from then on only.
+    for sat, t in frame.get("since_utc", {}).items():
+        if sat != "all":
+            args += ["--since-sat", "%s=%s" % (sat, dt.datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp())]
     print(sh(args).strip())
     prod = build(fitj, frame, days)
     latest = os.path.join(OUTBOX, "gx10_cs_orbit.json")

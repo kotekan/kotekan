@@ -43,7 +43,8 @@
  },
  "since_utc": {
   "69588": "2026-12-07T00:00:00Z",
-  "all": "2026-12-07T00:00:00Z"
+  "all": "2026-12-07T00:00:00Z",
+  "69636": "2026-12-08T23:00:00Z"
  },
  "since_note": "69588's clock jumped between 12-06 and 12-07: fit it from 12-07 only",
  "min_el_deg": 30.0,
