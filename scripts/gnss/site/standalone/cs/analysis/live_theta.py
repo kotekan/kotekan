@@ -44,6 +44,16 @@ FRAME0_NANO = 1795132800 * 10**9                     # config gps_time frame0_na
 GPS_UTC = 18
 GPS_EPOCH = 315964800
 CHIP, CARR, LEN = 2046000.0, 1176450000.0, 2046
+
+# The record axis in GPST ns is near 1.5e18, where float64 steps by 256 ns: its 1 ms phase is taken
+# in exact arithmetic before anything becomes a float.
+T0_NS = FRAME0_NANO - (GPS_EPOCH - GPS_UTC) * 10**9
+HOP_NS = Fraction(10**9 * HOP, FS)
+
+
+def axis_ms_ns(rec_hop):
+    """A record's first sample on the GPST axis, mod 1 ms, in ns (exact before the float)."""
+    return float((T0_NS + int(rec_hop) * HOP_NS) % 10**6)
 PILOTS = {25: "69582", 53: "69583", 239: "69588", 456: "69584", 462: "69636", 1437: "69587"}
 CS_DIR = os.environ.get("GNSS_CS_DIR", "/home/lwlab/gnss/bladerf/cs")  # writable: outbox, work, live
 OBS = os.environ.get("GNSS_OBS_DIR", "/home/lwlab/gnss/bladerf/obs")
@@ -148,7 +158,8 @@ def main():
             t_arr_ns = t_gps_ns - ph / CHIP * 1e9          # chip 0's arrival
             t_unix = t_arr_ns * 1e-9 + GPS_EPOCH - GPS_UTC
             g = geom(name, t_unix)
-            th = ((t_arr_ns % 1e6) - (g["rho"] + g["tropo"]) / C * 1e9) % 1e6 / 1e3
+            arr_ms = (axis_ms_ns(r["rec_hop"]) - ck - ph / CHIP * 1e9) % 1e6
+            th = ((arr_ms - (g["rho"] + g["tropo"]) / C * 1e9) % 1e6) / 1e3
             if t_unix - last > PASS_GAP_S:
                 tag = "%s" % np.datetime_as_string(np.datetime64(int(t_unix), "s"), unit="m")[11:].replace(":", "")
             last = t_unix

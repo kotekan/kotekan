@@ -42,6 +42,16 @@ NS_PER_HOP = 1e9 * HOP / FS
 FRAME0_NANO = 1795132800 * 10**9
 GPS_EPOCH, GPS_UTC = 315964800, 18
 CHIP, CARR, LEN = 2046000.0, 1176450000.0, 2046
+
+# The record axis in GPST ns is near 1.5e18, where float64 steps by 256 ns: its 1 ms phase is taken
+# in exact arithmetic before anything becomes a float.
+T0_NS = FRAME0_NANO - (GPS_EPOCH - GPS_UTC) * 10**9
+HOP_NS = Fraction(10**9 * HOP, FS)
+
+
+def axis_ms_ns(rec_hop):
+    """A record's first sample on the GPST axis, mod 1 ms, in ns (exact before the float)."""
+    return float((T0_NS + int(rec_hop) * HOP_NS) % 10**6)
 PILOTS = {25: "69582", 53: "69583", 239: "69588", 456: "69584", 462: "69636", 1437: "69587"}
 CS_DIR = os.environ.get("GNSS_CS_DIR", "/home/lwlab/gnss/bladerf/cs")  # writable: outbox, work, live
 OBS = os.environ.get("GNSS_OBS_DIR", "/home/lwlab/gnss/bladerf/obs")
@@ -124,7 +134,8 @@ def theta_row(r, clk_ns, name):
     t_arr_ns = FRAME0_NANO - (GPS_EPOCH - GPS_UTC) * 10**9 + r["rec_hop"] * NS_PER_HOP - clk_ns - ph / CHIP * 1e9
     t = t_arr_ns * 1e-9 + GPS_EPOCH - GPS_UTC
     g = geom(name, t)
-    th = ((t_arr_ns % 1e6) - (g["rho"] + g["tropo"]) / C * 1e9) % 1e6 / 1e3
+    arr_ms = (axis_ms_ns(r["rec_hop"]) - clk_ns - ph / CHIP * 1e9) % 1e6
+    th = ((arr_ms - (g["rho"] + g["tropo"]) / C * 1e9) % 1e6) / 1e3
     qb = r["rec_hop"] / float(HPS) * float(np.spacing(np.float32(abs(r["dop_rec_hz"])))) / 2 / CARR * 1e6
     return t, th, g, qb, r.get("cn0_prompt_dbhz")
 

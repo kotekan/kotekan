@@ -1,8 +1,9 @@
 """thfit.py's per-arrival geometry as a function, for the live pipeline (live_theta.py).
 
 geom(name, t_unix_arrival) -> dict(rho, tropo, el, rd, ur, un): range (m, light time and Earth
-rotation solved), troposphere 2.4 m / sin(el), elevation (deg), range rate along u (m/s), u.rhat
-and u.nhat (rhat radial, nhat the orbit normal r x v_inertial). The site lives in passes.py and
+rotation solved), troposphere 2.4 m / sin(el), elevation (deg), rd: the rate an along-track time
+shift moves the range (m/s), u.v_inertial, since the table reader applies dt as an inertial shift
+(gnss_ephemeris._gw_state), and u.rhat and u.nhat (rhat radial, nhat the orbit normal r x v_inertial). The site lives in passes.py and
 is never returned or printed.
 """
 import datetime as dt
@@ -49,5 +50,5 @@ def geom(name, t_rx):
     el = np.degrees(np.arcsin(np.dot(u, P.UP)))
     tropo = 2.4 / max(np.sin(np.radians(el)), 0.05)
     rhat = rs / np.linalg.norm(rs); nhat = np.cross(rs, vi); nhat /= np.linalg.norm(nhat)
-    return dict(rho=rho, tropo=tropo, el=el, rd=float(np.dot(u, vs)), ur=float(np.dot(u, rhat)),
+    return dict(rho=rho, tropo=tropo, el=el, rd=float(np.dot(u, vi)), ur=float(np.dot(u, rhat)),
                 un=float(np.dot(u, nhat)))
