@@ -306,6 +306,17 @@ gets the local gate unchanged. The metrics are
 ``kotekan_dtvrelayreceiver_link_down_alarms_total{channel}`` and
 ``kotekan_dtvrelayreceiver_waiting_frames``.
 
+``relay_mode: shadow`` (``dtv_relay_mode``) runs the rules and counts and records
+their codes, but every frame gets the local gate unchanged. With ``record_dir``
+(``dtv_relay_record_dir``) the receiver writes what it releases for the
+dtv-relay analysis (``analysis/records.py``): one ``.npz`` per
+``record_frames`` frames (default 8192), named
+``<record_name>_<seq of the first frame>.npz``, with ``name``, ``coarse_freq``,
+``seq``, ``codes`` (the per-bin code row), ``channels`` (the local relayed
+channels), ``t_write`` and ``t_arrival`` (monotonic seconds of the first packet
+carrying a decision for each frame and channel, NaN without one). A separate
+thread writes the files, and the last one at shutdown.
+
 
 DTV relay sender
 ================
