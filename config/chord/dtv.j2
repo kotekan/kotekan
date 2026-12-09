@@ -19,6 +19,8 @@
   dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
   dtv_relay_mode: shadow runs the receiver's rules without applying them, and
   dtv_relay_record_dir records what it releases (DtvRelayReceiver).
+  dtv_relay_sister_freq_ids limits the relay to the listed bins; every other bin keeps
+  the local gate.
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
   Profiles bind by receiver_channel_id against each NUMA half's coarse_freq.
@@ -242,6 +244,9 @@ receive_dtv_relay:
 {%- endif %}
 {%- if dtv_relay_record_dir is defined %}
         record_dir: {{ dtv_relay_record_dir }}
+{%- endif %}
+{%- if dtv_relay_sister_freq_ids is defined %}
+        relay_sister_freq_ids: {{ dtv_relay_sister_freq_ids }}
 {%- endif %}
 {% endfor %}
 

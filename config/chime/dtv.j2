@@ -15,6 +15,8 @@
   takes dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
   dtv_relay_mode: shadow runs the receiver's rules without applying them, and
   dtv_relay_record_dir records what it releases (DtvRelayReceiver).
+  dtv_relay_sister_freq_ids limits the relay to the listed bins; every other bin keeps
+  the local gate.
   dtv_mask_control masks the control, channel 37, like a pilot (default: never masked), and
   with dtv_relay relays and gates it like any other channel (relay_mask_control).
   Bundle profiles must use chime_freq_id; see docs/sphinx/user/modules/pilotproxy.rst.
@@ -161,6 +163,9 @@
 {%- endif %}
 {%- if dtv_relay_record_dir is defined %}
         record_dir: {{ dtv_relay_record_dir }}
+{%- endif %}
+{%- if dtv_relay_sister_freq_ids is defined %}
+        relay_sister_freq_ids: {{ dtv_relay_sister_freq_ids }}
 {%- endif %}
 
     # The keep bits of the pilots in this domain, to the nodes that hold their sister bins

@@ -67,7 +67,8 @@ bool Receiver::Frame::pending() const {
 
 Receiver::Receiver(int instrument, int64_t epoch, std::vector<int> coarse_freq, Roles roles,
                    uint64_t bundle_hash, std::set<int> permanent, Params params, Mode mode,
-                   double period, const std::vector<int>* detector_list) :
+                   double period, const std::vector<int>* detector_list,
+                   const std::vector<int>* sister_freq_ids) :
     instrument_(instrument), epoch_(epoch), bundle_hash_(bundle_hash),
     n_f_(frame_length(instrument)), period_(period), coarse_freq_(std::move(coarse_freq)),
     roles_(std::move(roles)), permanent_(std::move(permanent)), params_(params), mode_(mode) {
@@ -82,9 +83,15 @@ Receiver::Receiver(int instrument, int64_t epoch, std::vector<int> coarse_freq, 
             throw std::invalid_argument("detector permanent_mask_freq_ids differ from P on this "
                                         "node's bins");
     }
-    for (const int k : coarse_freq_)
+    std::vector<int> relayed_freq;
+    for (const int k : coarse_freq_) {
         bins_.push_back(bin_channels(instrument_, k));
-    local_ = local_channels(instrument_, roles_, coarse_freq_);
+        relayed_.push_back(!sister_freq_ids
+                           || std::count(sister_freq_ids->begin(), sister_freq_ids->end(), k));
+        if (relayed_.back())
+            relayed_freq.push_back(k);
+    }
+    local_ = local_channels(instrument_, roles_, relayed_freq);
     reset();
 }
 
@@ -308,6 +315,10 @@ void Receiver::emit(const Frame& fr, double now) {
 std::vector<uint8_t> Receiver::decision_frame(const std::map<int, uint8_t>& codes) const {
     std::vector<uint8_t> row;
     for (size_t i = 0; i < coarse_freq_.size(); ++i) {
+        if (!relayed_[i]) {
+            row.push_back(NOT_RELAYED);
+            continue;
+        }
         const auto& channels = bins_[i];
         bool masked = permanent_.count(coarse_freq_[i]);
         for (const int c : channels)
@@ -538,6 +549,8 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     permanent = std::set<int>(p.begin(), p.end());
     if (config.exists(unique_name, "detector_permanent_freq_ids"))
         detector_list = config.get<std::vector<int>>(unique_name, "detector_permanent_freq_ids");
+    if (config.exists(unique_name, "relay_sister_freq_ids"))
+        sister_freq_ids = config.get<std::vector<int>>(unique_name, "relay_sister_freq_ids");
     const auto path = config.get<std::string>(unique_name, "pilot_profiles_path");
     std::ifstream stream(path);
     if (!stream)
@@ -633,11 +646,15 @@ void DtvRelayReceiver::open_relay(const std::vector<int>& freq) {
         receiver = std::make_unique<dtv_relay::Receiver>(
             instrument, epoch, coarse_freq, roles, bundle_hash, permanent, params,
             dtv_relay::Mode::wait, dtv_relay::FRAME_SECONDS,
-            detector_list ? &*detector_list : nullptr);
+            detector_list ? &*detector_list : nullptr,
+            sister_freq_ids ? &*sister_freq_ids : nullptr);
     } catch (const std::exception& e) {
         FATAL_ERROR("DtvRelayReceiver: {:s}", e.what());
     }
-    bound = dtv_relay::bound_pilots(roles, coarse_freq);
+    // the local pilots of channels that wait here
+    for (const auto& [c, i] : dtv_relay::bound_pilots(roles, coarse_freq))
+        if (std::count(receiver->local().begin(), receiver->local().end(), c))
+            bound[c] = i;
     for (const int c : receiver->local())
         link_down_metric.labels({std::to_string(c)}).set(0);
 
@@ -651,7 +668,7 @@ void DtvRelayReceiver::open_relay(const std::vector<int>& freq) {
         FATAL_ERROR("DtvRelayReceiver relay_interface {:s} is not an IPv4 address", interface);
     const size_t n_sockets = multicast ? (groups.size() + dtv_relay::GROUPS_PER_SOCKET - 1)
                                              / dtv_relay::GROUPS_PER_SOCKET
-                                       : 1;
+                                       : size_t(!groups.empty());
     for (size_t i = 0; i < n_sockets; ++i) {
         const int s = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
         const int one = 1, zero = 0, rcvbuf = 1 << 20;

@@ -597,6 +597,18 @@ BOOST_AUTO_TEST_CASE(permanent_bins_and_bins_outside_every_channel) {
                 == (std::vector<uint8_t>{NOT_RELAYED, MASKED | X, KEPT, DTV | X}));
 }
 
+BOOST_AUTO_TEST_CASE(sister_freq_ids_limit_the_bins_that_wait) {
+    const std::vector<int> listed = {2870, 3000};
+    Receiver r(PATHFINDER, FRAME0_NS, {2532, 2870, 2871, 2048}, ROLES, HASH, {}, deep(), Mode::wait,
+               T, nullptr, &listed);
+    BOOST_CHECK(r.local() == (std::vector<int>{29}));
+    r.write(0, 0);
+    const auto raw = encode({PATHFINDER, 18, FRAME0_NS, 0, HASH, F, N});
+    BOOST_CHECK_EQUAL(r.packet(raw.data(), raw.size(), 0.1 * T), "channel");
+    BOOST_CHECK(r.decision_frame({{29, DTV | X}})
+                == (std::vector<uint8_t>{NOT_RELAYED, DTV | X, NOT_RELAYED, NOT_RELAYED}));
+}
+
 BOOST_AUTO_TEST_CASE(control_channel_is_not_relayed) {
     Receiver r(PATHFINDER, FRAME0_NS, {3115, 3116}, ROLES, HASH);
     BOOST_CHECK(r.local().empty());
@@ -920,6 +932,34 @@ BOOST_AUTO_TEST_CASE(stage_masks_only_the_oldest_of_two_late_frames) {
     BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
     BOOST_CHECK(*p.gate(1) == (std::vector<int>{1, 1, 0, 1}));
     BOOST_CHECK(*p.gate(2) == (std::vector<int>{1, 1, 1, 1}));
+}
+
+BOOST_AUTO_TEST_CASE(stage_with_sister_freq_ids_keeps_the_local_byte_elsewhere) {
+    StagePipeline p({{"relay_sister_freq_ids", {2870}}});
+    p.stage->start();
+    // 18 does not wait here: its pilot and sister bins keep their local bytes
+    p.fill(0, {0, 1, 1, 1});
+    p.send(0, 29, FLAG);
+    p.send(0, 18, KEEP);
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 0, 1}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_refused_packets_total{stage_name=\"/relay\","
+                           "reason=\"channel\"} 1\n"));
+    BOOST_CHECK(!has_metric("channel=\"18\""));
+}
+
+BOOST_AUTO_TEST_CASE(stage_without_a_listed_bin_opens_no_socket) {
+    StagePipeline p({{"relay_sister_freq_ids", {3000}}});
+    p.stage->start();
+    p.fill(0, {0, 1, 1, 1});
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
+    const int s = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(p.port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    BOOST_CHECK_EQUAL(bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    close(s);
 }
 
 BOOST_AUTO_TEST_CASE(stage_passes_the_local_gate_while_off) {

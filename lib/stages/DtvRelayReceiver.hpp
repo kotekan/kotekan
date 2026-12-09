@@ -85,7 +85,8 @@ public:
     Receiver(int instrument, int64_t epoch, std::vector<int> coarse_freq, Roles roles,
              uint64_t bundle_hash, std::set<int> permanent = {}, Params params = {},
              Mode mode = Mode::wait, double period = FRAME_SECONDS,
-             const std::vector<int>* detector_list = nullptr);
+             const std::vector<int>* detector_list = nullptr,
+             const std::vector<int>* sister_freq_ids = nullptr);
 
     /// wait: the release rules. mask: every relayed bin masked at once. pass: every relayed
     /// bin passed through. Waiting frames are resolved the same way.
@@ -105,7 +106,8 @@ public:
     /// A decoded packet, as the local feed hands it over.
     std::string accept(const Packet& p, double now);
 
-    /// The code of each local bin for a frame's channel codes.
+    /// The code of each local bin for a frame's channel codes. A bin left out of sister_freq_ids
+    /// is NOT_RELAYED.
     std::vector<uint8_t> decision_frame(const std::map<int, uint8_t>& codes) const;
 
     std::vector<Release> take_released();
@@ -159,6 +161,7 @@ private:
     const std::set<int> permanent_;
     const Params params_;
     std::vector<std::vector<int>> bins_;
+    std::vector<bool> relayed_; ///< per local bin: waits for the relay
     std::vector<int> local_;
     Mode mode_;
     std::mutex lock_;
@@ -230,9 +233,12 @@ private:
  *       channel (default false). Set it with DtvRfiMask's mask_control, on every node.
  * @conf detector_permanent_freq_ids List of int. Optional: the detector's list on this node,
  *       which must be P restricted to the node's bins.
+ * @conf relay_sister_freq_ids   List of int. Optional: the only bins that wait for the relay.
+ *       Every other bin keeps the local gate byte, as without the relay, and only the groups of
+ *       channels with a listed bin are joined. Unset, every bin of a relayed channel waits.
  * @conf relay_port              Int. UDP port of the packets.
  * @conf relay_multicast         Bool. Join one group per channel (default true); false binds
- *       relay_interface:relay_port for a unicast fan-out list.
+ *       relay_interface:relay_port for a unicast fan-out list, when a channel waits on packets.
  * @conf relay_group_base        String. Group of channel c is this address plus c
  *       (default 239.77.0.0).
  * @conf relay_interface         String. Local address of the relay interface; 0.0.0.0
@@ -295,7 +301,7 @@ private:
     int instrument;
     dtv_relay::Roles roles;
     std::set<int> permanent;
-    std::optional<std::vector<int>> detector_list;
+    std::optional<std::vector<int>> detector_list, sister_freq_ids;
     uint64_t bundle_hash;
     dtv_relay::Params params;
     int port;

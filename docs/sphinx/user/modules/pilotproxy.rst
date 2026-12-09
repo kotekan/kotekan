@@ -327,6 +327,12 @@ channels), ``t_write`` and ``t_arrival`` (monotonic seconds of the first packet
 carrying a decision for each frame and channel, NaN without one). A separate
 thread writes the files, and the last one at shutdown.
 
+``relay_sister_freq_ids`` (``dtv_relay_sister_freq_ids``) limits the relay to the
+listed bins, for example one sister bin for a first run. Every other bin keeps
+the local gate byte, as without the relay, and the receiver joins only the
+groups of channels with a listed bin. Unset, every bin of a relayed channel
+waits.
+
 
 DTV relay sender
 ================
