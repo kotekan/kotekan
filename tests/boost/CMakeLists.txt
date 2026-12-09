@@ -54,6 +54,10 @@ target_include_directories(test_beidou_b3i_code PRIVATE ../../lib/stages ../../l
 add_executable(test_gps_p_code test_gps_p_code.cpp ../../lib/stages/gnss/gpsPCode.cpp)
 target_include_directories(test_gps_p_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The semi-codeless P(Y) replica's chips: P times the measured W dumps
+add_executable(test_gnss_pw_code test_gnss_pw_code.cpp ../../lib/stages/gnss/gpsPCode.cpp)
+target_include_directories(test_gnss_pw_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # GLONASS P (5.11 Mcps, 1 s): chips pinned from the sequence that correlated on the sky
 add_executable(test_glonass_p_code test_glonass_p_code.cpp ../../lib/stages/gnss/glonassPCode.cpp)
 target_include_directories(test_glonass_p_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
