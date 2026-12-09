@@ -1300,14 +1300,4 @@ buffer_send_n2_subset{{ n.sfx }}:
     server_port: 11025
     reconnect_time: 10
     drop_frames: true
-
-buffer_send_n2_full{{ n.sfx }}:
-    kotekan_stage: bufferSend
-    cpu_affinity: {{ n.other_cpus }}
-    use_frame_desc: true
-    buf: n2_buffer{{ n.sfx }}
-    server_ip: 10.222.0.51
-    server_port: 11027
-    reconnect_time: 10
-    drop_frames: true
 {% endfor %}
