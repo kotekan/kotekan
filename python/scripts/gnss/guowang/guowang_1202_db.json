@@ -2561,7 +2561,8 @@
    ]
   },
   "DIGUI-119": {
-   "status": "transmitting",
+   "status": "no_transmission",
+   "status_basis": "site census stop: site C 12-09T17:08Z el88 exp52.3/thr41.1 cov760s; site C 12-09T19:01Z el54 exp51.8/thr39.2 cov720s; site C 12-09T20:55Z el19 exp47.3/thr41.9 cov280s (2026-12-09T21:03:22Z)",
    "catnum": 67059,
    "g2_phase": 1275,
    "theta_us": 6.38,
@@ -5201,7 +5202,8 @@
  },
  "verdicts": {
   "DIGUI-119": [
-   ["2026-11-07T23:43:14Z", false, "clipping monitor: the 1268 MHz lobe without the 1202 MHz lobe on this pass and every later one to 11-11 (KV 2026-11-12: count silent), 4.82 deg"]
+   ["2026-11-07T23:43:14Z", false, "clipping monitor: the 1268 MHz lobe without the 1202 MHz lobe on this pass and every later one to 11-11 (KV 2026-11-12: count silent), 4.82 deg"],
+   ["2026-12-09T21:03:22Z", false, "site census stop: site C 12-09T17:08Z el88 exp52.3/thr41.1 cov760s; site C 12-09T19:01Z el54 exp51.8/thr39.2 cov720s; site C 12-09T20:55Z el19 exp47.3/thr41.9 cov280s"]
   ],
   "DIGUI-126": [
    ["2026-11-08T00:08:35Z", false, "clipping monitor: the 1268 MHz lobe without the 1202 MHz lobe on this pass and every later one to 11-11 (KV 2026-11-12: count silent), 6.86 deg"],
