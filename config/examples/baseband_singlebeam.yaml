@@ -1,0 +1,139 @@
+---
+# Baseband receiver with a realtime single beam.
+#
+# Receives baseband dumps over the network and writes them to disk (BasebandWriter). A Valve
+# copies each frame, when there is room, to a beam path that forms one tied-array beam per event
+# (BasebandBeamformer), coherently dedisperses each frequency (BasebandDedisperser), searches DM
+# and width and writes singlebeam_<event>.h5 (SingleBeamWriter). The beam path never holds up
+# the raw data: when it falls behind, the Valve drops frames for it only.
+#
+# Each event's pointing (CIRS, at the time of the dump) and DM are posted to the beamformer
+# before or while its frames arrive:
+#   curl -X POST localhost:12048/beamformer/event \
+#        -d '{"event_id": 1, "ra_cirs": 83.93, "dec_cirs": 22.03, "dm": 56.8}'
+# The telescope turns the pointing into the telescope frame with its Earth orientation
+# parameters, so its EOP table must be kept current: POST it to /earth_rotation_data.
+#
+# Adjust to your system: the paths, the input size (num_elements, samples_per_data_set), the
+# buffer sizes and cpu_affinity.
+type: config
+log_level: info
+num_elements: 2048
+num_dishes: 1024
+num_polarizations: 2
+num_local_freq: 1
+samples_per_data_set: 512
+cpu_affinity: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+telescope:
+    name: CHIMETelescope
+    require_gps: false
+    inst_lat: 49.3207092194
+    inst_long: -119.6236774310
+    require_eop: true
+    eop_updatable_config: /earth_rotation_data
+earth_rotation_data:
+    kotekan_update_endpoint: json
+dataset_manager:
+    use_dataset_broker: false
+
+# Samples kept per frequency of each event (0.25 s at 2.56 us per sample). It sets the beam
+# frame sizes below; an event's POST may ask for a shorter window (max_seconds).
+max_samples: 97280
+
+baseband_metadata_pool:
+    kotekan_metadata_pool: BasebandMetadata
+    num_metadata_objects: 20000
+beam_metadata_pool:
+    kotekan_metadata_pool: SingleBeamMetadata
+    num_metadata_objects: 256
+
+baseband_bufs:
+    metadata_pool: baseband_metadata_pool
+  # one byte per sample and input: 4-bit real (high nibble) and imaginary parts, offset by 8
+    value_type: int4x2_swapped_withoffset
+    extents: [samples_per_data_set, num_elements]
+    dimnames: ["T", "I"]
+  # Absorbs disk stalls for the raw data: size it to a few seconds at the incoming rate
+    baseband_recv_buffer:
+        kotekan_buffer: ndarray
+        num_frames: 16384
+  # Absorbs beamformer stalls, mainly the burst at the start of a dump while it sets up every
+  # frequency; the Valve drops beam-path frames only when this is full
+    beam_in_buffer:
+        kotekan_buffer: ndarray
+        num_frames: 4096
+# One frequency of the beam per frame; the dedisperser's four outputs share frame indices, so
+# they need the same num_frames
+beam_bufs:
+    metadata_pool: beam_metadata_pool
+    num_frames: 64
+    beam_out_buffer:
+        kotekan_buffer: ndarray
+        value_type: cfloat32
+        extents: [2, max_samples]
+        dimnames: ["P", "T"]
+    product_beam_buffer:
+        kotekan_buffer: ndarray
+        value_type: cfloat32
+        extents: [2, max_samples]
+        dimnames: ["P", "T"]
+    product_power_buffer:
+        kotekan_buffer: ndarray
+        value_type: float32
+        extents: [2, max_samples]
+        dimnames: ["P", "T"]
+    product_norm_buffer:
+        kotekan_buffer: ndarray
+        value_type: float32
+        extents: [max_samples]
+        dimnames: ["T"]
+    product_norm_ds_buffer:
+        kotekan_buffer: ndarray
+        value_type: float32
+        extents: [max_samples / 64]
+        dimnames: ["T"]
+        dimscalings: [64]
+
+baseband_recv:
+    kotekan_stage: bufferRecv
+    buf: baseband_recv_buffer
+    listen_port: 11027
+    num_threads: 4
+
+# Raw data: writer threads are sized to the CPUs available unless num_threads is set
+write_baseband:
+    kotekan_stage: BasebandWriter
+    in_buf: baseband_recv_buffer
+    root_path: /data/baseband_raw/
+    dump_timeout: 1200
+
+beam_valve:
+    kotekan_stage: Valve
+    in_buf: baseband_recv_buffer
+    out_buf: beam_in_buffer
+
+beamformer:
+    kotekan_stage: BasebandBeamformer
+    in_buf: beam_in_buffer
+    out_buf: beam_out_buffer
+    layout_file: /data/beam/layout.h5
+    gains_dir: /data/gains
+    num_threads: 4
+    idle_timeout: 5
+
+dedisperser:
+    kotekan_stage: BasebandDedisperser
+    in_buf: beam_out_buffer
+    out_beam: product_beam_buffer
+    out_power: product_power_buffer
+    out_norm: product_norm_buffer
+    out_norm_ds: product_norm_ds_buffer
+
+singlebeam_writer:
+    kotekan_stage: SingleBeamWriter
+    in_beam: product_beam_buffer
+    in_power: product_power_buffer
+    in_norm: product_norm_buffer
+    in_norm_ds: product_norm_ds_buffer
+    out_dir: /data/singlebeam
+    layout_file: /data/beam/layout.h5

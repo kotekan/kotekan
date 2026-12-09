@@ -1,0 +1,5 @@
+*******************
+BasebandDedisperser
+*******************
+
+.. doxygenclass:: BasebandDedisperser
