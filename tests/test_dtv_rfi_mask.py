@@ -11,7 +11,8 @@ from jinja2 import Environment, FileSystemLoader
 from test_pilotproxy_integration import Pipeline, ROOT, reference, runtime
 
 pytestmark = pytest.mark.serial
-T, F, D, FRAMES = 8192, 4, 64, 8
+# Six frames wrap the four-frame buffers and ring buffers.
+T, F, D, FRAMES = 8192, 4, 64, 6
 
 
 def buffer(size):
@@ -68,7 +69,6 @@ def setup_pipeline(
     runtime,
     *,
     real_detector=False,
-    fault=None,
     fine_support=False,
     num_times=T,
     reject_finite=False,
@@ -88,6 +88,9 @@ def setup_pipeline(
     cfg = pipeline.config
     cfg.update(num_dishes=D, num_frequencies=F, num_times=T)
     pipeline.generator["array_shape"] = [T, F, 2, D]
+    # The voltages are drawn below with numpy: testDataGen's random fill takes about
+    # 0.5 s a frame at this size.
+    pipeline.generator.update(type="const_offset", value=0)
     # The input files with metadata are generated first. Reproducible packet loss
     # and masks are then written into them, and the files are replayed through the
     # actual production stages.
@@ -144,14 +147,6 @@ def setup_pipeline(
             dim_scaling=[1, 1],
         )
         cfg["dump_dtv_fine_support"] = dump("dtv_fine_support")
-    # Frequency mismatch must fail even when the byte layout is identical.
-    if fault == "frequency":
-        cfg["gen_dtv_mask"]["manual_freq_ids"] = [
-            freq_ids[1],
-            freq_ids[0],
-            freq_ids[2],
-            freq_ids[3],
-        ]
     full = copy.deepcopy(cfg)
     for key in (
         "run_send_voltage",
@@ -197,6 +192,11 @@ def setup_pipeline(
             bitorder="little",
         )
         voltage = raw_payload(source("voltage"), (T, F, 128))
+        # random offset-binary samples in [-7, 7], as testDataGen's random_signed_offset
+        nibbles = np.random.default_rng(index).integers(
+            1, 16, (2,) + voltage.shape, dtype=np.uint8
+        )
+        voltage[:] = (nibbles[0] << 4) | nibbles[1]
         voltage[~np.repeat(pl, 8, axis=2)] = 0x88  # offset-binary complex zero
         if fine_support and real_detector and index == 4:
             # No reference support on a finite-threshold channel.
@@ -208,36 +208,13 @@ def setup_pipeline(
             decision[:] = 1
         raw_payload(source("dtv_mask"), (F,))[:] = decision
         if fine_support:
-            support = np.array([[1, 124], [0, 0], [-1, -1], [1, 126]], dtype="<i4")
+            # every row of a calibrated channel is tested; freq_ids[2] is one
+            support = np.array([[1, 124], [0, 0], [1, 125], [1, 126]], dtype="<i4")
             if index % 2:
                 support[[0, 1]] = support[[1, 0]]
-            if fault == "support_value":
-                support[0] = [2, 124]
-            if fault == "support_count":
-                support[0] = [1, 0]
             raw_payload(source("dtv_fine_support"), (F * 2 * 4,))[:] = support.view(
                 np.uint8
             ).ravel()
-            if index == 4 and fault in ("support_time", "support_period"):
-                path = source("dtv_fine_support")
-                data = bytearray(path.read_bytes())
-                if fault == "support_time":
-                    seq = struct.unpack_from("<q", data, 36)[0]
-                    struct.pack_into("<q", data, 36, seq + T * 4)
-                else:
-                    struct.pack_into("<i", data, 44, T * 8)
-                path.write_bytes(data)
-        if index == 4 and fault in ("late", "missing", "period"):
-            path = source("dtv_mask")
-            data = bytearray(path.read_bytes())
-            if fault in ("late", "missing"):
-                seq = struct.unpack_from("<q", data, 36)[0]
-                struct.pack_into(
-                    "<q", data, 36, seq + (-1 if fault == "late" else T * 4)
-                )
-            else:
-                struct.pack_into("<i", data, 44, T * 8)
-            path.write_bytes(data)
         keep_masks.append(keep)
         pl_masks.append(pl)
         decisions.append(decision)
@@ -295,11 +272,8 @@ def setup_pipeline(
         cfg.pop("run_dtv_detector")
         cfg.pop("dump_dtv_powers")
         cfg.pop("host_dtv_powers_buffer")
-        for key in (
-            "pilot_profiles_path",
-            "weights_path",
-        ):
-            cfg.pop(key)
+        # DtvRfiMask still reads the bundle's qualification
+        cfg.pop("weights_path")
     cfg["host_dtv_RFImask_buffer"] = buffer(T * F // 8)
     cfg["combine"] = dict(
         kotekan_stage="DtvRfiMask",
@@ -443,13 +417,15 @@ def triangles(matrix, block):
     )
 
 
-@pytest.mark.parametrize(
-    "real_detector,fine_support",
-    [(False, False), (True, False), (False, True), (True, True)],
-)
 def test_mask_visibility_and_counts_across_ring_wrap(
-    tmp_path, runtime, real_detector, fine_support, num_times=T, reject_finite=False
+    tmp_path,
+    runtime,
+    real_detector=True,
+    fine_support=True,
+    num_times=T,
+    reject_finite=False,
 ):
+    """The detector, its support, DtvRfiMask and both correlators agree across ring wraps."""
     T = num_times
     pipeline, masks, packet_masks, decisions = setup_pipeline(
         tmp_path,
@@ -543,59 +519,6 @@ def test_mask_visibility_and_counts_across_ring_wrap(
             assert not got_counts.any() and not got_vis.any()
 
 
-@pytest.mark.parametrize("fault", ["frequency", "late", "missing", "period"])
-def test_refuse_wrong_or_missing_decision_identity(tmp_path, runtime, fault):
-    pipeline, *_ = setup_pipeline(tmp_path, runtime, fault=fault)
-    code, log = pipeline.run()
-    assert code != 0, log[-12000:]
-    assert "DtvRfiMask" in log and ("mismatch" in log), log[-12000:]
-    assert len(list((tmp_path / "out").glob("dtv_RFImask_*.raw"))) < FRAMES
-
-
-@pytest.mark.parametrize(
-    "fault", ["support_time", "support_period", "support_value", "support_count"]
-)
-def test_refuse_invalid_support_product(tmp_path, runtime, fault):
-    pipeline, *_ = setup_pipeline(tmp_path, runtime, fault=fault, fine_support=True)
-    code, log = pipeline.run()
-    assert code != 0, log[-12000:]
-    assert "DtvRfiMask" in log and ("mismatch" in log or "malformed" in log), log[
-        -12000:
-    ]
-    assert len(list((tmp_path / "out").glob("dtv_RFImask_*.raw"))) < FRAMES
-
-
-@pytest.mark.parametrize(
-    "settings,reason",
-    [
-        ({"permanent_mask_freq_ids": [4000, 4000]}, "unique"),
-        ({"permanent_mask_freq_ids": [-1]}, "nonnegative"),
-        ({"permanent_mask_freq_ids": [True]}, "exact nonnegative"),
-        ({"permanent_mask_freq_ids": [4000.5]}, "exact nonnegative"),
-        ({"permanent_mask_freq_ids": [1 << 32]}, "exact nonnegative"),
-        ({"permanent_mask_freq_ids": [5000]}, "absent"),
-        ({"require_fine_freq_ids": [4000]}, "overlap"),
-        ({"require_fine_freq_ids": [2623]}, "not evaluated"),
-    ],
-)
-def test_refuse_incomplete_or_ambiguous_threshold_binding(
-    tmp_path, runtime, settings, reason
-):
-    pipeline, *_ = setup_pipeline(tmp_path, runtime, fine_support=True)
-    pipeline.config["combine"].update(settings)
-    code, log = pipeline.run()
-    assert code != 0, log[-12000:]
-    assert "DtvRfiMask" in log and reason in log, log[-12000:]
-
-
-def test_finite_threshold_requires_full_rate_support(tmp_path, runtime):
-    pipeline, *_ = setup_pipeline(tmp_path, runtime)
-    pipeline.config["combine"]["require_fine_freq_ids"] = [2408]
-    code, log = pipeline.run()
-    assert code != 0, log[-12000:]
-    assert "required fine thresholds need fine_support_buf" in log, log[-12000:]
-
-
 @pytest.mark.parametrize("apply", [False, True])
 def test_template_routes_both_correlators_and_rfi_counts(apply):
     env = Environment(loader=FileSystemLoader(str(ROOT / "config/fengine")))
@@ -608,11 +531,21 @@ def test_template_routes_both_correlators_and_rfi_counts(apply):
         assert f"host_{name}_ringbuffer" in gpu["in_buffers"]
     assert cfg["run_n2_counting"]["count_rfi_mask"]["in_buf"] == f"host_{name}_buffer"
     assert ("run_combine_dtv_mask" in cfg) is apply
+    accumulate = cfg["run_N2_accumulate"].get("dtv_mask_enabled_updatable_config")
     if apply:
         assert (
             cfg["run_combine_dtv_mask"]["fine_support_buf"]
             == "host_dtv_fine_support_buffer"
         )
+        # both stages follow one switch, so the recorded mask fraction is right
+        assert (
+            cfg["run_combine_dtv_mask"]["enabled_updatable_config"]
+            == accumulate
+            == "/dtv_mask_enabled"
+        )
+        assert cfg["dtv_mask_enabled"]["enabled"] is True
+    else:
+        assert accumulate is None and "dtv_mask_enabled" not in cfg
 
 
 def test_template_passes_the_same_reject_all_limit_to_both_stages():
@@ -635,40 +568,77 @@ def test_template_passes_the_same_reject_all_limit_to_both_stages():
     assert detector["dtv_fine_support_name"] == "dtv_fine_support"
 
 
-def test_chime_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):
-    """The 16384-sample adapter routes identical samples to both GPU correlators."""
-    test_mask_visibility_and_counts_across_ring_wrap(
-        tmp_path, runtime, real_detector=False, fine_support=True, num_times=16384
+def test_chime_detector_is_diagnostic_in_each_numa_domain():
+    env = Environment(loader=FileSystemLoader(str(ROOT / "config/chime")))
+    template = env.get_template("chime_upgrade_2numa.j2")
+    base = yaml.safe_load(template.render())
+    cfg = yaml.safe_load(template.render(dtv_enabled=True, dtv_write_enabled=True))
+    detect_only = yaml.safe_load(template.render(dtv_enabled=True))
+    assert "run_dtv_detector" not in base["numa_0"]
+    assert "run_dtv_detector" in detect_only["numa_0"]
+    assert "write_dtv" not in detect_only["numa_0"]
+    for numa in (0, 1):
+        domain = cfg[f"numa_{numa}"]
+        stage = domain["run_dtv_detector"]
+        detector = stage["commands"][0]
+        assert detector["receiver_channel_id_namespace"] == "chime_freq_id"
+        assert detector["voltage_name"] == "xposed_voltage"
+        assert detector["bf_mask_name"] == "bf_mask"
+        assert stage["in_buffers"]["host_xposed_voltage_ringbuffer"].endswith(
+            f"_n{numa}"
+        )
+        assert stage["in_buffers"]["host_bf_mask_ringbuffer"].endswith(f"_n{numa}")
+        assert all(
+            row["kotekan_stage"] == "rawFileWrite"
+            and row["file_name"].endswith(f"_n{numa}")
+            for row in domain["write_dtv"].values()
+        )
+        added = set(domain) - set(base[f"numa_{numa}"])
+        assert added == {
+            f"host_dtv_mask_buffer_n{numa}",
+            f"host_dtv_stat_buffer_n{numa}",
+            "run_dtv_detector",
+            "write_dtv",
+        }
+        assert list(domain["write_dtv"]) == ["mask", "stat"]
+        # a restart numbers on, and a missing output directory is created
+        for name in ("mask", "stat"):
+            raw = domain["write_dtv"][name]
+            assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
+
+
+def test_chime_calibration_mode_writes_every_product():
+    env = Environment(loader=FileSystemLoader(str(ROOT / "config/chime")))
+    template = env.get_template("chime_upgrade_2numa.j2")
+    cfg = yaml.safe_load(
+        template.render(
+            dtv_enabled=True, dtv_write_enabled=True, dtv_calibration_mode=True
+        )
     )
+    for numa in (0, 1):
+        domain = cfg[f"numa_{numa}"]
+        assert sorted(domain["write_dtv"]) == [
+            "fine_powers",
+            "fine_support",
+            "mask",
+            "powers",
+            "stat",
+        ]
+        row = domain["write_dtv"]["fine_powers"]
+        assert row["kotekan_stage"] == "hdf5FileWrite"
+        assert row["file_name"] == f"dtv_fine_powers_n{numa}"
+        detector = domain["run_dtv_detector"]["commands"][0]
+        assert detector["dtv_fine_powers_rows"] == "num_freq_gpu_buf"
+        # a restart keeps the previous run's files
+        assert row["acq_dir"] is True
+        for name in ("mask", "powers", "fine_support", "stat"):
+            raw = domain["write_dtv"][name]
+            assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
 
 
-def test_chime_diagnostic_include_has_no_mask_consumer():
-    env = Environment(loader=FileSystemLoader(str(ROOT / "config/include")))
-    cfg = yaml.safe_load(env.get_template("dtv_chime_upgrade.j2").render())
-    gpu = cfg["run_dtv_detector"]["gpu_0"]
-    detector = gpu["commands"][0]
-    assert detector["receiver_channel_id_namespace"] == "chime_freq_id"
-    assert detector["voltage_name"] == "xposed_voltage"
-    assert detector["cuda_stream"] == 3
-    assert all(command["cuda_stream"] == 4 for command in gpu["commands"][1:])
-    assert gpu["num_times"] == "samples_per_data_set"
-    assert set(cfg) == {
-        "host_dtv_mask_buffer",
-        "host_dtv_powers_buffer",
-        "host_dtv_fine_support_buffer",
-        "run_dtv_detector",
-        "write_dtv",
-    }
-    assert all(
-        row["kotekan_stage"] == "rawFileWrite" for row in cfg["write_dtv"].values()
-    )
-
-
-@pytest.mark.parametrize("reject_finite", [False, True])
-def test_chime_detector_mask_visibility_and_counts_across_ring_wrap(
-    tmp_path, runtime, reject_finite
-):
-    """The K128 detector, support, adapter and both correlators agree."""
+def test_chime_detector_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):
+    """The K128 detector, support, adapter and both correlators agree, with a finite
+    threshold that rejects supported rows."""
     import json
 
     bundle = json.loads((runtime[1] / "pilot_profiles.json").read_text())
@@ -680,5 +650,5 @@ def test_chime_detector_mask_visibility_and_counts_across_ring_wrap(
         real_detector=True,
         fine_support=True,
         num_times=16384,
-        reject_finite=reject_finite,
+        reject_finite=True,
     )

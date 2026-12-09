@@ -1,0 +1,30 @@
+# -*-yaml-*-
+
+################################################################################
+#
+# Run a CHARTS benchmark
+#
+################################################################################
+
+---
+log_level: info
+
+base_dir: data/fengine_benchmark_charts # unused
+prefix_hostname: false
+prefix_host_rank: true
+
+# Copy to the host only what output_benchmark*.j2 consumes
+{% set benchmark = True %}
+
+{% include "include/defs.j2" %}
+{% include "include/fengine_charts.j2" %}
+
+{% include "include/rfi_charts.j2" %}
+{% include "include/n2k_charts.j2" %}
+{% include "include/bb_charts.j2" %}
+{% include "include/upchan_charts.j2" %}
+{% include "include/frb_charts.j2" %}
+
+{% include "include/invent_voltage.j2" %}
+{% include "include/output_benchmark.j2" %}
+...
