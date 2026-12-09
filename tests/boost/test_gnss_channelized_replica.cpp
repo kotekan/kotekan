@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <boost/test/included/unit_test.hpp>
+#include <cmath>
 #include <complex>
 #include <vector>
 
@@ -1120,4 +1121,21 @@ BOOST_AUTO_TEST_CASE(l2csi_is_the_l1ocd_code_in_l2ocs_data_slots) {
     const gnss::SignalDescriptor* d = gnss::signal_by_name("GLO_L2_CSI");
     BOOST_REQUIRE(d != nullptr);
     BOOST_CHECK_EQUAL(d->code_length, (long)glonass::L2CSI_CODE_LENGTH);
+}
+
+// A record reports its Doppler as float32 (gnssRecord.hpp slot 1). The argument re-expressed at
+// that Doppler gives back the replica phase; the argument from the double Doppler does not, by
+// the rounding times t_abs*f_chip/f_c (chips at 20 days of samples).
+BOOST_AUTO_TEST_CASE(arg_at_reported_doppler) {
+    auto bank = make_bank("GPS_L5_Q", {1});
+    const double L = (double)bank.eff_code_length();
+    const long long w = (long long)(20.0 * 86400.0 * FS);
+    const double dop_f = (double)(float)22083.6191;
+    const double dop = dop_f + 0.0005; // under half a float32 ulp (0.00098 Hz here)
+    BOOST_REQUIRE_EQUAL((double)(float)dop, dop_f);
+    const double arg = 1234.5678;
+    const double ph = bank.phase_from_arg(arg, w, dop);
+    const double arg_f = bank.arg_from_phase(ph, w, dop_f);
+    BOOST_CHECK_SMALL(std::remainder(bank.phase_from_arg(arg_f, w, dop_f) - ph, L), 1e-6);
+    BOOST_CHECK_GT(std::fabs(std::remainder(bank.phase_from_arg(arg, w, dop_f) - ph, L)), 1.0);
 }
