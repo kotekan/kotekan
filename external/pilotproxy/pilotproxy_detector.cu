@@ -2,11 +2,12 @@
  * @file pilotproxy_detector.cu
  * @brief GPU-accelerated power-ratio detection of narrowband signals.
  *
- * Implements a power-ratio detector built from per-row matched filters
- * (coherent within each K-sample row; row spectra are combined incoherently
- * across input streams), optimized for detecting DTV pilot tones in wideband
- * spectral data. Every stage from the packed samples to the power sums is
- * fixed-point integer arithmetic.
+ * A DTV pilot is a narrowband line at a known frequency. The pilot power is
+ * measured with a matched filter and compared with the power of two nearby
+ * references. Each K-sample row is summed coherently, and the sums of
+ * successive rows are transformed into a fine spectrum. The powers of
+ * different input streams are added incoherently. Every stage from the
+ * packed samples to the power sums uses fixed-point integers.
  *
  * @section algorithm Algorithm Overview
  *
@@ -17,24 +18,20 @@
  *      fixed-point transform of each stream's 128 window sums, zero-padded
  *      to 256 bins)
  *   3. Fine powers:          S_r[f] = sum_s |X_{s,r}[f]|^2          (exact uint64)
- *   4. Frame powers:         P_r = sum_f S_r[f]                      (exact uint64)
  *
- * The statistic is a target/reference power ratio:
- *
- *   F = 2 * P[target] / (P[ref1] + P[ref2])
- *
- * The frame powers are DEFINED as the all-bin sums of the fine spectrum
- * (kernel core 3.0.0); the transform length cancels in F. The deployed
- * decision (the fine designated-set CFAR epilogue) reads S_r[f] only.
+ * The decision reads only S_r[f]. The kernel forms no frame powers
+ * P_r = sum_f S_r[f].
  *
  * @section optimization Optimization Strategy
  *
  * - Integer arithmetic in the detector-window loop (avoids float conversion overhead)
- * - Warp shuffle reductions in the staged row-sum kernels (no shared memory bank conflicts)
- * - Grid-stride loop over detector rows (staged kernels); block-per-stream fused kernel
+ * - Warp shuffle reductions in the staged row-sum kernels (no shared-memory bank conflicts)
+ * - Grid-stride loop over detector rows in the staged kernels, one block per
+ *   stream in the fused kernel
  * - Weight ROM stores natural matched-filter weights
- * - Packed weights uploaded once per call; optional DP4A path pre-packs lanes
- * - Exact uint64 fine-power accumulation; frame powers reduced from the fine sums
+ * - Packed weights uploaded once per call, with the lanes packed in advance on
+ *   the optional DP4A path
+ * - Exact uint64 fine-power accumulation
  *
  * @author Dylan
  * @date 2025
@@ -76,9 +73,6 @@ static_assert(
 static_assert(
     PILOTPROXY_WARPS_PER_BLOCK <= PILOTPROXY_WARP_SIZE,
     "Block reduction assumes at most 32 warps per block.");
-static_assert(
-    PILOTPROXY_FINE_NUM_BINS <= PILOTPROXY_CUDA_MAX_THREADS_PER_BLOCK,
-    "kernel_sum_fine_powers launches one thread per fine bin.");
 
 #if PILOTPROXY_USE_DP4A
 static_assert(
@@ -289,7 +283,7 @@ void unpack_two_complex_bytes_to_dp4a_lanes(
 /**
  * @brief Load a prepacked DP4A weight lane.
  *
- * The DP4A path can load the tiny 768-byte lane table from CUDA constant
+ * The DP4A path can load the 768-byte lane table from CUDA constant
  * memory or from a per-handle global buffer preloaded into shared memory. The
  * default production configuration uses shared-memory preload because
  * different threads in a warp read different pair indices.
@@ -337,22 +331,13 @@ void debug_check_dot_int16_bounds(
     for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
         if (dot[n].x < SHRT_MIN || dot[n].x > SHRT_MAX ||
             dot[n].y < SHRT_MIN || dot[n].y > SHRT_MAX) {
-            if (batch_index >= 0) {
-                printf(
-                    "PilotProxy dot product exceeded int16 bound: batch=%d row=%d term=%d real=%d imag=%d\n",
-                    batch_index,
-                    detector_row,
-                    n,
-                    dot[n].x,
-                    dot[n].y);
-            } else {
-                printf(
-                    "PilotProxy dot product exceeded int16 bound: row=%d term=%d real=%d imag=%d\n",
-                    detector_row,
-                    n,
-                    dot[n].x,
-                    dot[n].y);
-            }
+            printf(
+                "PilotProxy dot product exceeded int16 bound: batch=%d row=%d term=%d real=%d imag=%d\n",
+                batch_index,
+                detector_row,
+                n,
+                dot[n].x,
+                dot[n].y);
         }
     }
 }
@@ -363,161 +348,33 @@ void debug_check_dot_int16_bounds(
  * ===========================================================================*/
 
 /**
- * @brief Emit exact complex per-row dot products (v2 time-coherent front end).
+ * @brief Write the exact complex dot product of each detector row with each
+ *        weight term.
  *
- * Grid-stride loop over detector rows, thread-stride loop over taps, warp
- * reduction -> shared memory -> block reduction; thread 0 of the reducing
- * warp writes the exact int32 complex row sum for every weight term:
+ * Detector rows are visited by a grid-stride loop and taps by a
+ * thread-stride loop. The partial sums are reduced in each warp, stored in
+ * shared memory, and reduced again across the block. Thread 0 of the
+ * reducing warp then writes the exact int32 complex row sum for every
+ * weight term:
  *
  *   RowSums[(n * detector_rows_per_block + m) * 2 + 0] = Re z[n, m]
  *   RowSums[(n * detector_rows_per_block + m) * 2 + 1] = Im z[n, m]
  *
- * Layout contract (stage-2 consumers depend on this):
- *   - term-major: each weight term's rows are contiguous;
- *   - rows keep the packer's stream-major order (each input stream's
- *     windows are contiguous), so a term slice reshapes to
- *     [num_streams, windows_per_stream] with no gather;
- *   - interleaved re/im int32 pairs.
+ * Layout contract (the fine stage depends on it):
+ *   - term-major, so the rows of each weight term are contiguous
+ *   - rows keep the stream-major order of the packer (the windows of each
+ *     input stream are contiguous), so a term slice reshapes to
+ *     [num_streams, windows_per_stream] with no gather
+ *   - interleaved re/im int32 pairs
  *
  * Values are exact integers (|component| <= detector_window_samples *
- * 2 * 7 * 8 = 14336 for the locked 4-bit path), so output is
- * bit-reproducible regardless of accumulation order. This buffer is the
- * input of the fine stage (PilotProxy_Compute_FinePowers_U64); the frame powers
- * P_r are the all-bin sums of that stage's output (kernel core 3.0.0).
- */
-__global__ void
-kernel_accumulate_row_sums(
-    const InputType* __restrict__ X,
-    const InputType* __restrict__ W,
-    const int*       __restrict__ W_Lanes,
-    int*             __restrict__ RowSums,
-    int detector_rows_per_block)
-{
-    #if PILOTPROXY_USE_DP4A
-    (void)W;
-    #if PILOTPROXY_USE_CONSTANT_WEIGHT_LANES
-    (void)W_Lanes;
-    #endif
-    #else
-    (void)W_Lanes;
-    #endif
-
-    __shared__ int2 warp_sums[PILOTPROXY_NUM_WEIGHT_TERMS][PILOTPROXY_WARPS_PER_BLOCK];
-
-    const int tid     = threadIdx.x;
-    const int warp_id = tid / PILOTPROXY_WARP_SIZE;
-    const int lane_id = tid % PILOTPROXY_WARP_SIZE;
-
-    #if PILOTPROXY_USE_DP4A && PILOTPROXY_USE_SHARED_WEIGHT_LANES && !PILOTPROXY_USE_CONSTANT_WEIGHT_LANES
-    const int* weight_lanes = W_Lanes;
-    __shared__ int shared_weight_lanes[PILOTPROXY_WEIGHT_LANE_COUNT];
-    for (int idx = tid; idx < PILOTPROXY_WEIGHT_LANE_COUNT; idx += blockDim.x) {
-        shared_weight_lanes[idx] = W_Lanes[idx];
-    }
-    __syncthreads();
-    weight_lanes = shared_weight_lanes;
-    #elif PILOTPROXY_USE_DP4A
-    const int* weight_lanes = W_Lanes;
-    #endif
-
-    for (int m = blockIdx.x; m < detector_rows_per_block; m += gridDim.x) {
-
-        int2 dot[PILOTPROXY_NUM_WEIGHT_TERMS];
-        #pragma unroll
-        for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-            dot[n] = make_int2(0, 0);
-        }
-
-        #if PILOTPROXY_USE_DP4A
-        for (int pair = tid; pair < PILOTPROXY_DP4A_TAP_PAIRS; pair += blockDim.x) {
-            const int k0 = 2 * pair;
-            const int k1 = k0 + 1;
-
-            int a_re;
-            int a_im;
-            unpack_two_complex_bytes_to_dp4a_lanes(
-                X[m * PILOTPROXY_DETECTOR_WINDOW_SAMPLES + k0],
-                X[m * PILOTPROXY_DETECTOR_WINDOW_SAMPLES + k1],
-                a_re,
-                a_im);
-
-            #pragma unroll
-            for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-                const int w_lane =
-                    load_weight_lane(weight_lanes, n * PILOTPROXY_DP4A_TAP_PAIRS + pair);
-                dot[n].x = __dp4a(a_re, w_lane, dot[n].x);
-                dot[n].y = __dp4a(a_im, w_lane, dot[n].y);
-            }
-        }
-        #else
-        for (int k = tid; k < PILOTPROXY_DETECTOR_WINDOW_SAMPLES; k += blockDim.x) {
-            short2 x_val = unpack_sample(X[m * PILOTPROXY_DETECTOR_WINDOW_SAMPLES + k]);
-
-            #pragma unroll
-            for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-                short2 w_val = unpack_sample(W[n * PILOTPROXY_DETECTOR_WINDOW_SAMPLES + k]);
-                dot[n] = complex_add(dot[n], complex_multiply(x_val, w_val));
-            }
-        }
-        #endif
-
-        #pragma unroll
-        for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-            dot[n] = warp_reduce_sum(dot[n]);
-        }
-
-        if (lane_id == 0) {
-            #pragma unroll
-            for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-                warp_sums[n][warp_id] = dot[n];
-            }
-        }
-        __syncthreads();
-
-        if (warp_id == 0) {
-            if (lane_id < PILOTPROXY_WARPS_PER_BLOCK) {
-                #pragma unroll
-                for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-                    dot[n] = warp_sums[n][lane_id];
-                }
-            } else {
-                #pragma unroll
-                for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-                    dot[n] = make_int2(0, 0);
-                }
-            }
-
-            #pragma unroll
-            for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-                dot[n] = warp_reduce_sum(dot[n]);
-            }
-
-            if (tid == 0) {
-                #ifndef NDEBUG
-                debug_check_dot_int16_bounds(dot, m, -1);
-                #endif
-
-                #pragma unroll
-                for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-                    const size_t out_index =
-                        (static_cast<size_t>(n) * detector_rows_per_block + m)
-                        * 2;
-                    RowSums[out_index + 0] = dot[n].x;
-                    RowSums[out_index + 1] = dot[n].y;
-                }
-            }
-        }
-        __syncthreads();
-    }
-}
-
-/**
- * @brief Batched exact complex row-sum emission.
+ * 2 * 7 * 8 = 14336 for the locked 4-bit path), so the output is
+ * bit-reproducible for any accumulation order. This buffer is the input of
+ * the fine stage (PilotProxy_Compute_FinePowers_U64).
  *
- * Batch entry b (blockIdx.y) reads input block b and writes
- * RowSums + b * num_weight_terms * detector_rows_per_block * 2, preserving
- * the per-block term-major/stream-major/interleaved layout contract of
- * kernel_accumulate_row_sums.
+ * Batch entry b (blockIdx.y) reads input block b and writes the layout above
+ * at RowSums + b * num_weight_terms * detector_rows_per_block * 2. A handle
+ * of batch 1 launches one entry.
  */
 __global__ void
 kernel_accumulate_row_sums_batched(
@@ -658,34 +515,35 @@ kernel_accumulate_row_sums_batched(
 }
 
 /* ===========================================================================
- * FXFFT256 V1 FINE-REDUCTION STAGE (kernel core 2.1.0)
+ * FXFFT256 V1 FINE-REDUCTION STAGE
  * ===========================================================================
- * Frozen deterministic fixed-point FFT over the v2 row-sum buffer, plus
- * exact uint64 feed-power sums. The specification, Q15 twiddle table, and
- * rounding rule are frozen as fxfft256 v1: reference
- * src/pilot_proxy/fxfft.py, port template cuda/fxfft256_ref.c, golden
- * vectors tests/data/fxfft256_golden_v1.npz. This device implementation
- * must reproduce those outputs bit-for-bit
- * (tests/kernel/test_fine_powers_gpu.py); any arithmetic change here is a
- * spec change and must be versioned, not absorbed.
+ * This stage applies the frozen deterministic fixed-point FFT to the
+ * row-sum buffer and forms exact uint64 feed-power sums. The specification,
+ * the Q15 twiddle table, and the rounding rule are frozen as fxfft256 v1,
+ * with the reference in src/pilot_proxy/fxfft.py, the port template in
+ * cuda/fxfft256_ref.c, and the golden vectors in
+ * tests/data/fxfft256_golden_v1.npz. This device implementation must
+ * reproduce those outputs bit for bit (tests/kernel/test_fine_powers_gpu.py).
+ * Any change to the arithmetic here is a change to the specification and
+ * must be given a new version.
  */
 
 #define PILOTPROXY_FXFFT_SHIFT 15
 #define PILOTPROXY_FXFFT_ROUND (1LL << 14)
 
-/* Q15 twiddles, shared with the Python reference and the C reference via the
- * generated master table (tools/emit_fxfft_tables.py). Literal constants,
- * never runtime trigonometry. A length-n radix-2 DIT reads
- * master[t << (FX_MASTER_LOG2 - stage)]; the decimation stride folds into the
- * shift, so at PILOTPROXY_FINE_NUM_BINS = 256 the entries selected are exactly the
- * ones the frozen 128-entry fxfft256 v1 table held -- identical integers, not
- * a re-derivation. Constant-bank cost is FX_MASTER_HALF * 8 = 8 KiB. */
+/* Q15 twiddles from the generated master table (tools/emit_fxfft_tables.py),
+ * which the Python reference and the C reference also use. They are literal
+ * constants, never runtime trigonometry. A length-n radix-2 DIT reads
+ * master[t << (FX_MASTER_LOG2 - stage)], with the decimation stride folded
+ * into the shift. At PILOTPROXY_FINE_NUM_BINS = 256 this selects exactly the
+ * integers the frozen 128-entry fxfft256 v1 table held. The table takes
+ * FX_MASTER_HALF * 8 = 8 KiB of the constant bank. */
 __device__ __constant__ int pilotproxy_fxfft_twiddle_q15[FX_MASTER_HALF][2] =
     FX_TW_MASTER_INIT;
 
 __device__ __forceinline__ int pilotproxy_fxfft_round15(long long v)
 {
-    /* floor((v + 2^14) / 2^15) via arithmetic shift (nvcc semantics). */
+    /* floor((v + 2^14) / 2^15) by arithmetic shift (nvcc semantics) */
     return static_cast<int>((v + PILOTPROXY_FXFFT_ROUND) >> PILOTPROXY_FXFFT_SHIFT);
 }
 
@@ -699,12 +557,12 @@ __device__ __forceinline__ unsigned pilotproxy_fxfft_bitrev(unsigned i)
 }
 
 /**
- * @brief One stream's frozen transform: 128 interleaved (re,im) int32
- *        window sums -> natural-order x[256][2] spectrum.
+ * @brief Apply the frozen transform to one stream, from 128 interleaved
+ *        (re,im) int32 window sums to the natural-order spectrum x[256][2].
  *
- * Bit-identical to fxfft256 in src/pilot_proxy/fxfft.py. No-overflow
- * contract: |input components| <= 2^20 keeps every working value below
- * 2^31 (kernel row sums are bounded at 14336).
+ * The result is bit-identical to fxfft256 in src/pilot_proxy/fxfft.py.
+ * Input components with |value| <= 2^20 keep every working value below
+ * 2^31, and kernel row sums are bounded at 14336.
  */
 __device__ void pilotproxy_fxfft256_device(
     const int* __restrict__ src,
@@ -744,12 +602,13 @@ __device__ void pilotproxy_fxfft256_device(
 }
 
 /**
- * @brief Fine-power accumulation over the row-sum buffer.
+ * @brief Accumulate the fine powers over the row-sum buffer.
  *
- * Grid: (stream chunks, num_weight_terms, batch); block: PILOTPROXY_BLOCK_THREADS.
- * Each thread transforms one stream and accumulates |X[b]|^2 into a shared
- * per-block uint64 spectrum; blocks flush with global 64-bit atomics.
- * Every addition is an exact integer, so the accumulated result is
+ * The grid is (stream chunks, num_weight_terms, batch), and each block has
+ * PILOTPROXY_BLOCK_THREADS threads. Each thread transforms one stream and
+ * adds |X[b]|^2 into a uint64 spectrum in the shared memory of its block.
+ * Each block then adds its spectrum to the output with global 64-bit
+ * atomics. Every addition is an exact integer, so the result is
  * bit-reproducible for any launch schedule or block decomposition.
  */
 __global__ void kernel_fine_powers(
@@ -797,108 +656,31 @@ __global__ void kernel_fine_powers(
 
 
 /* ===========================================================================
- * EXACT WIDE-INTEGER COMPARE HELPERS (kernel core 2.3.0 epilogue)
+ * FUSED FINE KERNEL
  * ===========================================================================
- * The decision epilogue compares exact rationals built from uint64 fine
- * power sums. Cross products reach 128 bits and the threshold compare is
- * a triple product (192 bits), so the comparisons are formed in explicit
- * hi/lo fixed-width arithmetic --- never floating point, never truncated.
- * The Python reference (src/pilot_proxy/fine_decision.py) performs the
- * same comparisons with arbitrary-precision integers; the results are
- * identical because both are exact.
- */
-
-__device__ __forceinline__
-unsigned long long pilotproxy_umul64hi_(unsigned long long a, unsigned long long b)
-{
-    return __umul64hi(a, b);
-}
-
-/**
- * @brief Exact rational comparison: is na/da < nb/db (da, db > 0)?
- */
-__device__ __forceinline__
-int pilotproxy_frac_less(unsigned long long na, unsigned long long da,
-                    unsigned long long nb, unsigned long long db)
-{
-    const unsigned long long l1 = na * db;
-    const unsigned long long h1 = pilotproxy_umul64hi_(na, db);
-    const unsigned long long l2 = nb * da;
-    const unsigned long long h2 = pilotproxy_umul64hi_(nb, da);
-    return (h1 < h2) || (h1 == h2 && l1 < l2);
-}
-
-/**
- * @brief 128-bit value (hi:lo) times 64-bit -> exact 192-bit (r2:r1:r0).
- */
-__device__ __forceinline__
-void pilotproxy_mul_128_by_64(unsigned long long hi, unsigned long long lo,
-                         unsigned long long c,
-                         unsigned long long* r2, unsigned long long* r1,
-                         unsigned long long* r0)
-{
-    const unsigned long long lo_c_lo = lo * c;
-    const unsigned long long lo_c_hi = pilotproxy_umul64hi_(lo, c);
-    const unsigned long long hi_c_lo = hi * c;
-    const unsigned long long hi_c_hi = pilotproxy_umul64hi_(hi, c);
-    const unsigned long long mid = lo_c_hi + hi_c_lo;
-    *r0 = lo_c_lo;
-    *r1 = mid;
-    *r2 = hi_c_hi + (mid < lo_c_hi ? 1ULL : 0ULL);
-}
-
-/**
- * @brief Exact triple-product comparison: is a*b*c > d*e*f?
+ * This kernel goes from packed samples to exact fine power sums in one
+ * launch, the fused form recorded in docs/DESIGN_DECISIONS.md ("one solid
+ * kernel"). One block is launched per stream. Each block computes the
+ * 3 x 128 row sums of its stream in shared memory, and the row sums are
+ * written to global memory only when the debug tap is bound. The block then
+ * applies the frozen fxfft256 v1 transform in place with cooperative
+ * butterflies. The arithmetic is identical to pilotproxy_fxfft256_device and
+ * the stage order is kept. The butterflies of one stage write disjoint
+ * pairs, so the produced bits are identical for any thread schedule.
  *
- * All operands are 64-bit; each side is formed exactly in 192 bits.
- */
-__device__ __forceinline__
-int pilotproxy_triple_greater(unsigned long long a, unsigned long long b,
-                         unsigned long long c,
-                         unsigned long long d, unsigned long long e,
-                         unsigned long long f)
-{
-    unsigned long long x2, x1, x0, y2, y1, y0;
-    pilotproxy_mul_128_by_64(pilotproxy_umul64hi_(a, b), a * b, c, &x2, &x1, &x0);
-    pilotproxy_mul_128_by_64(pilotproxy_umul64hi_(d, e), d * e, f, &y2, &y1, &y0);
-    if (x2 != y2) return x2 > y2;
-    if (x1 != y1) return x1 > y1;
-    return x0 > y0;
-}
-
-/* ===========================================================================
- * FUSED FINE KERNEL (kernel cores 2.2.0 / 2.3.0 / 3.0.0)
- * ===========================================================================
- * One launch from packed samples to exact fine power sums: the fused form
- * recorded in docs/DESIGN_DECISIONS.md ("one solid kernel"). Block-per-stream:
- * each block computes its stream's 3 x 128 row sums into shared memory
- * (never materialized to global unless the debug tap is bound) and runs the
- * frozen fxfft256 v1 transform in place, with cooperative butterflies
- * (identical arithmetic to pilotproxy_fxfft256_device; stage order preserved,
- * butterflies within a stage write disjoint pairs, so the produced bits are
- * identical for any thread schedule).
+ * The output must be bit-identical to that of the composed path
+ * (RowSums_I32, then FinePowers_U64), and this is tested by
+ * tests/kernel/test_fused_fine_gpu.py.
  *
- * Acceptance is bit-equality with the composed path
- * (RowSums_I32 -> FinePowers_U64) --- enforced by
- * tests/kernel/test_fused_fine_gpu.py. The frame powers P_r = sum_f S_r[f]
- * are not formed in this kernel: the API entries launch
- * kernel_sum_fine_powers over the finalized FinePowers right after it
- * (kernel core 3.0.0), so every fused entry reports the same P_r.
- *
- * Kernel core 2.3.0 adds the decision epilogue (MaskOut != NULL): each
- * block's thread 0 increments a per-batch-entry completion counter (the
- * MaskOut element itself, zeroed by the API entry) after a
- * __threadfence; the last-arriving block for a batch entry re-reads the
- * finalized FinePowers sums and forms the frozen fine decision v1
- * (src/pilot_proxy/fine_decision.py): rank-based null-bulk CFAR over
- * the bundle's 256-bit bulk mask, designated-set compare with a Q16
- * multiplier, exact 128/192-bit integer comparisons, then overwrites
- * the counter with the mask bit (1 = reject; degenerate frames forced
- * 0). The epilogue is deterministic because it reads order-independent
- * exact integer sums and rank selection is by value. With
- * MaskOut == NULL the added path is not executed and the kernel is
- * bit-identical to core 2.2.0. The epilogue reads FinePowers only; it
- * never reads the frame powers.
+ * With StatOut != NULL the kernel also runs the fine decision v3 epilogue.
+ * After a __threadfence, thread 0 of each block increments the completion
+ * counter of its batch entry (Completion, zeroed by the API entry). The last
+ * block to arrive for a batch entry reads the finalized FinePowers sums again
+ * and writes the statistic [n_peak, d_rho] of fine decision v3
+ * (src/pilot_proxy/fine_decision.py). The epilogue is deterministic because it
+ * reads exact integer sums that do not depend on the order of addition, and
+ * the rank is selected by value. With StatOut == NULL the epilogue does not
+ * run. The epilogue reads only FinePowers.
  */
 
 __global__ void
@@ -908,17 +690,8 @@ kernel_fused_fine(
     const int*       __restrict__ W_Lanes,
     unsigned long long* __restrict__ FinePowers,
     int*             __restrict__ RowSumsTap,
-    int*             __restrict__ MaskOut,
-    int*             __restrict__ RankValidOut,
-    int*             __restrict__ BulkCountOut,
-    int anchor_bin,
-    int designated_half_width,
-    unsigned long long bulk_mask_w0,
-    unsigned long long bulk_mask_w1,
-    unsigned long long bulk_mask_w2,
-    unsigned long long bulk_mask_w3,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
+    int*             __restrict__ Completion,
+    unsigned long long* __restrict__ StatOut,
     int num_streams,
     int detector_rows_per_block,
     int batch)
@@ -955,17 +728,13 @@ kernel_fused_fine(
     const int* weight_lanes = W_Lanes;
     #endif
 
-    /* Phase 1: row sums for this stream's windows (each thread owns whole
-     * windows; no cross-thread reduction).
+    /* Row sums of this stream's windows. Each thread owns whole windows, so
+     * no reduction across threads is needed.
      *
-     * The window axis is walked with a thread-stride loop, matching the tap
-     * loop of the staged kernels and the RowSumsTap loop below. The previous
-     * form derived a per-thread window count by integer division, which
-     * silently truncated when the window count was not a multiple of the
-     * block size and computed nothing at all when it was smaller. Striding
-     * removes both requirements and leaves the emitted bits unchanged: s_z is
-     * indexed by window, so which thread produces a window does not affect
-     * shared-memory contents. */
+     * The loop strides over windows, so every window is processed even when
+     * their count is smaller than the block or not a multiple of its size.
+     * Each window owns its own s_z entry, so the thread a window is assigned
+     * to does not change the shared-memory result. */
     const size_t batch_stride =
         static_cast<size_t>(detector_rows_per_block) * PILOTPROXY_DETECTOR_WINDOW_SAMPLES;
     const InputType* Xb = X + batch_stride * static_cast<size_t>(b);
@@ -1016,8 +785,8 @@ kernel_fused_fine(
     }
     __syncthreads();
 
-    /* Phase 2: optional row-sum debug tap (RowSumsTap == NULL, uniform
-     * across the block, skips it). */
+    /* Optional row-sum debug tap. RowSumsTap is uniform across the block,
+     * and NULL skips the tap. */
     if (RowSumsTap != NULL) {
         int* Out = RowSumsTap
             + static_cast<size_t>(b) * PILOTPROXY_NUM_WEIGHT_TERMS
@@ -1033,7 +802,8 @@ kernel_fused_fine(
         }
     }
 
-    /* Phase 3: frozen fxfft256 v1 per term, cooperative butterflies. */
+    /* Frozen fxfft256 v1 transform of each term, with cooperative
+     * butterflies. */
     for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
         __syncthreads();
         for (int i = tid; i < PILOTPROXY_FINE_NUM_BINS; i += blockDim.x) {
@@ -1081,28 +851,24 @@ kernel_fused_fine(
         }
     }
 
-    /* Phase 4 (kernel core 2.3.0): decision epilogue, last block only. */
-    if (MaskOut == NULL) {
+    /* Decision epilogue, run by the last block only. */
+    if (StatOut == NULL) {
         return;
     }
 
-    /* Completion counter: MaskOut[b] itself counts arrivals (the API
-     * entry zeroes it); the last-arriving block overwrites it with the
-     * decision, so no separate scratch allocation exists. The
-     * threadfence-then-atomic pattern makes every earlier FinePowers
-     * atomicAdd visible to the block that observes the final count
-     * (CUDA threadFenceReduction pattern). */
+    /* Completion[b] counts the blocks that have finished, starting from the
+     * zero written by the API entry. The fence before the atomic makes every
+     * earlier FinePowers atomicAdd visible to the block that sees the final
+     * count (the CUDA threadFenceReduction pattern). */
     __shared__ int s_last;
     __shared__ int s_int[PILOTPROXY_BLOCK_THREADS];
-    __shared__ int s_rank_bin;
-    __shared__ int s_nbulk;
     __shared__ unsigned long long s_num[PILOTPROXY_FINE_NUM_BINS];
     __shared__ unsigned long long s_den[PILOTPROXY_FINE_NUM_BINS];
     __threadfence();
     // Every warp must publish its powers before this block reports completion.
     __syncthreads();
     if (tid == 0) {
-        const int prior = atomicAdd(&MaskOut[b], 1);
+        const int prior = atomicAdd(&Completion[b], 1);
         s_last = (prior == num_streams - 1) ? 1 : 0;
     }
     __syncthreads();
@@ -1111,11 +877,10 @@ kernel_fused_fine(
     }
     __threadfence();
 
-    /* Exact rational per bin: num = 2 S_target, den = S_lo + S_up.
-     * Volatile loads bypass L1 so the finalized device-wide atomic sums
-     * are read, not a stale local copy. Deployed magnitudes satisfy
-     * S < 2^56 (Parseval over the 14336 row-sum bound), so 2 S and the
-     * downstream 192-bit products are exact. */
+    /* Each bin holds num = 2 S_target and den = S_lo + S_up. Volatile loads
+     * bypass L1, so the finalized device-wide atomic sums are read instead of
+     * a stale local copy. Deployed magnitudes satisfy S < 2^56 (Parseval over
+     * the 14336 row-sum bound), so 2 S and den are exact. */
     {
         const unsigned long long* base = FinePowers
             + static_cast<size_t>(b) * PILOTPROXY_NUM_WEIGHT_TERMS
@@ -1135,156 +900,54 @@ kernel_fused_fine(
     }
     __syncthreads();
 
-    const unsigned long long bulk_words[4] = {
-        bulk_mask_w0, bulk_mask_w1, bulk_mask_w2, bulk_mask_w3};
-    #define PILOTPROXY_BULK_BIT(i) \
-        ((bulk_words[(i) >> 6] >> ((i) & 63)) & 1ULL)
-
-    /* Usable bulk census: mask bit set and den > 0. */
-    {
-        int cnt = 0;
-        for (int i = tid; i < PILOTPROXY_FINE_NUM_BINS; i += blockDim.x) {
-            if (PILOTPROXY_BULK_BIT(i) && s_den[i] > 0ULL) {
-                cnt++;
-            }
-        }
-        s_int[tid] = cnt;
-    }
-    __syncthreads();
-    if (tid == 0) {
-        int total = 0;
-        for (int i = 0; i < static_cast<int>(blockDim.x); ++i) {
-            total += s_int[i];
-        }
-        s_nbulk = total;
-        if (RankValidOut != nullptr) RankValidOut[b] = total > cfar_rank ? 1 : 0;
-        if (BulkCountOut != nullptr) BulkCountOut[b] = total;
-    }
-    __syncthreads();
-    if (s_nbulk <= cfar_rank) {
-        /* Degenerate bulk for the requested rank: invalid frame. */
-        if (tid == 0) {
-            MaskOut[b] = 0;
-        }
-        return;
-    }
-
-    /* Rank selection by counting (value-unique under ties; the lowest
-     * qualifying bin is the deterministic representative, and any
-     * representative of a tied value yields the same decision). */
+    /* Fine decision v3 writes the statistic and leaves the decision to the
+     * consumer. d_rho is the median of den over the 128 even bins, rank 63
+     * by value with zeros included, and n_peak the largest num over all 256
+     * bins. The rank is selected by counting, and the lowest even bin holding
+     * the value represents it. */
+    __shared__ unsigned long long s_peak[PILOTPROXY_BLOCK_THREADS];
     {
         int best = PILOTPROXY_FINE_NUM_BINS;
-        for (int i = tid; i < PILOTPROXY_FINE_NUM_BINS; i += blockDim.x) {
-            if (!PILOTPROXY_BULK_BIT(i) || s_den[i] == 0ULL) {
-                continue;
-            }
+        for (int i = tid * PILOTPROXY_FINE_PAD_FACTOR; i < PILOTPROXY_FINE_NUM_BINS;
+             i += blockDim.x * PILOTPROXY_FINE_PAD_FACTOR) {
             int c_lt = 0;
             int c_eq = 0;
-            for (int j = 0; j < PILOTPROXY_FINE_NUM_BINS; ++j) {
-                if (!PILOTPROXY_BULK_BIT(j) || s_den[j] == 0ULL) {
-                    continue;
-                }
-                if (pilotproxy_frac_less(s_num[j], s_den[j],
-                                    s_num[i], s_den[i])) {
+            for (int j = 0; j < PILOTPROXY_FINE_NUM_BINS; j += PILOTPROXY_FINE_PAD_FACTOR) {
+                if (s_den[j] < s_den[i]) {
                     c_lt++;
-                } else if (!pilotproxy_frac_less(s_num[i], s_den[i],
-                                            s_num[j], s_den[j])) {
+                } else if (s_den[j] == s_den[i]) {
                     c_eq++;
                 }
             }
-            if (c_lt <= cfar_rank && cfar_rank < c_lt + c_eq && i < best) {
+            if (c_lt <= PILOTPROXY_V3_RANK && PILOTPROXY_V3_RANK < c_lt + c_eq && i < best) {
                 best = i;
             }
         }
         s_int[tid] = best;
     }
+    {
+        unsigned long long peak = 0ULL;
+        for (int bin = tid; bin < PILOTPROXY_FINE_NUM_BINS; bin += blockDim.x) {
+            if (s_num[bin] > peak) {
+                peak = s_num[bin];
+            }
+        }
+        s_peak[tid] = peak;
+    }
     __syncthreads();
     if (tid == 0) {
         int best = PILOTPROXY_FINE_NUM_BINS;
+        unsigned long long peak = 0ULL;
         for (int i = 0; i < static_cast<int>(blockDim.x); ++i) {
             if (s_int[i] < best) {
                 best = s_int[i];
             }
-        }
-        s_rank_bin = best;
-    }
-    __syncthreads();
-
-    /* Designated-set compare: F2[bin] > (multiplier_q16 / 2^16) * F2_r
-     * as num[bin] * 2^16 * den_r > multiplier_q16 * num_r * den[bin].
-     * Degenerate denominators can never fire (zero-reference forced 0,
-     * per bin). */
-    {
-        const unsigned long long num_r = s_num[s_rank_bin];
-        const unsigned long long den_r = s_den[s_rank_bin];
-        const int set_size = 2 * designated_half_width + 1;
-        int fired = 0;
-        for (int t = tid; t < set_size; t += blockDim.x) {
-            const int bin = (anchor_bin - designated_half_width + t
-                             + PILOTPROXY_FINE_NUM_BINS)
-                            & (PILOTPROXY_FINE_NUM_BINS - 1);
-            if (s_den[bin] > 0ULL
-                && pilotproxy_triple_greater(
-                       s_num[bin], den_r, 1ULL << 16,
-                       multiplier_q16, num_r, s_den[bin])) {
-                fired = 1;
+            if (s_peak[i] > peak) {
+                peak = s_peak[i];
             }
         }
-        s_int[tid] = fired;
-    }
-    __syncthreads();
-    if (tid == 0) {
-        int any = 0;
-        for (int i = 0; i < static_cast<int>(blockDim.x); ++i) {
-            any |= s_int[i];
-        }
-        MaskOut[b] = any;
-    }
-    #undef PILOTPROXY_BULK_BIT
-}
-
-/**
- * @brief Frame powers from the finalized fine spectra (kernel core 3.0.0).
- *
- * One block per (batch entry, term), indexed as idx = b * num_weight_terms
- * + r: reduces the 256 finalized fine-power bins
- * FinePowers[idx * 256 .. idx * 256 + 255] to
- *
- *   PowerTerms[idx] = P_r = sum_f S_r[f].
- *
- * Every addend is an exact uint64 and the sum fits uint64 up to the
- * 65536-stream capacity (config.h frame-power closure), so the result is
- * bit-reproducible for any reduction order. Launched on the handle's
- * stream after kernel_fused_fine: stream order makes the fine sums
- * complete and visible, so no fence or completion counter is needed, and
- * the output is a plain store (no memset of PowerTerms is required).
- * One thread per bin; the block width is PILOTPROXY_FINE_NUM_BINS, a power of
- * two (asserted in config.h), so the tree below is exact.
- */
-__global__ void
-kernel_sum_fine_powers(
-    const unsigned long long* __restrict__ FinePowers,
-    unsigned long long* __restrict__ PowerTerms,
-    int count)
-{
-    __shared__ unsigned long long s_acc[PILOTPROXY_FINE_NUM_BINS];
-    const int idx = blockIdx.x;
-    if (idx >= count) {
-        return;
-    }
-    const unsigned long long* src = FinePowers
-        + static_cast<size_t>(idx) * PILOTPROXY_FINE_NUM_BINS;
-    const int tid = threadIdx.x;
-    s_acc[tid] = src[tid];
-    __syncthreads();
-    for (int stride = PILOTPROXY_FINE_NUM_BINS / 2; stride > 0; stride >>= 1) {
-        if (tid < stride) {
-            s_acc[tid] += s_acc[tid + stride];
-        }
-        __syncthreads();
-    }
-    if (tid == 0) {
-        PowerTerms[idx] = s_acc[0];
+        StatOut[2 * static_cast<size_t>(b)] = peak;
+        StatOut[2 * static_cast<size_t>(b) + 1] = s_den[best];
     }
 }
 
@@ -1304,6 +967,7 @@ struct PilotProxyHandle {
     bool       weights_cached; ///< Host cache validity for avoiding repeated uploads
     InputType  h_weight_cache[PILOTPROXY_WEIGHT_COUNT]; ///< Last packed weights supplied by caller
     cudaStream_t stream;   ///< Stream for all device work (0 = legacy default stream)
+    int*       d_completion; ///< [batch] block counters of the v3 entry
 };
 
 #if PILOTPROXY_USE_DP4A
@@ -1368,9 +1032,10 @@ static bool pilotproxy_upload_weights(PilotProxyHandle* h, const InputType* w_in
     }
 
     #if PILOTPROXY_USE_DP4A && PILOTPROXY_USE_CONSTANT_WEIGHT_LANES
-    // Constant memory is module-global, not per-handle. Always refresh it
-    // before launches to avoid cross-handle stale weight-lane state. Handles
-    // on different streams must not run concurrently in this configuration.
+    // Constant memory is module-global and shared by all handles, so it is
+    // refreshed before every launch to avoid stale weight lanes from another
+    // handle. In this configuration, handles on different streams must not
+    // run concurrently.
     const bool weights_changed = true;
     #else
     const bool weights_changed =
@@ -1412,24 +1077,6 @@ static bool pilotproxy_upload_weights(PilotProxyHandle* h, const InputType* w_in
         std::memcpy(h->h_weight_cache, w_in, PILOTPROXY_WEIGHT_BYTES);
         h->weights_cached = true;
     }
-    return true;
-}
-
-/* Frame powers P_r = sum_f S_r[f] from the finalized fine sums, launched on
- * the handle's stream right after the fused kernel (kernel core 3.0.0). Serves
- * every fused entry so d_power_out means the same thing in each. */
-static bool pilotproxy_reduce_frame_powers(
-    PilotProxyHandle* h,
-    const unsigned long long* d_fine_power_out,
-    unsigned long long* d_power_out)
-{
-    const int count = h->batch * PILOTPROXY_NUM_WEIGHT_TERMS;
-    kernel_sum_fine_powers<<<count, PILOTPROXY_FINE_NUM_BINS, 0, h->stream>>>(
-        d_fine_power_out,
-        d_power_out,
-        count);
-    CUDA_CHECK_LAST_BOOL();
-    CUDA_CHECK_SYNC_BOOL(h->stream);
     return true;
 }
 
@@ -1477,6 +1124,7 @@ static PilotProxyHandle* pilotproxy_create(
     h->d_weight_lanes = nullptr;
     h->weights_cached = false;
     h->stream = 0;
+    h->d_completion = nullptr;
 
     #if PILOTPROXY_USE_DP4A && !PILOTPROXY_USE_CONSTANT_WEIGHT_LANES
     if (!record_cuda_error(cudaMalloc(
@@ -1500,6 +1148,18 @@ static PilotProxyHandle* pilotproxy_create(
         return nullptr;
     }
     #endif
+
+    /* Allocated here, so that no compute entry allocates device memory. */
+    if (!record_cuda_error(cudaMalloc(
+            &h->d_completion,
+            static_cast<size_t>(batch) * sizeof(int)),
+            __FILE__,
+            __LINE__)) {
+        if (h->d_weights) cudaFree(h->d_weights);
+        if (h->d_weight_lanes) cudaFree(h->d_weight_lanes);
+        delete h;
+        return nullptr;
+    }
 
     return h;
 }
@@ -1617,6 +1277,10 @@ void PilotProxy_Destroy(void* handle)
         ok &= record_cuda_error(cudaFree(h->d_weight_lanes), __FILE__, __LINE__);
         h->d_weight_lanes = nullptr;
     }
+    if (h->d_completion) {
+        ok &= record_cuda_error(cudaFree(h->d_completion), __FILE__, __LINE__);
+        h->d_completion = nullptr;
+    }
     delete h;
     (void)ok;
 }
@@ -1630,8 +1294,9 @@ void PilotProxy_SetStream(void* handle, cudaStream_t stream)
         return;
     }
     h->stream = stream;
-    // Any cached weight upload was ordered on the previous stream; re-upload on the
-    // new one before the next launch rather than assume the two are ordered.
+    // A cached weight upload was ordered on the previous stream. The weights
+    // are uploaded again on the new stream before the next launch, since the
+    // two streams may not be ordered.
     h->weights_cached = false;
 }
 
@@ -1661,25 +1326,15 @@ void PilotProxy_Compute_RowSums_I32(
         grid_size = PILOTPROXY_GRID_MAX_BLOCKS;
     }
 
-    if (h->batch <= 1) {
-        kernel_accumulate_row_sums<<<grid_size, PILOTPROXY_BLOCK_THREADS, 0, h->stream>>>(
-            h->d_in,
-            h->d_weights,
-            h->d_weight_lanes,
-            d_row_sums_out,
-            h->detector_rows_per_block
-        );
-    } else {
-        dim3 grid(grid_size, h->batch, 1);
-        kernel_accumulate_row_sums_batched<<<grid, PILOTPROXY_BLOCK_THREADS, 0, h->stream>>>(
-            h->d_in,
-            h->d_weights,
-            h->d_weight_lanes,
-            d_row_sums_out,
-            h->detector_rows_per_block,
-            h->batch
-        );
-    }
+    dim3 grid(grid_size, h->batch, 1);
+    kernel_accumulate_row_sums_batched<<<grid, PILOTPROXY_BLOCK_THREADS, 0, h->stream>>>(
+        h->d_in,
+        h->d_weights,
+        h->d_weight_lanes,
+        d_row_sums_out,
+        h->detector_rows_per_block,
+        h->batch
+    );
     CUDA_CHECK_LAST();
     CUDA_CHECK_SYNC(h->stream);
 }
@@ -1737,8 +1392,8 @@ void PilotProxy_Compute_FinePowers_U64(
     const size_t out_bytes = static_cast<size_t>(batch)
         * PILOTPROXY_NUM_WEIGHT_TERMS * PILOTPROXY_FINE_NUM_BINS
         * sizeof(unsigned long long);
-    /* Handle-less entry: no stream to select, so this stays on the legacy
-     * default stream. */
+    /* This entry takes no handle and so has no stream to select. It runs on
+     * the legacy default stream. */
     CUDA_CHECK(cudaMemset(d_fine_power_out, 0, out_bytes));
 
     const int chunks =
@@ -1782,7 +1437,6 @@ void PilotProxy_Compute_FusedFine_U64(
     void* handle,
     const InputType* w_in,
     unsigned long long* d_fine_power_out,
-    unsigned long long* d_power_out,
     int* d_row_sums_out)
 {
     clear_last_error();
@@ -1793,10 +1447,6 @@ void PilotProxy_Compute_FusedFine_U64(
     }
     if (d_fine_power_out == nullptr) {
         record_api_error("fine power output pointer is null.");
-        return;
-    }
-    if (d_power_out == nullptr) {
-        record_api_error("power output pointer is null.");
         return;
     }
     if (h->detector_rows_per_block % PILOTPROXY_FINE_WINDOWS_PER_STREAM != 0) {
@@ -1825,15 +1475,12 @@ void PilotProxy_Compute_FusedFine_U64(
         h->d_weight_lanes,
         d_fine_power_out,
         d_row_sums_out,
-        NULL,            /* no decision epilogue: core 2.2.0 behavior */
-        NULL, NULL,      /* no rank-support diagnostics */
-        0, 0, 0ULL, 0ULL, 0ULL, 0ULL, 0, 0ULL,
+        NULL,            /* no completion counter */
+        NULL,            /* no statistic, so no epilogue */
         num_streams,
         h->detector_rows_per_block,
         h->batch);
     CUDA_CHECK_LAST();
-    /* Frame powers P_r = sum_f S_r[f], stream-ordered after the fused launch. */
-    if (!pilotproxy_reduce_frame_powers(h, d_fine_power_out, d_power_out)) return;
     CUDA_CHECK_SYNC(h->stream);
 }
 
@@ -1842,22 +1489,9 @@ int PilotProxy_Supports_FusedFine(void)
     return 1;
 }
 
-/**
- * See pilotproxy_detector.h for the full contract.
- */
-static void pilotproxy_compute_fused_fine_mask(
-    void* handle,
-    const InputType* w_in,
-    int anchor_bin,
-    int designated_half_width,
-    const unsigned long long* bulk_mask_words,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
-    unsigned long long* d_fine_power_out,
-    int* d_mask_out,
-    int* d_rank_valid_out,
-    int* d_n_bulk_out,
-    unsigned long long* d_power_out,
+void PilotProxy_Compute_FineStatV3_U64(
+    void* handle, const InputType* w_in,
+    unsigned long long* d_fine_power_out, unsigned long long* d_stat_out,
     int* d_row_sums_out)
 {
     clear_last_error();
@@ -1870,29 +1504,8 @@ static void pilotproxy_compute_fused_fine_mask(
         record_api_error("fine power output pointer is null.");
         return;
     }
-    if (d_mask_out == nullptr) {
-        record_api_error("mask output pointer is null.");
-        return;
-    }
-    if (bulk_mask_words == nullptr) {
-        record_api_error("bulk mask words pointer is null.");
-        return;
-    }
-    if (anchor_bin < 0 || anchor_bin >= PILOTPROXY_FINE_NUM_BINS) {
-        record_api_error("anchor_bin must be in [0, 256).");
-        return;
-    }
-    if (designated_half_width < 0
-        || designated_half_width >= PILOTPROXY_FINE_NUM_BINS / 2) {
-        record_api_error("designated_half_width must be in [0, 128).");
-        return;
-    }
-    if (cfar_rank < 0 || cfar_rank >= PILOTPROXY_FINE_NUM_BINS) {
-        record_api_error("cfar_rank must be in [0, 256).");
-        return;
-    }
-    if (multiplier_q16 == 0) {
-        record_api_error("multiplier_q16 must be in [1, 2^64 - 1].");
+    if (d_stat_out == nullptr) {
+        record_api_error("statistic output pointer is null.");
         return;
     }
     if (h->detector_rows_per_block % PILOTPROXY_FINE_WINDOWS_PER_STREAM != 0) {
@@ -1905,7 +1518,6 @@ static void pilotproxy_compute_fused_fine_mask(
         record_api_error("block size must divide the window count.");
         return;
     }
-
     if (!pilotproxy_upload_weights(h, w_in)) return;
 
     const int num_streams =
@@ -1914,16 +1526,8 @@ static void pilotproxy_compute_fused_fine_mask(
         * PILOTPROXY_NUM_WEIGHT_TERMS * PILOTPROXY_FINE_NUM_BINS
         * sizeof(unsigned long long);
     CUDA_CHECK(cudaMemsetAsync(d_fine_power_out, 0, fine_bytes, h->stream));
-    /* The mask buffer doubles as the completion counter and must start
-     * at zero for every launch. */
     CUDA_CHECK(cudaMemsetAsync(
-        d_mask_out, 0, static_cast<size_t>(h->batch) * sizeof(int), h->stream));
-    if (d_rank_valid_out != nullptr) {
-        CUDA_CHECK(cudaMemsetAsync(d_rank_valid_out, 0xff,
-            static_cast<size_t>(h->batch) * sizeof(int), h->stream));
-        CUDA_CHECK(cudaMemsetAsync(d_n_bulk_out, 0xff,
-            static_cast<size_t>(h->batch) * sizeof(int), h->stream));
-    }
+        h->d_completion, 0, static_cast<size_t>(h->batch) * sizeof(int), h->stream));
 
     dim3 grid(num_streams, h->batch, 1);
     kernel_fused_fine<<<grid, PILOTPROXY_BLOCK_THREADS, 0, h->stream>>>(
@@ -1932,62 +1536,16 @@ static void pilotproxy_compute_fused_fine_mask(
         h->d_weight_lanes,
         d_fine_power_out,
         d_row_sums_out,
-        d_mask_out,
-        d_rank_valid_out,
-        d_n_bulk_out,
-        anchor_bin,
-        designated_half_width,
-        bulk_mask_words[0],
-        bulk_mask_words[1],
-        bulk_mask_words[2],
-        bulk_mask_words[3],
-        cfar_rank,
-        multiplier_q16,
+        h->d_completion,
+        d_stat_out,
         num_streams,
         h->detector_rows_per_block,
         h->batch);
     CUDA_CHECK_LAST();
-    /* Optional frame-power tap: P_r = sum_f S_r[f] from the finalized sums. */
-    if (d_power_out != nullptr) {
-        if (!pilotproxy_reduce_frame_powers(h, d_fine_power_out, d_power_out)) return;
-    }
     CUDA_CHECK_SYNC(h->stream);
 }
 
-void PilotProxy_Compute_FusedFineMask_U64(
-    void* handle, const InputType* w_in, int anchor_bin, int designated_half_width,
-    const unsigned long long* bulk_mask_words, int cfar_rank,
-    unsigned long long multiplier_q16, unsigned long long* d_fine_power_out,
-    int* d_mask_out, unsigned long long* d_power_out, int* d_row_sums_out)
-{
-    pilotproxy_compute_fused_fine_mask(handle, w_in, anchor_bin, designated_half_width,
-        bulk_mask_words, cfar_rank, multiplier_q16, d_fine_power_out, d_mask_out,
-        nullptr, nullptr, d_power_out, d_row_sums_out);
-}
-
-void PilotProxy_Compute_FusedFineMaskWithSupport_U64(
-    void* handle, const InputType* w_in, int anchor_bin, int designated_half_width,
-    const unsigned long long* bulk_mask_words, int cfar_rank,
-    unsigned long long multiplier_q16, unsigned long long* d_fine_power_out,
-    int* d_mask_out, int* d_rank_valid_out, int* d_n_bulk_out,
-    unsigned long long* d_power_out, int* d_row_sums_out)
-{
-    clear_last_error();
-    if (d_rank_valid_out == nullptr || d_n_bulk_out == nullptr) {
-        record_api_error("rank validity and bulk count output pointers must be non-null.");
-        return;
-    }
-    pilotproxy_compute_fused_fine_mask(handle, w_in, anchor_bin, designated_half_width,
-        bulk_mask_words, cfar_rank, multiplier_q16, d_fine_power_out, d_mask_out,
-        d_rank_valid_out, d_n_bulk_out, d_power_out, d_row_sums_out);
-}
-
-int PilotProxy_Supports_FusedFineMaskWithSupport(void)
-{
-    return 1;
-}
-
-int PilotProxy_Supports_FusedFineMask(void)
+int PilotProxy_Supports_FineStatV3(void)
 {
     return 1;
 }
