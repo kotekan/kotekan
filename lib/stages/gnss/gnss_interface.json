@@ -1296,6 +1296,21 @@
     "tdm_phase": 0,
     "time_multiplexed": true
    },
+   "GPS_L2PW": {
+    "boc_m": 0,
+    "boc_n": 0,
+    "carrier_hz": "1227600000",
+    "chip_rate_hz": "10230000",
+    "code_length": 15345000,
+    "code_period_s": "1.5",
+    "half_bandwidth_hz": "10230000",
+    "mod": "BPSK",
+    "occupied_hi_hz": "1237830000",
+    "occupied_lo_hz": "1217370000",
+    "secondary_length": 0,
+    "tdm_phase": 0,
+    "time_multiplexed": false
+   },
    "GPS_L5_I": {
     "boc_m": 0,
     "boc_n": 0,

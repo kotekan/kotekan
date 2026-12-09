@@ -168,6 +168,26 @@ inline constexpr SignalDescriptor GPS_L2C_CL = {
     /*tdm_phase=*/1,
 };
 
+/// GPS L2 P(Y) (1227.6 MHz), semi-codeless: the replica is P times the W bits an independent
+/// receiver measured (gnssPwCode.hpp), so its code is not a fixed table. The chain tracks it as
+/// the 1.5 s X1 epoch, 15 345 000 chips at 10.23 Mcps, in step with L2C's CL; which of the
+/// week's epochs a record is in comes from coarse time, and the record's chips are written into
+/// the table before each synthesis (GnssCudaDespread::write_code_span). The bank's own table is
+/// zeros: a slot whose W dumps have not arrived has no replica. Code: gpsPCode, PRN 1..37.
+inline constexpr SignalDescriptor GPS_L2PW = {
+    "GPS_L2PW",
+    1227.6e6,
+    10.23e6,
+    15345000,
+    1.5,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/false,
+    /*tdm_phase=*/0,
+};
+
 /// GPS L5 I5 (1176.45 MHz), the data component (CNAV): 10230 chips at 10.23 Mcps (1 ms), with
 /// the shared NH10 overlay (10 ms). Code: gpsL5Code (XA x per-PRN-shifted XB).
 inline constexpr SignalDescriptor GPS_L5_I = {
@@ -1133,7 +1153,7 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
     &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
     &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
-    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC,  &QZSS_L6D,      &QZSS_L6E};
+    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC,  &QZSS_L6D,      &QZSS_L6E,      &GPS_L2PW};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {
