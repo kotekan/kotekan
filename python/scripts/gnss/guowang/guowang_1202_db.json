@@ -882,10 +882,15 @@
    ]
   },
   "DIGUI-47": {
-   "status": "no_transmission",
+   "status": "transmitting",
    "catnum": 65050,
-   "g2_phase": null,
-   "last_observed_utc": null,
+   "g2_phase": 1605,
+   "theta_us": -5.4693,
+   "orbit": "tle",
+   "measured_utc": "2026-12-09T03:14:56Z",
+   "source": "2026-12-09 site standalone (cx40) decode: code 1606's issue toe 270900 (BDT week 1092) lies 0.9 km from DIGUI-47's TLE on the 50 deg shell (thinking, ~/gnss/fixtures/gw_track_1209 who_sent.py); theta = -(broadcast clock bias +4.9993 us at toe+250 s + the site receiver's 0.47 us)",
+   "note": "CHORD found it silent on 2026-11-02 and 2026-11-19 (passes_silent 2), the site heard it on 2026-12-09: intermittent. Shares code 1606 with DIGUI-40.",
+   "last_observed_utc": "2026-12-09T03:14:56Z",
    "last_checked_utc": "2026-11-19T12:25:02Z",
    "last_checked_sep_deg": 0.99,
    "passes_found": 0,
