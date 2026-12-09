@@ -2736,14 +2736,15 @@
    "drift_ns_s": -0.11,
    "note": "partial copy, 48/64 channels",
    "last_observed_utc": "2026-11-22T00:09:49Z",
-   "last_checked_utc": "2026-11-22T00:09:49Z",
-   "last_checked_sep_deg": 1.85,
+   "last_checked_utc": "2026-12-09T14:07:40Z",
+   "last_checked_sep_deg": 2.9,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 1,
    "passes": [
     ["2026-11-03T01:14:11Z", 3.6, true],
     ["2026-11-07T04:43:04Z", 2.48, true],
-    ["2026-11-22T00:09:49Z", 1.85, true]
+    ["2026-11-22T00:09:49Z", 1.85, true],
+    ["2026-12-09T14:07:40Z", 2.9, false]
    ]
   },
   "DIGUI-126": {
@@ -3591,15 +3592,16 @@
    "ref_input": 116,
    "drift_ns_s": -3.62,
    "last_observed_utc": "2026-11-22T02:19:16Z",
-   "last_checked_utc": "2026-11-22T02:19:16Z",
-   "last_checked_sep_deg": 4.79,
+   "last_checked_utc": "2026-12-09T16:17:10Z",
+   "last_checked_sep_deg": 0.6,
    "passes_found": 4,
-   "passes_silent": 0,
+   "passes_silent": 1,
    "passes": [
     ["2026-11-03T03:23:35Z", 0.38, true],
     ["2026-11-07T06:52:29Z", 5.67, true],
     ["2026-11-11T00:50:15Z", 4.15, true],
-    ["2026-11-22T02:19:16Z", 4.79, true]
+    ["2026-11-22T02:19:16Z", 4.79, true],
+    ["2026-12-09T16:17:10Z", 0.6, false]
    ]
   },
   "DIGUI-160": {
