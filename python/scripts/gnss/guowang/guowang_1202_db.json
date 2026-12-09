@@ -5256,5 +5256,16 @@
   "DIGUI-68": [
    ["2026-11-20T01:42:25Z", "code-mate DIGUI-133 (G2' 268) in a sidelobe 18 deg off: the 238 km range difference = the +779 us theta, drift -209 ns/s = the range-rate difference, 29% good frames (beam dump w335)"]
   ]
+ },
+ "lat_gates": {
+  "DIGUI-35": {
+   "lat_deg": 59.8,
+   "kind": "declared",
+   "on_north_deg": [58.2, 59.8],
+   "off_south_deg": [59.7, 59.8],
+   "evidence": "polar ring slot 0, switches as DIGUI-67 and DIGUI-82 (guowang session 2026-12-09)",
+   "utc": "2026-12-09T00:00:00Z",
+   "catnum": 64956
+  }
  }
 }
