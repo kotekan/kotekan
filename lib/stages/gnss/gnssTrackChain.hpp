@@ -329,6 +329,8 @@ private:
     /// csk_rings instead of nav_rings.
     bool _csk = false;
     std::map<int, gnss::NavSymbolRing<uint8_t>> csk_rings;
+    /// Per slot: a ring for its PRN since the slot took it (GPU thread only).
+    gnss::CskStreamSeen csk_seen;
     /// Records of seeds that index the stream, and those whose symbols were all held, since
     /// the last log line (record_specs only, the GPU thread).
     long long _nav_tried = 0, _nav_held = 0;

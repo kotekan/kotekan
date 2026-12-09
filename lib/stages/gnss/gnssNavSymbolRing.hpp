@@ -86,6 +86,27 @@ inline int64_t nav_symbol_index(int64_t frame0, double frame_chips, double symbo
     return a + (int64_t)std::floor(((double)r * frame_chips + phase_now) / symbol_chips);
 }
 
+/// Per tracker slot, whether a value stream (a ring) has existed for the slot's PRN since the slot
+/// took it, by the slot's generation (TrackChain::slot_gen). A code shift keyed record without all
+/// its values is dark only then; a PRN never streamed in the slot (a noise probe) despreads the
+/// bare code. A stale or dropped ring stays seen: only a slot swap, a new generation, clears it.
+class CskStreamSeen {
+public:
+    void init(int n_slots) {
+        _gen.assign((size_t)n_slots, NEVER);
+    }
+    void note(int slot, uint64_t slot_gen) {
+        _gen[(size_t)slot] = slot_gen;
+    }
+    bool seen(int slot, uint64_t slot_gen) const {
+        return _gen[(size_t)slot] == slot_gen;
+    }
+
+private:
+    static constexpr uint64_t NEVER = ~0ULL;
+    std::vector<uint64_t> _gen;
+};
+
 } // namespace gnss
 
 #endif

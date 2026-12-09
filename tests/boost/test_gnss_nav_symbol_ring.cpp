@@ -110,3 +110,20 @@ BOOST_AUTO_TEST_CASE(symbol_index_b3i) {
     BOOST_TEST(gnss::nav_symbol_index(n20 * 20, F, S, 13.0 * F) == n20);
     BOOST_TEST(gnss::nav_symbol_index(n20 * 20, F, S, 20.5 * F) == n20 + 1);
 }
+
+// A CSK slot's missing values darken its record only once a stream has existed for its PRN in the
+// slot (by slot generation); a probe never streamed despreads the bare code. A dropped or stale
+// ring stays seen: only a swap (a new generation) clears it.
+BOOST_AUTO_TEST_CASE(csk_stream_seen_by_slot_generation) {
+    gnss::CskStreamSeen s;
+    s.init(3);
+    BOOST_TEST(!s.seen(0, 0));
+    BOOST_TEST(!s.seen(2, 0));
+    s.note(0, 0);
+    BOOST_TEST(s.seen(0, 0));
+    BOOST_TEST(s.seen(0, 0)); // no new note (the ring went stale): still seen, still dark
+    BOOST_TEST(!s.seen(1, 0));
+    BOOST_TEST(!s.seen(0, 1)); // the slot swapped PRN: a new generation, never streamed
+    s.note(0, 1);
+    BOOST_TEST(s.seen(0, 1));
+}

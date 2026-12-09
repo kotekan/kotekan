@@ -207,6 +207,7 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
     // Sized once here: the slot count never changes, and the producer indexes it from the
     // first frame.
     fold.init(n_prn);
+    csk_seen.init(n_prn);
 
     _seed_ep = config.get<std::string>(cfg_path, "seed_endpoint");
     // trim_endpoint has no effect. The live configs still carry it, so it is read only so a
@@ -325,6 +326,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         }
 
         GnssCudaDespread::Spec sp;
+        bool nav_tried = false; // counted in _nav_tried this record
         sp.p = p;
         sp.doppler_hz = pr.doppler_hz;
         sp.cp_seed = pr.cp;
@@ -373,6 +375,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             const long long n_span =
                 gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pe.phase_now) - q0 + 1;
             ++_nav_tried;
+            nav_tried = true;
             if (q0 >= 0 && n_span >= 1 && n_span <= GnssCudaDespread::Spec::NAV_N) {
                 std::lock_guard<std::mutex> lk(nav_mtx);
                 if (_csk) {
@@ -402,10 +405,21 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
 
         // A code shift keyed record without all its shifts would despread the bare code: noise
         // to the lane and the element history. It is dark instead, as a slot without a seed
-        // (the arc breaks in the assembler and the combiner either way).
+        // (the arc breaks in the assembler and the combiner either way), once a value stream
+        // has existed for the slot's PRN (csk_seen). A PRN never streamed there, a noise probe,
+        // despreads the bare code, counted as not held.
         if (_csk && !sp.nav_on) {
-            fold.ok[(size_t)p] = 0;
-            continue;
+            {
+                std::lock_guard<std::mutex> lk(nav_mtx);
+                if (csk_rings.count(prns[(size_t)p]))
+                    csk_seen.note(p, slot_gen[(size_t)p]);
+            }
+            if (csk_seen.seen(p, slot_gen[(size_t)p])) {
+                fold.ok[(size_t)p] = 0;
+                continue;
+            }
+            if (!nav_tried)
+                ++_nav_tried;
         }
 
         // PrnCtl, the gnssGpuChain.hpp contract the assembler reads. job0 indexes the 4 rows
@@ -454,7 +468,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
     }
     // The streamed symbols' coverage: a record whose symbols were not all held is despread
     // without them (no wipe), so its seed's lane carries less signal; on a code shift keyed
-    // chain it is dark.
+    // chain it is dark, or despread on the bare code if its PRN was never streamed in the slot.
     const auto now = std::chrono::steady_clock::now();
     if (_nav_tried > 0 && now - _nav_log_t >= std::chrono::seconds(60)) {
         INFO_NON_OO("cudaGnssChordTrack: {:s}: streamed symbols held for {:d} of {:d} records",
