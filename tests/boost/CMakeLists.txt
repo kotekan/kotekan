@@ -503,6 +503,12 @@ add_executable(test_dtv_gate test_dtv_gate.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/
 target_link_libraries(test_dtv_gate PRIVATE kotekan_core kotekan_metadata kotekan_utils libexternal
                                             pilotproxy_decision)
 
+add_executable(test_dtv_relay test_dtv_relay.cpp
+                              ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelayReceiver.cpp)
+target_link_libraries(test_dtv_relay PRIVATE kotekan_core kotekan_metadata kotekan_utils
+                                             libexternal)
+target_include_directories(test_dtv_relay PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
+
 add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)
 target_link_libraries(test_ProcessPacketMask PRIVATE kotekan_core kotekan_metadata kotekan_utils
