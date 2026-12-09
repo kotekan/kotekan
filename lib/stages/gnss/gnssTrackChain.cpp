@@ -400,6 +400,14 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             }
         }
 
+        // A code shift keyed record without all its shifts would despread the bare code: noise
+        // to the lane and the element history. It is dark instead, as a slot without a seed
+        // (the arc breaks in the assembler and the combiner either way).
+        if (_csk && !sp.nav_on) {
+            fold.ok[(size_t)p] = 0;
+            continue;
+        }
+
         // PrnCtl, the gnssGpuChain.hpp contract the assembler reads. job0 indexes the 4 rows
         // (E/P/L/P_HEAD) this spec occupies in the consumer's corr/energy arrays.
         //
@@ -441,7 +449,8 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         specs.push_back(sp);
     }
     // The streamed symbols' coverage: a record whose symbols were not all held is despread
-    // without them (no wipe, or the unshifted code), so its seed's lane carries less signal.
+    // without them (no wipe), so its seed's lane carries less signal; on a code shift keyed
+    // chain it is dark.
     const auto now = std::chrono::steady_clock::now();
     if (_nav_tried > 0 && now - _nav_log_t >= std::chrono::seconds(60)) {
         INFO_NON_OO("cudaGnssChordTrack: {:s}: streamed symbols held for {:d} of {:d} records",

@@ -91,7 +91,8 @@ namespace gnss {
  *                       and a record whose symbols are all held has their signs wiped from its
  *                       replica. QZSS_L6D and QZSS_L6E are code shift keyed: their rows carry
  *                       values, a list of code shifts 0..255, instead of signs, and the replica
- *                       of each symbol is the code shifted by its value. Not under psi_synth.
+ *                       of each symbol is the code shifted by its value; a record without all
+ *                       its shifts is dark (as a slot without a seed). Not under psi_synth.
  * @conf nav_frame_chips  Int, default the code length. Component chips per unit of a seed's
  *                       nav_frame_at_ref: the broker counts its primary periods (GLO_L2P: 1 ms,
  *                       5110 chips, of the 1 s code).
