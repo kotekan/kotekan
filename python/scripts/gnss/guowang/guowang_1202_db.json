@@ -2770,7 +2770,8 @@
    ]
   },
   "DIGUI-127": {
-   "status": "transmitting",
+   "status": "no_transmission",
+   "status_basis": "site census stop: site C 12-09T17:20Z el88 exp52.3/thr41.8 cov710s; site C 12-09T19:14Z el48 exp51.9/thr39.0 cov770s; site C 12-09T21:08Z el15 exp46.0/thr41.1 cov220s (2026-12-09T21:15:25Z)",
    "catnum": 67067,
    "g2_phase": 1292,
    "theta_us": -1.3233,
@@ -5212,7 +5213,8 @@
   ],
   "DIGUI-127": [
    ["2026-11-08T23:22:35Z", false, "clipping monitor: the 1268 MHz lobe without the 1202 MHz lobe on this pass and every later one to 11-11 (KV 2026-11-12: count silent), 4.82 deg"],
-   ["2026-11-12T21:07:21Z", true, "track beam: PRN 1293 with DIGUI-127 Doppler, 432 CRC-valid seconds 11-12 21:07 to 11-13 00:59; code-mate DIGUI-121 below the horizon"]
+   ["2026-11-12T21:07:21Z", true, "track beam: PRN 1293 with DIGUI-127 Doppler, 432 CRC-valid seconds 11-12 21:07 to 11-13 00:59; code-mate DIGUI-121 below the horizon"],
+   ["2026-12-09T21:15:25Z", false, "site census stop: site C 12-09T17:20Z el88 exp52.3/thr41.8 cov710s; site C 12-09T19:14Z el48 exp51.9/thr39.0 cov770s; site C 12-09T21:08Z el15 exp46.0/thr41.1 cov220s"]
   ],
   "DIGUI-125": [
    ["2026-11-08T23:47:38Z", false, "clipping monitor: the 1268 MHz lobe without the 1202 MHz lobe on this pass and every later one to 11-11 (KV 2026-11-12: count silent), 5.58 deg"]
