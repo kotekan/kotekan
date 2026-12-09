@@ -43,6 +43,18 @@ WEB = os.path.join(os.path.dirname(HERE), "web")
 
 CELESTRAK = "https://celestrak.org/NORAD/elements/gp.php?GROUP=%s&FORMAT=tle"
 TLE_GROUPS = (("G", "gps-ops"), ("E", "galileo"), ("C", "beidou"), ("R", "glo-ops"))
+# QZSS by catalogue number (Celestrak's gnss group lacks QZS-7, launched 2026-08-10): PRN per the
+# Cabinet Office's assignments. QZS-1 (37158) is retired; QZS-5 is not launched.
+QZSS_PRN_BY_NORAD = {
+    42738: 194,
+    42965: 195,
+    49336: 196,
+    42917: 199,
+    62876: 200,
+    100270: 201,
+}
+# The L6 CSK stage's symbol: 4 ms, its SNR the winning shift over the others' mean (as GW_1202).
+L6_SYMBOL_S = 4e-3
 ELEMENTS_RELOAD_S = 6 * 3600.0
 # GuoWang on station: within SHELL_TOL_KM (mean altitude) of a shell the library's transmitting
 # satellites occupy, at an inclination within SHELL_INC_DEG of it. On 11-25 the shells were
@@ -221,11 +233,31 @@ class Elements:
                         "tle": list(export_tle(s.model)),
                     }
                 )
+        sats += self.load_qzss()
         sats += self.load_gw()
         sats += self.load_cs()
         self.mark_odd(sats)
         log("elements: %d satellites" % len(sats))
         return {"t": time.time(), "sats": sats}
+
+    def load_qzss(self):
+        out = []
+        for norad, prn in sorted(QZSS_PRN_BY_NORAD.items(), key=lambda kv: kv[1]):
+            try:
+                name, l1, l2 = tle_by_catnr(norad, self.cache_dir)
+            except Exception as e:
+                log("QZSS %d elements unavailable (%s)" % (prn, e))
+                continue
+            out.append(
+                {
+                    "key": "J%02d" % prn,
+                    "sys": "J",
+                    "prn": prn,
+                    "name": name.strip(),
+                    "tle": [l1, l2],
+                }
+            )
+        return out
 
     def load_gw(self):
         """GuoWang from the OMM file the GuoWang table names. A code number is shared by
@@ -461,6 +493,7 @@ SIG_SYS = {
     "GAL": "E",
     "BDS": "C",
     "SBAS": "S",
+    "QZSS": "J",
     "GLO": "R",
     "GW": "W",
     "CS": "X",
@@ -1027,6 +1060,8 @@ class Receiver:
         self.history_file = args.history_file
         self.cs = cs_codes(args.cs_db)  # CentiSpace's codes: P2 rows are not shown
         self.data_src = data_sources(args.data_source)
+        self.l6_url = args.l6_url.rstrip("/") if args.l6_url else None
+        self.l6_nsym = None
         self.data = {}
         self.t_data = 0.0
         self.t_save = time.time()
@@ -1161,7 +1196,62 @@ class Receiver:
                 e["data_short"] = e.get("data_short") or "%s-D" % e["short"]
                 e["label"], e["short"] = "%s-P" % e["label"], "%s-P" % e["short"]
             out.append(e)
+        if self.l6_url:
+            out.append(
+                {
+                    "chain": "qzss_l6",
+                    "label": "QZSS L6D",
+                    "short": "L6D",
+                    "sigid": "QZSS_L6D",
+                    "constellation": "J",
+                    "rf_band": "E6",
+                    "data_only": True,
+                    "carrier_mhz": 1278.75,
+                    "capable": None,
+                    "data_short": "L6E",
+                }
+            )
         return out
+
+    def l6(self, sats, chains):
+        """The L6 CSK stage (qzss_l6) as a chain: L6D, and L6E as its second component. Both carry
+        data (no pilot); C/N0 from each code's symbol SNR as GuoWang's CSK; present while the
+        stage keeps emitting symbols."""
+        try:
+            rows = get_json(self.l6_url + "/get_status", timeout=2.0)
+        except Exception:
+            chains.append({"chain": "qzss_l6", "ok": False})
+            return
+        n = 0
+        for r in rows if isinstance(rows, list) else []:
+            if not r.get("d_prn"):
+                continue
+            nsym = r.get("n_sym")
+            present = (
+                self.l6_nsym is not None and nsym is not None and nsym > self.l6_nsym
+            )
+            self.l6_nsym = nsym
+            key = "J%02d" % int(r["d_prn"])
+            for chain, snr in (
+                ("qzss_l6", r.get("snr_db_d")),
+                ("qzss_l6:data", r.get("snr_db_e")),
+            ):
+                if snr is None:
+                    continue
+                lin = 10.0 ** (float(snr) / 10.0) - 1.0
+                cn0 = (
+                    10.0 * math.log10(lin) - 10.0 * math.log10(L6_SYMBOL_S)
+                    if lin > 0
+                    else None
+                )
+                sats[key]["sig"][chain] = {
+                    "cn0": rnd(cn0, 1) if cn0 is not None else None,
+                    "present": present,
+                }
+            n += present
+        chains.append(
+            {"chain": "qzss_l6", "ok": True, "tracked": len(rows), "present": n}
+        )
 
     def run(self):
         while True:
@@ -1216,6 +1306,8 @@ class Receiver:
             chains.append(
                 {"chain": name, "ok": True, "tracked": n_trk, "present": n_pres}
             )
+        if self.l6_url:
+            self.l6(sats, chains)
         if self.data_src and now - self.t_data >= DATA_EVERY_S:
             self.t_data = now
             self.data = self.read_data()
@@ -1308,12 +1400,16 @@ class Receiver:
         return out
 
     def read_sky(self, rows):
-        """The SBAS GEOs' fixed az/el, and the broker's az/el for each live GuoWang code (the
+        """The SBAS GEOs' and QZSS's fixed az/el (the browser uses a QZSS one only for a satellite
+        with no elements, as QZS-7), and the broker's az/el for each live GuoWang code (the
         browser matches it to one of the satellites sharing the code)."""
         fixed, gw = {}, {}
         for x in rows:
-            if x.get("const") == "S":
-                fixed["S%d" % int(x["prn"])] = [rnd(x["az"], 2), rnd(x["el"], 2)]
+            if x.get("const") in ("S", "J"):
+                fixed["%s%d" % (x["const"], int(x["prn"]))] = [
+                    rnd(x["az"], 2),
+                    rnd(x["el"], 2),
+                ]
             elif x.get("const") == "W":
                 gw["W%02d" % int(x["prn"])] = [rnd(x["az"], 2), rnd(x["el"], 2)]
         self.fixed, self.gw_pos = fixed, gw
@@ -1440,7 +1536,7 @@ class Receiver:
         for r in (doc or {}).get("relay", []):
             if "%s%02d" % (r["sys"], r["prn"]) == key:
                 eph.append(dict(r, src="gw_relay"))
-        if brdc is not None and key[:1] in "GECR" and key[1:].isdigit():
+        if brdc is not None and key[:1] in "GECRJ" and key[1:].isdigit():
             recs = brdc.get().get((key[0], int(key[1:])))
             if recs:
                 t_gpst = time.time() - GPS_EPOCH_UNIX + LEAP_S
@@ -2105,6 +2201,9 @@ def main():
         action="append",
         help="CHAIN:LABEL=URL: the symbol stage despreading a chain's data component beside its "
         "pilot (e.g. gps_l5:L5-I=http://localhost:12048/l5i_symbols), shown with the pilot",
+    )
+    ap.add_argument(
+        "--l6-url", help="the QZSS L6 CSK stage (qzss_l6), shown as an L6D/L6E chain"
     )
     ap.add_argument("--payload-dir", help="nav_decode's --payload-file files")
     ap.add_argument(

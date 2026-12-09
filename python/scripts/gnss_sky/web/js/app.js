@@ -162,13 +162,16 @@ async function loadElements() {
     app.lastCoarse = 0;
 }
 
-// The SBAS GEOs carry no elements: their az/el comes with the live state.
+// The SBAS GEOs, and QZSS satellites without published elements (QZS-7), carry no elements: their
+// az/el comes with the live state.
+const QZSS_NAMES = {201: "QZS-7 (MICHIBIKI-7)"};
 function addFixed() {
     if (!app.state) return;
     for (const key of Object.keys(app.state.fixed || {})) {
         if (app.sats.some(s => s.key === key)) continue;
-        const prn = parseInt(key.slice(1), 10);
-        const s = {key, sys: "S", prn, name: sbasService(prn), orbit: "GEO", fixed: true,
+        const sys = key[0], prn = parseInt(key.slice(1), 10);
+        const name = sys === "S" ? sbasService(prn) : QZSS_NAMES[prn] || "QZSS PRN " + prn;
+        const s = {key, sys, prn, name, orbit: "GEO", fixed: true,
                    liveKey: key, label: key, elements: null, track: null};
         app.sats.push(s);
         app.byKey[key] = s;

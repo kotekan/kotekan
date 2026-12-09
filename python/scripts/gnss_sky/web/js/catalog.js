@@ -5,11 +5,12 @@ export const SYSTEMS = {
     E: {name: "Galileo", color: "#ffd166", owner: "European Union"},
     C: {name: "BeiDou", color: "#ff6b6b", owner: "China"},
     R: {name: "GLONASS", color: "#c792ea", owner: "Russia"},
+    J: {name: "QZSS", color: "#f78fb3", owner: "Japan (Cabinet Office)"},
     S: {name: "SBAS", color: "#4fd1c5", owner: "Augmentation GEOs"},
     W: {name: "GuoWang", color: "#ff9f45", owner: "China (LEO broadband)"},
     X: {name: "CentiSpace", color: "#9be564", owner: "China (LEO augmentation, Beijing Future Navigation)"},
 };
-export const SYS_ORDER = ["G", "E", "C", "R", "S", "W", "X"];
+export const SYS_ORDER = ["G", "E", "C", "R", "J", "S", "W", "X"];
 
 // CentiSpace-1 has no public ICD: what the gx10 measured (2026-12-06).
 export const CS_ABOUT = "Two 2046-chip codes of the BeiDou B1I family at one code phase, in quadrature: " +
@@ -66,6 +67,11 @@ const SIG = {
     G3: {name: "L3OC (K, M+)", f: 1202.025, sig: /^GLO_L3/, nav: /^GLO_L3/},
     SL1: {name: "L1", f: 1575.42},
     SL5: {name: "L5 DFMC", f: 1176.45, sig: /^SBAS_L5/, nav: /^SBAS_L5/},
+    QL1: {name: "L1 C/A", f: 1575.42},
+    QL1C: {name: "L1C", f: 1575.42},
+    QL2C: {name: "L2C", f: 1227.60, sig: /^QZSS_L2C/},
+    QL5: {name: "L5", f: 1176.45, sig: /^QZSS_L5/},
+    QL6: {name: "L6 (CLAS/MADOCA)", f: 1278.75, sig: /^QZSS_L6/},
     W1202: {name: "1202 MCSK", f: 1202.025, sig: /^GW_1202/, nav: /^GW_/},
     XCL1: {name: "CL1", f: 1575.42},
     XCL5: {name: "CL5", f: 1176.45, sig: /^CS_1176$/},
@@ -98,6 +104,12 @@ export function broadcasts(sat) {
     } else if (sat.sys === "S") {
         block = sbasService(sat.prn);
         ids = ["SL1", "SL5"];
+    } else if (sat.sys === "J") {
+        // QZS-5/6/7 (197, 200, 201) send no L2C.
+        const block2 = [193, 194, 195, 196, 199].includes(sat.prn);
+        block = ({194: "QZS-2", 195: "QZS-4", 196: "QZS-1R", 199: "QZS-3 (GEO)", 200: "QZS-6 (GEO)",
+                  201: "QZS-7"})[sat.prn] || null;
+        ids = block2 ? ["QL1", "QL1C", "QL2C", "QL5", "QL6"] : ["QL1", "QL1C", "QL5", "QL6"];
     } else if (sat.sys === "W") {
         ids = ["W1202"];
     } else if (sat.sys === "X") {

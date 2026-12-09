@@ -12,7 +12,7 @@ const fmt = (x, n = 1) => x == null || !isFinite(x) ? "–" : Number(x).toFixed(
 const sgn = (x, n = 1) => x == null || !isFinite(x) ? "–" : (x > 0 ? "+" : x < 0 ? "−" : "") + Math.abs(x).toFixed(n);
 const pm = (x, s) => `${sgn(x)} <small>± ${fmt(s)}</small>`;
 // A chain's constellation, from its name (gps_l5 -> G).
-const CHAIN_SYS = {gps: "G", gal: "E", bds: "C", glo: "R", sbas: "S", gw: "W", cs: "X"};
+const CHAIN_SYS = {gps: "G", gal: "E", bds: "C", glo: "R", qzss: "J", sbas: "S", gw: "W", cs: "X"};
 const chainSys = c => CHAIN_SYS[String(c).split("_")[0]] || "G";
 
 let pos = null;
