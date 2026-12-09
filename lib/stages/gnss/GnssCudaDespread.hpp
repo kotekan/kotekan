@@ -66,6 +66,17 @@ public:
     /// for this signal, or the bank is FDMA (see ChannelizedReplicaBank::set_prn).
     bool set_prn(int p, int prn, void* stream /*cudaStream_t*/);
 
+    /// Overwrite chips @p first ... @p first + n - 1 (indices mod the code length, so a span may
+    /// wrap) of slot @p p's code table on the device, ordered on @p stream as @ref set_prn's
+    /// upload is. For a signal whose code is not a fixed table (GPS_L2PW: P times the measured
+    /// W, gnssPwCode.hpp): the caller writes each record's chips, with the filter span either
+    /// side, before it enqueues that record's synthesis on the same stream. The bank's own copy
+    /// is not changed, so a later @ref set_prn puts the bank's code back. Not for the Psi
+    /// synthesis, whose tables are built from the bank's code. Returns false, having changed
+    /// nothing, if the slot is out of range or @p n is not in [0, code length].
+    bool write_code_span(int p, long first, const int8_t* chips, long n,
+                         void* stream /*cudaStream_t*/);
+
     /// Upload one record window ([hop][chan] complex float) for @ref despread_batch.
     void upload_window(const std::complex<float>* window, long long window_start_sample);
 

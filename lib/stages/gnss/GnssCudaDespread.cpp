@@ -905,6 +905,33 @@ bool GnssCudaDespread::set_prn(int p, int prn, void* stream) {
     return true;
 }
 
+bool GnssCudaDespread::write_code_span(int p, long first, const int8_t* chips, long n,
+                                       void* stream) {
+    Impl& im = *_impl;
+    if (p < 0 || p >= im.n_prn || n < 0 || n > im.code_len)
+        return false;
+    if (n == 0)
+        return true;
+    // The staging buffer is a member so that it outlives the stream-ordered copies.
+    if (im.code_stage.size() != (size_t)im.n_prn * (size_t)im.code_len)
+        im.code_stage.assign((size_t)im.n_prn * (size_t)im.code_len, 0);
+    const cudaStream_t st = stream ? (cudaStream_t)stream : im.stream;
+    const long L = im.code_len;
+    long at = ((first % L) + L) % L;
+    long done = 0;
+    while (done < n) {
+        const long len = std::min(n - done, L - at);
+        const size_t o = (size_t)im.code_offset[(size_t)p] + (size_t)at;
+        std::copy(chips + done, chips + done + len, im.code_stage.begin() + (long)o);
+        ck(cudaMemcpyAsync(im.d_code + o, im.code_stage.data() + o, (size_t)len,
+                           cudaMemcpyHostToDevice, st),
+           "code span upload");
+        done += len;
+        at = 0;
+    }
+    return true;
+}
+
 const float* GnssCudaDespread::last_rot(int p) const {
     if (!_impl->epl_rot || p < 0 || (size_t)p >= _impl->last_rot_ok.size()
         || !_impl->last_rot_ok[(size_t)p])
