@@ -247,18 +247,90 @@ def test_default_chord_template_leaves_detector_disabled():
     assert "host_dtv_powers_buffer" not in config
 
 
-@pytest.mark.parametrize("apply_mask", [False, True])
-def test_pathfinder_detection_and_recording_start_off(apply_mask):
+@pytest.mark.parametrize("calibration", [False, True])
+def test_pathfinder_sends_what_recv_expects(calibration):
     jinja2 = pytest.importorskip("jinja2")
     yaml = pytest.importorskip("yaml")
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
     config = yaml.safe_load(
-        env.get_template("pathfinder.j2").render(
-            dtv_enabled=not apply_mask, dtv_apply_mask=apply_mask
-        )
+        env.get_template("pathfinder.j2").render(dtv_calibration_mode=calibration)
     )
-    assert config["dtv_detector_enabled"]["enabled"] is False
+    recv = yaml.safe_load(
+        env.get_template("recv.j2").render(dtv_calibration_mode=calibration)
+    )
+    # the fine_decision_v3 statistic is sent with the mask in both modes
+    products = ["mask", "stat"]
+    if calibration:
+        products += ["powers", "fine_support", "fine_powers"]
+    assert sorted(recv["buffer_recv_dtv"]) == sorted(products)
+    assert sorted(recv["write_dtv"]) == sorted(products)
+    assert sorted(k[: -len("_0")] for k in config["send_dtv"] if k.endswith("_0")) == (
+        sorted(products)
+    )
+    detector = config["run_dtv_detector"]["gpu_0"]["commands"][0]
+    assert ("dtv_fine_powers_name" in detector) is calibration
+    # DtvRfiMask reads the fine support and the statistic in both modes.
+    assert "host_dtv_fine_support_buffer_0" in config
+    merge = config["merge_dtv_mask"]["half_0"]
+    assert merge["stat_buf"] == "host_dtv_stat_buffer_0"
+    assert detector["dtv_stat_name"] == "dtv_stat"
+    for product in products:
+        sent = config[f"host_dtv_{product}_send_buffer_0"]["extents"]
+        sent = [config[e] if isinstance(e, str) else e for e in sent]
+        assert recv[f"dtv_{product}_buffer"]["extents"] == sent
+        assert recv["buffer_recv_dtv"][product]["listen_port"] == (
+            config["send_dtv"][f"{product}_0"]["server_port"]
+        )
+    # every stage of the recv node listens on its own port (11039 is the incoherent beam on chord)
+    ports = list(_values(recv, "listen_port"))
+    assert len(ports) == len(set(ports)), sorted(ports)
+
+
+def _values(tree, key):
+    """Every value of key anywhere in a rendered config."""
+    if isinstance(tree, dict):
+        for k, v in tree.items():
+            if k == key:
+                yield v
+            else:
+                yield from _values(v, key)
+    elif isinstance(tree, list):
+        for v in tree:
+            yield from _values(v, key)
+
+
+def test_pathfinder_dtv_switches():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
+    config = yaml.safe_load(env.get_template("pathfinder.j2").render())
+    # The detector runs, and both endpoints start off.
+    assert "run_dtv_detector" in config
+    assert config["dtv_mask_enabled"]["enabled"] is False
     assert config["dtv_write_enabled"]["enabled"] is False
+    merge = config["merge_dtv_mask"]["half_0"]
+    assert merge["enabled_updatable_config"] == "/dtv_mask_enabled"
+    accumulate = config["n2_accumulate"]
+    assert accumulate["dtv_mask_enabled_updatable_config"] == "/dtv_mask_enabled"
+    n2k = config["run_n2k"]["gpu_0"]["commands"]
+    assert [c["rfi_RFImask_name"] for c in n2k if "rfi_RFImask_name" in c] == [
+        "dtv_RFImask"
+    ]
+
+
+def test_pathfinder_without_dtv():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
+    config = yaml.safe_load(env.get_template("pathfinder.j2").render(dtv_enabled=False))
+    recv = yaml.safe_load(env.get_template("recv.j2").render(dtv_enabled=False))
+    assert not [key for key in list(config) + list(recv) if "dtv" in key]
+    assert "dtv_mask_enabled_updatable_config" not in config["n2_accumulate"]
+    # The correlator reads the SK mask itself.
+    n2k = config["run_n2k"]["gpu_0"]["commands"]
+    assert [c["rfi_RFImask_name"] for c in n2k if "rfi_RFImask_name" in c] == [
+        "rfi_RFImask"
+    ]
 
 
 @pytest.mark.parametrize("apply_mask", [False, True])
@@ -290,7 +362,7 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
     assert detector["num_cuda_streams"] == 5
     commands = [(c["name"], c["cuda_stream"]) for c in detector["commands"]]
     assert commands[:2] == [("cudaPilotProxyDetector", 3), ("cudaSyncOutput", 4)]
-    assert commands[2:] == [("cudaOutputData", 4)] * 3
+    assert commands[2:] == [("cudaOutputData", 4)] * 4
 
     # Every other stage keeps the default streams 0 to 2, so 3 and 4 are free.
     def stream_keys(node, path=""):
