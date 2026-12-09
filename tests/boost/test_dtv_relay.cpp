@@ -1,0 +1,796 @@
+// Boost tests for the DTV relay receiver: the release rules on a simulated clock, then the stage
+
+#define BOOST_TEST_MODULE "test_dtv_relay"
+
+#include "CHIMETelescope.hpp"
+#include "Config.hpp"
+#include "DtvRelayReceiver.hpp"
+#include "NDArray.hpp"
+#include "StageFactory.hpp"
+#include "Telescope.hpp"
+#include "buffer.hpp"
+#include "bufferContainer.hpp"
+#include "chordMetadata.hpp"
+#include "configUpdater.hpp"
+#include "kotekanLoggingFixture.hpp"
+#include "prometheusMetrics.hpp"
+
+#include <arpa/inet.h>
+#include <boost/test/included/unit_test.hpp>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <random>
+#include <string>
+#include <sys/socket.h>
+#include <thread>
+#include <tuple>
+#include <unistd.h>
+#include <vector>
+
+BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
+
+using namespace dtv_relay;
+
+namespace {
+
+const int64_t FRAME0_NS = 1'700'000'000'000'000'000;
+const uint64_t HASH = 0x123456789ABCDEF0;
+const int64_t N_F = 8192;
+const double T = FRAME_SECONDS;
+const uint8_t K = KEEP, F = FLAG, D = NO_DECISION, N = NONE, X = REJECT_BIT;
+
+nlohmann::json profile(int c, int rid, const std::string& status = "calibrated",
+                       const nlohmann::json& extra = nlohmann::json::object()) {
+    nlohmann::json cal = {{"status", status},
+                          {"decision_version", "fine_decision_v3"},
+                          {"cfar_multiplier_q16", 70000}};
+    cal.update(extra);
+    return {{"physical_channel", c}, {"receiver_channel_id", rid}, {"fine_calibration", cal}};
+}
+
+/// Pilots of 18, 24 and 29, and the control 37.
+nlohmann::json bundle() {
+    nlohmann::json profiles = nlohmann::json::array();
+    for (const auto& [c, rid, word] : std::vector<std::tuple<int, int, uint64_t>>{
+             {18, 2531, 3 << 16}, {24, 2715, 3 << 16}, {29, 2869, 2 << 16}})
+        profiles.push_back(profile(c, rid, "calibrated", {{"power_limit_multiplier_q16", word}}));
+    profiles.push_back(profile(37, 3115, "control"));
+    return {{"profiles", profiles}};
+}
+
+const Roles ROLES = bundle_roles(bundle(), {});
+
+/// A receiver holding one bin of channel 29 (and optionally 18), with its releases recorded.
+/// write() frees a slot as the correlation buffer would: the oldest frame leaves while C -
+/// spare frames wait.
+struct Rx {
+    std::vector<Receiver::Release> out;
+    std::vector<Receiver::Alarm> alarms;
+    std::unique_ptr<Receiver> r;
+
+    explicit Rx(std::vector<int> channels = {29}, Params params = {}) {
+        const std::map<int, int> bins = {{29, 2870}, {18, 2532}, {24, 2716}};
+        std::vector<int> freq;
+        for (const int c : channels)
+            freq.push_back(bins.at(c));
+        r = std::make_unique<Receiver>(PATHFINDER, FRAME0_NS, freq, ROLES, HASH, std::set<int>{},
+                                       params);
+    }
+    void drain() {
+        for (auto& rel : r->take_released())
+            out.push_back(rel);
+        for (auto& a : r->take_alarms())
+            alarms.push_back(a);
+    }
+    void write(int64_t i, double t = -1) {
+        t = t < 0 ? i * T : t;
+        while (r->queue_size() >= size_t(r->params().c - r->params().spare))
+            r->queue_end(t);
+        r->write(i * N_F, t);
+        drain();
+    }
+    bool packet(int64_t i, uint8_t this_frame, uint8_t prev = N, double t = -1, int c = 29,
+                int64_t epoch = FRAME0_NS, uint64_t hash = HASH) {
+        const auto raw = encode({PATHFINDER, c, epoch, uint64_t(i * N_F), hash, this_frame, prev});
+        const bool ok = r->packet(raw.data(), raw.size(), t < 0 ? (i + 0.1) * T : t).empty();
+        drain();
+        return ok;
+    }
+    void poll(double t) {
+        r->poll(t);
+        drain();
+    }
+    std::map<int64_t, int> codes(int c = 29) const {
+        std::map<int64_t, int> result;
+        for (const auto& rel : out)
+            result[rel.f] = rel.codes.at(c);
+        return result;
+    }
+};
+
+Params params(double timeout, int k) {
+    Params p;
+    p.timeout = timeout;
+    p.k = k;
+    return p;
+}
+
+using Codes = std::map<int64_t, int>;
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(packet_is_32_bytes_and_round_trips) {
+    Packet p{PATHFINDER, 29, FRAME0_NS, uint64_t(1000 * N_F), HASH, K, F};
+    const auto raw = encode(p);
+    BOOST_CHECK_EQUAL(raw.size(), 32u);
+    BOOST_CHECK(*decode(raw.data(), raw.size()) == p);
+    for (const uint8_t a : {N, D, F, K})
+        for (const uint8_t b : {N, D, F, K}) {
+            Packet q = p;
+            q.this_frame = a;
+            q.prev_frame = b;
+            const auto rq = encode(q);
+            BOOST_CHECK(*decode(rq.data(), rq.size()) == q);
+        }
+}
+
+BOOST_AUTO_TEST_CASE(format_check) {
+    const auto good = encode({PATHFINDER, 29, FRAME0_NS, uint64_t(1000 * N_F), HASH, K, F});
+    // magic, version, instrument, bits 4-7, reserved, channel 9, 13 and 38
+    for (const auto& [offset, value] : std::vector<std::pair<int, int>>{
+             {0, 0}, {2, 4}, {3, 9}, {5, 0x10}, {6, 1}, {4, 9}, {4, 13}, {4, 38}}) {
+        auto raw = good;
+        raw[offset] = value;
+        BOOST_CHECK(!decode(raw.data(), raw.size()));
+        BOOST_CHECK(!decode(raw.data(), 31));
+    }
+    BOOST_CHECK(!decode(good.data(), 31));
+}
+
+BOOST_AUTO_TEST_CASE(off_grid_frame_fails_the_format_check) {
+    auto raw = encode({PATHFINDER, 29, FRAME0_NS, uint64_t(1000 * N_F + 1), HASH, K});
+    BOOST_CHECK(!decode(raw.data(), raw.size()));
+    raw = encode({CHIME_UPGRADE, 29, FRAME0_NS, uint64_t(1001 * N_F), HASH, K}); // N_f 16384
+    BOOST_CHECK(!decode(raw.data(), raw.size()));
+}
+
+BOOST_AUTO_TEST_CASE(keep_bit_keeps_and_the_other_decisions_mask_at_once) {
+    Rx rx;
+    int i = 0;
+    for (const uint8_t d : {K, F, D}) {
+        rx.write(i);
+        rx.packet(i, d);
+        ++i;
+    }
+    BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}, {1, DTV | X}, {2, UNDECIDED | X}}));
+    for (int j = 0; j < 3; ++j) // released when the bit arrives
+        BOOST_CHECK_CLOSE(rx.out[j].t_release, (j + 0.1) * T, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(one_lost_packet_costs_nothing) {
+    Rx rx({29}, params(10, 10));
+    for (int i = 0; i < 4; ++i) {
+        rx.write(i);
+        if (i != 1)
+            rx.packet(i, K, K);
+    }
+    BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}, {1, KEPT}, {2, KEPT}, {3, KEPT}}));
+}
+
+BOOST_AUTO_TEST_CASE(two_lost_packets_mask_one_frame_by_the_gap_rule) {
+    Rx rx({29}, params(10, 10));
+    for (int i = 0; i < 5; ++i) {
+        rx.write(i);
+        if (i != 1 && i != 2)
+            rx.packet(i, K, K);
+    }
+    // packet 3 carries frames 3 and 2; frame 1 cannot be carried any more
+    BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}, {1, GAP | X}, {2, KEPT}, {3, KEPT}, {4, KEPT}}));
+    BOOST_CHECK_CLOSE(rx.out[1].t_release, 3.1 * T, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(a_frame_written_after_its_packets_passed_is_masked_at_its_write) {
+    Rx rx({29}, params(10, 10));
+    rx.write(0);
+    rx.write(1);
+    rx.packet(3, K, K, 1.5 * T); // the pilot runs ahead of this node by up to F = 2 frames
+    rx.write(2, 2 * T);
+    rx.write(3, 3 * T);
+    BOOST_CHECK(rx.codes() == (Codes{{0, GAP | X}, {1, GAP | X}, {2, KEPT}, {3, KEPT}}));
+}
+
+BOOST_AUTO_TEST_CASE(reordered_packets_lose_nothing) {
+    Rx rx({29}, params(10, 10));
+    rx.write(0);
+    rx.packet(0, K, N);
+    for (int i = 1; i < 9; i += 2) { // packets i and i + 1 swapped
+        rx.write(i);
+        rx.write(i + 1);
+        rx.packet(i + 1, K, K, (i + 1.1) * T);
+        rx.packet(i, K, K, (i + 1.2) * T);
+    }
+    Codes want;
+    for (int i = 0; i < 9; ++i)
+        want[i] = KEPT;
+    BOOST_CHECK(rx.codes() == want);
+}
+
+BOOST_AUTO_TEST_CASE(no_previous_decision_masks_the_frame_before) {
+    // a pilot's first packet after a start carries no decision of the frame before
+    Rx rx({29}, params(10, 10));
+    rx.write(0);
+    rx.write(1);
+    rx.packet(1, K, N);
+    BOOST_CHECK(rx.codes() == (Codes{{0, GAP | X}, {1, KEPT}}));
+}
+
+BOOST_AUTO_TEST_CASE(per_frame_timeout_masks_an_undecided_frame) {
+    Rx rx({29}, params(2, 10));
+    rx.write(0);
+    rx.poll(1.99 * T);
+    BOOST_CHECK(rx.out.empty());
+    rx.poll(2.0 * T);
+    BOOST_CHECK(rx.codes() == (Codes{{0, TIMEOUT | X}}));
+}
+
+BOOST_AUTO_TEST_CASE(once_masked_a_frame_stays_masked) {
+    Rx rx({29}, params(2, 10));
+    rx.write(0);
+    rx.poll(2 * T);
+    rx.write(1, 2.5 * T);
+    rx.packet(1, K, K, 2.6 * T); // frame 0's keep bit, late
+    BOOST_CHECK(rx.codes() == (Codes{{0, TIMEOUT | X}, {1, KEPT}}));
+    BOOST_CHECK_EQUAL(rx.r->late(), 1u);
+    rx.write(2, 3 * T);
+    rx.packet(2, K, K, 3.1 * T); // a routine repeat of frame 1's decision is not late
+    BOOST_CHECK_EQUAL(rx.r->late(), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(end_of_queue_backstop_frees_a_slot_for_the_correlator) {
+    // with C = 4 and one slot kept for the next write, a frame waits at most three writes
+    Rx rx({29}, params(0, 100));
+    for (int i = 0; i < 6; ++i) {
+        rx.write(i);
+        BOOST_CHECK_LE(rx.r->queue_size(), 3u);
+    }
+    BOOST_CHECK(rx.codes() == (Codes{{0, QUEUE_END | X}, {1, QUEUE_END | X}, {2, QUEUE_END | X}}));
+    for (int j = 0; j < 3; ++j)
+        BOOST_CHECK_CLOSE(rx.out[j].t_release, (j + 3) * T, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(frames_leave_in_order) {
+    Rx rx({29}, params(10, 10));
+    rx.write(0);
+    rx.write(1);
+    rx.packet(1, K, N, 1.2 * T); // decides 1 and masks 0 by the gap rule
+    BOOST_REQUIRE_EQUAL(rx.out.size(), 2u);
+    BOOST_CHECK(rx.out[0].f == 0 && rx.out[1].f == 1);
+    Rx rx2({29, 18}, params(10, 10));
+    rx2.write(0);
+    rx2.write(1);
+    for (const int c : {29, 18})
+        rx2.packet(1, K, c == 18 ? D : K, 1.2 * T, c);
+    rx2.packet(0, K, N, 1.3 * T, 18);
+    BOOST_REQUIRE_EQUAL(rx2.out.size(), 2u);
+    BOOST_CHECK(rx2.out[0].f == 0 && rx2.out[1].f == 1);
+}
+
+BOOST_AUTO_TEST_CASE(link_down_waits_out_the_timeout_and_any_packet_ends_it) {
+    Rx rx({29}, params(2, 3));
+    for (int i = 0; i < 3; ++i)
+        rx.write(i);
+    // three writes without a packet: link-down, but no frame is masked before its timeout
+    BOOST_CHECK(rx.r->link_down().count(29) && rx.out.empty());
+    rx.poll(2.0 * T);
+    BOOST_CHECK(rx.codes() == (Codes{{0, LINK_DOWN | X}}));
+    rx.write(3);
+    rx.packet(3, K, K); // ends link-down; frames 1 and 2 are past the gap horizon
+    BOOST_CHECK(rx.r->link_down().empty());
+    BOOST_CHECK(rx.codes() == (Codes{{0, LINK_DOWN | X}, {1, GAP | X}, {2, KEPT}, {3, KEPT}}));
+}
+
+BOOST_AUTO_TEST_CASE(link_down_does_not_mask_a_frame_whose_bit_arrives_in_time) {
+    Rx rx({29}, params(2, 3));
+    for (int i = 0; i < 4; ++i) {
+        rx.write(i);
+        rx.poll((i + 0.5) * T);
+    }
+    BOOST_CHECK(rx.r->link_down().count(29));
+    rx.packet(3, K, K, 3.6 * T); // the bit for the just-written frame arrives in time
+    BOOST_CHECK_EQUAL(rx.codes().at(3), KEPT);
+    BOOST_CHECK_EQUAL(rx.codes().at(2), KEPT);
+}
+
+BOOST_AUTO_TEST_CASE(link_down_needs_k_consecutive_silent_frames) {
+    Rx rx({29}, params(0, 3));
+    for (int i = 0; i < 10; ++i) {
+        rx.write(i);
+        if (i % 2) // a packet every other frame, each carrying two decisions
+            rx.packet(i, K, K);
+    }
+    for (const auto& [f, code] : rx.codes())
+        BOOST_CHECK_EQUAL(code, KEPT);
+    BOOST_CHECK(!rx.codes().empty());
+}
+
+BOOST_AUTO_TEST_CASE(link_down_alarm_after_one_second) {
+    Rx rx({29}, params(2, 3));
+    for (int i = 0; i < 40; ++i) {
+        rx.write(i);
+        rx.poll((i + 0.5) * T);
+    }
+    BOOST_REQUIRE_EQUAL(rx.alarms.size(), 1u);
+    BOOST_CHECK_EQUAL(rx.alarms[0].channel, 29);
+    BOOST_CHECK(1.0 <= rx.alarms[0].seconds && rx.alarms[0].seconds < 1.0 + T);
+}
+
+BOOST_AUTO_TEST_CASE(epoch_change_clears_the_queue) {
+    Rx rx({29}, params(0, 10));
+    rx.write(0);
+    rx.write(1);
+    rx.packet(1, K, N);
+    rx.write(2);
+    rx.r->set_epoch(FRAME0_NS + 1, 2.5 * T);
+    rx.drain();
+    BOOST_CHECK(rx.codes() == (Codes{{0, GAP | X}, {1, KEPT}, {2, EPOCH | X}}));
+    BOOST_CHECK(!rx.packet(3, K, K)); // the old epoch, and no frame written yet
+    rx.r->write(0, 3 * T);            // the new epoch restarts the frame count
+    BOOST_CHECK(rx.packet(0, K, N, 3.1 * T, 29, FRAME0_NS + 1));
+    BOOST_CHECK_EQUAL(rx.codes().at(0), KEPT);
+    BOOST_CHECK_EQUAL(rx.r->refused().at("epoch"), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(operator_switch_masks_or_passes_every_relayed_bin) {
+    Rx rx({29}, params(0, 10));
+    rx.write(0);
+    rx.r->set_mode(Mode::mask, 0.5 * T);
+    rx.write(1);
+    BOOST_CHECK(rx.codes() == (Codes{{0, OFF | X}, {1, OFF | X}}));
+    rx.r->set_mode(Mode::pass, 1.5 * T);
+    rx.write(2);
+    BOOST_CHECK_EQUAL(rx.codes().at(2), OFF); // passed through: no reject bit
+    rx.r->set_mode(Mode::wait, 2.5 * T);
+    rx.write(3);
+    rx.packet(3, F, K);
+    BOOST_CHECK_EQUAL(rx.codes().at(3), DTV | X);
+}
+
+BOOST_AUTO_TEST_CASE(acceptance_refuses_and_changes_nothing) {
+    struct Case {
+        int64_t i;
+        int c;
+        int64_t epoch;
+        uint64_t hash;
+        std::string reason;
+    };
+    for (const auto& k : std::vector<Case>{{0, 29, FRAME0_NS + 1, HASH, "epoch"},
+                                           {0, 29, FRAME0_NS, HASH ^ 1, "hash"},
+                                           {0, 24, FRAME0_NS, HASH, "channel"},
+                                           {3, 29, FRAME0_NS, HASH, "ahead"},
+                                           {1'000'000, 29, FRAME0_NS, HASH, "ahead"}}) {
+        Rx rx({29}, params(10, 10));
+        rx.write(0);
+        // 3 is F + 1 frames past the newest written frame
+        BOOST_CHECK(!rx.packet(k.i, K, K, -1, k.c, k.epoch, k.hash));
+        BOOST_CHECK(rx.r->refused() == (std::map<std::string, uint64_t>{{k.reason, 1}}));
+        BOOST_CHECK(rx.out.empty() && rx.r->early_size() == 0);
+        BOOST_CHECK(rx.packet(0, K, N));
+        BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}}));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(wrong_frame_number_within_f_decides_the_frame_it_names) {
+    // a packet that names a frame up to F ahead is taken as that frame's decision
+    Rx rx({29}, params(10, 10));
+    rx.write(0);
+    rx.packet(0, K, N);
+    rx.packet(2, K, K, 0.2 * T); // wrong: frames 1 and 2 are really flagged
+    rx.write(1);
+    rx.packet(1, F, K);
+    rx.write(2);
+    rx.packet(2, F, F);
+    BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}, {1, KEPT}, {2, KEPT}}));
+    BOOST_CHECK(!rx.packet(3 + 2, K, K)); // beyond F of the newest frame: refused
+}
+
+BOOST_AUTO_TEST_CASE(packet_before_the_first_write_is_refused) {
+    Rx rx;
+    BOOST_CHECK(!rx.packet(0, K));
+    BOOST_CHECK(rx.r->refused() == (std::map<std::string, uint64_t>{{"ahead", 1}}));
+}
+
+BOOST_AUTO_TEST_CASE(early_decision_is_used_when_the_frame_is_written) {
+    // a sister whose clock lags the pilot's holds the decision until it writes the frame
+    Rx rx({29}, params(10, 10));
+    rx.write(0);
+    rx.packet(0, K, N);
+    rx.packet(1, F, K, 0.9 * T);
+    rx.packet(2, K, F, 0.95 * T);
+    rx.write(1);
+    rx.write(2);
+    BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}, {1, DTV | X}, {2, KEPT}}));
+    BOOST_CHECK_EQUAL(rx.r->early_size(), 0u);
+}
+
+BOOST_AUTO_TEST_CASE(frame_is_never_kept_without_its_keep_bit) {
+    // a random mix of lost, late and reordered packets never keeps a frame whose keep bit
+    // did not arrive before its release
+    std::mt19937 rng(7);
+    auto pick = [&rng](const std::vector<double>& v) { return v[rng() % v.size()]; };
+    std::uniform_real_distribution<double> uniform(0, 1);
+    std::exponential_distribution<double> lag(1 / (0.8 * T));
+    for (int trial = 0; trial < 30; ++trial) {
+        Rx rx({29}, params(pick({0, 1, 2, 3}), int(pick({2, 3, 5}))));
+        std::map<int64_t, uint8_t> bits;
+        std::map<int64_t, double> seen;
+        std::vector<std::tuple<double, int, int64_t>> events; // time, kind, frame
+        for (int64_t i = 0; i < 60; ++i) {
+            bits[i] = uint8_t(pick({K, K, K, F, D}));
+            events.emplace_back(i * T, 0, i);
+            if (uniform(rng) > 0.3)
+                events.emplace_back(i * T + lag(rng), 2, i);
+            events.emplace_back(i * T + 0.5 * T, 1, i);
+        }
+        std::sort(events.begin(), events.end());
+        for (const auto& [t, kind, i] : events) {
+            if (kind == 0) {
+                rx.write(i, t);
+            } else if (kind == 1) {
+                rx.poll(t);
+            } else if (rx.packet(i, bits[i], i ? bits[i - 1] : N, t)) {
+                seen.emplace(i, t);
+                seen.emplace(i - 1, t);
+            }
+        }
+        for (const auto& rel : rx.out)
+            if (rel.codes.at(29) == KEPT) {
+                BOOST_CHECK_EQUAL(bits[rel.f], K);
+                BOOST_CHECK(seen.count(rel.f) && seen[rel.f] <= rel.t_release);
+            }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(writer_never_blocks) {
+    Rx rx({29}, params(0, 1'000'000));
+    for (int i = 0; i < 1000; ++i) {
+        rx.write(i);
+        BOOST_CHECK_LE(rx.r->queue_size(), 3u);
+    }
+    BOOST_CHECK_EQUAL(rx.r->counts().at(QUEUE_END), 997u);
+}
+
+BOOST_AUTO_TEST_CASE(write_must_advance) {
+    Rx rx;
+    rx.write(5);
+    BOOST_CHECK_THROW(rx.write(5), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(counters_by_reason) {
+    Rx rx({29}, params(2, 10));
+    rx.write(0);
+    rx.packet(0, K);
+    rx.write(1);
+    rx.packet(1, F, K);
+    rx.write(2);
+    rx.poll(4 * T);
+    BOOST_CHECK(rx.r->counts() == (std::map<uint8_t, uint64_t>{{KEPT, 1}, {DTV, 1}, {TIMEOUT, 1}}));
+    BOOST_CHECK_EQUAL(rx.r->by_channel().at({29, TIMEOUT}), 1u);
+}
+
+BOOST_AUTO_TEST_CASE(parameters_are_checked) {
+    auto broken = [](Params p, const std::string& rule) {
+        try {
+            check_params(p);
+        } catch (const std::invalid_argument& e) {
+            return std::string(e.what()).find(rule) != std::string::npos;
+        }
+        return false;
+    };
+    Params p;
+    p.spare = 0;
+    BOOST_CHECK(broken(p, "spare"));
+    p.spare = 4;
+    BOOST_CHECK(broken(p, "spare"));
+    p = Params();
+    p.k = 1;
+    BOOST_CHECK(broken(p, "K >= 2"));
+    p = Params();
+    p.timeout = -1;
+    BOOST_CHECK(broken(p, "timeout"));
+    p = Params();
+    p.ahead = -1;
+    BOOST_CHECK(broken(p, "F >= 0"));
+}
+
+BOOST_AUTO_TEST_CASE(straddling_bin_keeps_only_when_both_channels_keep) {
+    const nlohmann::json b = {{"profiles", {profile(14, 2408), profile(15, 2439)}}};
+    Receiver r(PATHFINDER, FRAME0_NS, {2437, 2440}, bundle_roles(b, {}), HASH);
+    BOOST_CHECK(r.local() == (std::vector<int>{14, 15}));
+    BOOST_CHECK(r.decision_frame({{14, KEPT}, {15, KEPT}}) == (std::vector<uint8_t>{KEPT, KEPT}));
+    BOOST_CHECK(r.decision_frame({{14, KEPT}, {15, GAP | X}})
+                == (std::vector<uint8_t>{GAP | X, GAP | X}));
+    const std::set<int> p = {2439}; // channel 15's pilot, so channel 15 is masked outright
+    Receiver masked(PATHFINDER, FRAME0_NS, {2437, 2440}, bundle_roles(b, p), HASH, p);
+    BOOST_CHECK(masked.local() == (std::vector<int>{14}));
+    BOOST_CHECK(masked.decision_frame({{14, KEPT}})
+                == (std::vector<uint8_t>{MASKED | X, MASKED | X}));
+}
+
+BOOST_AUTO_TEST_CASE(permanent_bins_and_bins_outside_every_channel) {
+    Receiver r(PATHFINDER, FRAME0_NS, {2048, 2532, 2533, 2870}, ROLES, HASH, {2532});
+    BOOST_CHECK(r.decision_frame({{18, KEPT}, {29, DTV | X}})
+                == (std::vector<uint8_t>{NOT_RELAYED, MASKED | X, KEPT, DTV | X}));
+}
+
+BOOST_AUTO_TEST_CASE(control_channel_is_not_relayed) {
+    Receiver r(PATHFINDER, FRAME0_NS, {3115, 3116}, ROLES, HASH);
+    BOOST_CHECK(r.local().empty());
+    BOOST_CHECK(bound_pilots(ROLES, {3115}).empty());
+}
+
+BOOST_AUTO_TEST_CASE(detector_list_must_be_p_on_the_node_s_bins) {
+    const std::vector<int> freqs = {2531, 2532, 2715};
+    const std::set<int> p = {2532, 2049}; // 2049 is on another node
+    const Roles roles = bundle_roles(bundle(), p);
+    const std::vector<int> right = {2532};
+    Receiver(PATHFINDER, FRAME0_NS, freqs, roles, HASH, p, {}, Mode::wait, T, &right);
+    for (const auto& wrong : std::vector<std::vector<int>>{{}, {2532, 2049}, {2531, 2532}})
+        BOOST_CHECK_THROW(
+            Receiver(PATHFINDER, FRAME0_NS, freqs, roles, HASH, p, {}, Mode::wait, T, &wrong),
+            std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(membership_and_groups) {
+    // a Pathfinder pilot lies inside its channel; CHIME freq_id 768 is centred on 500 MHz
+    BOOST_CHECK(bin_channels(PATHFINDER, 2869) == (std::vector<int>{29}));
+    BOOST_CHECK(bin_channels(PATHFINDER, 2048).empty());
+    BOOST_CHECK(bin_channels(CHIME_UPGRADE, 768) == (std::vector<int>{18, 19}));
+    BOOST_CHECK_EQUAL(group(29), "239.77.0.29");
+}
+
+// The stage, between a local gate and N2Accumulate's gate input
+
+namespace {
+
+/// Pathfinder bins: 2531 is channel 18's pilot, 2532 its sister, 2870 a sister of 29, and
+/// 2048 is in no channel.
+const std::vector<int> stage_freq = {2531, 2532, 2870, 2048};
+constexpr int rows = 2;
+
+std::string write_bundle(const nlohmann::json& b) {
+    const std::string path = "/tmp/test_dtv_relay_" + std::to_string(getpid()) + ".json";
+    std::ofstream(path) << b.dump();
+    return path;
+}
+
+struct StagePipeline {
+    const std::vector<int> freq;
+    const int nf;
+    const int port;
+    kotekan::Config config;
+    std::shared_ptr<metadataPool> pool;
+    std::vector<std::unique_ptr<Buffer>> owned;
+    Buffer *in, *out, *corr;
+    kotekan::bufferContainer buffers;
+    std::unique_ptr<kotekan::Stage> stage;
+    std::string path;
+    int64_t epoch = 0;
+
+    explicit StagePipeline(const nlohmann::json& settings = nlohmann::json::object(),
+                           bool enabled = true, std::vector<int> freq_ = stage_freq,
+                           const nlohmann::json& b = bundle()) :
+        freq(freq_), nf(freq_.size()), port(20000 + getpid() % 20000),
+        pool(metadataPool::create(64, sizeof(chordMetadata), "pool", "chordMetadata")),
+        path(write_bundle(b)) {
+        chordMetadata metadata;
+        for (const auto* name : {"in", "out", "corr"})
+            owned.emplace_back(std::make_unique<Buffer>(4, rows * nf, pool, name, "standard", 0,
+                                                        false, false, std::vector<int>{}, true));
+        in = owned[0].get();
+        out = owned[1].get();
+        corr = owned[2].get();
+        nlohmann::json cfg = {{"cpu_affinity", {0}},
+                              {"log_level", "ERROR"},
+                              {"num_polarizations", 2},
+                              {"num_dishes", 32},
+                              {"telescope",
+                               {{"name", "CHIMETelescope"},
+                                {"sampling_rate_MHz", 800.0},
+                                {"fft_length", 2048},
+                                {"nyquist_zone", 2},
+                                {"inst_lat", 50.0},
+                                {"inst_long", -120.0}}},
+                              {"gps_time", {{"frame0_nano", FRAME0_NS}}},
+                              {"relay",
+                               {{"in_dtv_gate_buf", "in"},
+                                {"out_dtv_gate_buf", "out"},
+                                {"corr_buf", "corr"},
+                                {"relay_instrument", "pathfinder"},
+                                {"pilot_profiles_path", path},
+                                {"relay_bundle_hash", "0x123456789abcdef0"},
+                                {"relay_port", port},
+                                {"relay_multicast", false},
+                                {"relay_interface", "127.0.0.1"}}}};
+        if (!enabled) {
+            cfg["dtv_mask_enabled"] = {
+                {"kotekan_update_endpoint", "json"}, {"enabled", false}, {"valid_at_time_ns", 0}};
+            cfg["relay"]["enabled_updatable_config"] = "/dtv_mask_enabled";
+        }
+        cfg["relay"].update(settings);
+        config.update_config(cfg);
+        epoch = Telescope::instance(config).to_time_ns(0);
+        BOOST_REQUIRE(dynamic_cast<const CHIMETelescope*>(&Telescope::instance()));
+        if (!enabled)
+            kotekan::configUpdater::instance().apply_config(config);
+        const auto desc = kotekan::GenericNDArray::describe(kotekan::uint8, "dtv_gate", {rows, nf},
+                                                            {"Tc", "F"}, {4096, 1});
+        in->ensure_frame_desc(desc);
+        for (auto& b : owned)
+            buffers.add_buffer(b->buffer_name, b.get());
+        in->register_producer("test");
+        out->register_consumer("test");
+        corr->register_producer("test");
+        corr->register_consumer("n2a");
+        auto makers = kotekan::StageFactoryRegistry::get_registered_stages();
+        stage.reset(makers.at("DtvRelayReceiver")->create(config, "/relay", buffers));
+    }
+
+    ~StagePipeline() {
+        for (auto& b : owned)
+            b->send_shutdown_signal();
+        stage->stop();
+        stage->join();
+        kotekan::prometheus::Metrics::instance().remove_stage_metrics("/relay");
+        std::remove(path.c_str());
+    }
+
+    int64_t seq(int i) const {
+        return (1000 + i) * N_F;
+    }
+
+    /// Give the stage local gate frame i, and wait for it to be taken.
+    void fill(int i, const std::vector<uint8_t>& keep) {
+        const int slot = i % 4;
+        BOOST_REQUIRE(in->wait_for_empty_frame("test", slot));
+        in->allocate_new_metadata_object(slot);
+        auto meta = get_chord_metadata(in, slot);
+        meta->set_from_frame_desc(in->get_frame_desc<kotekan::GenericNDArray>());
+        meta->set_fpga_seq_num(seq(i));
+        meta->set_time_downsampling_fpga(4096);
+        meta->set_coarse_freq(freq);
+        meta->set_freq_upchan_factor(std::vector<int>(nf, 1));
+        for (int t = 0; t < rows; ++t)
+            std::memcpy(in->frames[slot] + t * nf, keep.data(), nf);
+        in->mark_frame_full("test", slot);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!in->is_frame_empty(slot) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        BOOST_REQUIRE(in->is_frame_empty(slot));
+    }
+
+    /// A packet to the stage's port: unicast on loopback, or to the channel's group.
+    void send(int i, int c, uint8_t this_frame, uint8_t prev = NONE, bool to_group = false) {
+        const auto raw = encode({PATHFINDER, c, epoch, uint64_t(seq(i)), HASH, this_frame, prev});
+        const int s = socket(AF_INET, SOCK_DGRAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        inet_pton(AF_INET, to_group ? group(c).c_str() : "127.0.0.1", &addr.sin_addr);
+        in_addr loopback{};
+        inet_pton(AF_INET, "127.0.0.1", &loopback);
+        setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, &loopback, sizeof(loopback));
+        BOOST_REQUIRE_EQUAL(
+            sendto(s, raw.data(), raw.size(), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)),
+            ssize_t(raw.size()));
+        close(s);
+    }
+
+    /// The gate of frame i, checking both rows agree and the metadata; nothing after timeout.
+    std::optional<std::vector<int>> gate(int i, int timeout_ms = 2000) {
+        const int slot = i % 4;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (out->is_frame_empty(slot) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (out->is_frame_empty(slot))
+            return std::nullopt;
+        const uint8_t* data = out->wait_for_full_frame("test", slot);
+        std::vector<int> result(data, data + nf);
+        for (int f = 0; f < nf; ++f)
+            BOOST_CHECK_EQUAL(data[nf + f], data[f]);
+        const auto meta = get_chord_metadata(out, slot);
+        BOOST_CHECK_EQUAL(meta->get_fpga_seq_num(), seq(i));
+        BOOST_CHECK(meta->get_coarse_freq() == freq);
+        BOOST_CHECK_EQUAL(meta->get_name(), "dtv_gate");
+        out->mark_frame_empty("test", slot);
+        return result;
+    }
+
+    void fill_corr(int slot) {
+        BOOST_REQUIRE(corr->wait_for_empty_frame("test", slot));
+        corr->allocate_new_metadata_object(slot);
+        corr->mark_frame_full("test", slot);
+    }
+};
+
+bool has_metric(const std::string& line) {
+    return kotekan::prometheus::Metrics::instance().serialize().find(line) != std::string::npos;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(stage_composes_the_local_and_relayed_decisions) {
+    StagePipeline p;
+    p.stage->start();
+    // 18's pilot is local, so its sister follows the local byte; 29 waits for its packet
+    p.fill(0, {1, 1, 1, 1});
+    BOOST_CHECK(!p.gate(0, 20));
+    p.send(0, 29, KEEP);
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    p.fill(1, {0, 1, 1, 1});
+    p.send(1, 29, FLAG, KEEP);
+    BOOST_CHECK(*p.gate(1) == (std::vector<int>{0, 0, 0, 1}));
+    // no packet: 29 is masked at the timeout of 2 frames
+    p.fill(2, {1, 1, 1, 1});
+    BOOST_CHECK(*p.gate(2) == (std::vector<int>{1, 1, 0, 1}));
+    p.send(5, 29, KEEP); // more than F ahead
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const std::string stage = "{stage_name=\"/relay\",";
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"29\",code=\"timeout\"} 1\n"));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"29\",code=\"dtv\"} 1\n"));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"18\",code=\"kept\"} 2\n"));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_refused_packets_total" + stage
+                           + "reason=\"ahead\"} 1\n"));
+}
+
+BOOST_AUTO_TEST_CASE(stage_masks_the_oldest_when_the_correlation_buffer_needs_a_slot) {
+    StagePipeline p({{"timeout_frames", 0}});
+    p.stage->start();
+    p.fill(0, {1, 1, 1, 1});
+    p.fill_corr(0);
+    p.fill_corr(1);
+    // two correlation frames leave two slots: the frame still waits
+    BOOST_CHECK(!p.gate(0, 50));
+    // with three, the next write needs the spare slot
+    p.fill_corr(2);
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 0, 1}));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
+                           "channel=\"29\",code=\"queue_end\"} 1\n"));
+}
+
+BOOST_AUTO_TEST_CASE(stage_passes_the_local_gate_while_off) {
+    StagePipeline p(nlohmann::json::object(), false);
+    p.stage->start();
+    p.fill(0, {1, 1, 1, 1});
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
+                           "channel=\"29\",code=\"off\"} 1\n"));
+}
+
+BOOST_AUTO_TEST_CASE(stage_receives_23_groups_on_two_sockets) {
+    // a sister bin of each channel 14 to 36, as on a Pathfinder node, with every pilot
+    // elsewhere: 23 groups, more than one socket can join
+    nlohmann::json profiles = nlohmann::json::array();
+    std::vector<int> freq;
+    for (int c = 14; c <= 36; ++c) {
+        const int pilot = (470 + 6 * (c - 14)) * 512 / 100 + 2;
+        profiles.push_back(profile(c, pilot));
+        freq.push_back(pilot + 1);
+    }
+    StagePipeline p({{"relay_multicast", true}}, true, freq, {{"profiles", profiles}});
+    p.stage->start();
+    p.fill(0, std::vector<uint8_t>(23, 1));
+    for (const int c : {14, 33, 34, 36}) // groups on the first and second sockets
+        p.send(0, c, KEEP, NONE, true);
+    // the other channels time out
+    const auto gate = *p.gate(0);
+    for (int c = 14; c <= 36; ++c)
+        BOOST_CHECK_EQUAL(gate[c - 14], c == 14 || c == 33 || c == 34 || c == 36);
+}
