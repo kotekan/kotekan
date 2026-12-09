@@ -1431,6 +1431,36 @@
     "tdm_phase": 0,
     "time_multiplexed": false
    },
+   "QZSS_L6D": {
+    "boc_m": 0,
+    "boc_n": 0,
+    "carrier_hz": "1278750000",
+    "chip_rate_hz": "2557500",
+    "code_length": 10230,
+    "code_period_s": "0.0040000000000000001",
+    "half_bandwidth_hz": "5115000",
+    "mod": "BPSK",
+    "occupied_hi_hz": "1283865000",
+    "occupied_lo_hz": "1273635000",
+    "secondary_length": 0,
+    "tdm_phase": 0,
+    "time_multiplexed": true
+   },
+   "QZSS_L6E": {
+    "boc_m": 0,
+    "boc_n": 0,
+    "carrier_hz": "1278750000",
+    "chip_rate_hz": "2557500",
+    "code_length": 10230,
+    "code_period_s": "0.0040000000000000001",
+    "half_bandwidth_hz": "5115000",
+    "mod": "BPSK",
+    "occupied_hi_hz": "1283865000",
+    "occupied_lo_hz": "1273635000",
+    "secondary_length": 0,
+    "tdm_phase": 1,
+    "time_multiplexed": true
+   },
    "SBAS_L1": {
     "boc_m": 0,
     "boc_n": 0,

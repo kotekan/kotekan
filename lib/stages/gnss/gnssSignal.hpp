@@ -302,6 +302,39 @@ inline constexpr SignalDescriptor QZSS_L2C_CL = {
     /*tdm_phase=*/1,
 };
 
+/// QZSS L6D (1278.75 MHz), Code 1 of L62: 10230 chips at 2.5575 Mcps (4 ms) on the even chips of
+/// the 5.115 Mcps stream it shares with L6E. Code shift keyed, no pilot: each 4 ms symbol is the
+/// code rotated by N = 0..255 chips, which a tracker takes as streamed values (set_nav_symbols).
+/// Code: qzssL6Code (IS-QZSS-L6, Kasami).
+inline constexpr SignalDescriptor QZSS_L6D = {
+    "QZSS_L6D",
+    1278.75e6,
+    2.5575e6,
+    10230,
+    4e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/true,
+    /*tdm_phase=*/0,
+};
+
+/// QZSS L6E (1278.75 MHz), Code 2 of L62 on the odd chips; otherwise as QZSS_L6D.
+inline constexpr SignalDescriptor QZSS_L6E = {
+    "QZSS_L6E",
+    1278.75e6,
+    2.5575e6,
+    10230,
+    4e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/true,
+    /*tdm_phase=*/1,
+};
+
 /// SBAS L5 (1176.45 MHz) of the WAAS/EGNOS/MSAS/GAGAN GEOs (PRNs 120..158): ONE in-phase BPSK(10)
 /// component, data only, with no pilot. ICAO Annex 10 (DFMC SBAS, 3.7.3.4.6): 250 bps through
 /// rate-1/2 FEC to 500 sps, each 2 ms symbol bi-binary (Manchester) encoded as two 1 ms halves
@@ -1099,7 +1132,7 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
     &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
     &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
-    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC};
+    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC,  &QZSS_L6D,      &QZSS_L6E};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {

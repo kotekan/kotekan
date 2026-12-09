@@ -49,6 +49,7 @@ add_library(
     gnss/galileoE5aCode.cpp
     gnss/gpsL1CCode.cpp
     gnss/gpsL2CCode.cpp
+    gnss/qzssL6Code.cpp
     gnss/gpsL5Code.cpp
     gnss/beidouB2aCode.cpp
     gnss/beidou3sCode.cpp
