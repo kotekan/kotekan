@@ -10,7 +10,8 @@
   /updatable_config/dtv_mask_enabled switches it; while off every byte is 1.
   dtv_relay (default false, with dtv_enabled and dtv_gate) puts DtvRelayReceiver between
   DtvRfiMask and N2Accumulate: every bin of a relayed channel is kept only when the
-  channel's keep bit arrived from its pilot node. It needs dtv_relay_bundle_hash, and
+  channel's keep bit arrived from its pilot node, and DtvRelaySender sends the keep bits of
+  the domain's own pilots. It needs dtv_relay_bundle_hash, and
   takes dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
   Bundle profiles must use chime_freq_id; see docs/sphinx/user/modules/pilotproxy.rst.
   The detector zeroes the inputs flagged by bufferBadInputs.
@@ -148,5 +149,16 @@
         relay_port: {{ dtv_relay_port|default(11060) }}
         relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
         enabled_updatable_config: /updatable_config/dtv_mask_enabled
+
+    # The keep bits of the pilots in this domain, to the nodes that hold their sister bins
+    send_dtv_relay:
+        kotekan_stage: DtvRelaySender
+        stat_buf: host_dtv_stat_buffer{{ numa_sfx }}
+        relay_instrument: chime_upgrade
+        pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
+        relay_bundle_hash: "{{ dtv_relay_bundle_hash }}"
+        relay_permanent_freq_ids: {{ dtv_relay_permanent_freq_ids|default([]) }}
+        relay_port: {{ dtv_relay_port|default(11060) }}
+        relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
 {%- endif %}
 {%- endif %}
