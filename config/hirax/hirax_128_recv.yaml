@@ -1,3 +1,4 @@
+---
 ##########################################
 #
 # hirax_128_recv.yaml
@@ -13,7 +14,6 @@
 # CPUs 24-27 are not used by the X-engine.
 #
 ##########################################
----
 type: config
 log_level: info
 
@@ -28,65 +28,65 @@ num_ev: 0
 num_local_freq: 8
 
 telescope:
-  name: ICETelescope
-  sampling_rate: 800.0
-  fft_length: 2048
-  nyquist_zone: 2
-  scrambled_freq_order: true
-  # The frames carry the time the X-engine gave them
-  require_gps: false
-  query_gps: false
+    name: ICETelescope
+    sampling_rate: 800.0
+    fft_length: 2048
+    nyquist_zone: 2
+    scrambled_freq_order: true
+    # The frames carry the time the X-engine gave them
+    require_gps: false
+    query_gps: false
 
 dataset_manager:
-  use_dataset_broker: false
+    use_dataset_broker: false
 
 # An X-engine node sends one frame per frequency and accumulation: 256 frames
 # every 10.07 s
 frames_per_accumulation: 256
 
 n2_pool:
-  kotekan_metadata_pool: N2Metadata
-  num_metadata_objects: 5 * frames_per_accumulation
+    kotekan_metadata_pool: N2Metadata
+    num_metadata_objects: 5 * frames_per_accumulation
 
 vis_pool:
-  kotekan_metadata_pool: VisMetadata
-  num_metadata_objects: 3 * frames_per_accumulation
+    kotekan_metadata_pool: VisMetadata
+    num_metadata_objects: 3 * frames_per_accumulation
 
 # Must match vis_buffer_n<n> of the X-engine, bufferRecv checks it
 vis_recv_buffer:
-  kotekan_buffer: N2
-  num_ev: 0
-  n2_layout: "FullUpperTri"
-  num_frames: 4 * frames_per_accumulation
-  metadata_pool: n2_pool
+    kotekan_buffer: N2
+    num_ev: 0
+    n2_layout: "FullUpperTri"
+    num_frames: 4 * frames_per_accumulation
+    metadata_pool: n2_pool
 
 vis_buffer:
-  kotekan_buffer: vis
-  num_frames: 2 * frames_per_accumulation
-  metadata_pool: vis_pool
+    kotekan_buffer: vis
+    num_frames: 2 * frames_per_accumulation
+    metadata_pool: vis_pool
 
 vis_recv:
-  kotekan_stage: bufferRecv
-  listen_port: 11024
-  use_frame_desc: true
-  buf: vis_recv_buffer
+    kotekan_stage: bufferRecv
+    listen_port: 11024
+    use_frame_desc: true
+    buf: vis_recv_buffer
 
 # The writer takes VisBuffer frames.  This registers the datasets of the stream
 # in this instance, so no dataset broker is needed.
 vis_convert:
-  kotekan_stage: n2FrameToVisFrame
-  n2_buf: vis_recv_buffer
-  vis_buf: vis_buffer
-  instrument_name: hirax
+    kotekan_stage: n2FrameToVisFrame
+    n2_buf: vis_recv_buffer
+    vis_buf: vis_buffer
+    instrument_name: hirax
 
 # A file holds a slot for every frequency of the band at each time, 411 MB per
 # accumulation; the frequencies this node does not receive stay empty.
 vis_writer:
-  kotekan_stage: VisWriter
-  in_buf: vis_buffer
-  file_type: raw
-  # Must exist
-  root_path: /opt/andre/data
-  instrument_name: hirax
-  # About 5 minutes and 12.3 GB per file
-  file_length: 30
+    kotekan_stage: VisWriter
+    in_buf: vis_buffer
+    file_type: raw
+    # Must exist
+    root_path: /opt/andre/data
+    instrument_name: hirax
+    # About 5 minutes and 12.3 GB per file
+    file_length: 30
