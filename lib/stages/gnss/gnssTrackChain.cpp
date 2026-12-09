@@ -434,7 +434,11 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         c.job0 = (jobs_before + (int)specs.size()) * gnss_gpu::ROWS_PLAIN;
         c.fcar_report = (float)pr.doppler_hz;
         c.n_owned = fdma ? (float)slot_covering[(size_t)p].size() : (float)n_chan;
-        c.cp_seed = pr.cp;
+        // Slot 2 is read against slot 1's float32 Doppler (gnssRecord.hpp), so the argument is
+        // expressed at that Doppler: pr.cp paired with the rounded Doppler moves the reported
+        // phase by the rounding times t_abs*f_chip/f_c, ~1 us at weeks of uptime.
+        c.cp_seed = replica->arg_from_phase(replica->phase_from_arg(pr.cp, wstart, pr.doppler_hz),
+                                            wstart, (double)c.fcar_report);
         c.f_nco = sd.ctrim_hz;
         c.chan_mask = fdma             ? slot_chan_mask[(size_t)p]
                       : (n_chan >= 64) ? ~0ULL
