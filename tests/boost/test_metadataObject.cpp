@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <visBuffer.hpp>
 
 using namespace kotekan;
 
@@ -356,4 +357,31 @@ BOOST_AUTO_TEST_CASE(test_timeval_json_range_check) {
     bad[jsonMetadata::TV_SEC] = 1;
     bad[jsonMetadata::TV_USEC] = 1000000; // not a valid microsecond count
     BOOST_CHECK_THROW(bad.template get<timeval>(), std::out_of_range);
+}
+
+BOOST_AUTO_TEST_CASE(test_VisMetadata_dtv_mask_enabled_total) {
+    // The receivers expect 88 bytes; the field takes the former padding.
+    VisMetadata meta;
+    BOOST_TEST(meta.get_serialized_size() == 88u);
+    meta.fpga_seq_length = 3906250;
+    meta.rfi_total = 7;
+    meta.num_ev = 4;
+    meta.dtv_mask_enabled_total = 1953125;
+
+    std::vector<char> bytes(meta.get_serialized_size());
+    BOOST_TEST(meta.serialize(bytes.data()) == bytes.size());
+    VisMetadata restored;
+    BOOST_TEST(restored.set_from_bytes(bytes.data(), bytes.size()) == bytes.size());
+    BOOST_TEST(restored.dtv_mask_enabled_total == meta.dtv_mask_enabled_total);
+    BOOST_TEST(restored.num_ev == meta.num_ev);
+    BOOST_TEST(restored.rfi_total == meta.rfi_total);
+
+    nlohmann::json j = meta.to_json();
+    VisMetadata from_j;
+    from_json(j, from_j);
+    BOOST_TEST(from_j.dtv_mask_enabled_total == meta.dtv_mask_enabled_total);
+    // json written before the field reads as never enabled
+    j.erase("dtv_mask_enabled_total");
+    from_json(j, from_j);
+    BOOST_TEST(from_j.dtv_mask_enabled_total == 0u);
 }

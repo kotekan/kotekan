@@ -170,6 +170,7 @@ bool VisTranspose::get_dataset_state(dset_id_t ds_id) {
     // init frac_lost to 1.0 to match empty frames
     frac_lost.resize(chunk_t * chunk_f, 1.);
     frac_rfi.resize(chunk_t * chunk_f, 0.);
+    frac_dtv_mask_enabled.resize(chunk_t * chunk_f, 0.);
     input_flags.resize(chunk_t * num_input, 0.);
     dset_id.resize(chunk_t * chunk_f);
 
@@ -208,6 +209,9 @@ void VisTranspose::write_chunk(size_t t_ind, size_t f_ind) {
     file->write_block("flags/frac_lost", f_ind, t_ind, write_f, write_t, frac_lost.data());
 
     file->write_block("flags/frac_rfi", f_ind, t_ind, write_f, write_t, frac_rfi.data());
+
+    file->write_block("flags/frac_dtv_mask_enabled", f_ind, t_ind, write_f, write_t,
+                      frac_dtv_mask_enabled.data());
 
     file->write_block("flags/inputs", f_ind, t_ind, write_f, write_t, input_flags.data());
 
@@ -280,6 +284,9 @@ void VisTranspose::copy_frame_data(uint32_t freq_index, uint32_t time_index) {
         frame.fpga_seq_length == 0 ? 1. : 1. - float(frame.fpga_seq_total) / frame.fpga_seq_length;
     frac_rfi[offset + time_index] =
         frame.fpga_seq_length == 0 ? 0. : float(frame.rfi_total) / frame.fpga_seq_length;
+    frac_dtv_mask_enabled[offset + time_index] =
+        frame.fpga_seq_length == 0 ? 0.
+                                   : float(frame.dtv_mask_enabled_total) / frame.fpga_seq_length;
     strided_copy(frame.gain.data(), gain.data(), offset * num_input + time_index, write_t,
                  num_input);
 }

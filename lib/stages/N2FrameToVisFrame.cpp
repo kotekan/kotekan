@@ -190,6 +190,7 @@ void n2FrameToVisFrame::main_thread() {
         // items set in visAccumulate::main_thread
         vis_frame.fpga_seq_total = n2_frame.n_valid_fpga_ticks;
         vis_frame.rfi_total = n2_frame.n_rfi_fpga_ticks;
+        vis_frame.dtv_mask_enabled_total = n2_frame.n_dtv_mask_enabled_fpga_ticks;
 
         // CHIME and n2k use different conventions for the visiblity matrix,
         // with CHIME using the unusual choice V_ij = < x_i*(nu) x_j(nu) >
