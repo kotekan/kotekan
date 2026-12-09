@@ -21,13 +21,14 @@
 #include "gpsL2CCode.hpp"   // for generate_l2cm_code, generate_l2cl_code
 #include "gpsL5Code.hpp"    // for generate_l5i_code, generate_l5q_code
 #include "guowang1202Code.hpp"
+#include "qzssL6Code.hpp" // for generate_l6_code
 
 #include <algorithm> // for fill, max
 #include <cassert>   // for assert (FDMA filter/PRN pairing)
 #include <cmath>     // for cos, floor, llround, M_PI
 #include <mutex>     // for lock_guard
 #include <numeric>   // for gcd
-#include <stdexcept> // for runtime_error
+#include <stdexcept> // for runtime_error, out_of_range
 #include <string>    // for string
 
 namespace gnss {
@@ -300,6 +301,12 @@ std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
         return gps::generate_l2cm_code(prn);
     if (name == "GPS_L2C_CL" || name == "QZSS_L2C_CL")
         return gps::generate_l2cl_code(prn);
+    if (name == "QZSS_L6D" || name == "QZSS_L6E") {
+        // L6D's PRNs are 193..202 and L6E's 203..212: the other component's code is not this one.
+        if ((name == "QZSS_L6D") != (prn < qzss::L6E_PRN_MIN))
+            throw std::out_of_range(name + ": PRN " + std::to_string(prn) + " is the other code's");
+        return qzss::generate_l6_code(prn);
+    }
     if (name == "GPS_L1CA_BIT") // twenty identical periods, one 20 ms LNAV bit
         return bake_secondary(gps::generate_ca_code(prn), std::vector<int8_t>(20, 1));
     if (name == "SBAS_L1_SYM") // two identical periods, one 2 ms SBAS symbol

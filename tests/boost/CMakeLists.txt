@@ -32,6 +32,8 @@ target_include_directories(test_gps_ca_code PRIVATE ../../lib/stages ../../lib/s
 
 add_executable(test_gps_l2c_code test_gps_l2c_code.cpp ../../lib/stages/gnss/gpsL2CCode.cpp)
 target_include_directories(test_gps_l2c_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
+add_executable(test_qzss_l6_code test_qzss_l6_code.cpp ../../lib/stages/gnss/qzssL6Code.cpp)
+target_include_directories(test_qzss_l6_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 add_executable(test_gps_l5_code test_gps_l5_code.cpp ../../lib/stages/gnss/gpsL5Code.cpp)
 target_include_directories(test_gps_l5_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
@@ -219,6 +221,7 @@ if(FFTW_FOUND)
         ../../lib/stages/gnss/glonassL2OCCode.cpp
         ../../lib/stages/gnss/glonassPCode.cpp
         ../../lib/stages/gnss/guowang1202Code.cpp
+        ../../lib/stages/gnss/qzssL6Code.cpp
         ../../lib/stages/gnss/glonassCACode.cpp)
     target_include_directories(test_gnss_channelized_acquire PRIVATE ../../lib/stages
                                                                      ../../lib/stages/gnss)
@@ -256,7 +259,8 @@ if(FFTW_FOUND)
         ../../lib/stages/gnss/glonassL3OCCode.cpp
         ../../lib/stages/gnss/glonassL2OCCode.cpp
         ../../lib/stages/gnss/glonassPCode.cpp
-        ../../lib/stages/gnss/guowang1202Code.cpp)
+        ../../lib/stages/gnss/guowang1202Code.cpp
+        ../../lib/stages/gnss/qzssL6Code.cpp)
     target_include_directories(test_gnss_channelized_replica PRIVATE ../../lib/stages
                                                                      ../../lib/stages/gnss
                                                                      ../../lib/utils)

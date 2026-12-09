@@ -804,6 +804,7 @@ struct GnssCudaDespread::Impl {
                 }
                 h_jobs[i].nav_n = n + 1;
                 std::copy(sp.nav.begin(), sp.nav.begin() + n + 1, h_jobs[i].nav);
+                std::copy(sp.csk.begin(), sp.csk.begin() + n + 1, h_jobs[i].csk);
             }
             // Record what the kernel is given, read back from the job (see last_ang0).
             last_ang0[(size_t)sp.p] = h_jobs[i].ang0;

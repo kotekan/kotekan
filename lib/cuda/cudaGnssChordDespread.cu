@@ -107,6 +107,13 @@ gnss_waveform_kernel(const int8_t* __restrict__ code,
                 ++k;
             if (job.nav[k] < 0)
                 pa = make_float2(-pa.x, -pa.y);
+            if (job.csk[k] != 0) {
+#pragma unroll
+                for (int u = 0; u < (ROT ? 1 : 3); ++u) {
+                    chip0[u] += job.csk[k];
+                    chip0[u] -= chip0[u] >= job.code_len ? job.code_len : 0;
+                }
+            }
         }
         const float2 pb = make_float2(pa.x, -pa.y);
         const bool in_head = (mh < job.m_head);

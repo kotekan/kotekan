@@ -12,8 +12,9 @@
 #ifndef GNSS_SIGNAL_HPP
 #define GNSS_SIGNAL_HPP
 
-#include "gpsCACode.hpp" // for SBAS_PRN_MIN, SBAS_PRN_MAX
-#include "gpsL5Code.hpp" // for QZSS_PRN_MIN, QZSS_PRN_MAX
+#include "gpsCACode.hpp"  // for SBAS_PRN_MIN, SBAS_PRN_MAX
+#include "gpsL5Code.hpp"  // for QZSS_PRN_MIN, QZSS_PRN_MAX
+#include "qzssL6Code.hpp" // for L6E_PRN_MIN, L6_PRN_MAX
 
 #include <string> // for string
 #include <vector> // for vector
@@ -294,6 +295,39 @@ inline constexpr SignalDescriptor QZSS_L2C_CL = {
     511.5e3,
     767250,
     1.5,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/true,
+    /*tdm_phase=*/1,
+};
+
+/// QZSS L6D (1278.75 MHz), Code 1 of L62: 10230 chips at 2.5575 Mcps (4 ms) on the even chips of
+/// the 5.115 Mcps stream it shares with L6E. Code shift keyed, no pilot: each 4 ms symbol is the
+/// code rotated by N = 0..255 chips, which a tracker takes as streamed values (set_nav_symbols).
+/// Code: qzssL6Code (IS-QZSS-L6, Kasami).
+inline constexpr SignalDescriptor QZSS_L6D = {
+    "QZSS_L6D",
+    1278.75e6,
+    2.5575e6,
+    10230,
+    4e-3,
+    Modulation::BPSK,
+    0,
+    0,
+    /*secondary_length=*/0,
+    /*time_multiplexed=*/true,
+    /*tdm_phase=*/0,
+};
+
+/// QZSS L6E (1278.75 MHz), Code 2 of L62 on the odd chips; otherwise as QZSS_L6D.
+inline constexpr SignalDescriptor QZSS_L6E = {
+    "QZSS_L6E",
+    1278.75e6,
+    2.5575e6,
+    10230,
+    4e-3,
     Modulation::BPSK,
     0,
     0,
@@ -1099,7 +1133,7 @@ inline constexpr const SignalDescriptor* ALL_SIGNALS[] = {
     &SBAS_L5_I_MC, &GLO_L2OF_MC, &GW_1202,      &CS_1176,       &BDS_B1I_NH,    &GPS_L1CA_BIT,
     &SBAS_L1,      &SBAS_L1_SYM, &GAL_E1C_CS,   &GPS_L5_I_NH,   &GAL_E5A_I_CS,  &BDS_B2A_D_CS,
     &GAL_E5B_I_CS, &QZSS_L5_Q,   &QZSS_L5_Q_NH, &QZSS_L2C_CM,   &QZSS_L2C_CL,   &GLO_L2P,
-    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC};
+    &GLO_L2P_MS,   &GLO_L1OF,    &GLO_L1OF_MC,  &QZSS_L6D,      &QZSS_L6E};
 
 /// Look up a descriptor by its @c name (the config string); nullptr if unknown.
 inline const SignalDescriptor* signal_by_name(const std::string& name) {
@@ -1121,6 +1155,8 @@ inline bool is_qzss(const SignalDescriptor& s) {
 
 /// The lowest PRN /set_prns takes for a signal (see max_prn).
 inline int min_prn(const SignalDescriptor& s) {
+    if (std::string(s.name) == "QZSS_L6E")
+        return qzss::L6E_PRN_MIN;
     if (is_qzss(s))
         return gps::QZSS_PRN_MIN;
     return is_sbas(s) ? gps::SBAS_PRN_MIN : 1;
@@ -1128,12 +1164,15 @@ inline int min_prn(const SignalDescriptor& s) {
 
 /// The highest PRN /set_prns takes for a signal. SBAS signals take 120..158, the SBAS rows of
 /// the C/A and L5 code tables, and QZSS signals 193..202, the QZSS rows of the L5 and L2C tables
-/// (their other rows are GPS satellites). GW_1202 numbers its satellites by G2' phase, 1..2047. The
-/// other signals take 1..63, BeiDou's range and the widest GNSS table; a PRN outside a narrower
-/// generator's range is refused when the swap applies.
+/// (their other rows are GPS satellites); QZSS L6 has two codes, L6D 193..202 and L6E 203..212.
+/// GW_1202 numbers its satellites by G2' phase, 1..2047. The other signals take 1..63, BeiDou's
+/// range and the widest GNSS table; a PRN outside a narrower generator's range is refused when the
+/// swap applies.
 inline int max_prn(const SignalDescriptor& s) {
     if (std::string(s.name) == "GW_1202" || std::string(s.name) == "CS_1176")
         return 2047;
+    if (std::string(s.name) == "QZSS_L6E")
+        return qzss::L6_PRN_MAX;
     if (is_qzss(s))
         return gps::QZSS_PRN_MAX;
     return is_sbas(s) ? gps::SBAS_PRN_MAX : 63;
