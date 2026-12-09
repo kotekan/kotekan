@@ -95,6 +95,14 @@ target_include_directories(test_gnss_nav_symbols PRIVATE ../../lib/stages ../../
 add_executable(test_gnss_nav_sym test_gnss_nav_sym.cpp ../../lib/stages/gnss/gnssNavSym.cpp)
 target_include_directories(test_gnss_nav_sym PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The semi-codeless P(Y) despread and its WBIT records (GnssPwDespread): compile the sources
+# directly.
+add_executable(
+    test_gnss_pw_despread
+    test_gnss_pw_despread.cpp ../../lib/stages/gnss/gnssPwDespread.cpp
+    ../../lib/stages/gnss/gpsPCode.cpp ../../lib/stages/gnss/gnssMirrorRecord.cpp)
+target_include_directories(test_gnss_pw_despread PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # The mirror stream's MIRR records (GnssMirrorSend): compile the source directly.
 add_executable(test_gnss_mirror_record test_gnss_mirror_record.cpp
                                        ../../lib/stages/gnss/gnssMirrorRecord.cpp)

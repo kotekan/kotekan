@@ -33,8 +33,7 @@ void mirr_dequantize(const uint8_t* in, size_t n, float scale, std::complex<floa
  * and offset_ns < period_ns. @p data is [channel][time]; seq and t_out are set by mirr_stamp.
  */
 std::vector<uint8_t> mirr_record(int64_t gpst_ns, int64_t period_ns, uint16_t first_freq_id,
-                                 uint16_t n_chan, uint32_t n_samp,
-                                 const std::complex<float>* data);
+                                 uint16_t n_chan, uint32_t n_samp, const std::complex<float>* data);
 
 /// Write a record's seq and t_out (host UTC, s) as it goes out.
 void mirr_stamp(std::vector<uint8_t>& record, uint32_t seq, double t_out);
@@ -43,6 +42,27 @@ void mirr_stamp(std::vector<uint8_t>& record, uint32_t seq, double t_out);
 constexpr size_t MIRR_HEADER_BYTES = 4 + 2 + 2 + 4 + 8 + 8 + 4 + 2 + 2 + 4 + 8;
 
 constexpr uint32_t MIRR_MAGIC = 0x5252494D;
+
+/**
+ * One WBIT v1 record with its u32 length prefix: GnssPwDespread's dumps for one satellite,
+ * little-endian and packed. After the prefix: u32 magic "WBIT", u16 version, u16 flags (0), u32
+ * seq (per PRN), u8 sys ('G'), u8 sig (1, L2), u16 prn, u16 week, u16 n_chips, i64 j0, u32
+ * n_samp, f32 scale, f32 code_offset_chips, f32 axis_cycles, f64 t_out (GPS s at sending, set
+ * by wbit_stamp), then one byte per dump: I's 2-bit code in bits 0-1 and Q's in bits 2-3, code c
+ * standing for (2c - 3) * scale as in mirr_quantize. Dump j0 + i sums the satellite's despread
+ * voltage over P chips [n_chips (j0 + i), n_chips (j0 + i + 1)) of GPS week @p week.
+ */
+std::vector<uint8_t> wbit_record(uint32_t seq, uint16_t prn, uint16_t week, uint16_t n_chips,
+                                 int64_t j0, uint32_t n_samp, float code_offset_chips,
+                                 float axis_cycles, const std::complex<float>* dumps);
+
+/// Write a WBIT record's t_out (GPS s) as it goes out.
+void wbit_stamp(std::vector<uint8_t>& record, double t_out_gps);
+
+/// The WBIT header's length, without the length prefix.
+constexpr size_t WBIT_HEADER_BYTES = 4 + 2 + 2 + 4 + 1 + 1 + 2 + 2 + 2 + 8 + 4 + 4 + 4 + 4 + 8;
+
+constexpr uint32_t WBIT_MAGIC = 0x54494257;
 
 } // namespace gnss
 

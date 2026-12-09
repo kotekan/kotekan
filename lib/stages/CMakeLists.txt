@@ -76,6 +76,10 @@ add_library(
     gnss/gnssNavSym.cpp
     gnss/gnssMirrorRecord.cpp
     gnss/GnssMirrorSend.cpp
+    gnss/gpsPCode.cpp
+    gnss/gnssPwDespread.cpp
+    gnss/GnssPwDespread.cpp
+    gnss/gnssTcpClient.cpp
     # The tracker -> broker telemetry transport, outside the FFTW block: the gather half runs on
     # the broker host, which has no F-engine, GPU or FFTW.
     gnss/GnssTelemPack.cpp

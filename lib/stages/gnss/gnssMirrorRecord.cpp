@@ -72,8 +72,7 @@ std::vector<uint8_t> mirr_record(int64_t gpst_ns, int64_t period_ns, uint16_t fi
     out.resize(4 + len, 0);
     uint8_t* payload = out.data() + scales_at + 4 * (size_t)n_chan;
     for (size_t c = 0; c < n_chan; ++c) {
-        const float s =
-            mirr_quantize(data + c * (size_t)n_samp, n_samp, payload + c * chan_bytes);
+        const float s = mirr_quantize(data + c * (size_t)n_samp, n_samp, payload + c * chan_bytes);
         std::memcpy(out.data() + scales_at + 4 * c, &s, sizeof(float));
     }
     return out;
@@ -82,6 +81,42 @@ std::vector<uint8_t> mirr_record(int64_t gpst_ns, int64_t period_ns, uint16_t fi
 void mirr_stamp(std::vector<uint8_t>& record, uint32_t seq, double t_out) {
     std::memcpy(record.data() + SEQ_AT, &seq, sizeof(seq));
     std::memcpy(record.data() + T_OUT_AT, &t_out, sizeof(t_out));
+}
+
+
+std::vector<uint8_t> wbit_record(uint32_t seq, uint16_t prn, uint16_t week, uint16_t n_chips,
+                                 int64_t j0, uint32_t n_samp, float code_offset_chips,
+                                 float axis_cycles, const std::complex<float>* dumps) {
+    double p = 0;
+    for (size_t k = 0; k < n_samp; ++k)
+        p += std::norm(dumps[k]);
+    const float rms = n_samp ? (float)std::sqrt(p / (2.0 * (double)n_samp)) : 0.0f;
+    const uint32_t len = (uint32_t)(WBIT_HEADER_BYTES + n_samp);
+    std::vector<uint8_t> out;
+    out.reserve(4 + len);
+    put<uint32_t>(out, len);
+    put<uint32_t>(out, WBIT_MAGIC);
+    put<uint16_t>(out, 1);
+    put<uint16_t>(out, 0);
+    put<uint32_t>(out, seq);
+    put<uint8_t>(out, 'G');
+    put<uint8_t>(out, 1);
+    put<uint16_t>(out, prn);
+    put<uint16_t>(out, week);
+    put<uint16_t>(out, n_chips);
+    put<int64_t>(out, j0);
+    put<uint32_t>(out, n_samp);
+    put<float>(out, rms / 2);
+    put<float>(out, code_offset_chips);
+    put<float>(out, axis_cycles);
+    put<double>(out, 0.0);
+    for (size_t k = 0; k < n_samp; ++k)
+        out.push_back((uint8_t)(code(dumps[k].real(), rms) | code(dumps[k].imag(), rms) << 2));
+    return out;
+}
+
+void wbit_stamp(std::vector<uint8_t>& record, double t_out_gps) {
+    std::memcpy(record.data() + 4 + WBIT_HEADER_BYTES - 8, &t_out_gps, sizeof(double));
 }
 
 } // namespace gnss
