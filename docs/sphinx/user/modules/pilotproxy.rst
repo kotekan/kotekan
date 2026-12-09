@@ -296,10 +296,14 @@ waits until every relayed channel on the node is resolved:
 - a packet for frame ``f`` masks every waiting frame at or before ``f - 2``
   (gap);
 - a frame still waiting 2 frame periods after its write is masked (timeout);
-- when the correlation buffer has all but one frame full and one of them waits
-  on the receiver, the oldest waiting frame is masked (end of queue);
-- after 3 writes with no packet of a channel, frames that time out are counted
-  as link-down, and an error is logged after 1 s; link-down masks nothing early;
+- when all but two frames of the correlation buffer are full and waiting on the
+  receiver, the oldest waiting frame is masked (end of queue). The two are the
+  correlator's next write and the frame ``N2Accumulate`` holds for its pair, so
+  the correlator never waits on the receiver. With 4 frames, as on CHIME, a
+  frame waits one frame period, and the timeout acts only if the writes stop;
+- after 3 writes with no packet of a channel, frames masked by the timeout or
+  the end of the queue are counted as link-down, and an error is logged after
+  1 s; link-down masks nothing early;
 - a frame once masked stays masked, and the late decision is counted.
 
 ``/dtv_mask_enabled`` switches the receiver with the gate: while off, a frame

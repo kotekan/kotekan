@@ -139,7 +139,7 @@ void Receiver::write(uint64_t s, double now) {
                                     + std::to_string(*newest_));
     for (const int c : local_) {
         silent_[c] = heard_.count(c) ? 0 : silent_[c] + 1;
-        // link-down: frames still wait out their timeout, then count as link-down
+        // link-down: frames still wait, then count as link-down
         if (silent_[c] >= params_.k && !down_[c])
             down_[c] = now;
     }
@@ -183,7 +183,7 @@ void Receiver::queue_end(double now) {
     queue_.pop_front();
     for (auto& [c, code] : old.state)
         if (code == PENDING)
-            code = QUEUE_END | REJECT_BIT;
+            code = (down_[c] ? LINK_DOWN : QUEUE_END) | REJECT_BIT;
     emit(old, now);
     release(now);
 }
@@ -842,10 +842,10 @@ void DtvRelayReceiver::flush_record(bool wait) {
 }
 
 bool DtvRelayReceiver::room_needed() {
-    // the correlator needs a slot, and a frame in the correlation buffer waits on this stage
-    const int full = corr_buf->get_num_full_frames();
-    return receiver->queue_size() > 0 && full >= corr_buf->num_frames - params.spare
-           && full > out_buf->get_num_full_frames();
+    // Correlation frames whose gate this stage has not written. N2Accumulate may hold one more
+    // frame for its pair, and the correlator needs spare_frames free, which leaves C - spare - 1.
+    const int waiting = corr_buf->get_num_full_frames() - out_buf->get_num_full_frames();
+    return receiver->queue_size() > 0 && waiting >= corr_buf->num_frames - params.spare - 1;
 }
 
 void DtvRelayReceiver::main_thread() {

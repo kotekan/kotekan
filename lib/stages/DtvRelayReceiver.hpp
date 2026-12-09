@@ -95,7 +95,8 @@ public:
     void set_epoch(int64_t epoch, double now);
     /// The correlator writes frame s.
     void write(uint64_t s, double now);
-    /// The correlator needs a slot: the oldest frame leaves, waiting channels masked QUEUE_END.
+    /// The correlator needs a slot: the oldest frame leaves, waiting channels masked QUEUE_END,
+    /// or LINK_DOWN while the channel is in link-down.
     void queue_end(double now);
     /// Per-frame timeout, and the link-down alarm.
     void poll(double now);
@@ -196,8 +197,10 @@ private:
  * per channel, at most 20 groups per socket.
  *
  * The rules are those of dtv_relay::Receiver. The end of the queue is the correlation buffer:
- * when it has num_frames - spare_frames full frames and one of them waits on a gate this stage
- * has not written, the oldest waiting frame leaves masked QUEUE_END.
+ * when num_frames - spare_frames - 1 of its full frames wait on a gate this stage has not written,
+ * the oldest waiting frame leaves masked QUEUE_END. The one slot more is for the frame
+ * N2Accumulate holds for its pair, so the correlator never waits on this stage. With 4 frames, a
+ * frame waits one frame period.
  *
  * Under /dtv_mask_enabled off (the pass mode), a frame written while off gets the local gate
  * unchanged. In the shadow mode (relay_mode: shadow) the rules run and are counted and recorded,

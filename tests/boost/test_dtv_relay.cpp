@@ -70,15 +70,24 @@ nlohmann::json bundle() {
 
 const Roles ROLES = bundle_roles(bundle(), {});
 
+/// Parameters with the Pathfinder's C = 24, so that only the rule under test masks.
+Params deep(double timeout = 2.0, int k = 3) {
+    Params p;
+    p.c = 24;
+    p.timeout = timeout;
+    p.k = k;
+    return p;
+}
+
 /// A receiver holding one bin of channel 29 (and optionally 18), with its releases recorded.
-/// write() frees a slot as the correlation buffer would: the oldest frame leaves while C -
-/// spare frames wait.
+/// write() frees a slot as the stage does: the oldest frame leaves once C - spare - 1 frames
+/// wait.
 struct Rx {
     std::vector<Receiver::Release> out;
     std::vector<Receiver::Alarm> alarms;
     std::unique_ptr<Receiver> r;
 
-    explicit Rx(std::vector<int> channels = {29}, Params params = {}) {
+    explicit Rx(std::vector<int> channels = {29}, Params params = deep()) {
         const std::map<int, int> bins = {{29, 2870}, {18, 2532}, {24, 2716}};
         std::vector<int> freq;
         for (const int c : channels)
@@ -94,9 +103,10 @@ struct Rx {
     }
     void write(int64_t i, double t = -1) {
         t = t < 0 ? i * T : t;
-        while (r->queue_size() >= size_t(r->params().c - r->params().spare))
-            r->queue_end(t);
         r->write(i * N_F, t);
+        while (r->queue_size() > 0
+               && r->queue_size() >= size_t(r->params().c - r->params().spare - 1))
+            r->queue_end(t);
         drain();
     }
     bool packet(int64_t i, uint8_t this_frame, uint8_t prev = N, double t = -1, int c = 29,
@@ -119,6 +129,11 @@ struct Rx {
 };
 
 Params params(double timeout, int k) {
+    return deep(timeout, k);
+}
+
+/// The CHIME queue, C = 4.
+Params chime(double timeout, int k) {
     Params p;
     p.timeout = timeout;
     p.k = k;
@@ -293,15 +308,29 @@ BOOST_AUTO_TEST_CASE(once_masked_a_frame_stays_masked) {
 }
 
 BOOST_AUTO_TEST_CASE(end_of_queue_backstop_frees_a_slot_for_the_correlator) {
-    // with C = 4 and one slot kept for the next write, a frame waits at most three writes
-    Rx rx({29}, params(0, 100));
+    // with C = 4, one slot kept for the next write and one for the frame N2Accumulate holds, a
+    // frame waits one write
+    Rx rx({29}, chime(0, 100));
     for (int i = 0; i < 6; ++i) {
         rx.write(i);
-        BOOST_CHECK_LE(rx.r->queue_size(), 3u);
+        BOOST_CHECK_LE(rx.r->queue_size(), 1u);
     }
-    BOOST_CHECK(rx.codes() == (Codes{{0, QUEUE_END | X}, {1, QUEUE_END | X}, {2, QUEUE_END | X}}));
-    for (int j = 0; j < 3; ++j)
-        BOOST_CHECK_CLOSE(rx.out[j].t_release, (j + 3) * T, 1e-9);
+    Codes want;
+    for (int i = 0; i < 5; ++i)
+        want[i] = QUEUE_END | X;
+    BOOST_CHECK(rx.codes() == want);
+    for (int j = 0; j < 5; ++j)
+        BOOST_CHECK_CLOSE(rx.out[j].t_release, (j + 1) * T, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(end_of_queue_in_link_down_counts_as_link_down) {
+    Rx rx({29}, chime(0, 3));
+    for (int i = 0; i < 5; ++i)
+        rx.write(i);
+    // link-down from the third silent write, at which frame 1 leaves
+    BOOST_CHECK(
+        rx.codes()
+        == (Codes{{0, QUEUE_END | X}, {1, LINK_DOWN | X}, {2, LINK_DOWN | X}, {3, LINK_DOWN | X}}));
 }
 
 BOOST_AUTO_TEST_CASE(frames_leave_in_order) {
@@ -497,12 +526,12 @@ BOOST_AUTO_TEST_CASE(frame_is_never_kept_without_its_keep_bit) {
 }
 
 BOOST_AUTO_TEST_CASE(writer_never_blocks) {
-    Rx rx({29}, params(0, 1'000'000));
+    Rx rx({29}, chime(0, 1'000'000));
     for (int i = 0; i < 1000; ++i) {
         rx.write(i);
-        BOOST_CHECK_LE(rx.r->queue_size(), 3u);
+        BOOST_CHECK_LE(rx.r->queue_size(), 1u);
     }
-    BOOST_CHECK_EQUAL(rx.r->counts().at(QUEUE_END), 997u);
+    BOOST_CHECK_EQUAL(rx.r->counts().at(QUEUE_END), 999u);
 }
 
 BOOST_AUTO_TEST_CASE(write_must_advance) {
@@ -809,6 +838,19 @@ struct StagePipeline {
         corr->allocate_new_metadata_object(slot);
         corr->mark_frame_full("test", slot);
     }
+
+    /// Wait for the stage to release frame i, without consuming it.
+    void wait_released(int i) {
+        for (int n = 0; n < 2000 && out->is_frame_empty(i % 4); ++n)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        BOOST_REQUIRE(!out->is_frame_empty(i % 4));
+    }
+
+    /// N2Accumulate consumes correlation frame slot.
+    void consume_corr(int slot) {
+        BOOST_REQUIRE(corr->wait_for_full_frame("n2a", slot));
+        corr->mark_frame_empty("n2a", slot);
+    }
 };
 
 bool has_metric(const std::string& line) {
@@ -849,14 +891,35 @@ BOOST_AUTO_TEST_CASE(stage_masks_the_oldest_when_the_correlation_buffer_needs_a_
     p.stage->start();
     p.fill(0, {1, 1, 1, 1});
     p.fill_corr(0);
-    p.fill_corr(1);
-    // two correlation frames leave two slots: the frame still waits
     BOOST_CHECK(!p.gate(0, 50));
-    // with three, the next write needs the spare slot
-    p.fill_corr(2);
+    // two waiting frames, the held frame and the spare slot fill the buffer: frame 0 leaves
+    p.fill(1, {1, 1, 1, 1});
+    p.fill_corr(1);
+    p.wait_released(0);
+    p.consume_corr(0);
     BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 0, 1}));
+    BOOST_CHECK(!p.gate(1, 50));
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
                            "channel=\"29\",code=\"queue_end\"} 1\n"));
+}
+
+BOOST_AUTO_TEST_CASE(stage_masks_only_the_oldest_of_two_late_frames) {
+    StagePipeline p({{"timeout_frames", 0}});
+    p.stage->start();
+    p.fill(0, {1, 1, 1, 1});
+    p.send(0, 29, KEEP);
+    p.fill_corr(0); // N2Accumulate holds frame 0 and its gate for the pair
+    p.wait_released(0);
+    p.fill(1, {1, 1, 1, 1});
+    p.fill_corr(1);
+    p.fill(2, {1, 1, 1, 1});
+    p.fill_corr(2);
+    // frame 1 leaves; frame 1's gate, not yet consumed, does not make frame 2 leave too
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    p.send(2, 29, KEEP);
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(*p.gate(1) == (std::vector<int>{1, 1, 0, 1}));
+    BOOST_CHECK(*p.gate(2) == (std::vector<int>{1, 1, 1, 1}));
 }
 
 BOOST_AUTO_TEST_CASE(stage_passes_the_local_gate_while_off) {
