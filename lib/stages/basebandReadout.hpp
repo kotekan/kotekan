@@ -46,8 +46,9 @@ constexpr size_t TARGET_CHUNK_SIZE = 1024 * 1024;
  *
  * @buffer out_buf The extracted baseband data, one frequency per frame
  *         @buffer_format ``frame_size / num_elements`` time samples of ``num_elements``
- *                        bytes. The last frame of a frequency's dump is zero padded
- *                        past the metadata's ``valid_to``.
+ *                        bytes, offset-encoded 4+4 bit. The last frame of a frequency's
+ *                        dump is padded with 0x88 (0 + 0i) past the metadata's
+ *                        ``valid_to``.
  *         @buffer_metadata BasebandMetadata
  *
  * @conf  num_elements          Int. The number of elements (i.e. inputs) in the
