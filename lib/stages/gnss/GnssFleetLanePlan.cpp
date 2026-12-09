@@ -63,6 +63,20 @@ GnssFleetLanePlan::GnssFleetLanePlan(Config& config, const std::string& unique_n
         }
     }
     for (const std::string& e :
+         config.get_default<std::vector<std::string>>(unique_name, "chain_siblings", {})) {
+        const size_t colon = e.find(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 == e.size())
+            FATAL_ERROR("GnssFleetLanePlan: chain_siblings '{:s}' is not chain:chain,chain", e);
+        std::vector<std::string>& to = par.siblings[e.substr(0, colon)];
+        for (size_t at = colon + 1; at <= e.size();) {
+            const size_t comma = std::min(e.find(',', at), e.size());
+            to.push_back(e.substr(at, comma - at));
+            at = comma + 1;
+        }
+    }
+    par.carry_loss_per_mhz =
+        config.get_default<double>(unique_name, "carry_loss_per_mhz", par.carry_loss_per_mhz);
+    for (const std::string& e :
          config.get_default<std::vector<std::string>>(unique_name, "chain_prn_only", {})) {
         fp::Params::PrnOnly p;
         const size_t c1 = e.find(':'), c2 = e.find(':', c1 + 1), dash = e.find('-', c1 + 1);

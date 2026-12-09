@@ -149,6 +149,80 @@ BOOST_AUTO_TEST_CASE(nearest_good_channel_from_any_gpu) {
     BOOST_TEST(n6142 == 1);
 }
 
+// The nearest channel that passes can be the weakest one that does: a lobe's edge channel
+// of low coherence. A channel further in that misses less of the satellite is the source.
+BOOST_AUTO_TEST_CASE(a_coherent_source_further_in_beats_a_weak_nearer_one) {
+    Sky sky;
+    PlanReport a = report("cx43", 0, 1000.0), b = report("cx43", 1, 1000.0),
+               c = report("cx44", 0, 1000.0);
+    b.entries = {sky.lane("gal_e5b", 10, 6142, 0.6), sky.lane("gal_e5b", 10, 6158, 0.9)};
+    c.entries = {sky.lane("gal_e5b", 10, 6131, 0.09), sky.lane("gal_e5b", 10, 6147, 0.9)};
+    a.wants = {{"gal_e5b", 6113}, {"gal_e5b", 6129}};
+    const std::vector<PlanReport> reports = {a, b, c};
+    const LanePlan pl = fp::choose(reports, a, sky.geo, fp::Params(), 1001.0);
+    for (int fid : {6113, 6129}) {
+        const PlanLane* l = find(pl, 10, fid);
+        BOOST_REQUIRE(l);
+        BOOST_TEST(l->n_src == 1);
+        BOOST_TEST(l->src[0].freq_id == 6142);
+    }
+    // With nothing better in reach the weak one still serves.
+    b.entries.clear();
+    c.entries.pop_back();
+    const std::vector<PlanReport> weak = {a, b, c};
+    const PlanLane* l = find(fp::choose(weak, a, sky.geo, fp::Params(), 1001.0), 10, 6113);
+    BOOST_REQUIRE(l);
+    BOOST_TEST(l->src[0].freq_id == 6131);
+}
+
+// A channel between two lobes of the same satellites takes a source on each side when the
+// chains are named siblings; a sibling's lane travels even from the receiving GPU itself.
+BOOST_AUTO_TEST_CASE(a_sibling_chain_gives_the_other_side_of_a_gap) {
+    Sky sky;
+    PlanReport a = report("cx43", 0, 1000.0), b = report("cx43", 1, 1000.0);
+    a.entries = {sky.lane("gal_e5a", 10, 6060, 0.9), sky.lane("gal_e5a", 10, 6076, 0.9),
+                 sky.lane("gal_e5a", 11, 6076, 0.9)};
+    b.entries = {sky.lane("gal_e5b", 10, 6142, 0.9), sky.lane("gal_e5b", 10, 6158, 0.9)};
+    a.wants = {{"gal_e5b", 6100}};
+    const std::vector<PlanReport> reports = {a, b};
+    fp::Params par;
+    const PlanLane* l = find(fp::choose(reports, a, sky.geo, par, 1001.0), 10, 6100);
+    BOOST_REQUIRE(l);
+    BOOST_TEST(l->n_src == 1);
+    BOOST_TEST(l->src[0].freq_id == 6142);
+    par.siblings["gal_e5b"] = {"gal_e5a"};
+    const LanePlan pl = fp::choose(reports, a, sky.geo, par, 1001.0);
+    l = find(pl, 10, 6100);
+    BOOST_REQUIRE(l);
+    BOOST_TEST(l->chain == "gal_e5b");
+    BOOST_TEST(l->n_src == 2);
+    BOOST_TEST(l->src[0].freq_id == 6076);
+    BOOST_REQUIRE(l->src[0].remote >= 0);
+    BOOST_TEST(pl.remote[(size_t)l->src[0].remote].chain == "gal_e5a");
+    BOOST_TEST(l->src[1].freq_id == 6142);
+    // A satellite only the sibling measures gets its lane from that side alone.
+    l = find(pl, 11, 6100);
+    BOOST_REQUIRE(l);
+    BOOST_TEST(l->n_src == 1);
+    BOOST_TEST(l->src[0].freq_id == 6076);
+}
+
+// Two sources are named only when the lane between them is expected to miss less than the
+// better one alone: a weak source on the far side would add more than its side takes off.
+BOOST_AUTO_TEST_CASE(one_source_when_the_other_side_is_weak) {
+    Sky sky;
+    PlanReport a = report("cx43", 0, 1000.0), b = report("cx43", 1, 1000.0);
+    b.entries = {sky.lane("gal_e5b", 10, 6140, 0.9), sky.lane("gal_e5b", 10, 6160, 0.1)};
+    a.wants = {{"gal_e5b", 6150}};
+    const std::vector<PlanReport> reports = {a, b};
+    fp::Params par;
+    par.neighbour_mhz = 2.0; // each stands alone
+    const PlanLane* l = find(fp::choose(reports, a, sky.geo, par, 1001.0), 10, 6150);
+    BOOST_REQUIRE(l);
+    BOOST_TEST(l->n_src == 1);
+    BOOST_TEST(l->src[0].freq_id == 6140);
+}
+
 // The gather keeps each lane with its channel's geometric phase put in; the neighbour test is
 // then a plain product and gives the same number.
 BOOST_AUTO_TEST_CASE(the_neighbour_test_with_and_without_desteer) {
