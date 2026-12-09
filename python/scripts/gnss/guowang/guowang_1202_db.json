@@ -1375,7 +1375,8 @@
    ]
   },
   "DIGUI-67": {
-   "status": "no_transmission",
+   "status": "transmitting",
+   "status_basis": "site census start: site A 12-09T16:28Z el48 cn0 39.3 275s (2026-12-09T16:41:15Z)",
    "catnum": 65173,
    "g2_phase": null,
    "last_observed_utc": null,
@@ -5229,6 +5230,9 @@
   ],
   "DIGUI-47": [
    ["2026-12-09T03:14:56Z", true, "site standalone (cx40) decode: code 1606's issue toe 270900 (BDT week 1092) lies 0.9 km from DIGUI-47's TLE on the 50 deg shell (thinking, ~/gnss/fixtures/gw_track_1209 who_sent.py)"]
+  ],
+  "DIGUI-67": [
+   ["2026-12-09T16:41:15Z", true, "site census start: site A 12-09T16:28Z el48 cn0 39.3 275s"]
   ]
  },
  "rejected": {
