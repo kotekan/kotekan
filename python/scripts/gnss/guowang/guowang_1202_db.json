@@ -883,6 +883,7 @@
   },
   "DIGUI-47": {
    "status": "transmitting",
+   "status_basis": "site standalone (cx40) decode: code 1606's issue toe 270900 (BDT week 1092) lies 0.9 km from DIGUI-47's TLE on the 50 deg shell (thinking, ~/gnss/fixtures/gw_track_1209 who_sent.py) (2026-12-09T03:14:56Z)",
    "catnum": 65050,
    "g2_phase": 1605,
    "theta_us": -5.4693,
@@ -890,7 +891,7 @@
    "measured_utc": "2026-12-09T03:14:56Z",
    "source": "2026-12-09 site standalone (cx40) decode: code 1606's issue toe 270900 (BDT week 1092) lies 0.9 km from DIGUI-47's TLE on the 50 deg shell (thinking, ~/gnss/fixtures/gw_track_1209 who_sent.py); theta = -(broadcast clock bias +4.9993 us at toe+250 s + the site receiver's 0.47 us)",
    "note": "CHORD found it silent on 2026-11-02 and 2026-11-19 (passes_silent 2), the site heard it on 2026-12-09: intermittent. Shares code 1606 with DIGUI-40.",
-   "last_observed_utc": "2026-12-09T03:14:56Z",
+   "last_observed_utc": null,
    "last_checked_utc": "2026-11-19T12:25:02Z",
    "last_checked_sep_deg": 0.99,
    "passes_found": 0,
@@ -5225,6 +5226,9 @@
   ],
   "DIGUI-82": [
    ["2026-11-25T11:35:25Z", true, "gx10 bladeRF (patch antenna): PRN 1243 (G2 prime 1242, the r356 parity rule code), page-1 sender key 72 at BDT SOW 300924, 7 CRC-valid page-1s through SOW 301092, el ~14 az 3, C/N0 ~26 dB-Hz (KV 2026-11-25)"]
+  ],
+  "DIGUI-47": [
+   ["2026-12-09T03:14:56Z", true, "site standalone (cx40) decode: code 1606's issue toe 270900 (BDT week 1092) lies 0.9 km from DIGUI-47's TLE on the 50 deg shell (thinking, ~/gnss/fixtures/gw_track_1209 who_sent.py)"]
   ]
  },
  "rejected": {
