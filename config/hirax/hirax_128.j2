@@ -117,6 +117,8 @@ telescope:
   sampling_rate: 800.0
   fft_length: 2048
   nyquist_zone: 2
+  # The HIRAX F-engine does not unscramble the frequency bins after its FFT
+  scrambled_freq_order: true
   # Not required while the route to the FPGA controller is down: startup waits
   # up to 30 s for the reply, then continues without GPS time.
   require_gps: false

@@ -32,6 +32,7 @@ telescope:
   sampling_rate: 800.0
   fft_length: 2048
   nyquist_zone: 2
+  scrambled_freq_order: true
   # The frames carry the time the X-engine gave them
   require_gps: false
   query_gps: false
