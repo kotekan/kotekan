@@ -91,9 +91,11 @@ struct Roles {
     std::map<int, int> pilots;     ///< receiver_channel_id of each pilot the detector binds
 };
 
-/// Roles of a fine_decision_v3 bundle (pilot_profiles.json) under P. Throws
-/// std::invalid_argument on a bundle the detector refuses.
-Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& permanent);
+/// Roles of a fine_decision_v3 bundle (pilot_profiles.json) under P. The control, channel 37,
+/// is treated like a calibrated channel with mask_control; otherwise it is bound but neither
+/// relayed nor masked. Throws std::invalid_argument on a bundle the detector refuses.
+Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& permanent,
+                   bool mask_control = false);
 
 /// Every channel 14 to 37 whose 6 MHz interval overlaps the bin, in exact arithmetic.
 std::vector<int> bin_channels(int instrument, int coarse_freq);

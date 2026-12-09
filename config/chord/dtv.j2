@@ -7,7 +7,8 @@
   (telescope.j2, which recv.j2 reads too). The words are fixed in the bundle, so no
   product is recorded for calibration. The bundle must be fine_decision_v3; DtvRfiMask
   decides from the statistic.
-  dtv_mask_control masks the control, channel 37, like a pilot (default: never masked).
+  dtv_mask_control masks the control, channel 37, like a pilot (default: never masked), and
+  with dtv_relay relays and gates it like any other channel (relay_mask_control).
   dtv_gate (default false): DtvRfiMask writes its decision to host_dtv_gate_buffer, which
   N2Accumulate reads (in_dtv_gate_buf) to skip the rejected frames, in place of the merged
   mask; n2k then reads the SK mask (pathfinder.j2).
@@ -232,6 +233,9 @@ receive_dtv_relay:
         relay_permanent_freq_ids: {{ dtv_relay_permanent_freq_ids|default([]) }}
         relay_port: {{ dtv_relay_port|default(11060) }}
         relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
+{%- if dtv_mask_control|default(false) %}
+        relay_mask_control: true
+{%- endif %}
         enabled_updatable_config: /dtv_mask_enabled
 {%- if dtv_relay_mode is defined %}
         relay_mode: {{ dtv_relay_mode }}
@@ -255,6 +259,9 @@ send_dtv_relay:
         relay_permanent_freq_ids: {{ dtv_relay_permanent_freq_ids|default([]) }}
         relay_port: {{ dtv_relay_port|default(11060) }}
         relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
+{%- if dtv_mask_control|default(false) %}
+        relay_mask_control: true
+{%- endif %}
 {% endfor %}
 {%- endif %}
 {%- if not dtv_gate|default(false) %}

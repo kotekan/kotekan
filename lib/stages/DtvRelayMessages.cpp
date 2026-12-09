@@ -92,7 +92,8 @@ std::optional<Packet> decode(const uint8_t* data, size_t size) {
     return p;
 }
 
-Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& permanent) {
+Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& permanent,
+                   bool mask_control) {
     Roles roles;
     std::set<int> channels, receivers;
     if (!pilot_profiles.contains("profiles"))
@@ -116,8 +117,9 @@ Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& pe
         channels.insert(c);
         if (has_rid)
             receivers.insert(rid);
+        const bool relayed = c != CONTROL_CHANNEL || mask_control;
         if (has_rid && permanent.count(rid)) {
-            if (c != CONTROL_CHANNEL)
+            if (relayed)
                 roles.masked.insert(c);
             continue;
         }
@@ -128,7 +130,7 @@ Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& pe
             throw std::invalid_argument(
                 name + " has no receiver_channel_id, so no detector can bind it");
         roles.pilots[c] = rid;
-        if (c == CONTROL_CHANNEL)
+        if (!relayed)
             continue;
         if (cal.value("decision_version", "") != "fine_decision_v3")
             throw std::invalid_argument(name + " is not fine_decision_v3, which the relay needs");

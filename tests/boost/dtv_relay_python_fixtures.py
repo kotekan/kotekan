@@ -83,20 +83,37 @@ FREQ = [2531, 2532, 2869]
 FIRST, FRAMES, SKIPPED = 1000, 8, {1004}
 
 
-def stat(f):
+# The masked control (mask_control): a node holding the control's pilot and a sister
+# bin of it.
+CONTROL_FREQ = [3115, 3116]
+
+ROWS = {
+    2531: [(1, 1), (4, 1), (0, TOP), (3, 1), (5, 0), (2, 1), (9, 1), (3, 1)],
+    2869: [(2, 1), (2, 1), (3, 1), (0, TOP), (1, 1), (7, 3), (6, 3), (1, 2)],
+    # the control's word is 70000
+    3115: [
+        (1, 1),
+        (2, 1),
+        (70000, 65536),
+        (70001, 65536),
+        (0, TOP),
+        (5, 0),
+        (1, 1),
+        (2, 1),
+    ],
+}
+
+
+def stat_of(freq):
     """dtv_stat rows of frame f, by local index."""
-    rows = {
-        2531: [(1, 1), (4, 1), (0, TOP), (3, 1), (5, 0), (2, 1), (9, 1), (3, 1)],
-        2869: [(2, 1), (2, 1), (3, 1), (0, TOP), (1, 1), (7, 3), (6, 3), (1, 2)],
-    }
-    return [rows[k][f - FIRST] if k in rows else (0, 0) for k in FREQ]
+    return lambda f: [ROWS[k][f - FIRST] if k in ROWS else (0, 0) for k in freq]
 
 
-def sender_packets():
-    roles = msg.bundle_roles(BUNDLE)
+def sender_packets(freq=FREQ, mask_control=False):
+    roles = msg.bundle_roles(BUNDLE, mask_control=mask_control)
     sent = []
     pipe = node.Pipeline(
-        "pilot", msg.PATHFINDER, FRAME0_NS, FREQ, roles, HASH, stat, [], {}
+        "pilot", msg.PATHFINDER, FRAME0_NS, freq, roles, HASH, stat_of(freq), [], {}
     )
     pipe.send = lambda c, raw: sent.append((c, raw))
     for f in range(FIRST, FIRST + FRAMES):
@@ -168,19 +185,35 @@ def main():
         "/// dtv_stat rows [n_peak, d_rho] of each frame, by local index",
         "const std::vector<std::vector<std::pair<uint64_t, uint64_t>>> sender_stat = {",
     ]
-    for f in range(FIRST, FIRST + FRAMES):
-        out.append(
-            "    {" + ", ".join(f"{{{n}ULL, {d}ULL}}" for n, d in stat(f)) + "},"
-        )
-    out += [
-        "};",
-        "",
-        "/// Packets the reference Pipeline.publish sent, in order: channel and bytes",
-        "const std::vector<std::pair<int, std::array<uint8_t, 32>>> sender_packets = {",
-    ]
-    for c, raw in sender_packets():
-        out.append(f"    {{{c}, {array(raw)}}},")
-    out += ["};", "", "} // namespace python_fixtures", ""]
+    for name, freq, mask_control in (
+        ("sender", FREQ, False),
+        ("sender_control", CONTROL_FREQ, True),
+    ):
+        if mask_control:
+            out += [
+                "",
+                "/// The same frames on a node holding the control's pilot and a sister bin of it,",
+                "/// under mask_control",
+                f"const std::vector<int> {name}_freq = {{{', '.join(map(str, freq))}}};",
+                "/// dtv_stat rows [n_peak, d_rho] of each frame, by local index",
+                f"const std::vector<std::vector<std::pair<uint64_t, uint64_t>>> {name}_stat = {{",
+            ]
+        for f in range(FIRST, FIRST + FRAMES):
+            out.append(
+                "    {"
+                + ", ".join(f"{{{n}ULL, {d}ULL}}" for n, d in stat_of(freq)(f))
+                + "},"
+            )
+        out += [
+            "};",
+            "",
+            "/// Packets the reference Pipeline.publish sent, in order: channel and bytes",
+            f"const std::vector<std::pair<int, std::array<uint8_t, 32>>> {name}_packets = {{",
+        ]
+        for c, raw in sender_packets(freq, mask_control):
+            out.append(f"    {{{c}, {array(raw)}}},")
+        out.append("};")
+    out += ["", "} // namespace python_fixtures", ""]
     print("\n".join(out))
 
 

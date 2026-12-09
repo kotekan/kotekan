@@ -543,7 +543,9 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     if (!stream)
         FATAL_ERROR("DtvRelayReceiver cannot open {:s}", path);
     try {
-        roles = dtv_relay::bundle_roles(nlohmann::json::parse(stream), permanent);
+        roles = dtv_relay::bundle_roles(
+            nlohmann::json::parse(stream), permanent,
+            config.get_default<bool>(unique_name, "relay_mask_control", false));
         bundle_hash =
             std::stoull(config.get<std::string>(unique_name, "relay_bundle_hash"), nullptr, 16);
     } catch (const std::exception& e) {

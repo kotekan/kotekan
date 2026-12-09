@@ -572,6 +572,55 @@ BOOST_AUTO_TEST_CASE(control_channel_is_not_relayed) {
     Receiver r(PATHFINDER, FRAME0_NS, {3115, 3116}, ROLES, HASH);
     BOOST_CHECK(r.local().empty());
     BOOST_CHECK(bound_pilots(ROLES, {3115}).empty());
+    BOOST_CHECK(r.decision_frame({}) == (std::vector<uint8_t>{NOT_RELAYED, NOT_RELAYED}));
+}
+
+BOOST_AUTO_TEST_CASE(bundle_roles_with_mask_control) {
+    nlohmann::json b = {{"profiles",
+                         {profile(18, 2531),
+                          profile(37, 3115, "control", {{"power_limit_multiplier_q16", 76891}})}}};
+    Roles r = bundle_roles(b, {});
+    BOOST_CHECK(r.words == (std::map<int, uint64_t>{{18, 70000}}));
+    BOOST_CHECK(r.pilots == (std::map<int, int>{{18, 2531}, {37, 3115}}));
+    r = bundle_roles(b, {}, true);
+    BOOST_CHECK(r.words == (std::map<int, uint64_t>{{18, 70000}, {37, 76891}}));
+    BOOST_CHECK(r.pilots == (std::map<int, int>{{18, 2531}, {37, 3115}}));
+    BOOST_CHECK(r.masked.empty());
+    // the control's pilot in P masks it outright only under mask_control
+    BOOST_CHECK(bundle_roles(b, {3115}).masked.empty());
+    r = bundle_roles(b, {3115}, true);
+    BOOST_CHECK(r.masked == (std::set<int>{37}));
+    BOOST_CHECK(r.words == (std::map<int, uint64_t>{{18, 70000}}));
+    BOOST_CHECK(r.pilots == (std::map<int, int>{{18, 2531}}));
+    b["profiles"][1]["fine_calibration"]["decision_version"] = "fine_decision_v2";
+    BOOST_CHECK(!bundle_roles(b, {}).words.count(37));
+    BOOST_CHECK_THROW(bundle_roles(b, {}, true), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(masked_control_is_relayed_like_a_calibrated_channel) {
+    const Roles roles = bundle_roles(bundle(), {}, true);
+    BOOST_CHECK(bound_pilots(roles, {3115}) == (std::map<int, int>{{37, 0}}));
+    Receiver r(PATHFINDER, FRAME0_NS, {3116, 3117}, roles, HASH);
+    BOOST_CHECK(r.local() == (std::vector<int>{37}));
+    const uint8_t decisions[] = {K, F, D};
+    for (int i = 0; i < 3; ++i) {
+        r.write(i * N_F, i * T);
+        r.accept({PATHFINDER, 37, FRAME0_NS, uint64_t(i * N_F), HASH, decisions[i], N},
+                 (i + 0.1) * T);
+    }
+    r.write(3 * N_F, 3 * T);
+    r.poll(6 * T);
+    std::vector<uint8_t> codes;
+    for (const auto& rel : r.take_released())
+        codes.push_back(rel.codes.at(37));
+    BOOST_CHECK(codes == (std::vector<uint8_t>{KEPT, DTV | X, UNDECIDED | X, TIMEOUT | X}));
+    BOOST_CHECK(r.decision_frame({{37, DTV | X}}) == (std::vector<uint8_t>{DTV | X, DTV | X}));
+    const std::set<int> p = {3115};
+    Receiver masked(PATHFINDER, FRAME0_NS, {3116, 3117}, bundle_roles(bundle(), p, true), HASH, p);
+    BOOST_CHECK(masked.local().empty());
+    BOOST_CHECK(masked.decision_frame({}) == (std::vector<uint8_t>{MASKED | X, MASKED | X}));
+    Receiver unmasked(PATHFINDER, FRAME0_NS, {3116, 3117}, bundle_roles(bundle(), p), HASH, p);
+    BOOST_CHECK(unmasked.decision_frame({}) == (std::vector<uint8_t>{NOT_RELAYED, NOT_RELAYED}));
 }
 
 BOOST_AUTO_TEST_CASE(detector_list_must_be_p_on_the_node_s_bins) {
@@ -1068,6 +1117,43 @@ BOOST_AUTO_TEST_CASE(sender_matches_the_python_sender) {
     BOOST_CHECK(got == want);
 }
 
+BOOST_AUTO_TEST_CASE(sender_matches_the_python_sender_for_the_masked_control) {
+    const int port = 20000 + getpid() % 20000;
+    Capture c37(port + 1);
+    std::vector<std::array<uint8_t, PACKET_SIZE>> got, want;
+    for (const bool mask_control : {false, true}) {
+        BOOST_TEST_CONTEXT("relay_mask_control " << mask_control) {
+            SenderPipeline tx(
+                python_fixtures::sender_control_freq,
+                {{"relay_port", port},
+                 {"relay_multicast", false},
+                 {"relay_mask_control", mask_control},
+                 {"relay_fanout", {{"37", {"127.0.0.1:" + std::to_string(port + 1)}}}}});
+            for (int i = 0; i < python_fixtures::sender_frames; ++i) {
+                const int f = python_fixtures::sender_first + i;
+                if (std::count(python_fixtures::sender_skipped.begin(),
+                               python_fixtures::sender_skipped.end(), f))
+                    continue;
+                tx.fill(f, python_fixtures::sender_control_stat[i]);
+            }
+            if (!mask_control) {
+                BOOST_CHECK(!c37.next(50)); // the control is not relayed
+                continue;
+            }
+            for (const auto& [c, raw] : python_fixtures::sender_control_packets) {
+                BOOST_CHECK_EQUAL(c, 37);
+                want.push_back(raw);
+                const auto r = c37.next();
+                BOOST_REQUIRE(r);
+                got.push_back(*r);
+            }
+            BOOST_CHECK(!c37.next(20));
+        }
+    }
+    BOOST_CHECK(!want.empty());
+    BOOST_CHECK(got == want);
+}
+
 BOOST_AUTO_TEST_CASE(sender_counts_send_errors_and_keeps_going) {
     // broadcast without SO_BROADCAST: every send fails at once
     const int port = 20000 + getpid() % 20000;
@@ -1106,6 +1192,51 @@ BOOST_AUTO_TEST_CASE(sender_to_receiver_round_trip) {
             }
             BOOST_CHECK(wait_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
                                     "channel=\"29\",code=\"kept\"} 2\n"));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(masked_control_round_trip) {
+    // the receiver holds a sister of the control and a bin in no channel; the sender its pilot.
+    // Without relay_mask_control the control is neither sent nor gated.
+    for (const bool mask_control : {false, true}) {
+        BOOST_TEST_CONTEXT("relay_mask_control " << mask_control) {
+            StagePipeline rx({{"relay_mask_control", mask_control}}, true, {3116, 2048});
+            SenderPipeline tx({3115}, {{"relay_port", rx.port},
+                                       {"relay_multicast", false},
+                                       {"relay_mask_control", mask_control},
+                                       {"relay_fanout", {{"37", {"127.0.0.1"}}}}});
+            rx.stage->start();
+            // n_peak of the control at d_rho 1 and its word 70000: 1 keeps, 2 flags
+            const std::vector<std::pair<uint64_t, std::vector<int>>> frames = {
+                {1, {1, 1}}, {2, {0, 1}}, {2, {0, 1}}, {1, {1, 1}}};
+            for (size_t i = 0; i < frames.size(); ++i) {
+                const auto& [n37, gate] = frames[i];
+                rx.fill(i, {1, 1});
+                tx.fill(1000 + i, {{n37, 1}});
+                const auto out = rx.gate(i);
+                BOOST_REQUIRE(out);
+                BOOST_CHECK(*out == (mask_control ? gate : std::vector<int>{1, 1}));
+            }
+            if (mask_control)
+                BOOST_CHECK(
+                    wait_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
+                                "channel=\"37\",code=\"dtv\"} 2\n"));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(stage_on_the_control_s_pilot_node_follows_its_local_byte) {
+    // the control's pilot bin decides its sister here, as for any relayed channel's pilot
+    for (const bool mask_control : {false, true}) {
+        BOOST_TEST_CONTEXT("relay_mask_control " << mask_control) {
+            StagePipeline p({{"relay_mask_control", mask_control}}, true, {3115, 3116, 2048});
+            p.stage->start();
+            p.fill(0, {1, 1, 1});
+            BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1}));
+            p.fill(1, {0, 1, 1});
+            BOOST_CHECK(*p.gate(1)
+                        == (mask_control ? std::vector<int>{0, 0, 1} : std::vector<int>{0, 1, 1}));
         }
     }
 }
