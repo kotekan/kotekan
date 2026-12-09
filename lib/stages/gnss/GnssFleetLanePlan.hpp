@@ -56,6 +56,12 @@
  * @conf chain_gives_way    Array of strings "chain:chain,chain": the first chain gets no lane
  *                          for a PRN on a channel where one of the others has that PRN's lane
  *                          ("gps_l1ca:gps_l2c"). The PRNs of both name the same satellites.
+ * @conf chain_siblings     Array of strings "chain:chain,chain": the other chains' measured
+ *                          lanes of a PRN are sources of the first chain's lane too
+ *                          ("gal_e5b:gal_e5a": a channel between the E5a and E5b lobes gets a
+ *                          source on each side). The PRNs of all name the same satellites.
+ * @conf carry_loss_per_mhz Double. The share of its satellite a lane is taken to lose per MHz
+ *                          it is carried, in the choice between sources (0.02).
  * @conf chain_prn_only     Array of strings "chain:freq_id-freq_id:prn+prn": on the chain's
  *                          wanted channels in that range only those PRNs get a lane
  *                          ("gal_e5b:6392-6681:14+18").
