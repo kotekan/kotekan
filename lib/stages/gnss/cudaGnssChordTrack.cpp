@@ -120,7 +120,12 @@ cudaGnssChordTrackState::cudaGnssChordTrackState(Config& config, const std::stri
         std::vector<gnss_gpu::GpuRow> gpu;
         for (const gnss::HostRow& h : host)
             gpu.push_back(inject_row(config, h.cfg_path));
+        // Rows of the half that another command fills (the mirror row: cudaGnssMirrorInject).
+        const std::vector<std::string> elsewhere =
+            config.get_default<std::vector<std::string>>(unique_name, "gnss_rows_elsewhere", {});
         for (const gnss_gpu::GpuRow& g : gnss_gpu::gpu_rows(config, unique_name)) {
+            if (std::find(elsewhere.begin(), elsewhere.end(), g.name) != elsewhere.end())
+                continue;
             size_t found = host.size();
             for (size_t i = 0; i < host.size(); ++i)
                 if (gpu[i].name == g.name) {
