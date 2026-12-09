@@ -576,7 +576,8 @@ All are 1-D of length :math:`N_t` (axis ``time``) unless noted. "Bin" values
 refer to the *nominal* accumulation bin on the upstream bin grid;
 "time-centre" values refer to the midpoint of the data actually accumulated.
 Identical values are shared by all frequencies of a time slot (the writer
-verifies consistency, within ns-level tolerance, as frames arrive).
+verifies consistency, within ns-level tolerance, as frames arrive), except in
+the datasets with a frequency axis, which hold one value per stream.
 
 .. list-table::
    :header-rows: 1
@@ -628,19 +629,20 @@ verifies consistency, within ns-level tolerance, as frames arrive).
      - Local ERA (ERA + ITRS longitude + :math:`s'`) at the bin edges,
        degrees.
    * - ``rfi_frame_excision_enabled``
-     - bool
+     - bool (:math:`N_f`, :math:`N_t`)
      - Whether second-stage (frame-level) RFI excision was active for this
-       bin. Channels listed in RfiFrameMask's
+       frequency and bin. Each frequency comes from one stream, and the
+       streams switch independently. Channels listed in RfiFrameMask's
        ``rfi_first_stage_excision_exempt_freq_ids`` are not excised.
    * - ``rfi_frame_excision_num``
-     - int32
+     - int32 (:math:`N_f`, :math:`N_t`)
      - Number of active excision thresholds (<= :math:`N_k`); only the
        first this many entries of the two datasets below are meaningful.
    * - ``rfi_frame_excision_threshold``
-     - float32 (:math:`N_t`, :math:`N_k`)
+     - float32 (:math:`N_f`, :math:`N_t`, :math:`N_k`)
      - Spectral-kurtosis thresholds, in sigma, used for excision.
    * - ``rfi_frame_excision_fraction``
-     - float32 (:math:`N_t`, :math:`N_k`)
+     - float32 (:math:`N_f`, :math:`N_t`, :math:`N_k`)
      - Fraction of samples above the corresponding threshold required to
        trigger excision.
    * - ``frac_rfi_first_stage_enabled``
@@ -663,8 +665,9 @@ verifies consistency, within ns-level tolerance, as frames arrive).
        reads the switch only when ``dtv_mask_enabled_updatable_config`` is set;
        otherwise this is 0.0.
    * - ``fringestop_enabled``
-     - bool
-     - Whether the visibilities in this bin were fringestopped.
+     - bool (:math:`N_f`, :math:`N_t`)
+     - Whether the visibilities of this frequency and bin were
+       fringestopped.
 
 Completeness tracking and configuration snapshots
 =================================================
