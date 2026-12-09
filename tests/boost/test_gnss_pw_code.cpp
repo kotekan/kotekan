@@ -52,6 +52,47 @@ BOOST_AUTO_TEST_CASE(fill_is_p_times_the_dump_of_each_chip) {
     BOOST_CHECK_EQUAL(s, (int64_t)3 * n);
 }
 
+BOOST_AUTO_TEST_CASE(the_axis_projection_recovers_the_bit) {
+    const gps_p::Tables t;
+    const int prn = 20;
+    const int64_t k0 = 77 * gps_p::X1_CHIPS + 22 * 1000;
+    const int n = 22 * 400;
+    // The W bit lies along an axis at 0.31 cycles; the dump is its 2-bit I and Q.
+    const float axis = 0.31f;
+    const float c = std::cos(2 * (float)M_PI * axis), s = std::sin(2 * (float)M_PI * axis);
+    auto q2 = [](float x) { return (int8_t)(x > 0 ? (x > 2 ? 3 : 1) : (x < -2 ? -3 : -1)); };
+    pw::WRing ring(1 << 10);
+    const int64_t j0 = k0 / pw::W_CHIPS;
+    std::vector<int8_t> wi(400), wq(400);
+    for (int j = 0; j < 400; ++j) {
+        const float b = w_bit(prn, j0 + j) ? -3.0f : 3.0f;
+        wi[(size_t)j] = q2(b * c);
+        wq[(size_t)j] = q2(b * s);
+    }
+    ring.push(j0, wi.data(), wq.data(), 400);
+    std::vector<int8_t> out((size_t)n);
+    for (float a : {axis, axis + 0.5f}) {
+        BOOST_CHECK_EQUAL(pw::fill_axis(t, prn, k0, n, ring, a, out.data()), 0);
+        int64_t sum = 0, mag = 0;
+        for (int x = 0; x < n; ++x) {
+            const int64_t k = k0 + x;
+            const int y = (t.chip(prn, k) ^ w_bit(prn, k / pw::W_CHIPS)) ? -1 : 1;
+            sum += y * out[(size_t)x];
+            mag += std::abs((int)out[(size_t)x]);
+        }
+        // Every chip agrees with Y, with one sign for the whole span.
+        BOOST_CHECK_EQUAL(std::abs(sum), mag);
+        BOOST_CHECK(mag >= 5 * (int64_t)n);
+        BOOST_CHECK((sum > 0) == (a == axis));
+    }
+    // Across the axis the dumps give next to nothing.
+    pw::fill_axis(t, prn, k0, n, ring, axis + 0.25f, out.data());
+    int64_t mag = 0;
+    for (int x = 0; x < n; ++x)
+        mag += std::abs((int)out[(size_t)x]);
+    BOOST_CHECK(mag <= 2 * (int64_t)n);
+}
+
 BOOST_AUTO_TEST_CASE(missing_dumps_leave_their_chips_out) {
     const gps_p::Tables t;
     pw::WRing ring(1 << 10);

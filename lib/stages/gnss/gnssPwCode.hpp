@@ -122,6 +122,50 @@ inline int fill(const gps_p::Tables& t, int prn, int64_t k0, int n, const WRing&
     return missing;
 }
 
+/// The level of the projection of a dump on the P(Y) axis at @p axis_cycles in its I/Q plane:
+/// 2 (I cos + Q sin), rounded, so 2-bit dumps (+-1, +-3) give at most +-8.
+inline int8_t on_axis(int8_t i, int8_t q, float c, float s) {
+    return (int8_t)std::lrintf(2.0f * ((float)i * c + (float)q * s));
+}
+
+/**
+ * As fill(), one real chip per week chip: P times the dump's level along the axis
+ * (@p axis_cycles, the sender's estimate of the P(Y) carrier's angle in the dump's I/Q plane,
+ * good mod half a cycle: the other half flips every chip, a constant sign on the replica).
+ * Returns the number of chips left at zero for want of a dump.
+ */
+inline int fill_axis(const gps_p::Tables& t, int prn, int64_t k0, int n, const WRing& w,
+                     float axis_cycles, int8_t* out) {
+    const float c = std::cos(2.0f * (float)M_PI * axis_cycles);
+    const float s = std::sin(2.0f * (float)M_PI * axis_cycles);
+    int missing = 0;
+    int64_t j = -1;
+    int8_t lvl = 0;
+    bool have = false;
+    for (int x = 0; x < n; ++x) {
+        const int64_t k = k0 + x;
+        if (k < 0 || k >= gps_p::WEEK_CHIPS) {
+            out[x] = 0;
+            ++missing;
+            continue;
+        }
+        const int64_t jk = k / W_CHIPS;
+        if (jk != j) {
+            int8_t wi, wq;
+            j = jk;
+            have = w.get(j, wi, wq);
+            lvl = have ? on_axis(wi, wq, c, s) : int8_t(0);
+        }
+        if (!have) {
+            out[x] = 0;
+            ++missing;
+            continue;
+        }
+        out[x] = t.chip(prn, k) ? (int8_t)-lvl : lvl;
+    }
+    return missing;
+}
+
 /**
  * The week chip index of the X1 epoch start that a tracked code phase belongs to.
  *
