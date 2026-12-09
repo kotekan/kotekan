@@ -19,8 +19,10 @@ when ``dtv_enabled`` is set, and ``dtv_runtime_bundle_dir`` and ``dtv_output_dir
 name the bundle and the output directory. No visibility or count consumer is
 routed through the detector.
 The detector drops the inputs flagged by ``bufferBadInputs``.
-It writes only the mask and ``dtv_stat``. A restart keeps the earlier files: the
-raw writers create ``dtv_output_dir`` if needed and number on from their last file.
+It writes only the mask and ``dtv_stat``, with ``hdf5FileWrite`` and
+``record_per_frame_metadata``, so each frame stores its json metadata rather than
+the full ``chordMetadata``. A restart keeps the earlier files: each run writes
+into its own ``acq_`` directory under ``dtv_output_dir``.
 
 ``DtvRfiMask`` accepts 8192- and 16384-sample blocks, and its RFImask has the
 shape ``[num_times/1024, F, 128]``. Both the visibility and count consumers

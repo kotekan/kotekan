@@ -501,7 +501,7 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
         )
         assert stage["in_buffers"]["host_bf_mask_ringbuffer"].endswith(f"_n{numa}")
         assert all(
-            row["kotekan_stage"] == "rawFileWrite"
+            row["kotekan_stage"] == "hdf5FileWrite"
             and row["file_name"].endswith(f"_n{numa}")
             for row in domain["write_dtv"].values()
         )
@@ -513,10 +513,10 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             "write_dtv",
         }
         assert list(domain["write_dtv"]) == ["mask", "stat"]
-        # a restart numbers on, and a missing output directory is created
+        # a restart writes a new acq directory, and every frame keeps its metadata
         for name in ("mask", "stat"):
-            raw = domain["write_dtv"][name]
-            assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
+            writer = domain["write_dtv"][name]
+            assert writer["acq_dir"] is True and writer["record_per_frame_metadata"] is True
 
 
 def test_chime_detector_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):

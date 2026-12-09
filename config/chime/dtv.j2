@@ -6,9 +6,9 @@
   Bundle profiles must use chime_freq_id; see docs/sphinx/user/modules/pilotproxy.rst.
   The detector zeroes the inputs flagged by bufferBadInputs.
   dtv_write_enabled (default false) writes the mask and the fine_decision_v3 statistic
-  [n_peak, d_rho] under dtv_output_dir. Without it they have no consumer and each frame
-  is dropped. The words are fixed (PilotProxy bind-fixed-words), so no product is
-  recorded for calibration.
+  [n_peak, d_rho] to HDF5 under dtv_output_dir, with the metadata of every frame.
+  Without it they have no consumer and each frame is dropped. The words are fixed
+  (PilotProxy bind-fixed-words), so no product is recorded for calibration.
 -#}
 {% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") %}
 {% set dtv_output_dir = dtv_output_dir|default("/scratch/dtv") %}
@@ -76,15 +76,14 @@
     write_dtv:
 {% for product in ["mask", "stat"] %}
         {{ product }}:
-            kotekan_stage: rawFileWrite
+            kotekan_stage: hdf5FileWrite
             in_buf: host_dtv_{{ product }}_buffer{{ numa_sfx }}
             base_dir: {{ dtv_output_dir }}
-            # A restart numbers on from the last file instead of overwriting the previous run.
-            create_base_dir: true
-            continue_numbering: true
+            # One acq_<start time> directory per run, so a restart keeps the previous files.
+            acq_dir: true
             file_name: dtv_{{ product }}{{ numa_sfx }}
-            file_ext: raw
-            num_frames_per_file: 1024
-            allow_ndarray: true
+            frames_per_file: 16384
+            # The small json metadata of every frame, instead of the full chordMetadata.
+            record_per_frame_metadata: true
 {% endfor %}
 {% endif %}
