@@ -8,6 +8,10 @@
   writes the detector's decision on each bound pilot frequency and 1 on every other
   frequency, or 1 everywhere without the detector, and leaves the RFImask unchanged.
   /updatable_config/dtv_mask_enabled switches it; while off every byte is 1.
+  dtv_relay (default false, with dtv_enabled and dtv_gate) puts DtvRelayReceiver between
+  DtvRfiMask and N2Accumulate: every bin of a relayed channel is kept only when the
+  channel's keep bit arrived from its pilot node. It needs dtv_relay_bundle_hash, and
+  takes dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
   Bundle profiles must use chime_freq_id; see docs/sphinx/user/modules/pilotproxy.rst.
   The detector zeroes the inputs flagged by bufferBadInputs.
   dtv_write_enabled (default false) writes the mask and the fine_decision_v3 statistic
@@ -102,7 +106,9 @@
 
     # One frame per correlation frame, 1 to keep a frequency and 0 to skip it. As deep as
     # the correlation buffer.
-    host_dtv_gate_buffer{{ numa_sfx }}:
+{%- set dtv_relay_on = dtv_enabled|default(false) and dtv_relay|default(false) %}
+{%- for gate_buffer in (["host_dtv_local_gate_buffer"] if dtv_relay_on else []) + ["host_dtv_gate_buffer"] %}
+    {{ gate_buffer }}{{ numa_sfx }}:
         kotekan_buffer: ndarray
         num_frames: gpu_buffer_depth
         value_type: uint8
@@ -111,13 +117,14 @@
         dimnames: ["Tc", "F"]
         dimscalings: [n2k_sub_integration_ntime, 1]
         metadata_pool: main_pool{{ numa_sfx }}
+{%- endfor %}
 
     write_dtv_gate:
         kotekan_stage: DtvRfiMask
         num_local_freq: num_freq_gpu_buf
         num_times: samples_per_data_set
         rfi_buf: host_rfi_RFImask_buffer{{ numa_sfx }}
-        out_dtv_gate_buf: host_dtv_gate_buffer{{ numa_sfx }}
+        out_dtv_gate_buf: {{ "host_dtv_local_gate_buffer" if dtv_relay_on else "host_dtv_gate_buffer" }}{{ numa_sfx }}
 {%- if dtv_enabled|default(false) %}
         dtv_buf: host_dtv_mask_buffer{{ numa_sfx }}
         stat_buf: host_dtv_stat_buffer{{ numa_sfx }}
@@ -126,4 +133,20 @@
         pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
 {%- endif %}
         enabled_updatable_config: /updatable_config/dtv_mask_enabled
+{%- if dtv_relay_on %}
+
+    # The relayed keep bits of the sister frequencies, from the pilot nodes
+    receive_dtv_relay:
+        kotekan_stage: DtvRelayReceiver
+        in_dtv_gate_buf: host_dtv_local_gate_buffer{{ numa_sfx }}
+        out_dtv_gate_buf: host_dtv_gate_buffer{{ numa_sfx }}
+        corr_buf: host_n2k_correlation_buffer{{ numa_sfx }}
+        relay_instrument: chime_upgrade
+        pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
+        relay_bundle_hash: "{{ dtv_relay_bundle_hash }}"
+        relay_permanent_freq_ids: {{ dtv_relay_permanent_freq_ids|default([]) }}
+        relay_port: {{ dtv_relay_port|default(11060) }}
+        relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
+        enabled_updatable_config: /updatable_config/dtv_mask_enabled
+{%- endif %}
 {%- endif %}
