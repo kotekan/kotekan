@@ -160,9 +160,18 @@ def repeat_drift(passes, repeat_s, match_s):
     return statistics.median(d) if len(d) >= 2 else 0.0
 
 
+# A "poor" line (its fit's chi over the product's limit, e.g. ~1 us clock jumps at daily uploads)
+# still predicts a pass to ~1.6 us, far closer than the table's base clock; a suspected clock step
+# or no live passes is not used.
+USABLE_STATUS = ("ok", "poor")
+# A line is used up to this long after the satellite's newest pass in the product (the product's
+# own window); its age at the pass goes into the corr as prior_age_h.
+MAX_PRIOR_AGE_H = 72.0
+
+
 def prior_term(rec, sat, repeat_s, match_s, max_k=4, sats=None, norad=None):
     """(corr, None) from the slow product's entry `sat` for this record, or (None, reason)."""
-    if sat.get("status") != "ok" or "clock" not in sat or "frame" not in sat:
+    if sat.get("status") not in USABLE_STATUS or "clock" not in sat or "frame" not in sat:
         return None, "product status %s" % sat.get("status")
     el = sat.get("elements") or [None, None, None]
     if not same_elements(rec, el[1]):
@@ -171,6 +180,9 @@ def prior_term(rec, sat, repeat_s, match_s, max_k=4, sats=None, norad=None):
     if not passes:
         return None, "no passes"
     tca = float(rec.get("tca_unix", 0.5 * (rec["t0_gpst"] + rec["t1_gpst"]) - gpst_of_unix(0.0)))
+    age_h = (tca - max(p["t_unix"] for p in passes)) / 3600.0
+    if age_h > MAX_PRIOR_AGE_H:
+        return None, "prior %.0f h old" % age_h
     best = None
     for k in range(max_k + 1):
         cand = [p for p in passes if abs(tca - (p["t_unix"] + k * repeat_s)) <= match_s]
@@ -191,7 +203,9 @@ def prior_term(rec, sat, repeat_s, match_s, max_k=4, sats=None, norad=None):
         best = (statistics.median(p["dt_s"] for p in passes), "median of %d passes" % len(passes), None)
     c = {"along_dt_s": round(float(best[0]), 4), "dR_m": sat["frame"]["dR_m"], "dN_m": sat["frame"]["dN_m"]}
     c.update(clock_terms(sat["clock"]))
-    c.update(src="prior", dt_from=best[1], dt_err_s=best[2])
+    c.update(src="prior", dt_from=best[1], dt_err_s=best[2], prior_age_h=round(age_h, 1))
+    if sat.get("status") != "ok":
+        c["prior_status"] = sat["status"]
     return c, None
 
 

@@ -75,6 +75,27 @@ class TestApply(unittest.TestCase):
         self.assertEqual(r[3]["clk_s"], -268.98e-6)
         self.assertEqual(doc["transits"], staging()["transits"])
 
+    def test_poor_prior_is_used_and_marked(self):
+        # a "poor" line still beats the base clock; a suspected step is not used
+        pr = prior()
+        pr["satellites"]["69582"]["status"] = "poor"
+        r = ca.apply(staging(), pr, None, DB)[0]["records_corr"]
+        self.assertAlmostEqual(r[0]["corr"]["clk_s"], -270e-6)
+        self.assertEqual(r[0]["corr"]["prior_status"], "poor")
+        pr["satellites"]["69582"]["status"] = "clock_step_suspect"
+        r = ca.apply(staging(), pr, None, DB)[0]["records_corr"]
+        self.assertNotIn("corr", r[0])
+        self.assertEqual(r[0]["clk_s"], -268.98e-6)
+
+    def test_prior_age(self):
+        r = ca.apply(staging(), prior(), None, DB)[0]["records_corr"]
+        self.assertIn("prior_age_h", r[0]["corr"])
+        pr = prior()
+        for q in pr["satellites"]["69582"]["passes"]:
+            q["t_unix"] -= 80 * 3600.0
+        r = ca.apply(staging(), pr, None, DB)[0]["records_corr"]
+        self.assertNotIn("corr", r[0])  # older than MAX_PRIOR_AGE_H: the base clock stays
+
     def test_live_takes_its_pass_only(self):
         doc, _ = ca.apply(staging(), prior(), live(), DB)
         r = doc["records_corr"]
