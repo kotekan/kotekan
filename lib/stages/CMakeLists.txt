@@ -50,6 +50,7 @@ add_library(
     gnss/gpsL1CCode.cpp
     gnss/gpsL2CCode.cpp
     gnss/qzssL6Code.cpp
+    gnss/gpsPCode.cpp
     gnss/gpsL5Code.cpp
     gnss/beidouB2aCode.cpp
     gnss/beidou3sCode.cpp

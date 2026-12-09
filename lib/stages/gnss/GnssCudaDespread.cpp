@@ -932,6 +932,27 @@ bool GnssCudaDespread::write_code_span(int p, long first, const int8_t* chips, l
     return true;
 }
 
+double GnssCudaDespread::code_phase_at(const Spec& sp, long long sample, double* cps_out) const {
+    const Impl& im = *_impl;
+    const double cps = im.bank.eff_chip_rate() / im.fs
+                       * (1.0 + im.bank.code_doppler_sign * sp.doppler_hz / im.bank.carrier_hz());
+    if (cps_out)
+        *cps_out = cps;
+    return im.cp_ref_for((double)im.bank.comb_mult() * sp.cp_seed, cps, sample);
+}
+
+void* GnssCudaDespread::device_code() const {
+    return _impl->d_code;
+}
+
+int GnssCudaDespread::code_offset(int p) const {
+    return _impl->code_offset[(size_t)p];
+}
+
+long GnssCudaDespread::code_length() const {
+    return _impl->code_len;
+}
+
 const float* GnssCudaDespread::last_rot(int p) const {
     if (!_impl->epl_rot || p < 0 || (size_t)p >= _impl->last_rot_ok.size()
         || !_impl->last_rot_ok[(size_t)p])

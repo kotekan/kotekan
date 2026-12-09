@@ -77,6 +77,13 @@ public:
     bool write_code_span(int p, long first, const int8_t* chips, long n,
                          void* stream /*cudaStream_t*/);
 
+    /// The device code table (int8 chips, every slot's code_length() entries), slot @p p's
+    /// offset in it, and a slot's length. A kernel that writes a slot's chips itself
+    /// (gnss_cuda::launch_pw_fill) must be enqueued on the stream the synthesis is.
+    void* device_code() const;
+    int code_offset(int p) const;
+    long code_length() const;
+
     /// Upload one record window ([hop][chan] complex float) for @ref despread_batch.
     void upload_window(const std::complex<float>* window, long long window_start_sample);
 
@@ -116,6 +123,11 @@ public:
     /// each {early, prompt, late}, summed over channels: amplitude, correlation and
     /// replica_energy as gnss::channelized_despread computes them.
     std::vector<std::array<gnss::DespreadResult, 3>> despread_batch(const std::vector<Spec>& specs);
+
+    /// The prompt code phase of @p sp at absolute sample @p sample, combined chips reduced mod
+    /// the code length as @ref build_jobs reduces it, and into @p cps (when given) its chips per
+    /// sample. For a caller that prepares the chips a record's synthesis will read.
+    double code_phase_at(const Spec& sp, long long sample, double* cps = nullptr) const;
 
     /// Cap the per-hop chip gather at @c n chips, a window centred on the PFB span (0 = the
     /// filter's full span, ~210 chips at CHORD: 65536 samples at 312.8 samples/chip). Synthesis

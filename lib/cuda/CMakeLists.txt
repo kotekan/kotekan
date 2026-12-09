@@ -37,6 +37,7 @@ add_library(
     cudaGnssPsiSynth.cu
     cudaGnssN2Gather.cu
     cudaGnssMirrorPack.cu
+    cudaGnssPwFill.cu
     cudaGnssBeamDump.cpp
     cudaGnssBeamDumpKernel.cu
     cudaGnssN2Project.cpp
@@ -224,6 +225,12 @@ target_include_directories(cuda_gnss_n2_project_test PRIVATE . ../stages/gnss)
 add_executable(cuda_gnss_mirror_pack_test cudaGnssMirrorPackTest.cpp)
 target_link_libraries(cuda_gnss_mirror_pack_test PRIVATE kotekan_cuda)
 target_include_directories(cuda_gnss_mirror_pack_test PRIVATE . ../stages/gnss ../core ../utils)
+
+# The semi-codeless P(Y) chip fill kernel vs its host reference (gnss::pw::fill_axis), every
+# chip, and its time at production shape. Run: ./lib/cuda/cuda_gnss_pw_fill_test [device]
+add_executable(cuda_gnss_pw_fill_test cudaGnssPwFillTest.cpp ../stages/gnss/gpsPCode.cpp)
+target_link_libraries(cuda_gnss_pw_fill_test PRIVATE kotekan_cuda)
+target_include_directories(cuda_gnss_pw_fill_test PRIVATE . ../stages/gnss)
 
 # DTV subtraction kernels (decode, beams, the fused correlation and subtraction pass,
 # re-quantisation, eigen start) vs a CPU reference on a synthetic 4+4b frame with a known impulse
