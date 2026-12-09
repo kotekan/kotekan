@@ -10,15 +10,19 @@ On the detector, ``receiver_channel_id_namespace`` must also be set to
 ``chime_freq_id``. The bundle must declare this namespace at its top level and
 in each profile, with ``receiver_channel_id`` values that match the metadata's
 ``coarse_freq`` IDs. When ``chime_channel_id`` is present, it
-must agree with the generic ID. Legacy CHORD-only bundles are still accepted
-with the default ``chord_freq_id`` setting.
+must agree with the generic ID. Every bundle, CHORD or CHIME, must be
+``fine_decision_v3`` and declare its namespace.
 
-``config/include/dtv_chime_upgrade.j2`` is an optional diagnostic template for
-the packed ``xposed_voltage`` ring. It uses streams 3 and 4 and writes the
-mask, power, and fine-support products. It is not part of the production
-template, and no visibility or count consumer is routed through the detector.
-Before the file is used, the stream allocation and metadata of the target
-configuration must be reviewed.
+``config/chime/dtv.j2`` is an optional diagnostic template for the packed
+``xposed_voltage`` ring. ``chime_upgrade_2numa.j2`` includes it in each NUMA domain
+when ``dtv_enabled`` is set, and ``dtv_runtime_bundle_dir`` and ``dtv_output_dir``
+name the bundle and the output directory. No visibility or count consumer is
+routed through the detector.
+The detector drops the inputs flagged by ``bufferBadInputs``.
+It writes only the mask and ``dtv_stat``, with ``hdf5FileWrite`` and
+``record_per_frame_metadata``, so each frame stores its json metadata rather than
+the full ``chordMetadata``. A restart keeps the earlier files: each run writes
+into its own ``acq_`` directory under ``dtv_output_dir``.
 
 ``DtvRfiMask`` accepts 8192- and 16384-sample blocks, and its RFImask has the
 shape ``[num_times/1024, F, 128]``. Both the visibility and count consumers
@@ -27,10 +31,10 @@ support identity stops the pipeline. Failure recovery and pairwise masking are
 not covered by this stage.
 
 Profiles marked ``archive_review_only`` are refused for active fine
-evaluation, even when their arithmetic fields have status ``calibrated``. A
-permanent reject-all binding bypasses detector evaluation and is accepted for
-these profiles. Such candidate thresholds are for archive review only, and
-telescope use requires qualified thresholds.
+evaluation, even when they have status ``calibrated``. The candidate builder of
+earlier PilotProxy releases wrote that mark, and current bundles do not carry
+it. A permanent reject-all binding bypasses detector evaluation and is accepted
+for these profiles.
 
 Validation
 ----------
@@ -42,11 +46,10 @@ integration fixture, the bundle is copied and its fine calibration is replaced
 with synthetic test thresholds, so the source bundle is never changed.
 
 For either geometry, ``tests/test_pilotproxy_integration.py`` is run with
-``-k 'receiver_geometry or receiver_namespace or archive_review'``. These tests
-compare the masks, frame powers, and fine support with integer CPU references,
-and they cover window reversal, blocks that cross input frames, ring reuse,
-namespace refusal, and candidate refusal. The rest of the CHORD integration
-suite applies to 64-sample bundles.
+``-k receiver_geometry``. This test compares the masks, statistics, fine
+powers, and fine support with integer CPU references, and it covers window
+reversal, blocks that cross input frames, and ring reuse. The rest of the CHORD
+integration suite applies to 64-sample bundles.
 
 With a CHIME bundle and ``PILOTPROXY_SOAK_FRAMES`` set,
 ``-k production_geometry_soak`` runs the full CHIME detector geometry. A run of
