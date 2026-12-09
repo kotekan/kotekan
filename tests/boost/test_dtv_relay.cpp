@@ -1,10 +1,12 @@
-// Boost tests for the DTV relay receiver: the release rules on a simulated clock, then the stage
+// Boost tests for the DTV relay: the packet and the pilot's decision, the receiver's release
+// rules on a simulated clock, then the stages
 
 #define BOOST_TEST_MODULE "test_dtv_relay"
 
 #include "CHIMETelescope.hpp"
 #include "Config.hpp"
 #include "DtvRelayReceiver.hpp"
+#include "DtvRelaySender.hpp"
 #include "NDArray.hpp"
 #include "StageFactory.hpp"
 #include "Telescope.hpp"
@@ -12,9 +14,11 @@
 #include "bufferContainer.hpp"
 #include "chordMetadata.hpp"
 #include "configUpdater.hpp"
+#include "dtv_relay_python_fixtures.hpp"
 #include "kotekanLoggingFixture.hpp"
 #include "prometheusMetrics.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <boost/test/included/unit_test.hpp>
 #include <chrono>
@@ -23,6 +27,8 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
+#include <poll.h>
 #include <random>
 #include <string>
 #include <sys/socket.h>
@@ -156,6 +162,42 @@ BOOST_AUTO_TEST_CASE(off_grid_frame_fails_the_format_check) {
     BOOST_CHECK(!decode(raw.data(), raw.size()));
     raw = encode({CHIME_UPGRADE, 29, FRAME0_NS, uint64_t(1001 * N_F), HASH, K}); // N_f 16384
     BOOST_CHECK(!decode(raw.data(), raw.size()));
+}
+
+BOOST_AUTO_TEST_CASE(pilot_decides_its_pair_at_the_fixed_word) {
+    const uint64_t u = 3 << 16;
+    BOOST_CHECK_EQUAL(decide(3, 1, u), K);
+    BOOST_CHECK_EQUAL(decide(4, 1, u), F);
+    BOOST_CHECK_EQUAL(decide(UNTESTED_N_PEAK, UNTESTED_D_RHO, u), D); // the detector did not test
+    BOOST_CHECK_EQUAL(decide(5, 0, u), D);                            // d_rho = 0 has no decision
+}
+
+BOOST_AUTO_TEST_CASE(keep_is_pilotproxy_v3_keep) {
+    const uint64_t top = UINT64_MAX;
+    BOOST_CHECK_EQUAL(keep(3, 1, 3 << 16), 1);
+    BOOST_CHECK_EQUAL(keep(3 * (1 << 16) + 1, 1 << 16, 3 << 16), 0);
+    BOOST_CHECK_EQUAL(keep(top, top, 1 << 16), 1);
+    BOOST_CHECK_EQUAL(keep(top, top - 1, 1 << 16), 0);
+    BOOST_CHECK_EQUAL(keep(top, 1, top), 0);
+    BOOST_CHECK_EQUAL(keep(0, 1, 1), 1);
+    BOOST_CHECK_EQUAL(keep(5, 0, top), -1);
+}
+
+BOOST_AUTO_TEST_CASE(packets_match_the_python_packer) {
+    for (const auto& c : python_fixtures::packets) {
+        const Packet p{c.instrument, c.channel, c.epoch, c.s, c.hash, c.this_frame, c.prev_frame};
+        BOOST_CHECK(encode(p) == c.raw);
+        const auto q = decode(c.raw.data(), c.raw.size());
+        BOOST_REQUIRE(q);
+        BOOST_CHECK(*q == p);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(decisions_match_the_python_reference) {
+    for (const auto& c : python_fixtures::decisions) {
+        BOOST_CHECK_EQUAL(keep(c.n_peak, c.d_rho, c.word), c.keep);
+        BOOST_CHECK_EQUAL(decide(c.n_peak, c.d_rho, c.word), c.decision);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(keep_bit_keeps_and_the_other_decisions_mask_at_once) {
@@ -561,10 +603,25 @@ namespace {
 const std::vector<int> stage_freq = {2531, 2532, 2870, 2048};
 constexpr int rows = 2;
 
-std::string write_bundle(const nlohmann::json& b) {
-    const std::string path = "/tmp/test_dtv_relay_" + std::to_string(getpid()) + ".json";
+std::string write_bundle(const nlohmann::json& b, const std::string& name = "") {
+    const std::string path = "/tmp/test_dtv_relay_" + name + std::to_string(getpid()) + ".json";
     std::ofstream(path) << b.dump();
     return path;
+}
+
+nlohmann::json base_config() {
+    return {{"cpu_affinity", {0}},
+            {"log_level", "ERROR"},
+            {"num_polarizations", 2},
+            {"num_dishes", 32},
+            {"telescope",
+             {{"name", "CHIMETelescope"},
+              {"sampling_rate_MHz", 800.0},
+              {"fft_length", 2048},
+              {"nyquist_zone", 2},
+              {"inst_lat", 50.0},
+              {"inst_long", -120.0}}},
+            {"gps_time", {{"frame0_nano", FRAME0_NS}}}};
 }
 
 struct StagePipeline {
@@ -593,28 +650,16 @@ struct StagePipeline {
         in = owned[0].get();
         out = owned[1].get();
         corr = owned[2].get();
-        nlohmann::json cfg = {{"cpu_affinity", {0}},
-                              {"log_level", "ERROR"},
-                              {"num_polarizations", 2},
-                              {"num_dishes", 32},
-                              {"telescope",
-                               {{"name", "CHIMETelescope"},
-                                {"sampling_rate_MHz", 800.0},
-                                {"fft_length", 2048},
-                                {"nyquist_zone", 2},
-                                {"inst_lat", 50.0},
-                                {"inst_long", -120.0}}},
-                              {"gps_time", {{"frame0_nano", FRAME0_NS}}},
-                              {"relay",
-                               {{"in_dtv_gate_buf", "in"},
-                                {"out_dtv_gate_buf", "out"},
-                                {"corr_buf", "corr"},
-                                {"relay_instrument", "pathfinder"},
-                                {"pilot_profiles_path", path},
-                                {"relay_bundle_hash", "0x123456789abcdef0"},
-                                {"relay_port", port},
-                                {"relay_multicast", false},
-                                {"relay_interface", "127.0.0.1"}}}};
+        nlohmann::json cfg = base_config();
+        cfg["relay"] = {{"in_dtv_gate_buf", "in"},
+                        {"out_dtv_gate_buf", "out"},
+                        {"corr_buf", "corr"},
+                        {"relay_instrument", "pathfinder"},
+                        {"pilot_profiles_path", path},
+                        {"relay_bundle_hash", "0x123456789abcdef0"},
+                        {"relay_port", port},
+                        {"relay_multicast", false},
+                        {"relay_interface", "127.0.0.1"}};
         if (!enabled) {
             cfg["dtv_mask_enabled"] = {
                 {"kotekan_update_endpoint", "json"}, {"enabled", false}, {"valid_at_time_ns", 0}};
@@ -793,4 +838,185 @@ BOOST_AUTO_TEST_CASE(stage_receives_23_groups_on_two_sockets) {
     const auto gate = *p.gate(0);
     for (int c = 14; c <= 36; ++c)
         BOOST_CHECK_EQUAL(gate[c - 14], c == 14 || c == 33 || c == 34 || c == 36);
+}
+
+// The sender, alone and with a receiver over loopback
+
+namespace {
+
+/// A pilot node: DtvRelaySender on a dtv_stat buffer of the given bins.
+struct SenderPipeline {
+    const std::vector<int> freq;
+    kotekan::Config config;
+    std::shared_ptr<metadataPool> pool;
+    std::unique_ptr<Buffer> stat;
+    kotekan::bufferContainer buffers;
+    std::unique_ptr<kotekan::Stage> stage;
+    std::string path;
+    int next_slot = 0;
+
+    SenderPipeline(std::vector<int> freq_, const nlohmann::json& settings) :
+        freq(std::move(freq_)),
+        pool(metadataPool::create(16, sizeof(chordMetadata), "sender_pool", "chordMetadata")),
+        stat(std::make_unique<Buffer>(4, freq.size() * 2 * sizeof(uint64_t), pool, "stat",
+                                      "standard", 0, false, false, std::vector<int>{}, true)),
+        path(write_bundle(bundle(), "sender_")) {
+        nlohmann::json cfg = base_config();
+        cfg["sender"] = {{"stat_buf", "stat"},
+                         {"relay_instrument", "pathfinder"},
+                         {"pilot_profiles_path", path},
+                         {"relay_bundle_hash", "0x123456789abcdef0"},
+                         {"relay_interface", "127.0.0.1"}};
+        cfg["sender"].update(settings);
+        config.update_config(cfg);
+        Telescope::instance(config);
+        buffers.add_buffer("stat", stat.get());
+        stat->register_producer("test");
+        auto makers = kotekan::StageFactoryRegistry::get_registered_stages();
+        stage.reset(makers.at("DtvRelaySender")->create(config, "/sender", buffers));
+        stage->start();
+    }
+
+    ~SenderPipeline() {
+        stat->send_shutdown_signal();
+        stage->stop();
+        stage->join();
+        kotekan::prometheus::Metrics::instance().remove_stage_metrics("/sender");
+        std::remove(path.c_str());
+    }
+
+    /// Give the stage the statistic of frame f, and wait for it to be released.
+    void fill(int64_t f, const std::vector<std::pair<uint64_t, uint64_t>>& rows) {
+        const int slot = next_slot;
+        next_slot = (next_slot + 1) % 4;
+        BOOST_REQUIRE(stat->wait_for_empty_frame("test", slot));
+        stat->allocate_new_metadata_object(slot);
+        auto meta = get_chord_metadata(stat.get(), slot);
+        meta->set_fpga_seq_num(f * N_F);
+        meta->set_coarse_freq(freq);
+        uint64_t* pair = reinterpret_cast<uint64_t*>(stat->frames[slot]);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            pair[2 * i] = rows[i].first;
+            pair[2 * i + 1] = rows[i].second;
+        }
+        stat->mark_frame_full("test", slot);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!stat->is_frame_empty(slot) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        BOOST_REQUIRE(stat->is_frame_empty(slot));
+    }
+};
+
+/// A unicast socket on 127.0.0.1:port that collects datagrams.
+struct Capture {
+    int s;
+    explicit Capture(int port) : s(socket(AF_INET, SOCK_DGRAM, 0)) {
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(port);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        BOOST_REQUIRE_EQUAL(bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    }
+    ~Capture() {
+        close(s);
+    }
+    /// The next datagram, or nothing after the timeout.
+    std::optional<std::array<uint8_t, PACKET_SIZE>> next(int timeout_ms = 2000) {
+        pollfd fd{s, POLLIN, 0};
+        if (poll(&fd, 1, timeout_ms) <= 0)
+            return std::nullopt;
+        std::array<uint8_t, PACKET_SIZE> raw{};
+        BOOST_CHECK_EQUAL(recv(s, raw.data(), raw.size(), 0), ssize_t(PACKET_SIZE));
+        return raw;
+    }
+};
+
+/// The sender counts after it sends, so a test waits for its metrics.
+bool wait_metric(const std::string& line) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!has_metric(line) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return has_metric(line);
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> pilot_rows(uint64_t n18, uint64_t n29) {
+    return {{n18, 1}, {n29, 1}}; // the words are 3 and 2: n_peak 3 and 2 keep, 4 and 3 flag
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(sender_matches_the_python_sender) {
+    const int port = 20000 + getpid() % 20000;
+    Capture c18(port + 1), c29(port + 2);
+    std::map<int, std::vector<std::array<uint8_t, PACKET_SIZE>>> got, want;
+    {
+        SenderPipeline tx(python_fixtures::sender_freq,
+                          {{"relay_port", port},
+                           {"relay_multicast", false},
+                           {"relay_fanout",
+                            {{"18", {"127.0.0.1:" + std::to_string(port + 1)}},
+                             {"29", {"127.0.0.1:" + std::to_string(port + 2)}}}}});
+        for (int i = 0; i < python_fixtures::sender_frames; ++i) {
+            const int f = python_fixtures::sender_first + i;
+            if (std::count(python_fixtures::sender_skipped.begin(),
+                           python_fixtures::sender_skipped.end(), f))
+                continue;
+            tx.fill(f, python_fixtures::sender_stat[i]);
+        }
+        for (const auto& [c, raw] : python_fixtures::sender_packets) {
+            want[c].push_back(raw);
+            const auto r = (c == 18 ? c18 : c29).next();
+            BOOST_REQUIRE(r);
+            got[c].push_back(*r);
+        }
+        BOOST_CHECK(!c18.next(20) && !c29.next(20));
+        const std::string stage = "{stage_name=\"/sender\",";
+        BOOST_CHECK(wait_metric("kotekan_dtvrelaysender_sent_packets_total" + stage
+                                + "channel=\"29\"} 7\n"));
+        BOOST_CHECK(wait_metric("kotekan_dtvrelaysender_decisions_total" + stage
+                                + "channel=\"18\",decision=\"no_decision\"} 1\n"));
+    }
+    BOOST_CHECK(got == want);
+}
+
+BOOST_AUTO_TEST_CASE(sender_counts_send_errors_and_keeps_going) {
+    // broadcast without SO_BROADCAST: every send fails at once
+    const int port = 20000 + getpid() % 20000;
+    SenderPipeline tx({2531, 2869}, {{"relay_port", port},
+                                     {"relay_multicast", false},
+                                     {"relay_fanout", {{"18", {"255.255.255.255"}}}}});
+    for (int f = 0; f < 6; ++f)
+        tx.fill(1000 + f, pilot_rows(3, 2));
+    BOOST_CHECK(wait_metric("kotekan_dtvrelaysender_send_errors_total{stage_name=\"/sender\","
+                            "channel=\"18\",reason=\"other\"} 6\n"));
+    BOOST_CHECK(wait_metric("kotekan_dtvrelaysender_decisions_total{stage_name=\"/sender\","
+                            "channel=\"29\",decision=\"keep\"} 6\n"));
+}
+
+BOOST_AUTO_TEST_CASE(sender_to_receiver_round_trip) {
+    // the receiver holds sisters of 18 and 29 and a bin in no channel; the sender their pilots
+    for (const bool multicast : {true, false}) {
+        BOOST_TEST_CONTEXT("multicast " << multicast) {
+            StagePipeline rx({{"relay_multicast", multicast}}, true, {2532, 2870, 2048});
+            nlohmann::json settings = {{"relay_port", rx.port}, {"relay_multicast", multicast}};
+            if (!multicast)
+                settings["relay_fanout"] = {{"18", {"127.0.0.1"}}, {"29", {"127.0.0.1"}}};
+            SenderPipeline tx({2531, 2869}, settings);
+            rx.stage->start();
+            BOOST_REQUIRE_EQUAL(rx.epoch, FRAME0_NS);
+            // n_peak per frame for 18 and 29, and the gate the receiver writes
+            const std::vector<std::tuple<uint64_t, uint64_t, std::vector<int>>> frames = {
+                {3, 2, {1, 1, 1}}, {4, 2, {0, 1, 1}}, {3, 3, {1, 0, 1}}, {4, 3, {0, 0, 1}}};
+            for (size_t i = 0; i < frames.size(); ++i) {
+                const auto& [n18, n29, gate] = frames[i];
+                rx.fill(i, {1, 1, 1});
+                tx.fill(1000 + i, pilot_rows(n18, n29));
+                const auto out = rx.gate(i);
+                BOOST_REQUIRE(out);
+                BOOST_CHECK(*out == gate);
+            }
+            BOOST_CHECK(wait_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
+                                    "channel=\"29\",code=\"kept\"} 2\n"));
+        }
+    }
 }
