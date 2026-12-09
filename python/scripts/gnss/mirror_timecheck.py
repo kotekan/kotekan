@@ -112,7 +112,10 @@ def obs_rows(obs_dir, chain, t0_gps, t1_gps):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("dump")
-    ap.add_argument("--obs-dir", default="/home/lwlab/gnss/bladerf/obs")
+    ap.add_argument(
+        "--obs-dir",
+        default=os.environ.get("GNSS_OBS_DIR", "/home/lwlab/gnss/bladerf/obs"),
+    )
     ap.add_argument("--chain", default="gps_l2c")
     ap.add_argument("--rest", default="http://localhost:12048")
     ap.add_argument("--band", default="mirror/band")

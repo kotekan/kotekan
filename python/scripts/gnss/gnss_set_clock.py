@@ -20,7 +20,9 @@ import sys
 
 import gnss_skytime
 
-FILE = "/home/lwlab/gnss/bladerf/clock_offset.json"
+FILE = os.path.join(
+    os.environ.get("GNSS_BLADERF_DIR", "/home/lwlab/gnss/bladerf"), "clock_offset.json"
+)
 
 
 def read_offset(path):

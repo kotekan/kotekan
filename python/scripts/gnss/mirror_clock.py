@@ -122,7 +122,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--rest", default="http://localhost:12048")
     ap.add_argument("--band", default="mirror/band")
-    ap.add_argument("--obs-dir", default="/home/lwlab/gnss/bladerf/obs")
+    ap.add_argument(
+        "--obs-dir",
+        default=os.environ.get("GNSS_OBS_DIR", "/home/lwlab/gnss/bladerf/obs"),
+    )
     ap.add_argument("--chain", default="gps_l2c")
     ap.add_argument("--check-chain", default="gps_l5")
     ap.add_argument("--window-s", type=float, default=30.0)

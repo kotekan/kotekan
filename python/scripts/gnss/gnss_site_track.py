@@ -32,6 +32,7 @@ Only offsets are logged.
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -116,7 +117,12 @@ def main(argv=None):
     ap.add_argument("--mode", choices=("refine", "mobile"), default="refine")
     ap.add_argument("--yaml", required=True, help="the broker yaml holding the site")
     ap.add_argument("--broker", default="http://127.0.0.1:12060")
-    ap.add_argument("--obs-glob", default="/home/lwlab/gnss/bladerf/obs/*.jsonl")
+    ap.add_argument(
+        "--obs-glob",
+        default=os.path.join(
+            os.environ.get("GNSS_OBS_DIR", "/home/lwlab/gnss/bladerf/obs"), "*.jsonl"
+        ),
+    )
     ap.add_argument("--every-s", type=float, help="solve period (60 refine, 5 mobile)")
     ap.add_argument("--move-m", type=float, default=10.0, help="refine: move when over")
     ap.add_argument("--confirm", type=int, default=4, help="refine: solves that agree")

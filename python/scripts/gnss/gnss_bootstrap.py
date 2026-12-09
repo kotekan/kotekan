@@ -53,8 +53,8 @@ import gnss_site_track
 import gnss_skytime
 
 KOTEKAN = "http://localhost:12048"
-B = "/home/lwlab/gnss/bladerf"
-YAML = B + "/broker/chains_l5.yaml"
+B = os.environ.get("GNSS_BLADERF_DIR", "/home/lwlab/gnss/bladerf")
+YAML = os.environ.get("GNSS_SITE_YAML", B + "/broker/chains_l5.yaml")
 FS = Decimal("122.88e6")
 NFFT = 64
 HOPS_PER_S = 1920000

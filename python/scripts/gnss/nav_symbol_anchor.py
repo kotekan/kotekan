@@ -504,13 +504,17 @@ def main():
     )
     ap.add_argument(
         "--marks-dir",
-        default="/home/lwlab/gnss/bladerf/navdec",
+        default=os.path.join(
+            os.environ.get("GNSS_BLADERF_DIR", "/home/lwlab/gnss/bladerf"), "navdec"
+        ),
         help="where nav_decode writes its --timemarks-file",
     )
     ap.add_argument("--every-s", type=float, default=2.0)
     ap.add_argument(
         "--broker-yaml",
-        default="/home/lwlab/gnss/bladerf/broker/chains_l5.yaml",
+        default=os.environ.get(
+            "GNSS_SITE_YAML", "/home/lwlab/gnss/bladerf/broker/chains_l5.yaml"
+        ),
         help="the site (lat, lon, alt) for the geometry anchors",
     )
     run(ap.parse_args())
