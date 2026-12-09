@@ -267,6 +267,46 @@ runs with or without ``dtv_enabled``, and adds the
 ``/updatable_config/dtv_mask_enabled`` switch.
 
 
+DTV relay receiver
+==================
+
+With ``dtv_relay: true`` (default false, with ``dtv_gate``; on CHIME also
+``dtv_enabled``), ``DtvRfiMask`` writes the local gate to
+``host_dtv_local_gate_buffer`` and ``DtvRelayReceiver`` writes the gate that
+``N2Accumulate`` reads. The receiver takes the keep bit of each relayed channel
+from its pilot node: one 32-byte packet per frame and channel, carrying the
+decisions of frames ``s`` and ``s - N_f``, sent to one UDP multicast group per
+channel (``239.77.0.0`` plus the channel, port ``dtv_relay_port``, default
+11060), matched by FPGA sequence number. It joins at most 20 groups per socket.
+The relayed set, the bin membership and the permanent list ``P``
+(``dtv_relay_permanent_freq_ids``) follow the dtv-relay integration guide, and
+packets with another epoch or bundle hash (``dtv_relay_bundle_hash``) are refused.
+
+Every bin of a relayed channel is kept only when the channel's keep bit arrived
+for the frame; the other bins keep the local byte. A channel whose pilot bin is
+on the node takes its decision from the local gate byte of that bin. A frame
+waits until every relayed channel on the node is resolved:
+
+- a packet for frame ``f`` masks every waiting frame at or before ``f - 2``
+  (gap);
+- a frame still waiting 2 frame periods after its write is masked (timeout);
+- when the correlation buffer has all but one frame full and one of them waits
+  on the receiver, the oldest waiting frame is masked (end of queue);
+- after 3 writes with no packet of a channel, frames that time out are counted
+  as link-down, and an error is logged after 1 s; link-down masks nothing early;
+- a frame once masked stays masked, and the late decision is counted.
+
+``/dtv_mask_enabled`` switches the receiver with the gate: while off, a frame
+gets the local gate unchanged. The metrics are
+``kotekan_dtvrelayreceiver_released_total{channel, code}`` (code ``kept``,
+``dtv``, ``no_decision``, ``gap``, ``timeout``, ``queue_end``, ``link_down``,
+``epoch`` or ``off``), ``kotekan_dtvrelayreceiver_refused_packets_total{reason}``,
+``kotekan_dtvrelayreceiver_late_decisions_total``,
+``kotekan_dtvrelayreceiver_link_down{channel}``,
+``kotekan_dtvrelayreceiver_link_down_alarms_total{channel}`` and
+``kotekan_dtvrelayreceiver_waiting_frames``.
+
+
 GPU streams
 ===========
 
