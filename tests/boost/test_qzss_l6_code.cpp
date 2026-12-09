@@ -1,5 +1,6 @@
 #define BOOST_TEST_MODULE "test_qzss_l6_code"
 
+#include "gnssSignal.hpp" // for QZSS_L6D, QZSS_L6E, prn_map_error
 #include "qzssL6Code.hpp"
 
 #include <boost/test/included/unit_test.hpp> // for BOOST_PP_IIF_1, BOOST_CHECK_EQUAL
@@ -35,4 +36,14 @@ BOOST_AUTO_TEST_CASE(first_chips_of_201_and_211) {
 BOOST_AUTO_TEST_CASE(prn_out_of_range) {
     BOOST_CHECK_THROW(qzss::generate_l6_code(192), std::out_of_range);
     BOOST_CHECK_THROW(qzss::generate_l6_code(213), std::out_of_range);
+}
+
+// /set_prns: L6D takes its own PRNs 193..202 and L6E its 203..212, never the other code's.
+BOOST_AUTO_TEST_CASE(set_prns_ranges_per_code) {
+    BOOST_CHECK(gnss::prn_map_error(gnss::QZSS_L6D, {201}).empty());
+    BOOST_CHECK(!gnss::prn_map_error(gnss::QZSS_L6D, {211}).empty());
+    BOOST_CHECK(gnss::prn_map_error(gnss::QZSS_L6E, {211}).empty());
+    BOOST_CHECK(gnss::prn_map_error(gnss::QZSS_L6E, {212}).empty());
+    BOOST_CHECK(!gnss::prn_map_error(gnss::QZSS_L6E, {201}).empty());
+    BOOST_CHECK(!gnss::prn_map_error(gnss::QZSS_L6E, {213}).empty());
 }

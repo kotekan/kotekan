@@ -22,6 +22,7 @@ namespace qzss {
 constexpr int L6_CODE_LENGTH = 10230; ///< chips per code (4 ms @ 2.5575 Mcps)
 constexpr int L6_PRN_MIN = 193;       ///< L6D: 193..202; L6E: 203..212
 constexpr int L6_PRN_MAX = 212;
+constexpr int L6E_PRN_MIN = 203; ///< the first L6E (Code 2) PRN
 
 /**
  * @brief Generate the L6 code for a PRN as bipolar +1 / -1.

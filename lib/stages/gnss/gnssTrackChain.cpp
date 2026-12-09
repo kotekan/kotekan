@@ -238,6 +238,13 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
         FATAL_ERROR("cudaGnssChordTrack: {:s} is code shift keyed, which psi_synth does not "
                     "despread",
                     sig->name);
+    // A code shift keyed symbol is one code period, and only its streamed shift makes the replica.
+    if (_csk
+        && (_set_nav_ep.empty() || nav_frame_chips != code_chips || nav_symbol_chips != code_chips))
+        FATAL_ERROR("cudaGnssChordTrack: {:s} is code shift keyed: it needs "
+                    "set_nav_symbols_endpoint, and nav_frame_chips and nav_symbol_chips of one "
+                    "code period ({:d} chips)",
+                    sig->name, code_chips);
     // The Psi kernel flips sign at code-period wraps only.
     if (psi_synth && !_set_nav_ep.empty() && nav_symbol_chips != code_chips)
         FATAL_ERROR("cudaGnssChordTrack: under psi_synth a streamed symbol is one code period "

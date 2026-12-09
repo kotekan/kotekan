@@ -12,8 +12,9 @@
 #ifndef GNSS_SIGNAL_HPP
 #define GNSS_SIGNAL_HPP
 
-#include "gpsCACode.hpp" // for SBAS_PRN_MIN, SBAS_PRN_MAX
-#include "gpsL5Code.hpp" // for QZSS_PRN_MIN, QZSS_PRN_MAX
+#include "gpsCACode.hpp"  // for SBAS_PRN_MIN, SBAS_PRN_MAX
+#include "gpsL5Code.hpp"  // for QZSS_PRN_MIN, QZSS_PRN_MAX
+#include "qzssL6Code.hpp" // for L6E_PRN_MIN, L6_PRN_MAX
 
 #include <string> // for string
 #include <vector> // for vector
@@ -1154,6 +1155,8 @@ inline bool is_qzss(const SignalDescriptor& s) {
 
 /// The lowest PRN /set_prns takes for a signal (see max_prn).
 inline int min_prn(const SignalDescriptor& s) {
+    if (std::string(s.name) == "QZSS_L6E")
+        return qzss::L6E_PRN_MIN;
     if (is_qzss(s))
         return gps::QZSS_PRN_MIN;
     return is_sbas(s) ? gps::SBAS_PRN_MIN : 1;
@@ -1161,12 +1164,15 @@ inline int min_prn(const SignalDescriptor& s) {
 
 /// The highest PRN /set_prns takes for a signal. SBAS signals take 120..158, the SBAS rows of
 /// the C/A and L5 code tables, and QZSS signals 193..202, the QZSS rows of the L5 and L2C tables
-/// (their other rows are GPS satellites). GW_1202 numbers its satellites by G2' phase, 1..2047. The
-/// other signals take 1..63, BeiDou's range and the widest GNSS table; a PRN outside a narrower
-/// generator's range is refused when the swap applies.
+/// (their other rows are GPS satellites); QZSS L6 has two codes, L6D 193..202 and L6E 203..212.
+/// GW_1202 numbers its satellites by G2' phase, 1..2047. The other signals take 1..63, BeiDou's
+/// range and the widest GNSS table; a PRN outside a narrower generator's range is refused when the
+/// swap applies.
 inline int max_prn(const SignalDescriptor& s) {
     if (std::string(s.name) == "GW_1202" || std::string(s.name) == "CS_1176")
         return 2047;
+    if (std::string(s.name) == "QZSS_L6E")
+        return qzss::L6_PRN_MAX;
     if (is_qzss(s))
         return gps::QZSS_PRN_MAX;
     return is_sbas(s) ? gps::SBAS_PRN_MAX : 63;
