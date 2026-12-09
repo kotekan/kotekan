@@ -18,6 +18,7 @@
 #include "kotekanLogging.hpp"         // for kotekanLogging
 #include "restServer.hpp"             // for connectionInstance
 
+#include <chrono> // for steady_clock
 #include <map>    // for map
 #include <memory> // for shared_ptr, unique_ptr
 #include <mutex>  // for mutex
@@ -88,7 +89,9 @@ namespace gnss {
  *                       as gnss::NavSymbolRing keys it. A seed's nav_frame_at_ref is then the
  *                       index of the frame its code phase 0 falls in (gnss::nav_symbol_index),
  *                       and a record whose symbols are all held has their signs wiped from its
- *                       replica.
+ *                       replica. QZSS_L6D and QZSS_L6E are code shift keyed: their rows carry
+ *                       values, a list of code shifts 0..255, instead of signs, and the replica
+ *                       of each symbol is the code shifted by its value. Not under psi_synth.
  * @conf nav_frame_chips  Int, default the code length. Component chips per unit of a seed's
  *                       nav_frame_at_ref: the broker counts its primary periods (GLO_L2P: 1 ms,
  *                       5110 chips, of the 1 s code).
@@ -320,7 +323,15 @@ private:
     long nav_frame_chips = 0, nav_symbol_chips = 0;
     /// Streamed data symbols per PRN, written by set_nav_symbols, read by record_specs.
     std::mutex nav_mtx;
-    std::map<int, gnss::NavSymbolRing> nav_rings;
+    std::map<int, gnss::NavSymbolRing<int8_t>> nav_rings;
+    /// The signal is code shift keyed (QZSS L6): its streamed symbols are code shifts, held in
+    /// csk_rings instead of nav_rings.
+    bool _csk = false;
+    std::map<int, gnss::NavSymbolRing<uint8_t>> csk_rings;
+    /// Records of seeds that index the stream, and those whose symbols were all held, since
+    /// the last log line (record_specs only, the GPU thread).
+    long long _nav_tried = 0, _nav_held = 0;
+    std::chrono::steady_clock::time_point _nav_log_t = std::chrono::steady_clock::now();
     /// The signal has a per-PRN overlay (gnss::prn_overlay), and each PRN's, made at its first
     /// record. record_specs only (the GPU thread).
     bool _has_prn_overlay = false;

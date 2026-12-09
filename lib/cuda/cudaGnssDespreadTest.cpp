@@ -482,6 +482,65 @@ int main(int argc, char** argv) {
                 cudaFree(d_nen);
             }
 
+            // --- Code shift keying on the waveform path: job 0's middle symbol is shifted by
+            // csk chips. Over that symbol's hops its wave rows must match a job whose code phase
+            // is advanced by the same chips, and elsewhere the unshifted rows exactly.
+            {
+                std::vector<gnss_cuda::DespreadJob> cj = jobs, rj = jobs;
+                const int e1 = n_hops / 3, e2 = 2 * n_hops / 3;
+                const int sh = 74;
+                cj[0].nav_n = 3;
+                cj[0].nav_edge[0] = e1;
+                cj[0].nav_edge[1] = e2;
+                cj[0].nav[0] = cj[0].nav[1] = cj[0].nav[2] = 1;
+                cj[0].csk[1] = sh;
+                rj[0].cp_ref = std::fmod(jobs[0].cp_ref + sh, (double)jobs[0].code_len);
+                const size_t nw = (size_t)3 * n_spec * n_chan * n_hops;
+                std::vector<float2> w0(nw), wc_(nw), wr(nw);
+                CK(cudaMemcpy(w0.data(), d_wave, nw * sizeof(float2), cudaMemcpyDeviceToHost));
+                gnss_cuda::DespreadJob* d_cj = nullptr;
+                float2* d_cw = nullptr;
+                double* d_cen = nullptr;
+                CK(cudaMalloc(&d_cj, cj.size() * sizeof(gnss_cuda::DespreadJob)));
+                CK(cudaMalloc(&d_cw, nw * sizeof(float2)));
+                CK(cudaMalloc(&d_cen, (size_t)4 * n_spec * n_chan * sizeof(double)));
+                for (int pass_i = 0; pass_i < 2; ++pass_i) {
+                    const auto& jj = pass_i == 0 ? cj : rj;
+                    CK(cudaMemcpy(d_cj, jj.data(), jj.size() * sizeof(gnss_cuda::DespreadJob),
+                                  cudaMemcpyHostToDevice));
+                    CK(gnss_cuda::launch_waveform(d_code, d_cj, n_spec, n_chan, p, nullptr, d_cw,
+                                                  d_cen, 0));
+                    CK(cudaDeviceSynchronize());
+                    CK(cudaMemcpy(pass_i == 0 ? wc_.data() : wr.data(), d_cw, nw * sizeof(float2),
+                                  cudaMemcpyDeviceToHost));
+                }
+                long outside = 0;
+                double dmax = 0.0, amax = 0.0, moved = 0.0;
+                for (int b = 0; b < n_spec; ++b)
+                    for (int t = 0; t < 3; ++t)
+                        for (int c = 0; c < n_chan; ++c)
+                            for (int m = 0; m < n_hops; ++m) {
+                                const size_t k = ((size_t)(3 * b + t) * n_chan + c) * n_hops + m;
+                                if (b != 0 || m < e1 || m >= e2) {
+                                    outside += wc_[k].x != w0[k].x || wc_[k].y != w0[k].y;
+                                    continue;
+                                }
+                                dmax = std::max(dmax, (double)std::hypot(wc_[k].x - wr[k].x,
+                                                                         wc_[k].y - wr[k].y));
+                                amax = std::max(amax, (double)std::hypot(wr[k].x, wr[k].y));
+                                moved = std::max(moved, (double)std::hypot(wc_[k].x - w0[k].x,
+                                                                           wc_[k].y - w0[k].y));
+                            }
+                const bool csk_ok = outside == 0 && dmax <= 1e-4 * amax && moved > 0.1 * amax;
+                printf("waveform code shift: %ld samples outside the shifted symbol differ, "
+                       "inside |shifted - advanced job| %.2e of %.2e (moved %.2e): %s\n",
+                       outside, dmax, amax, moved, csk_ok ? "OK" : "FAIL");
+                pass &= csk_ok;
+                cudaFree(d_cj);
+                cudaFree(d_cw);
+                cudaFree(d_cen);
+            }
+
             // --- E/L from the prompt (launch_waveform's rot) vs the fused kernel's own E/L ---
             // Row 0 (the prompt - ds trial) is the prompt rotated by +2 pi (f_c - f_car)
             // ds/cps/fs on the channel at f_c; row 2 the opposite (the sign is empirical). The

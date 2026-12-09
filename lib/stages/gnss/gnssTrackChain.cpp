@@ -233,6 +233,11 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
         FATAL_ERROR("cudaGnssChordTrack: nav_symbol_chips {:d} must be a multiple of "
                     "nav_frame_chips {:d} that divides the code length {:d}",
                     nav_symbol_chips, nav_frame_chips, code_chips);
+    _csk = std::string(sig->name) == "QZSS_L6D" || std::string(sig->name) == "QZSS_L6E";
+    if (_csk && psi_synth)
+        FATAL_ERROR("cudaGnssChordTrack: {:s} is code shift keyed, which psi_synth does not "
+                    "despread",
+                    sig->name);
     // The Psi kernel flips sign at code-period wraps only.
     if (psi_synth && !_set_nav_ep.empty() && nav_symbol_chips != code_chips)
         FATAL_ERROR("cudaGnssChordTrack: under psi_synth a streamed symbol is one code period "
@@ -360,13 +365,30 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             const long long q0 = gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pr.phase_now);
             const long long n_span =
                 gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pe.phase_now) - q0 + 1;
+            ++_nav_tried;
             if (q0 >= 0 && n_span >= 1 && n_span <= GnssCudaDespread::Spec::NAV_N) {
                 std::lock_guard<std::mutex> lk(nav_mtx);
-                const auto it = nav_rings.find(prns[(size_t)p]);
-                if (it != nav_rings.end() && it->second.get(q0, (int)n_span, sp.nav.data())) {
-                    std::fill(sp.nav.begin() + n_span, sp.nav.end(), sp.nav[n_span - 1]);
-                    sp.nav_on = true;
-                    sp.nav_symbol_chips = S;
+                if (_csk) {
+                    // Code shift keyed: symbol k's replica is the code shifted by its value, in
+                    // combined chips.
+                    std::array<uint8_t, GnssCudaDespread::Spec::NAV_N> v{};
+                    const auto it = csk_rings.find(prns[(size_t)p]);
+                    if (it != csk_rings.end() && it->second.get(q0, (int)n_span, v.data())) {
+                        for (int k = 0; k < GnssCudaDespread::Spec::NAV_N; ++k)
+                            sp.csk[k] = (int16_t)(cm * v[std::min(k, (int)n_span - 1)]);
+                        sp.nav.fill(1);
+                        sp.nav_on = true;
+                        sp.nav_symbol_chips = S;
+                        ++_nav_held;
+                    }
+                } else {
+                    const auto it = nav_rings.find(prns[(size_t)p]);
+                    if (it != nav_rings.end() && it->second.get(q0, (int)n_span, sp.nav.data())) {
+                        std::fill(sp.nav.begin() + n_span, sp.nav.end(), sp.nav[n_span - 1]);
+                        sp.nav_on = true;
+                        sp.nav_symbol_chips = S;
+                        ++_nav_held;
+                    }
                 }
             }
         }
@@ -410,6 +432,15 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         if (slot2spec)
             slot2spec[p] = (int)specs.size();
         specs.push_back(sp);
+    }
+    // The streamed symbols' coverage: a record whose symbols were not all held is despread
+    // without them (no wipe, or the unshifted code), so its seed's lane carries less signal.
+    const auto now = std::chrono::steady_clock::now();
+    if (_nav_tried > 0 && now - _nav_log_t >= std::chrono::seconds(60)) {
+        INFO_NON_OO("cudaGnssChordTrack: {:s}: streamed symbols held for {:d} of {:d} records",
+                    sig->name, _nav_held, _nav_tried);
+        _nav_tried = _nav_held = 0;
+        _nav_log_t = now;
     }
     return specs;
 }
@@ -699,6 +730,7 @@ void TrackChain::set_nav_symbols_callback(kotekan::connectionInstance& conn,
         int prn;
         long long sym0;
         std::vector<int8_t> signs;
+        std::vector<uint8_t> values;
         uint32_t stream_id;
     };
     std::vector<Row> rows;
@@ -710,9 +742,24 @@ void TrackChain::set_nav_symbols_callback(kotekan::connectionInstance& conn,
             Row row{r.at("prn").get<int>(),
                     r.at("sym0").get<long long>(),
                     {},
+                    {},
                     r.value("stream_id", (uint32_t)0)};
+            if (_csk) {
+                const auto& v = r.at("values");
+                if (!v.is_array() || v.size() > (size_t)gnss::NavSymbolRing<uint8_t>::N)
+                    throw std::runtime_error("values: an array of at most a ring's symbols");
+                row.values.reserve(v.size());
+                for (const auto& x : v) {
+                    const int n = x.get<int>();
+                    if (n < 0 || n > 255)
+                        throw std::runtime_error("values: code shifts 0..255");
+                    row.values.push_back((uint8_t)n);
+                }
+                rows.push_back(std::move(row));
+                continue;
+            }
             const std::string s = r.at("signs").get<std::string>();
-            if (s.size() > (size_t)gnss::NavSymbolRing::N)
+            if (s.size() > (size_t)gnss::NavSymbolRing<int8_t>::N)
                 throw std::runtime_error("more signs than a ring holds");
             row.signs.reserve(s.size());
             for (char c : s) {
@@ -729,8 +776,12 @@ void TrackChain::set_nav_symbols_callback(kotekan::connectionInstance& conn,
     }
     {
         std::lock_guard<std::mutex> lk(nav_mtx);
-        for (const auto& r : rows)
-            nav_rings[r.prn].put(r.sym0, (int)r.signs.size(), r.signs.data(), r.stream_id);
+        for (const auto& r : rows) {
+            if (_csk)
+                csk_rings[r.prn].put(r.sym0, (int)r.values.size(), r.values.data(), r.stream_id);
+            else
+                nav_rings[r.prn].put(r.sym0, (int)r.signs.size(), r.signs.data(), r.stream_id);
+        }
     }
     conn.send_empty_reply(kotekan::HTTP_RESPONSE::OK);
 }
