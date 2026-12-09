@@ -819,6 +819,95 @@ BOOST_AUTO_TEST_CASE(stage_passes_the_local_gate_while_off) {
                            "channel=\"29\",code=\"off\"} 1\n"));
 }
 
+BOOST_AUTO_TEST_CASE(stage_shadow_runs_the_rules_and_passes_the_local_gate) {
+    StagePipeline p({{"relay_mode", "shadow"}});
+    p.stage->start();
+    p.fill(0, {0, 1, 1, 1});
+    p.send(0, 29, FLAG);
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
+    p.fill(1, {1, 1, 1, 1}); // no packet: 29 times out, and the gate is still the local one
+    BOOST_CHECK(*p.gate(1) == (std::vector<int>{1, 1, 1, 1}));
+    const std::string stage = "{stage_name=\"/relay\",";
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"29\",code=\"dtv\"} 1\n"));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"29\",code=\"timeout\"} 1\n"));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"18\",code=\"dtv\"} 1\n"));
+}
+
+namespace {
+
+/// A record file read back with numpy, NaN as null.
+nlohmann::json read_record(const std::string& path) {
+    const std::string script = "/tmp/test_dtv_relay_read_" + std::to_string(getpid()) + ".py";
+    std::ofstream(script) << "import json, sys\n"
+                             "import numpy as np\n"
+                             "z = np.load(sys.argv[1], allow_pickle=False)\n"
+                             "d = {k: z[k].tolist() for k in z.files}\n"
+                             "d['dtypes'] = {k: z[k].dtype.str for k in z.files}\n"
+                             "d['t_arrival'] = [[None if x != x else x for x in r] for r in "
+                             "d['t_arrival']]\n"
+                             "print(json.dumps(d))\n";
+    FILE* pipe = popen(("python3 " + script + " " + path).c_str(), "r");
+    BOOST_REQUIRE(pipe);
+    std::string out;
+    char buf[4096];
+    while (size_t n = fread(buf, 1, sizeof(buf), pipe))
+        out.append(buf, n);
+    BOOST_REQUIRE_MESSAGE(pclose(pipe) == 0, "numpy could not read " + path);
+    std::remove(script.c_str());
+    return nlohmann::json::parse(out);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(stage_records_each_released_frame) {
+    const std::string dir = "/tmp/test_dtv_relay_records_" + std::to_string(getpid());
+    BOOST_REQUIRE_EQUAL(system(("mkdir -p " + dir).c_str()), 0);
+    {
+        StagePipeline p({{"record_dir", dir}, {"record_frames", 2}, {"record_name", "gpu0"}});
+        p.stage->start();
+        p.fill(0, {1, 1, 1, 1});
+        p.send(0, 29, KEEP);
+        BOOST_CHECK(p.gate(0));
+        p.fill(1, {0, 1, 1, 1});
+        p.send(1, 29, FLAG, KEEP);
+        BOOST_CHECK(p.gate(1));
+        p.fill(2, {1, 1, 1, 1}); // 29 times out
+        BOOST_CHECK(p.gate(2));
+    } // the last frame is written at the end
+    const auto first = read_record(dir + "/gpu0_" + std::to_string(1000 * N_F) + ".npz");
+    const auto last = read_record(dir + "/gpu0_" + std::to_string(1002 * N_F) + ".npz");
+    BOOST_CHECK_EQUAL(first["name"], "gpu0");
+    BOOST_CHECK(first["coarse_freq"] == nlohmann::json(stage_freq));
+    BOOST_CHECK(first["channels"] == nlohmann::json({18, 29}));
+    BOOST_CHECK(first["seq"] == nlohmann::json({1000 * N_F, 1001 * N_F}));
+    BOOST_CHECK(last["seq"] == nlohmann::json({1002 * N_F}));
+    BOOST_CHECK(first["codes"]
+                == nlohmann::json(
+                    {{KEPT, KEPT, KEPT, NOT_RELAYED}, {DTV | X, DTV | X, DTV | X, NOT_RELAYED}}));
+    BOOST_CHECK(last["codes"] == nlohmann::json({{KEPT, KEPT, TIMEOUT | X, NOT_RELAYED}}));
+    for (const auto& [k, dtype] : std::map<std::string, std::string>{{"name", "<U4"},
+                                                                     {"coarse_freq", "<i8"},
+                                                                     {"seq", "<i8"},
+                                                                     {"codes", "|u1"},
+                                                                     {"channels", "<i8"},
+                                                                     {"t_write", "<f8"},
+                                                                     {"t_arrival", "<f8"}})
+        BOOST_CHECK_EQUAL(first["dtypes"][k], dtype);
+    for (int i = 0; i < 2; ++i) {
+        const double t = first["t_write"][i];
+        for (int j = 0; j < 2; ++j) { // the local pilot's own decision and 29's packet
+            BOOST_REQUIRE(first["t_arrival"][i][j].is_number());
+            BOOST_CHECK_GE(first["t_arrival"][i][j].get<double>(), t);
+        }
+    }
+    BOOST_CHECK(last["t_arrival"][0][0].is_number());
+    BOOST_CHECK(last["t_arrival"][0][1].is_null());
+    BOOST_CHECK_EQUAL(system(("rm -r " + dir).c_str()), 0);
+}
+
 BOOST_AUTO_TEST_CASE(stage_receives_23_groups_on_two_sockets) {
     // a sister bin of each channel 14 to 36, as on a Pathfinder node, with every pilot
     // elsewhere: 23 groups, more than one socket can join

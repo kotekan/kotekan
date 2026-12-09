@@ -9,8 +9,11 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -88,6 +91,7 @@ Receiver::Receiver(int instrument, int64_t epoch, std::vector<int> coarse_freq, 
 void Receiver::reset() {
     queue_.clear();
     early_.clear();
+    arrival_.clear();
     heard_.clear();
     alarmed_.clear();
     masked_.clear();
@@ -150,6 +154,9 @@ void Receiver::write(uint64_t s, double now) {
         fr.state[c] = initial(c, f);
     for (auto it = early_.begin(); it != early_.end();)
         it = it->first.second <= f ? early_.erase(it) : std::next(it);
+    for (auto it = arrival_.begin(); it != arrival_.end();) // frames never written
+        it = it->first.second < f && (!newest_ || it->first.second > *newest_) ? arrival_.erase(it)
+                                                                               : std::next(it);
     for (auto it = masked_.begin(); it != masked_.end();)
         it = it->second <= f - 8 ? masked_.erase(it) : std::next(it);
     queue_.push_back(fr);
@@ -231,6 +238,12 @@ std::string Receiver::accept_locked(const Packet& p, double now) {
     }
     const int c = p.channel;
     const int64_t f = p.s / n_f_;
+    // the first arrival of a decision for each frame not yet released
+    const int64_t oldest = queue_.empty() ? *newest_ + 1 : queue_.front().f;
+    for (const auto& [g, d] :
+         {std::make_pair(f, p.this_frame), std::make_pair(f - 1, p.prev_frame)})
+        if (d != NONE && g >= oldest)
+            arrival_.emplace(std::make_pair(c, g), now);
     heard_.insert(c);
     silent_[c] = 0;
     if (down_[c]) {
@@ -275,7 +288,7 @@ void Receiver::release(double now) {
 }
 
 void Receiver::emit(const Frame& fr, double now) {
-    Release out{fr.f, {}, fr.t, now};
+    Release out{fr.f, {}, fr.t, now, {}};
     for (const auto& [c, code] : fr.state) {
         const uint8_t base = code & 0x0F;
         if (RULES.count(base))
@@ -283,6 +296,11 @@ void Receiver::emit(const Frame& fr, double now) {
         counts_[base]++;
         by_channel_[{c, base}]++;
         out.codes[c] = code;
+        const auto it = arrival_.find({c, fr.f});
+        if (it != arrival_.end()) {
+            out.arrival[c] = it->second;
+            arrival_.erase(it);
+        }
     }
     released_.push_back(out);
 }
@@ -365,6 +383,94 @@ size_t Receiver::early_size() {
 Mode Receiver::mode() {
     std::lock_guard<std::mutex> lock(lock_);
     return mode_;
+}
+
+namespace {
+
+uint32_t crc32(const std::string& data) {
+    static const auto table = [] {
+        std::array<uint32_t, 256> t{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k)
+                c = c & 1 ? 0xEDB88320 ^ (c >> 1) : c >> 1;
+            t[i] = c;
+        }
+        return t;
+    }();
+    uint32_t c = 0xFFFFFFFF;
+    for (const unsigned char b : data)
+        c = table[(c ^ b) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFF;
+}
+
+void put_le(std::string& out, uint64_t value, int bytes) {
+    for (int i = 0; i < bytes; ++i, value >>= 8)
+        out.push_back(char(value & 0xFF));
+}
+
+std::string npy(const NpyArray& a) {
+    std::string shape = "(";
+    for (size_t i = 0; i < a.shape.size(); ++i)
+        shape += (i ? ", " : "") + std::to_string(a.shape[i]);
+    shape += a.shape.size() == 1 ? ",)" : ")";
+    std::string header =
+        "{'descr': '" + a.descr + "', 'fortran_order': False, 'shape': " + shape + ", }";
+    header.append(63 - (10 + header.size()) % 64, ' ');
+    header += '\n';
+    std::string out = "\x93NUMPY\x01";
+    out.push_back(0);
+    put_le(out, header.size(), 2);
+    return out + header + a.data;
+}
+
+} // namespace
+
+void write_npz(const std::string& path, const std::vector<NpyArray>& arrays) {
+    // an uncompressed zip of one .npy per array, as numpy.savez writes
+    std::string body, directory;
+    for (const auto& a : arrays) {
+        const std::string data = npy(a), name = a.name + ".npy";
+        if (body.size() + data.size() > 0xFFFFFFFFu)
+            throw std::runtime_error("record larger than 4 GiB");
+        std::string common;
+        put_le(common, 20, 2);   // version needed
+        put_le(common, 0, 2);    // flags
+        put_le(common, 0, 2);    // stored
+        put_le(common, 0, 2);    // time
+        put_le(common, 0x21, 2); // date, 1980-01-01
+        put_le(common, crc32(data), 4);
+        put_le(common, data.size(), 4);
+        put_le(common, data.size(), 4);
+        put_le(common, name.size(), 2);
+        put_le(common, 0, 2); // extra
+        put_le(directory, 0x02014b50, 4);
+        put_le(directory, 20, 2); // version made by
+        directory += common;
+        put_le(directory, 0, 2 + 2 + 2 + 4); // comment, disk, internal and external attributes
+        put_le(directory, body.size(), 4);
+        directory += name;
+        put_le(body, 0x04034b50, 4);
+        body += common + name + data;
+    }
+    std::string end;
+    put_le(end, 0x06054b50, 4);
+    put_le(end, 0, 4);
+    put_le(end, arrays.size(), 2);
+    put_le(end, arrays.size(), 2);
+    put_le(end, directory.size(), 4);
+    put_le(end, body.size(), 4);
+    put_le(end, 0, 2);
+    // written beside, then renamed, so a reader never sees part of a file
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream file(tmp, std::ios::binary);
+        file << body << directory << end;
+        if (!file.flush())
+            throw std::runtime_error("cannot write " + tmp);
+    }
+    if (std::rename(tmp.c_str(), path.c_str()))
+        throw std::runtime_error("cannot rename " + tmp + ": " + strerror(errno));
 }
 
 } // namespace dtv_relay
@@ -462,6 +568,18 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     group_base = config.get_default<std::string>(unique_name, "relay_group_base", "239.77.0.0");
     interface = config.get_default<std::string>(unique_name, "relay_interface", "0.0.0.0");
 
+    const auto mode = config.get_default<std::string>(unique_name, "relay_mode", "apply");
+    if (mode != "apply" && mode != "shadow")
+        FATAL_ERROR("DtvRelayReceiver relay_mode must be apply or shadow, not {:s}", mode);
+    shadow = mode == "shadow";
+    record_dir = config.get_default<std::string>(unique_name, "record_dir", "");
+    record_name = unique_name.substr(1);
+    std::replace(record_name.begin(), record_name.end(), '/', '_');
+    record_name = config.get_default<std::string>(unique_name, "record_name", record_name);
+    record_frames = config.get_default<size_t>(unique_name, "record_frames", 8192);
+    if (record_frames == 0)
+        FATAL_ERROR("DtvRelayReceiver record_frames must be positive");
+
     enabled_config_path =
         config.get_default<std::string>(unique_name, "enabled_updatable_config", "");
     if (!enabled_config_path.empty())
@@ -474,6 +592,8 @@ DtvRelayReceiver::~DtvRelayReceiver() {
     network_stop = true;
     if (network.joinable())
         network.join();
+    if (writer.joinable())
+        writer.join();
     for (const int s : sockets)
         close(s);
 }
@@ -645,8 +765,10 @@ bool DtvRelayReceiver::emit(int& out_id) {
         if (!out)
             return false;
         std::memcpy(out, local.bytes.data(), local.bytes.size());
-        if (!local.pass) {
-            const auto row = receiver->decision_frame(r.codes);
+        const auto row = receiver->decision_frame(r.codes);
+        if (!record_dir.empty())
+            record(r, row);
+        if (!local.pass && !shadow) {
             for (int t = 0; t < rows; ++t)
                 for (int f = 0; f < F; ++f)
                     if (row[f] & dtv_relay::REJECT_BIT)
@@ -658,6 +780,63 @@ bool DtvRelayReceiver::emit(int& out_id) {
         out_id = (out_id + 1) % out_buf->num_frames;
     }
     return true;
+}
+
+void DtvRelayReceiver::record(const dtv_relay::Receiver::Release& r,
+                              const std::vector<uint8_t>& row) {
+    rec.seq.push_back(r.f * receiver->n_f());
+    rec.codes.insert(rec.codes.end(), row.begin(), row.end());
+    rec.t_write.push_back(r.t_write);
+    for (const int c : receiver->local()) {
+        const auto it = r.arrival.find(c);
+        rec.t_arrival.push_back(it == r.arrival.end() ? NAN : it->second);
+    }
+    if (rec.seq.size() >= record_frames)
+        flush_record(false);
+}
+
+namespace {
+
+template<typename T>
+std::string raw_bytes(const std::vector<T>& v) {
+    return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T));
+}
+
+void write_record(const std::string& path, const std::vector<dtv_relay::NpyArray>& arrays) {
+    try {
+        dtv_relay::write_npz(path, arrays);
+    } catch (const std::exception& e) {
+        ERROR_NON_OO("DtvRelayReceiver: {:s}", e.what());
+    }
+}
+
+} // namespace
+
+void DtvRelayReceiver::flush_record(bool wait) {
+    if (rec.seq.empty())
+        return;
+    const size_t T = rec.seq.size(), F = coarse_freq.size(), C = receiver->local().size();
+    // numpy reads the name as a 0-d unicode array, 4 bytes per character
+    std::vector<uint32_t> name(record_name.begin(), record_name.end());
+    const std::vector<int64_t> freq(coarse_freq.begin(), coarse_freq.end()),
+        channels(receiver->local().begin(), receiver->local().end());
+    const std::vector<dtv_relay::NpyArray> arrays = {
+        {"name", "<U" + std::to_string(name.size()), {}, raw_bytes(name)},
+        {"coarse_freq", "<i8", {F}, raw_bytes(freq)},
+        {"seq", "<i8", {T}, raw_bytes(rec.seq)},
+        {"codes", "|u1", {T, F}, raw_bytes(rec.codes)},
+        {"channels", "<i8", {C}, raw_bytes(channels)},
+        {"t_write", "<f8", {T}, raw_bytes(rec.t_write)},
+        {"t_arrival", "<f8", {T, C}, raw_bytes(rec.t_arrival)}};
+    const std::string path =
+        record_dir + "/" + record_name + "_" + std::to_string(rec.seq.front()) + ".npz";
+    rec = Record();
+    if (writer.joinable())
+        writer.join();
+    if (wait)
+        write_record(path, arrays);
+    else
+        writer = std::thread(write_record, path, arrays);
 }
 
 bool DtvRelayReceiver::room_needed() {
@@ -710,4 +889,6 @@ void DtvRelayReceiver::main_thread() {
     network_stop = true;
     if (network.joinable())
         network.join();
+    if (receiver)
+        flush_record(true);
 }

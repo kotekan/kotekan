@@ -49,6 +49,15 @@ void check_params(const Params& p);
 
 enum class Mode { wait, mask, pass };
 
+/// An array of an .npy file: the numpy descr, the shape and the raw bytes.
+struct NpyArray {
+    std::string name, descr;
+    std::vector<size_t> shape;
+    std::string data;
+};
+/// Writes an uncompressed .npz, as numpy.savez does. Throws std::runtime_error.
+void write_npz(const std::string& path, const std::vector<NpyArray>& arrays);
+
 /**
  * @brief The receiver queue and its release rules, on a caller's clock.
  *
@@ -65,6 +74,8 @@ public:
         int64_t f;                    ///< frame number, s / N_f
         std::map<int, uint8_t> codes; ///< per local channel
         double t_write, t_release;
+        /// per local channel, the first packet that carried a decision for the frame
+        std::map<int, double> arrival;
     };
     struct Alarm {
         int channel;
@@ -159,11 +170,12 @@ private:
     std::vector<Alarm> alarms_;
 
     std::deque<Frame> queue_;
-    std::map<std::pair<int, int64_t>, uint8_t> early_; ///< decisions for frames not yet written
-    std::map<int, std::optional<int64_t>> latest_;     ///< newest frame a packet named
-    std::set<int> heard_;                              ///< channels with a packet since the write
-    std::map<int, int> silent_;                        ///< consecutive writes with no packet
-    std::map<int, std::optional<double>> down_;        ///< when link-down began
+    std::map<std::pair<int, int64_t>, uint8_t> early_;  ///< decisions for frames not yet written
+    std::map<std::pair<int, int64_t>, double> arrival_; ///< (channel, frame) not yet released
+    std::map<int, std::optional<int64_t>> latest_;      ///< newest frame a packet named
+    std::set<int> heard_;                               ///< channels with a packet since the write
+    std::map<int, int> silent_;                         ///< consecutive writes with no packet
+    std::map<int, std::optional<double>> down_;         ///< when link-down began
     std::set<int> alarmed_;
     std::optional<int64_t> newest_;            ///< the newest written frame
     std::set<std::pair<int, int64_t>> masked_; ///< (channel, frame) masked by a rule, 8 frames
@@ -188,7 +200,15 @@ private:
  * has not written, the oldest waiting frame leaves masked QUEUE_END.
  *
  * Under /dtv_mask_enabled off (the pass mode), a frame written while off gets the local gate
- * unchanged.
+ * unchanged. In the shadow mode (relay_mode: shadow) the rules run and are counted and recorded,
+ * but every frame gets the local gate unchanged.
+ *
+ * With record_dir, the stage records each released frame for the dtv-relay analysis
+ * (analysis/records.py): an .npz of record_frames frames at a time, named
+ * <record_name>_<seq of the first frame>.npz, written by a separate thread, with name,
+ * coarse_freq [F], seq [T], codes uint8 [T, F] (the decision_frame row), channels [C] (the local
+ * relayed channels), t_write [T] and t_arrival [T, C] (monotonic seconds of the first packet
+ * carrying a decision for the frame, NaN without one).
  *
  * @buffer in_dtv_gate_buf  The local gate from DtvRfiMask.
  *         @buffer_format   NDArray uint8 [Tc, F], named dtv_gate, covering one frame of N_f
@@ -222,6 +242,11 @@ private:
  * @conf enabled_updatable_config Optional path to the /dtv_mask_enabled block. On: the rules;
  *       off: pass. A POST applies from the first frame at or after valid_at_time_ns, as in
  *       DtvRfiMask. Without it the rules always apply.
+ * @conf relay_mode              String. apply (the default) or shadow.
+ * @conf record_dir              String. Directory of the records; empty (the default) is off.
+ * @conf record_name             String. Name of the records (default: the stage name, with
+ *       '/' as '_').
+ * @conf record_frames           Int. Frames per record file (default 8192, about 6 minutes).
  *
  * @par Metrics
  * @metric kotekan_dtvrelayreceiver_released_total{channel, code}
@@ -254,6 +279,8 @@ private:
     void take_frame(int frame_id, double now);
     void open_relay(const std::vector<int>& freq);
     bool emit(int& out_id);
+    void record(const dtv_relay::Receiver::Release& r, const std::vector<uint8_t>& row);
+    void flush_record(bool wait);
     bool room_needed();
     void network_loop();
     bool receive_enabled(nlohmann::json& json);
@@ -279,6 +306,19 @@ private:
     std::vector<int> sockets;
     std::thread network;
     std::atomic<bool> network_stop{false};
+
+    bool shadow;
+
+    /// Frames of the record file being filled.
+    struct Record {
+        std::vector<int64_t> seq;
+        std::vector<uint8_t> codes;
+        std::vector<double> t_write, t_arrival;
+    };
+    std::string record_dir, record_name;
+    size_t record_frames;
+    Record rec;
+    std::thread writer;
 
     std::string enabled_config_path;
     std::mutex enabled_mutex;
