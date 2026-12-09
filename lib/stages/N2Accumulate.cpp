@@ -154,6 +154,12 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     if (in_bad_feed_mask_buf != nullptr)
         in_bad_feed_mask_buf->register_consumer(unique_name);
 
+    // Optional gains, recorded in the output frames. Polled, not consumed 1:1.
+    in_gains_buf =
+        config.exists(unique_name, "in_gains_buf") ? get_buffer("in_gains_buf") : nullptr;
+    if (in_gains_buf != nullptr)
+        _gains_reader.emplace(in_gains_buf, unique_name);
+
     // Sanity checks on initialization
     {
         // number of frequencies in incoming frames from n2k
@@ -306,6 +312,12 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
             FATAL_ERROR("each bad feed mask frame must cover exactly one correlation frame: "
                         "{:d} samples != {:d}",
                         mask_desc->get_dimscaling(0), _n_fpga_samples_per_n2k_frame);
+    }
+
+    if (in_gains_buf != nullptr) {
+        in_gains_buf->require_frame_desc(
+            gains_frame_desc(_num_freq_per_n2k_frame, _num_polarizations, _num_dishes));
+        _gains.assign(_num_freq_per_n2k_frame * _num_elements, N2::cfloat{-1.0f, 0.0f});
     }
 
 
@@ -550,6 +562,13 @@ void N2Accumulate::main_thread() {
         } else if (frame_coarse_freq != coarse_freq_order) {
             FATAL_ERROR("N2Accumulate coarse-frequency order changed between correlation frames");
         }
+
+        // The newest gains. The first frame is waited for, so that the record never starts on
+        // the sentinel: bufferGains produces it at startup. At shutdown the next buffer wait
+        // returns.
+        if (_gains_reader && _gains_reader->update(frame_coarse_freq, _gains) > 0)
+            INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
+                 _gains_reader->frame_id(), frame_metadata->get_fpga_seq_num());
 
         // The even frame may be saved for the next iteration, so frames must be consecutive.
         const int64_t frame_seq = frame_metadata->get_fpga_seq_num();
@@ -1465,9 +1484,15 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
                 if (!_accum_bad_feed_mask[el])
                     out_vis.flags[_reorder.at(el)] = 0.0f;
 
+        // The gains in force now, when wired; they are recorded, not applied.
+        if (in_gains_buf != nullptr)
+            for (int64_t el = 0; el < _num_elements; ++el)
+                out_vis.gain[_reorder.at(el)] = _gains[f * _num_elements + el];
+        else
+            std::fill(out_vis.gain.begin(), out_vis.gain.end(), N2::cfloat{-1.0f, 0.0f});
+
         // Fill with sentinel values to be filled by another stage.
         std::fill(out_vis.radiometer_chi2.begin(), out_vis.radiometer_chi2.end(), -1.0f);
-        std::fill(out_vis.gain.begin(), out_vis.gain.end(), N2::cfloat{-1.0f, 0.0f});
         std::fill(out_vis.mask.begin(), out_vis.mask.end(), static_cast<uint8_t>(255u));
     } // f
 
