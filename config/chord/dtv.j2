@@ -16,6 +16,8 @@
   keep bit arrived from its pilot node. DtvRelaySender sends the keep bits of the half's own
   pilots. It needs dtv_relay_bundle_hash, and takes
   dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
+  dtv_relay_mode: shadow runs the receiver's rules without applying them, and
+  dtv_relay_record_dir records what it releases (DtvRelayReceiver).
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
   Profiles bind by receiver_channel_id against each NUMA half's coarse_freq.
@@ -231,6 +233,12 @@ receive_dtv_relay:
         relay_port: {{ dtv_relay_port|default(11060) }}
         relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
         enabled_updatable_config: /dtv_mask_enabled
+{%- if dtv_relay_mode is defined %}
+        relay_mode: {{ dtv_relay_mode }}
+{%- endif %}
+{%- if dtv_relay_record_dir is defined %}
+        record_dir: {{ dtv_relay_record_dir }}
+{%- endif %}
 {% endfor %}
 
 # The keep bits of the pilots on this node, to the nodes that hold their sister bins. A half
