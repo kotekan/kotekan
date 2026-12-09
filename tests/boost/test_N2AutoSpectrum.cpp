@@ -1,5 +1,6 @@
 #define BOOST_TEST_MODULE "test_N2AutoSpectrum"
 
+#include "CHORDTelescope.hpp"
 #include "Config.hpp"
 #include "DataType.hpp"
 #include "N2AutoSpectrum.hpp"
@@ -10,12 +11,15 @@
 #include "N2Util.hpp"
 #include "NDArray.hpp"
 #include "Stage.hpp"
+#include "Telescope.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
 #include "chordMetadata.hpp"
+#include "configUpdater.hpp"
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
 #include "metadata.hpp"
 #include "metadataFactory.hpp"
+#include "test_utils.hpp"
 
 #include "json.hpp"
 
@@ -35,7 +39,8 @@ static const int64_t num_local_freq = 3;
 
 // Config with the stage section plus the two metadata pools the buffers use
 static Config make_test_config(const std::string& stage_name, const std::string& in_buf_name,
-                               const std::string& out_buf_name, uint32_t num_pending_bins) {
+                               const std::string& out_buf_name, uint32_t num_pending_bins,
+                               uint32_t stage_num_elements = 0) {
     json cfg;
     cfg["type"] = "config";
     cfg["log_level"] = "WARN";
@@ -51,6 +56,8 @@ static Config make_test_config(const std::string& stage_name, const std::string&
     stage["num_local_freq"] = num_local_freq;
     stage["freq_id_base"] = 0;
     stage["num_pending_bins"] = num_pending_bins;
+    if (stage_num_elements > 0)
+        stage["num_elements"] = stage_num_elements;
 
     cfg[stage_name] = stage;
     if (!stage_name.empty() && stage_name.front() == '/')
@@ -230,6 +237,91 @@ BOOST_AUTO_TEST_CASE(test_interleaved_bins) {
     setup.out_buf->mark_frame_empty("test_consumer", 0);
 
     setup.in_buf->send_shutdown_signal();
+    stage.stop();
+    stage.join();
+
+    std::cout << "Success.\n";
+}
+
+// A compact DishInputs input fills the columns of the connected elements and
+// leaves the Missing elements' columns NaN.
+BOOST_AUTO_TEST_CASE(test_dish_inputs_columns) {
+    std::cout << "Testing N2AutoSpectrum: DishInputs input with Missing dishes...\n";
+
+    // Four dishes of which 1 and 3 are connected: in the fiducial CHORDBeamformer order
+    // (element = dish + pol * 4) the compact elements are columns {1, 3, 5, 7} of eight.
+    {
+        json cfg;
+        cfg["num_polarizations"] = 2;
+        add_test_telescope_config(cfg);
+        json dish_inputs = json::array();
+        for (int dish : {1, 3}) {
+            json d = cfg["telescope"]["dish_inputs"][0];
+            d["dish_idx"] = dish;
+            d["grid_x_idx"] = dish;
+            d["label"] = "D0" + std::to_string(dish);
+            dish_inputs.push_back(d);
+        }
+        cfg["telescope"]["num_dishes"] = 4;
+        cfg["telescope"]["dish_inputs"] = dish_inputs;
+        cfg["/telescope"] = cfg["telescope"];
+        Config conf;
+        conf.update_config(cfg);
+        kotekan::configUpdater::instance().apply_config(conf);
+        Telescope::instance(conf);
+    }
+
+    const uint32_t full_num_elements = 8;
+    const std::vector<uint32_t> columns = {1, 3, 5, 7};
+    const uint32_t compact_num_elements = columns.size();
+    const std::string in_buf_name = "in_buf_di";
+    const std::string out_buf_name = "out_buf_di";
+    const std::string stage_name = "/test_autospectrum_di";
+
+    Config config = make_test_config(stage_name, in_buf_name, out_buf_name, 1, full_num_elements);
+    metadataFactory mfac(config);
+    auto pools = mfac.build_pools();
+
+    const uint32_t num_frames = 4;
+    uint32_t num_prod = N2FrameDesc::get_num_prod(compact_num_elements, N2Layout::DishInputs);
+    size_t in_frame_size = N2FrameDesc::calculate_frame_size(compact_num_elements, 0, num_prod);
+    Buffer in_buf(num_frames, in_frame_size, pools["n2_pool"], in_buf_name, "N2", 0, false, false,
+                  std::vector<int>{}, true);
+    in_buf.ensure_frame_desc(
+        std::make_shared<N2FrameDesc>(compact_num_elements, 0, num_prod, N2Layout::DishInputs));
+    in_buf.register_producer("test_producer");
+
+    size_t out_frame_size = num_local_freq * full_num_elements * sizeof(float);
+    Buffer out_buf(num_frames, out_frame_size, pools["chord_pool"], out_buf_name, "ndarray", 0,
+                   false, false, std::vector<int>{}, true);
+    out_buf.ensure_frame_desc(GenericNDArray::describe(
+        kotekan::float32, "autospectrum", {num_local_freq, (std::ptrdiff_t)full_num_elements},
+        {"F", "E"}, {1, 1}));
+    out_buf.register_consumer("test_consumer");
+
+    bufferContainer bc;
+    bc.add_buffer(in_buf_name, &in_buf);
+    bc.add_buffer(out_buf_name, &out_buf);
+
+    N2AutoSpectrum stage(config, stage_name, bc);
+    stage.start();
+
+    // Bin 5 at freq 1; bin 6 flushes it.
+    produce_input_frame(&in_buf, 0, 5, 1);
+    produce_input_frame(&in_buf, 1, 6, 0);
+
+    const float* frame = (float*)out_buf.wait_for_full_frame("test_consumer", 0);
+    BOOST_REQUIRE(frame != nullptr);
+    const float* row = frame + 1 * full_num_elements;
+    for (uint32_t col : {0, 2, 4, 6})
+        BOOST_CHECK(std::isnan(row[col]));
+    for (uint32_t e = 0; e < compact_num_elements; ++e)
+        BOOST_CHECK_EQUAL(row[columns[e]], auto_value(5, 1, e));
+    for (uint32_t col = 0; col < full_num_elements; ++col)
+        BOOST_CHECK(std::isnan(frame[col]));
+
+    out_buf.mark_frame_empty("test_consumer", 0);
+    in_buf.send_shutdown_signal();
     stage.stop();
     stage.join();
 
