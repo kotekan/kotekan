@@ -28,9 +28,20 @@ Between a channel below and one above, linear interpolation beats the nearer one
 
 So a GPU projects a satellite from its own measurement wherever it has a good one: nothing
 knows that channel better, and nothing has to travel. Everywhere else the lane comes from a
-source chosen once for the whole fleet out of every GPU's measurements: the nearest good
-channel below and the nearest above. The combs together cover every channel, so that source
-is rarely more than a channel or two inside the lobe's edge.
+source chosen once for the whole fleet out of every GPU's measurements, one below the channel
+and one above.
+
+Which one: the channel expected to miss least of the satellite on the target. A measured lane
+misses a share of its satellite that falls with its coherence (matched against its neighbours,
+cx43's lanes of 2026-12-08: 1.5 % above a coherence of 0.6, 4.5 % at 0.3-0.6, 12 % at 0.15-0.3,
+25 % below), and a carried one a further 2 % per MHz (the figures above). The nearest channel
+that passes is not that channel: the combs together cover every channel, so the nearest is the
+one at the lobe's edge that just reaches `coh_min`. On cx43's lane dump of 2026-12-09 the plan's
+lanes in the E5 gap came from sources of coherence 0.09 and left 5.6 % of each satellite along
+an independent channel's lane, where that GPU's own channel 2.7 MHz inside the null (coherence
+0.5) left 1.0 %. A second channel on the same side adds nothing to the better one; a source on
+the other side of the target does, so a lane's chain may name siblings: the E5 gap lies
+between the E5a and E5b lobes of the same satellites.
 
 "Good" is measured, not modelled: a lane is a source only if it agrees with the fleet's lanes
 of the same satellite on the channels beside it. The same test decides whether a GPU's own
@@ -73,9 +84,16 @@ Three pieces. All frames travel by bufferSend and bufferRecv; no REST in the pat
      `neighbour_mhz` (4). One with no neighbour stays;
    - if a candidate that passed is on the wanted channel itself, the GPU measures the
      satellite there and gets no lane;
-   - otherwise the lane's sources are the nearest candidate below the channel and the
-     nearest above, each within the chain's reach: `reach_mhz` (12), or what the chain's
-     tables ask for (`chain_reach_mhz`: E5b's lanes go 30 MHz, L1 C/A's 369 MHz to L2).
+   - otherwise the lane's sources come from the candidates within the chain's reach:
+     `reach_mhz` (12), or what the chain's tables ask for (`chain_reach_mhz`: E5b's lanes go
+     30 MHz, L1 C/A's 369 MHz to L2). Below the channel and above it, the candidate that
+     misses least: its coherence's share plus `carry_loss_per_mhz` (0.02) times the distance.
+     Both are sent when the lane between them (the receiver mixes them linearly in frequency)
+     is expected to miss less than the better one alone, else that one;
+   - `chain_siblings`: the candidates of a lane include the sibling chains' lanes of the same
+     PRN (gal_e5b: gal_e5a; bds_b2b: bds_b2a), which the neighbour test has passed among
+     their own chain's channels. A sibling's lane travels with the plan even from the
+     receiving GPU, which looks its own board up by the lane's chain.
    Two rules keep what the relay and the generator did before. `chain_gives_way`: L1 C/A's
    lane is left out where L2C has that satellite's lane (it is for the satellites with no
    L2C). `chain_prn_only`: on E6's channels only E14 and E18 get an E5b lane.
@@ -145,8 +163,9 @@ lanes are local, and its carried ones are as old as the relay's or less.
 
 ## Tests
 
-- tests/boost/test_gnss_fleet_plan.cpp: the frames, the choice of sources, the neighbour
-  test, a far chain that gives way, a range for some PRNs only.
+- tests/boost/test_gnss_fleet_plan.cpp: the frames, the choice of sources (a weak nearest
+  channel against a coherent one further in, a sibling chain across a gap, one source or
+  two), the neighbour test, a far chain that gives way, a range for some PRNs only.
 - config/ci-tests/cpu_batch/run_n2accum_gnssproject_plan.yaml: report, gather stage and plan
   in one process.
 - The same two halves as two instances over localhost (not in CI): reports and plans at

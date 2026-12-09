@@ -1632,7 +1632,9 @@ def lane_plan_gather_blocks(cfg, args, cores):
         "max_lanes": LANE_PLAN_MAX_LANES,
         "max_remote": LANE_PLAN_MAX_REMOTE,
         **lane_plan_rules(cfg),
-        "cpu_affinity": [cores[2 % len(cores)]],
+        # Any of the instance's cores: it is the one stage here with real work per frame
+        # (the neighbour test over every GPU's lanes), and each core has a telemetry thread.
+        "cpu_affinity": list(cores),
     }
     return blocks
 

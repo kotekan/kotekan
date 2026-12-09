@@ -95,6 +95,9 @@ public:
         std::array<int8_t, NAV_N> nav{};
         bool nav_on = false;
         double nav_symbol_chips = 0.0;
+        /// Code shift keyed symbols (QZSS L6), with nav_on: the replica of symbol k is the code
+        /// shifted by csk[k] combined chips. Waveform path only.
+        std::array<int16_t, NAV_N> csk{};
     };
 
     /// Despread every spec's E/P/L in one kernel launch, against the uploaded window, and wait

@@ -303,6 +303,7 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         }
         plan_v.resize((size_t)num_local_freq);
         plan_has.resize((size_t)num_local_freq);
+        plan_by_ch.resize((size_t)num_local_freq);
         INFO("GnssN2Project: fleet lane plan: takes its carried lanes from {:s}, plans up to "
              "{:.1f} s old",
              plan_buf->buffer_name, lane_plan_max_age_s);
@@ -526,22 +527,8 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
     // A fast mover's lane is turned along its track from the instant its los describes to this
     // integration's time (the factor is in the raw frame; conjugated with the lane).
     if (lane_resteer && t_utc > 0.0)
-        for (LaneCand& c : cand) {
-            const double* r = c.los_rate;
-            if (!(c.t_utc > 0.0)
-                || std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) <= LANE_RESTEER_RATE)
-                continue;
-            w.lane_sh.resize(e2a.size());
-            if (!gnss::lane_turn(geo, c.los, r, c.t_utc, t_utc, f_hz, w.lane_sh.data()))
-                continue;
-            for (size_t el = 0; el < e2a.size(); ++el) {
-                const int a = e2a[el];
-                if (a < 0)
-                    continue;
-                const cd s(w.lane_sh[el].real(), w.lane_sh[el].imag());
-                c.v[(size_t)a] *= lane_conj ? std::conj(s) : s;
-            }
-        }
+        for (LaneCand& c : cand)
+            turn_lane(w, c, t_utc, f_hz);
     // #229: on a channel with a bright mode, the lanes that explain the most of it go first,
     // so a satellite's own lane enters ahead of the lanes its signal has leaked into.
     if (lane_rank_min_rel > 0.0) {
@@ -587,6 +574,8 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             }
         }
     // The plan's lanes on a carried channel, strongest first: the board's go ahead of them too.
+    // A fast mover's is turned from the instant it was evaluated to this integration, as the
+    // board's are: the plan's lanes are evaluated once per plan.
     if (plan_on)
         for (const PlanVec& pv : plan_v[(size_t)f]) {
             cand.emplace_back();
@@ -599,10 +588,13 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.xfer = 1;
             c.fid_src = pv.fid_src;
             c.carried = true;
-            if (dump || probe) {
-                const gnss::PlanLane& l = plan.lanes[(size_t)pv.lane];
-                c.owner = "plan/" + l.chain + "/lane/" + std::to_string(l.prn);
-            }
+            c.t_utc = pv.t_utc;
+            std::copy(pv.los, pv.los + 3, c.los);
+            std::copy(pv.los_rate, pv.los_rate + 3, c.los_rate);
+            if (lane_resteer && t_utc > 0.0)
+                turn_lane(w, c, t_utc, f_hz);
+            if (dump || probe)
+                c.owner = "plan/" + pv.chain + "/lane/" + std::to_string(pv.prn);
         }
     if (cand.empty()) {
         if (diag)
@@ -1007,6 +999,22 @@ size_t GnssN2Project::write_report(uint8_t* frame, int64_t seq, double t_utc, do
     return used;
 }
 
+void GnssN2Project::turn_lane(Scratch& w, LaneCand& c, double t_utc, double f_hz) {
+    const double* r = c.los_rate;
+    if (!(c.t_utc > 0.0) || std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) <= LANE_RESTEER_RATE)
+        return;
+    w.lane_sh.resize(e2a.size());
+    if (!gnss::lane_turn(geo, c.los, r, c.t_utc, t_utc, f_hz, w.lane_sh.data()))
+        return;
+    for (size_t el = 0; el < e2a.size(); ++el) {
+        const int a = e2a[el];
+        if (a < 0)
+            continue;
+        const cd s(w.lane_sh[el].real(), w.lane_sh[el].imag());
+        c.v[(size_t)a] *= lane_conj ? std::conj(s) : s;
+    }
+}
+
 void GnssN2Project::take_plan() {
     std::lock_guard<std::mutex> lk(plan_mtx);
     if (!plan_pending_set)
@@ -1015,8 +1023,21 @@ void GnssN2Project::take_plan() {
     plan_pending = gnss::LanePlan();
     plan_pending_set = false;
     plan_t = Telescope::instance().to_time_ns((uint64_t)plan.seq) * 1e-9;
-    plan_t_built = 0.0;
     ++plans_taken;
+    // Its lanes by channel, and every channel due: build_plan takes a few per frame.
+    for (std::vector<int>& ch : plan_by_ch)
+        ch.clear();
+    for (size_t li = 0; li < plan.lanes.size(); ++li) {
+        const auto fit = plan_f_of_fid.find(plan.lanes[li].freq_id);
+        if (fit != plan_f_of_fid.end())
+            plan_by_ch[(size_t)fit->second].push_back((int)li);
+    }
+    if (plan_chans.size() != plan_f_of_fid.size()) {
+        plan_chans.clear();
+        for (const auto& kv : plan_f_of_fid)
+            plan_chans.push_back(kv.second);
+    }
+    plan_due = plan_chans.size();
 }
 
 void GnssN2Project::build_plan(double t_utc, double now_s) {
@@ -1024,17 +1045,27 @@ void GnssN2Project::build_plan(double t_utc, double now_s) {
     const int n_e = (int)tracker_stations.size();
     const double* inst =
         inst_delay_s.size() == (size_t)n_e && !lane_inst_phase ? inst_delay_s.data() : nullptr;
-    for (std::vector<PlanVec>& pv : plan_v)
-        pv.clear();
-    for (std::set<std::pair<std::string, int>>& h : plan_has)
-        h.clear();
+    // A share of the channels per frame, so that no frame pays for a whole plan: evaluating
+    // every lane at once takes about half a frame. A channel keeps the last plan's lanes
+    // until its turn, at most PLAN_BUILD_FRAMES frames.
+    // The channels go round in turn, so plans that come faster than that still reach each one.
+    const size_t share = (plan_chans.size() + PLAN_BUILD_FRAMES - 1) / PLAN_BUILD_FRAMES;
+    const size_t n_now = std::min(plan_due, share);
+    std::vector<int> chans(n_now);
+    for (size_t i = 0; i < n_now; ++i)
+        chans[i] = plan_chans[(plan_next + i) % plan_chans.size()];
+    plan_next = (plan_next + n_now) % std::max<size_t>(1, plan_chans.size());
+    plan_due -= n_now;
     // The board's lanes the plan names on this GPU, by (channel, chain, PRN).
     std::map<std::tuple<int, std::string, int>, gnss::ProjEntry> own;
     std::set<int> own_fids;
-    for (const gnss::PlanLane& l : plan.lanes)
-        for (int s = 0; s < l.n_src; ++s)
-            if (l.src[s].remote < 0)
-                own_fids.insert(l.src[s].freq_id);
+    for (const int f : chans)
+        for (const int li : plan_by_ch[(size_t)f]) {
+            const gnss::PlanLane& l = plan.lanes[(size_t)li];
+            for (int s = 0; s < l.n_src; ++s)
+                if (l.src[s].remote < 0)
+                    own_fids.insert(l.src[s].freq_id);
+        }
     for (const int fid : own_fids)
         gnss::ProjBoard::instance().for_each(
             board_group, fid, unique_name, now_s, lane_max_age_s, [&](const gnss::ProjEntry& e) {
@@ -1046,74 +1077,78 @@ void GnssN2Project::build_plan(double t_utc, double now_s) {
             });
     std::vector<cd> va((size_t)n), vb((size_t)n);
     fleet_tmp.resize((size_t)n_e);
-    for (size_t li = 0; li < plan.lanes.size(); ++li) {
-        const gnss::PlanLane& l = plan.lanes[li];
-        const auto fit = plan_f_of_fid.find(l.freq_id);
-        if (fit == plan_f_of_fid.end())
-            continue;
-        const cd* uf = lane_inst_phase ? inst_u_row(l.freq_id) : nullptr;
-        PlanVec pv;
-        pv.lane = (int)li;
-        int n_ok = 0, d[2] = {0, 0};
-        for (int s = 0; s < l.n_src; ++s) {
-            const gnss::PlanSource& src = l.src[s];
-            double coh, power, t_src, los_t[3];
-            const double *los, *los_rate;
-            const std::complex<float>* q;
-            bool held;
-            if (src.remote < 0) {
-                const auto it = own.find(std::make_tuple(src.freq_id, l.chain, l.prn));
-                if (it == own.end())
-                    continue; // the board no longer holds it
-                const gnss::ProjEntry& e = it->second;
-                coh = e.coh, power = e.power, t_src = e.t_utc, held = e.held_s > 0.0;
-                los = e.los, los_rate = e.los_rate, q = e.q.data();
-            } else {
-                const gnss::PlanEntry& e = plan.remote[(size_t)src.remote];
-                coh = e.coh, power = e.power, t_src = e.t_utc, held = e.held;
-                los = e.los, los_rate = e.los_rate, q = e.q.data();
-            }
-            if (!gnss::fleet_plan::source_on_channel(src.freq_id, t_src, los, los_rate, q, geo,
-                                                     l.freq_id, t_utc, fleet_sh, fleet_tmp.data(),
-                                                     los_t))
-                continue;
-            const double df = (l.freq_id - src.freq_id) * gnss::fleet_plan::CHANNEL_HZ;
-            const cd* us = lane_inst_phase ? inst_u_row(src.freq_id) : nullptr;
-            std::vector<cd>& v = n_ok ? vb : va;
-            std::fill(v.begin(), v.end(), cd(0.0, 0.0));
-            for (int el = 0; el < n_e; ++el) {
-                const int a = e2a[(size_t)el];
-                if (a < 0)
+    for (const int f : chans) {
+        std::vector<PlanVec>& out = plan_v[(size_t)f];
+        out.clear();
+        plan_has[(size_t)f].clear();
+        for (const int li : plan_by_ch[(size_t)f]) {
+            const gnss::PlanLane& l = plan.lanes[(size_t)li];
+            const cd* uf = lane_inst_phase ? inst_u_row(l.freq_id) : nullptr;
+            PlanVec pv;
+            pv.chain = l.chain;
+            pv.prn = l.prn;
+            pv.t_utc = t_utc;
+            int n_ok = 0, d[2] = {0, 0};
+            for (int s = 0; s < l.n_src; ++s) {
+                const gnss::PlanSource& src = l.src[s];
+                double coh, power, t_src, los_t[3];
+                const double *los, *los_rate;
+                const std::complex<float>* q;
+                bool held;
+                if (src.remote < 0) {
+                    const auto it = own.find(std::make_tuple(src.freq_id, l.chain, l.prn));
+                    if (it == own.end())
+                        continue; // the board no longer holds it
+                    const gnss::ProjEntry& e = it->second;
+                    coh = e.coh, power = e.power, t_src = e.t_utc, held = e.held_s > 0.0;
+                    los = e.los, los_rate = e.los_rate, q = e.q.data();
+                } else {
+                    const gnss::PlanEntry& e = plan.remote[(size_t)src.remote];
+                    coh = e.coh, power = e.power, t_src = e.t_utc, held = e.held;
+                    los = e.los, los_rate = e.los_rate, q = e.q.data();
+                }
+                if (!gnss::fleet_plan::source_on_channel(src.freq_id, t_src, los, los_rate, q, geo,
+                                                         l.freq_id, t_utc, fleet_sh,
+                                                         fleet_tmp.data(), los_t))
                     continue;
-                cd x = fleet_tmp[(size_t)el];
-                if (inst)
-                    x *= std::polar(1.0, 2.0 * M_PI * df * inst[el]);
-                v[(size_t)a] = lane_conj ? std::conj(x) : x;
-                if (us)
-                    v[(size_t)a] *= uf[el] * std::conj(us[el]);
+                const double df = (l.freq_id - src.freq_id) * gnss::fleet_plan::CHANNEL_HZ;
+                const cd* us = lane_inst_phase ? inst_u_row(src.freq_id) : nullptr;
+                std::vector<cd>& v = n_ok ? vb : va;
+                std::fill(v.begin(), v.end(), cd(0.0, 0.0));
+                for (int el = 0; el < n_e; ++el) {
+                    const int a = e2a[(size_t)el];
+                    if (a < 0)
+                        continue;
+                    cd x = fleet_tmp[(size_t)el];
+                    if (inst)
+                        x *= std::polar(1.0, 2.0 * M_PI * df * inst[el]);
+                    v[(size_t)a] = lane_conj ? std::conj(x) : x;
+                    if (us)
+                        v[(size_t)a] *= uf[el] * std::conj(us[el]);
+                }
+                // The nearer source's numbers and track stand for the lane.
+                d[n_ok] = std::abs(l.freq_id - src.freq_id);
+                if (n_ok == 0 || d[1] < d[0]) {
+                    pv.power = power;
+                    pv.coh = coh;
+                    pv.fid_src = src.freq_id;
+                    std::copy(los_t, los_t + 3, pv.los);
+                    std::copy(los_rate, los_rate + 3, pv.los_rate);
+                }
+                pv.held = (n_ok ? pv.held : false) || held;
+                ++n_ok;
             }
-            // The nearer source's numbers stand for the lane.
-            d[n_ok] = std::abs(l.freq_id - src.freq_id);
-            if (n_ok == 0 || d[1] < d[0]) {
-                pv.power = power;
-                pv.coh = coh;
-                pv.fid_src = src.freq_id;
-            }
-            pv.held = (n_ok ? pv.held : false) || held;
-            ++n_ok;
+            if (n_ok == 0)
+                continue;
+            if (n_ok == 2)
+                gnss::fleet_plan::mix_sources(n, va.data(), vb.data(), d[0], d[1], va.data());
+            pv.v = va;
+            out.push_back(std::move(pv));
+            plan_has[(size_t)f].insert({l.chain, l.prn});
         }
-        if (n_ok == 0)
-            continue;
-        if (n_ok == 2)
-            gnss::fleet_plan::mix_sources(n, va.data(), vb.data(), d[0], d[1], va.data());
-        pv.v = va;
-        plan_v[(size_t)fit->second].push_back(std::move(pv));
-        plan_has[(size_t)fit->second].insert({l.chain, l.prn});
-    }
-    for (std::vector<PlanVec>& pv : plan_v)
-        std::sort(pv.begin(), pv.end(),
+        std::sort(out.begin(), out.end(),
                   [](const PlanVec& a, const PlanVec& b) { return a.power > b.power; });
-    plan_t_built = t_utc;
+    }
 }
 
 void GnssN2Project::get_lanes_callback(kotekan::connectionInstance& conn) {
@@ -1606,7 +1641,7 @@ void GnssN2Project::main_thread() {
             // The plan's age is on the data clock: the frame it answers against this one.
             plan_on = plan_t > 0.0 && t_frame > 0.0 && t_frame - plan_t <= lane_plan_max_age_s;
             if (plan_on) {
-                if (plan_t_built <= 0.0 || t_frame - plan_t_built >= fleet_lane_rebuild_s)
+                if (plan_due > 0)
                     build_plan(t_frame, now_s);
             } else {
                 c_plan_stale.inc();

@@ -386,11 +386,20 @@ struct Params {
     double neighbour_mhz = 4.0;     ///< how far a neighbour may be
     double reach_mhz = 12.0;        ///< how far a source may be from its target
     double source_max_age_s = 10.0; ///< a report older than this gives no source
+    /// The share of its satellite a measured lane misses, by its coherence: {coherence at
+    /// least, share}, highest coherence first, the last row for anything lower.
+    std::vector<std::pair<double, double>> coh_loss = {
+        {0.6, 0.015}, {0.3, 0.045}, {0.15, 0.12}, {0.0, 0.25}};
+    double carry_loss_per_mhz = 0.02; ///< the share a carried lane loses per MHz carried
     /// A chain's own reach, where it is not reach_mhz (L1 C/A's lanes carried to L2).
     std::map<std::string, double> chain_reach_mhz;
     /// chain -> the chains it gives way to: it gets no lane for a PRN on a channel where one
     /// of them has a lane of that PRN. The PRNs of both must name the same satellites.
     std::map<std::string, std::vector<std::string>> gives_way;
+    /// chain -> the chains whose measured lanes may also be its sources: the same satellites
+    /// under the same PRNs on a neighbouring lobe (gal_e5b: gal_e5a), so a channel between the
+    /// two lobes has a source on each side.
+    std::map<std::string, std::vector<std::string>> siblings;
     /// A chain's wanted channels lo..hi that only the PRNs listed get a lane on.
     struct PrnOnly {
         std::string chain;
@@ -401,6 +410,19 @@ struct Params {
 };
 
 constexpr double CHANNEL_HZ = 195312.5;
+
+/// The share of its satellite a source of coherence @p coh is expected to miss.
+inline double coherence_loss(const Params& par, double coh) {
+    for (const auto& row : par.coh_loss)
+        if (coh >= row.first)
+            return row.second;
+    return par.coh_loss.empty() ? 0.0 : par.coh_loss.back().second;
+}
+
+/// The share a lane carried over @p df channels is expected to lose to the carry.
+inline double carry_loss(const Params& par, double df) {
+    return par.carry_loss_per_mhz * std::abs(df) * CHANNEL_HZ * 1e-6;
+}
 
 /// What one choose() saw, for the gauges.
 struct Stats {
@@ -452,11 +474,14 @@ inline double neighbour_overlap(const PlanEntry& a, const PlanEntry& b, const El
 }
 
 /// The plan for the GPU that sent @p want, from every GPU's newest report (@p want among them
-/// or not). Per (chain, PRN, wanted channel): the satellite's measured lanes of that chain on
-/// any GPU that are fresh and coherent and agree with a neighbouring channel's; of those the
-/// nearest below the channel and the nearest above, within reach. No lane where the GPU
-/// measures the satellite on the wanted channel itself (its board has that one), where no
-/// source is in reach, or where a chain it gives way to has the satellite's lane.
+/// or not). Per (chain, PRN, wanted channel): the satellite's measured lanes of that chain and
+/// of its siblings on any GPU that are fresh and coherent and agree with a neighbouring
+/// channel's. Of those within reach, below the channel and above it, the one expected to miss
+/// least of the satellite there: what its coherence costs plus what the carry loses with
+/// distance. Both are named when the lane between them is expected to miss less than the
+/// better one alone. No lane where the GPU measures the satellite on the wanted channel itself
+/// (its board has that one), where no source is in reach, or where a chain it gives way to has
+/// the satellite's lane.
 inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport& want,
                        const ElemSteer& geo, const Params& par, double now_utc,
                        Stats* stats = nullptr) {
@@ -515,12 +540,14 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
     pl.t_utc = now_utc;
     std::map<const PlanEntry*, int> remote;
     const int reach = (int)std::floor(par.reach_mhz * 1e6 / CHANNEL_HZ);
-    auto source = [&](const Cand& c) {
+    // A source on the receiving GPU is named only if it is the lane's own chain's: that GPU
+    // looks its board up by the lane's chain. A sibling's travels like any other GPU's.
+    auto source = [&](const Cand& c, const std::string& chain) {
         PlanSource s;
         s.node = c.r->node;
         s.gpu = c.r->gpu;
         s.freq_id = c.e->freq_id;
-        if (c.r->node == want.node && c.r->gpu == want.gpu)
+        if (c.r->node == want.node && c.r->gpu == want.gpu && c.e->chain == chain)
             return s;
         const auto it = remote.find(c.e);
         if (it != remote.end()) {
@@ -548,21 +575,39 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
         for (const Params::PrnOnly& p : par.prn_only)
             if (p.chain == w.chain && p.lo <= w.freq_id && w.freq_id <= p.hi)
                 only = &p.prns;
-        for (const auto& kv : sats) {
-            if (kv.first.first != w.chain || (only && !only->count(kv.first.second)))
-                continue;
+        std::vector<std::string> chains = {w.chain};
+        const auto sib = par.siblings.find(w.chain);
+        if (sib != par.siblings.end())
+            chains.insert(chains.end(), sib->second.begin(), sib->second.end());
+        std::set<int> prns;
+        for (const auto& kv : sats)
+            if (std::find(chains.begin(), chains.end(), kv.first.first) != chains.end()
+                && (!only || only->count(kv.first.second)))
+                prns.insert(kv.first.second);
+        for (const int prn : prns) {
             const Cand *lo = nullptr, *hi = nullptr;
+            double miss_lo = 0.0, miss_hi = 0.0;
             bool on = false;
-            for (const Cand& c : kv.second) {
-                if (!c.ok)
+            for (const std::string& chain : chains) {
+                const auto it = sats.find({chain, prn});
+                if (it == sats.end())
                     continue;
-                const int df = c.e->freq_id - w.freq_id;
-                if (df == 0)
-                    on = true;
-                else if (df < 0 && -df <= reach_w)
-                    lo = &c; // sorted: the last one below is the nearest
-                else if (df > 0 && df <= reach_w && !hi)
-                    hi = &c;
+                for (const Cand& c : it->second) {
+                    if (!c.ok)
+                        continue;
+                    const int df = c.e->freq_id - w.freq_id;
+                    if (df == 0) {
+                        on = on || chain == w.chain;
+                        continue;
+                    }
+                    if (std::abs(df) > reach_w)
+                        continue;
+                    const double miss = coherence_loss(par, c.e->coh) + carry_loss(par, df);
+                    if (df < 0 && (!lo || miss < miss_lo))
+                        lo = &c, miss_lo = miss;
+                    if (df > 0 && (!hi || miss < miss_hi))
+                        hi = &c, miss_hi = miss;
+                }
             }
             if (stats) {
                 ++stats->wanted;
@@ -570,9 +615,22 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
             }
             if (!on && !lo && !hi)
                 continue;
-            have.insert(std::make_tuple(w.chain, kv.first.second, w.freq_id));
-            if (!on)
-                picks.push_back(Pick{&w, kv.first.second, lo, hi});
+            have.insert(std::make_tuple(w.chain, prn, w.freq_id));
+            if (on)
+                continue;
+            if (lo && hi) {
+                // The receiver mixes two sources linearly in frequency (mix_sources). Between
+                // them the carry loses as over the two distances in parallel, and each
+                // source's own loss counts by its weight squared.
+                const double a = w.freq_id - lo->e->freq_id, b = hi->e->freq_id - w.freq_id;
+                const double wa = b / (a + b), wb = a / (a + b);
+                const double both = wa * wa * coherence_loss(par, lo->e->coh)
+                                    + wb * wb * coherence_loss(par, hi->e->coh)
+                                    + carry_loss(par, a * b / (a + b));
+                if (both >= std::min(miss_lo, miss_hi))
+                    (miss_lo <= miss_hi ? hi : lo) = nullptr;
+            }
+            picks.push_back(Pick{&w, prn, lo, hi});
         }
     }
     for (const Pick& k : picks) {
@@ -588,9 +646,9 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
         l.prn = k.prn;
         l.freq_id = k.w->freq_id;
         if (k.lo)
-            l.src[l.n_src++] = source(*k.lo);
+            l.src[l.n_src++] = source(*k.lo, l.chain);
         if (k.hi)
-            l.src[l.n_src++] = source(*k.hi);
+            l.src[l.n_src++] = source(*k.hi, l.chain);
         pl.lanes.push_back(l);
     }
     return pl;

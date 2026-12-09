@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <boost/test/included/unit_test.hpp>
+#include <cmath>
 #include <complex>
 #include <vector>
 
@@ -1113,4 +1114,44 @@ BOOST_AUTO_TEST_CASE(cs1176_is_the_b1i_family_by_g2_shift) {
         BOOST_CHECK_MESSAGE(b.set_prn(0, prn), "CS_1176 has no code for PRN " << prn);
     }
     BOOST_CHECK_THROW(beidou::generate_b1i_g2shift_code(2047), std::out_of_range);
+}
+
+// A record reports its Doppler as float32 (gnssRecord.hpp slot 1). The argument re-expressed at
+// that Doppler gives back the replica phase; the argument from the double Doppler does not, by
+// the rounding times t_abs*f_chip/f_c (chips at 20 days of samples).
+BOOST_AUTO_TEST_CASE(arg_at_reported_doppler) {
+    auto bank = make_bank("GPS_L5_Q", {1});
+    const double L = (double)bank.eff_code_length();
+    const long long w = (long long)(20.0 * 86400.0 * FS);
+    const double dop_f = (double)(float)22083.6191;
+    const double dop = dop_f + 0.0005; // under half a float32 ulp (0.00098 Hz here)
+    BOOST_REQUIRE_EQUAL((double)(float)dop, dop_f);
+    const double arg = 1234.5678;
+    const double ph = bank.phase_from_arg(arg, w, dop);
+    const double arg_f = bank.arg_from_phase(ph, w, dop_f);
+    BOOST_CHECK_SMALL(std::remainder(bank.phase_from_arg(arg_f, w, dop_f) - ph, L), 1e-6);
+    BOOST_CHECK_GT(std::fabs(std::remainder(bank.phase_from_arg(arg, w, dop_f) - ph, L)), 1.0);
+}
+
+// The same pairing at CHORD's sample counts (2e15 samples): the round trip in
+// TrackChain::record_specs keeps the generators' own phase (cps in double, n0*cps in long
+// double, as window_advance_chips) to well under a thousandth of a chip.
+BOOST_AUTO_TEST_CASE(arg_at_reported_doppler_long_uptime) {
+    auto bank = make_bank("GPS_L5_Q", {1});
+    const long double L = (long double)bank.eff_code_length();
+    const long long w = 2000000000000000LL;
+    const double dop_f = (double)(float)-27318.4407;
+    const double dop = dop_f - 0.0009;
+    BOOST_REQUIRE_EQUAL((double)(float)dop, dop_f);
+    const double arg = 6543.21;
+    auto gen_phase = [&](double a, double d) {
+        const double cps =
+            bank.eff_chip_rate() / FS * (1.0 + bank.code_doppler_sign * d / bank.carrier_hz());
+        const long double x = (long double)bank.comb_mult() * a
+                              + (long double)(w + bank.fft_len() - 1) * (long double)cps;
+        return x - std::floor(x / L) * L;
+    };
+    const double arg_f = bank.arg_from_phase(bank.phase_from_arg(arg, w, dop), w, dop_f);
+    BOOST_CHECK_SMALL((double)std::remainder(gen_phase(arg_f, dop_f) - gen_phase(arg, dop), L),
+                      1e-4);
 }

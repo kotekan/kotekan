@@ -3,13 +3,13 @@
 #include "gnssNavSymbolRing.hpp" // for NavSymbolRing
 
 #include <boost/test/included/unit_test.hpp>
-#include <cstdint> // for int64_t, int8_t
+#include <cstdint> // for int64_t, int8_t, uint8_t
 #include <vector>  // for vector
 
 using gnss::NavSymbolRing;
 
 BOOST_AUTO_TEST_CASE(span_held_only_when_complete) {
-    NavSymbolRing r;
+    NavSymbolRing<int8_t> r;
     const int64_t base = 46'000'000'000'000LL; // ~46e9 s of 1 ms symbols since the GPS epoch
     std::vector<int8_t> s = {1, -1, -1, 1, 1, -1, 1, 1, -1, -1, 1, -1};
     r.put(base, (int)s.size(), s.data(), 7);
@@ -25,7 +25,7 @@ BOOST_AUTO_TEST_CASE(span_held_only_when_complete) {
 }
 
 BOOST_AUTO_TEST_CASE(out_of_order_and_overwrite) {
-    NavSymbolRing r;
+    NavSymbolRing<int8_t> r;
     const int8_t a[2] = {1, 1}, b[2] = {-1, -1};
     r.put(102, 2, b, 1);
     r.put(100, 2, a, 1);
@@ -34,14 +34,14 @@ BOOST_AUTO_TEST_CASE(out_of_order_and_overwrite) {
     BOOST_TEST(out[0] == 1);
     BOOST_TEST(out[3] == -1);
     // N symbols later the slot holds the new index, not the old one.
-    r.put(100 + NavSymbolRing::N, 2, b, 1);
+    r.put(100 + NavSymbolRing<int8_t>::N, 2, b, 1);
     BOOST_TEST(!r.get(100, 1, out));
-    BOOST_TEST(r.get(100 + NavSymbolRing::N, 1, out));
+    BOOST_TEST(r.get(100 + NavSymbolRing<int8_t>::N, 1, out));
     BOOST_TEST(out[0] == -1);
 }
 
 BOOST_AUTO_TEST_CASE(new_stream_drops_held) {
-    NavSymbolRing r;
+    NavSymbolRing<int8_t> r;
     const int8_t a[3] = {1, -1, 1};
     r.put(5, 3, a, 1);
     r.put(8, 3, a, 2);
@@ -50,8 +50,20 @@ BOOST_AUTO_TEST_CASE(new_stream_drops_held) {
     BOOST_TEST(r.get(8, 3, out));
 }
 
+BOOST_AUTO_TEST_CASE(code_shifts) {
+    // QZSS L6: a code shift 0..255 per 4 ms symbol, the second's preamble 26, 207, 252, 29.
+    NavSymbolRing<uint8_t> r;
+    const uint8_t v[5] = {26, 207, 252, 29, 255};
+    r.put(1000, 5, v, 3);
+    uint8_t out[5];
+    BOOST_TEST(r.get(1000, 5, out));
+    for (int k = 0; k < 5; ++k)
+        BOOST_TEST(out[k] == v[k]);
+    BOOST_TEST(!r.get(999, 2, out));
+}
+
 BOOST_AUTO_TEST_CASE(negative_index) {
-    NavSymbolRing r;
+    NavSymbolRing<int8_t> r;
     const int8_t a[2] = {-1, 1};
     r.put(-1, 2, a, 0);
     int8_t out[2];

@@ -91,6 +91,9 @@ struct DespreadJob {
     int nav_n = 0;
     int nav_edge[DESPREAD_NAV_N - 1] = {};
     int8_t nav[DESPREAD_NAV_N] = {};
+    /// Code shift keying (QZSS L6), with nav_n: symbol k's code index is advanced by csk[k]
+    /// chips, in [0, code_len).
+    int16_t csk[DESPREAD_NAV_N] = {};
 };
 
 /// Batch-shared geometry.
