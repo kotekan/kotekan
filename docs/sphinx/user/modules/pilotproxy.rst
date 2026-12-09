@@ -75,7 +75,8 @@ carries one. A row with ``d_rho = 0`` has no decision and is masked, and a row
 of ``[0, 2^64 - 1]`` was not evaluated and is kept. ``cfar_multiplier_q16`` is
 the fixed word that PilotProxy's ``bind-fixed-words`` binds from the N2
 power-spectrum tolerance. Another backend sets its own word from the residual
-it tolerates. ``dtv_mask_control`` masks the control in ``DtvRfiMask``.
+it tolerates. ``dtv_mask_control`` masks the control in ``DtvRfiMask`` and, with
+``dtv_relay``, on its sister bins too.
 
 
 Runtime bundle
@@ -281,6 +282,11 @@ channel (``239.77.0.0`` plus the channel, port ``dtv_relay_port``, default
 The relayed set, the bin membership and the permanent list ``P``
 (``dtv_relay_permanent_freq_ids``) follow the dtv-relay integration guide, and
 packets with another epoch or bundle hash (``dtv_relay_bundle_hash``) are refused.
+The control, channel 37, is in the relayed set when it is masked:
+``dtv_mask_control`` sets ``relay_mask_control`` on the receiver and the sender
+as well as ``mask_control`` on ``DtvRfiMask``, and the control is then relayed
+and gated exactly like a calibrated channel, its sister bins included. Without it
+the control is not relayed, and its bins keep the local byte.
 
 Every bin of a relayed channel is kept only when the channel's keep bit arrived
 for the frame; the other bins keep the local byte. A channel whose pilot bin is
@@ -415,4 +421,6 @@ Monitoring
   clears it. Only channel 37 can have this status. With ``DtvRfiMask``'s
   ``mask_control`` set (``dtv_mask_control`` in ``config/chord/dtv.j2`` and
   ``config/fengine/include/dtv_chord.j2``), the control is masked like a pilot,
-  so its false alarms show what the mask does to a channel without DTV.
+  so its false alarms show what the mask does to a channel without DTV. With
+  ``dtv_relay`` the same switch relays the control's keep bit to its sister bins
+  and gates them, as for any relayed channel (DTV relay receiver, above).

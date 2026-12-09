@@ -46,6 +46,8 @@
  * @conf pilot_profiles_path     String. pilot_profiles.json of the runtime bundle.
  * @conf relay_bundle_hash       String. The bundle hash carried by every packet, hex.
  * @conf relay_permanent_freq_ids List of int. P, the cluster-wide permanent list (default []).
+ * @conf relay_mask_control      Bool. Relay the control, channel 37, like a calibrated channel
+ *       (default false). Set it with DtvRfiMask's mask_control, on every node.
  *       A channel whose pilot is in P is masked outright and not sent.
  * @conf relay_port              Int. UDP port of the packets.
  * @conf relay_multicast         Bool. Send to one group per channel (default true).
