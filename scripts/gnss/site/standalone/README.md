@@ -30,11 +30,22 @@ kotekan itself runs `config/bladerf_gnss.yaml` from this branch.
 - `cpu_affinity` in `config/bladerf_gnss.yaml` and `CORE=` in the nav decoder settings are the
   gx10's cores.
 - The gx10 reaches the site through `gnss-chord-tunnel.service`, and its feeds push with rsync
-  over that ssh config (`--dest`, `--ssh-config`). At the site, point `GnssNavSymbolSend`,
-  `GnssMirrorSend` and the feeds' `--dest` at the gnss VM directly and leave the tunnel out.
+  over that ssh config (`--dest`, `--ssh-config`). At the site, point `GnssNavSymbolSend` and the
+  feeds' `--dest` at the gnss VM directly and leave the tunnel out. `GnssMirrorSend` stays at
+  127.0.0.1: the mirror relay runs on the same box (below).
 
 ## Rules kept on the gx10
 
 - No kotekan or broker restart during a CentiSpace transit: run `cs/restart_ok.py` first, with
   `cs/cs_transits.py` run daily for the next day.
 - One change per restart.
+
+## The L2 mirror feed (to CHORD)
+
+kotekan's mirror path (GnssMirrorBand, GnssMirrorCheck, GnssMirrorSend) is in bladerf_gnss.yaml:
+MIRR records go to 127.0.0.1:12090. gnss-mirror-clock posts the GPS time of sample 0 and CHORD's
+channel-sample grid offset (MIRROR_GRID_OFFSET_NS in ~/gnss/bladerf/mirror.env); gnss-mirror-phase
+sends the per-satellite rotation models (MPHS) to 127.0.0.1:12091. The CHORD mirror relay
+(gnss-broker scripts/gnss/site/mirror_relay.py) runs on the same box, takes 12090/12091 and serves
+the nodes on 12092/12093. GnssMirrorBand's fftw_wisdom is the gx10's (Arm); on another CPU make one
+with `fftwf-wisdom -m cof393216` (without it the transform is ~1.6x slower).

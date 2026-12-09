@@ -1,0 +1,15 @@
+[Unit]
+Description=Mirror stream phase models (MPHS) from the L2C trackers, to the mirror relay on 127.0.0.1:12091 (mirror_phase.py)
+PartOf=gnss.target
+After=gnss-mirror-clock.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+# --out is the check stage's per-result log: ~7 GB/day, so /dev/null unless debugging.
+ExecStart=/usr/bin/python3 -u mirror_phase.py --server 127.0.0.1:12091 --out /dev/null
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target

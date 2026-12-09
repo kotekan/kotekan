@@ -1,0 +1,17 @@
+[Unit]
+Description=Mirror stream clock: GPS time of sample 0 from the L2C clock solution, posted to GnssMirrorBand (mirror_clock.py)
+PartOf=gnss.target
+After=gnss-obs.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss
+# MIRROR_GRID_OFFSET_NS: CHORD's channel-sample grid, (F-engine frame0 as GPS ns + CHORD's receiver
+# clock tau) mod 5120; it moves at every F-engine start (thinking's session has the current value).
+EnvironmentFile=%h/gnss/bladerf/mirror.env
+ExecStart=/usr/bin/python3 -u mirror_clock.py --grid-offset-ns ${MIRROR_GRID_OFFSET_NS}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=gnss.target
