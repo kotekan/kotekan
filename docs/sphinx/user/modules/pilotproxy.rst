@@ -307,6 +307,29 @@ gets the local gate unchanged. The metrics are
 ``kotekan_dtvrelayreceiver_waiting_frames``.
 
 
+DTV relay sender
+================
+
+``dtv_relay`` also runs ``DtvRelaySender`` on the detector's statistic
+(``host_dtv_stat_buffer``) of each half. For every frame it decides the
+``[n_peak, d_rho]`` row of each relayed pilot bound on the half at the channel's
+fixed word with ``pilotproxy_v3_keep``, as ``DtvRfiMask`` does: keep, flag, or no
+decision for an untested row or ``d_rho = 0``. It sends one packet per pilot
+channel to the channel's group, with the decision of the frame before, or none
+when that frame was not sent. A half without a relayed pilot sends nothing. The
+decisions do not depend on ``/dtv_mask_enabled``.
+
+The stage copies the pilot rows and releases the frame before it sends. The
+socket is non-blocking: a packet it cannot take at once is dropped and counted,
+and the receivers' gap rule covers it. Multicast loops back to the host, for the
+receiver of the other half. Without multicast (``relay_multicast: false``) the
+stage sends each channel to its ``relay_fanout`` list instead. The metrics are
+``kotekan_dtvrelaysender_decisions_total{channel, decision}``,
+``kotekan_dtvrelaysender_sent_packets_total{channel}`` and
+``kotekan_dtvrelaysender_send_errors_total{channel, reason}`` (reason
+``would_block``, ``no_buffers``, ``unreachable`` or ``other``).
+
+
 GPU streams
 ===========
 

@@ -13,7 +13,8 @@
   mask; n2k then reads the SK mask (pathfinder.j2).
   dtv_relay (default false, with dtv_gate) puts DtvRelayReceiver between DtvRfiMask and
   N2Accumulate in each half: every bin of a relayed channel is kept only when the channel's
-  keep bit arrived from its pilot node. It needs dtv_relay_bundle_hash, and takes
+  keep bit arrived from its pilot node. DtvRelaySender sends the keep bits of the half's own
+  pilots. It needs dtv_relay_bundle_hash, and takes
   dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
@@ -230,6 +231,22 @@ receive_dtv_relay:
         relay_port: {{ dtv_relay_port|default(11060) }}
         relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
         enabled_updatable_config: /dtv_mask_enabled
+{% endfor %}
+
+# The keep bits of the pilots on this node, to the nodes that hold their sister bins. A half
+# without a relayed pilot sends nothing.
+send_dtv_relay:
+{% for n in numa_halves %}
+    half_{{ n.id }}:
+        kotekan_stage: DtvRelaySender
+        cpu_affinity: {{ n.other_cpus }}
+        stat_buf: host_dtv_stat_buffer{{ n.sfx }}
+        relay_instrument: pathfinder
+        pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
+        relay_bundle_hash: "{{ dtv_relay_bundle_hash }}"
+        relay_permanent_freq_ids: {{ dtv_relay_permanent_freq_ids|default([]) }}
+        relay_port: {{ dtv_relay_port|default(11060) }}
+        relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
 {% endfor %}
 {%- endif %}
 {%- if not dtv_gate|default(false) %}
