@@ -19,7 +19,9 @@ const app = {
     vis: Object.fromEntries(SYS_ORDER.map(s => [s, true])),
     showTracks: true, relaySeen: null, relayAt: {}, selected: null,
     // Layers menu: what the sky draws besides the satellites (tracks is showTracks)
-    layers: {nav: true, ephq: false, packet: true, relays: false, odd: true}, selectedLive: null, hovered: null,
+    // show: which satellites the sky draws by lock (live only): "all", "locked" or "unlocked"
+    layers: {nav: true, ephq: false, packet: true, relays: false, odd: true, show: "all"},
+    selectedLive: null, hovered: null,
     upCount: {}, gwName: {}, gwMatch: {}, geo: {}, demo: null, rxSite: null,
     lastCoarse: 0, lastCoarseT: 0,
 };
@@ -83,11 +85,19 @@ const LAYERS = [
     ["relays", "Relay arrivals", "a badge pops on a satellite each time any GuoWang satellite relays its orbit and clock (a selected one's always do)"],
     ["odd", "Exceptions", "a ✱ badge on satellites that are exceptions in their constellation: test satellites, spares, ones outside the service"],
 ];
+// Which satellites the sky draws, by the receiver's lock (live only; the selected one always).
+const SHOW = [
+    ["all", "All satellites", "every satellite above the horizon"],
+    ["locked", "Locked only", "the satellites the receiver has locked on any signal"],
+    ["unlocked", "Unlocked only", "the satellites above the horizon with no lock on any signal: what is not tracking"],
+];
 function layersMenu() {
     const m = $("layers-menu");
     if (!m.hidden) { m.hidden = true; return; }
     $("site-menu").hidden = true;
-    m.innerHTML = LAYERS.map(([k, name, tip]) => {
+    m.innerHTML = SHOW.map(([k, name, tip]) =>
+        `<button data-show="${k}" class="${app.layers.show === k ? "on" : ""}"><span class="chk"></span>${name}<small>${tip}</small></button>`
+    ).join("") + `<div class="sep"></div>` + LAYERS.map(([k, name, tip]) => {
         const on = k === "tracks" ? app.showTracks : app.layers[k];
         return `<button data-layer="${k}" class="${on ? "on" : ""}"><span class="chk"></span>${name}<small>${tip}</small></button>`;
     }).join("");
@@ -400,11 +410,14 @@ function frame() {
     const rel = selCode && app.live && app.layers.packet && app.state && app.state.relays ? app.state.relays[selCode] : null;
     const packet = new Set(rel ? rel.last : []);
 
+    const show = app.live && !app.demo && app.state ? app.layers.show : "all";
     for (const s of app.sats) {
         if (!app.vis[s.sys] || !s.up) continue;
         const p = s.fixed ? app.fixedPos(s) : look(s, t, app.obs);
         if (!p || p.el < 0) continue;
         const live = liveOf(s);
+        if (show !== "all" && s !== app.selected && (show === "locked") !== !!(live && live.present))
+            continue;
         items.push({
             sat: s, az: p.az, el: p.el, live,
             nx: s.next ? s.next[0] : null, ny: s.next ? s.next[1] : null,
@@ -528,6 +541,14 @@ function wire() {
     $("layers-btn").onclick = e => { e.stopPropagation(); layersMenu(); };
     $("layers-menu").addEventListener("click", e => {
         e.stopPropagation();
+        const sh = e.target.closest("button[data-show]");
+        if (sh) {
+            app.layers.show = sh.dataset.show;
+            for (const x of $("layers-menu").querySelectorAll("button[data-show]"))
+                x.classList.toggle("on", x.dataset.show === app.layers.show);
+            savePrefs();
+            return;
+        }
         const b = e.target.closest("button[data-layer]");
         if (!b) return;
         const k = b.dataset.layer;
