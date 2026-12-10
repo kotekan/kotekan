@@ -6,7 +6,7 @@
 #include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
-#include "kotekanLogging.hpp"    // for INFO, WARN, ERROR, FATAL_ERROR
+#include "kotekanLogging.hpp"    // for DEBUG, INFO, WARN, ERROR, FATAL_ERROR
 #include "prometheusMetrics.hpp" // for Metrics, Counter, Gauge
 #include "restServer.hpp"        // for connectionInstance, HTTP_RESPONSE, restServer
 
@@ -166,6 +166,8 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
 }
 
 bladeRFInput::~bladeRFInput() {
+    // main_thread() leaves the reporter running when a FATAL_ERROR ends it.
+    stop_reporter();
     // Wake any REST callback waiting on a pending adcstat request, then remove the callbacks
     // (which waits for running ones) before the device goes away.
     adcstat_cv.notify_all();
@@ -495,6 +497,9 @@ void bladeRFInput::adcstat_callback(kotekan::connectionInstance& conn) {
     reply["railfrac"] = adc_railfrac;
     adcstat_ready = false;
     lock.unlock();
+    DEBUG("bladeRF ADC mean ({:.2f}, {:.2f}), RMS ({:.2f}, {:.2f}), rail fraction {:g}",
+          reply["mean_i"].get<float>(), reply["mean_q"].get<float>(), reply["rms_i"].get<float>(),
+          reply["rms_q"].get<float>(), reply["railfrac"].get<float>());
 
     conn.send_json_reply(reply);
 }
@@ -596,7 +601,45 @@ void bladeRFInput::main_thread() {
     rest_server.register_get_callback(unique_name + "/get_config",
                                       std::bind(&bladeRFInput::get_config_callback, this, _1));
 
+    drop_reporter = std::thread(&bladeRFInput::report_dropouts, this);
     stream();
+    stop_reporter();
+}
+
+void bladeRFInput::stop_reporter() {
+    {
+        std::lock_guard<std::mutex> lock(drop_mutex);
+        stream_done = true;
+    }
+    drop_cv.notify_all();
+    if (drop_reporter.joinable())
+        drop_reporter.join();
+}
+
+void bladeRFInput::report_dropouts() {
+    Dropouts logged;
+    std::unique_lock<std::mutex> lock(drop_mutex);
+    while (true) {
+        drop_cv.wait_for(lock, std::chrono::seconds(30), [this] { return stream_done; });
+        const Dropouts d = dropouts;
+        const bool done = stream_done;
+        lock.unlock();
+        if (d.samples > logged.samples)
+            WARN("The bladeRF dropped {:d} samples ({:d} in total, in {:d} gaps), usually because "
+                 "USB or this stage fell behind; they are zeros in the stream.",
+                 d.samples - logged.samples, d.samples, d.gaps);
+        const uint64_t kept = d.back_kept - logged.back_kept,
+                       zeroed = d.back_zeroed - logged.back_zeroed;
+        if (kept + zeroed > 0)
+            WARN("The bladeRF timestamp went back after {:d} dropouts (by {:d} samples the latest "
+                 "time): {:d} repeated the read before, which was kept, and {:d} differed from it, "
+                 "which was written as zeros.",
+                 kept + zeroed, d.last_back, kept, zeroed);
+        logged = d;
+        if (done)
+            return;
+        lock.lock();
+    }
 }
 
 void bladeRFInput::stream() {
@@ -612,10 +655,7 @@ void bladeRFInput::stream() {
         pll_metric->set(1);
     }
 
-    const auto report_interval = std::chrono::seconds(30);
-    auto next_drop_report = std::chrono::steady_clock::now();
-    auto next_pll_check = next_drop_report + std::chrono::seconds(1);
-    uint64_t n_dropped = 0, reported_dropped = 0, n_discont = 0;
+    auto next_pll_check = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 
     std::vector<int8_t> chunk(BYTES_PER_SAMPLE * _buffer_size);
     // After some dropouts the read that follows the first one starts a few samples before it
@@ -735,11 +775,11 @@ void bladeRFInput::stream() {
                                 && memcmp(held.data() + BYTES_PER_SAMPLE * (n_held - back),
                                           chunk.data(), BYTES_PER_SAMPLE * back)
                                        == 0;
-            if (back > 0)
-                WARN("The bladeRF timestamp went back {:d} samples after a dropout; they {:s}.",
-                     back,
-                     repeat ? "repeat the read before, which is kept"
-                            : "differ from the read before, which is written as zeros");
+            if (back > 0) {
+                std::lock_guard<std::mutex> lock(drop_mutex);
+                ++(repeat ? dropouts.back_kept : dropouts.back_zeroed);
+                dropouts.last_back = back;
+            }
             if (meta.timestamp == next_timestamp || repeat) {
                 if (!write_samples(held.data(), n_held))
                     return;
@@ -747,8 +787,9 @@ void bladeRFInput::stream() {
             } else {
                 if (!write_samples(nullptr, n_held - back))
                     return;
-                n_dropped += n_held - back;
                 dropped_metric.inc(n_held - back);
+                std::lock_guard<std::mutex> lock(drop_mutex);
+                dropouts.samples += n_held - back;
             }
             n_held = 0;
         }
@@ -769,10 +810,13 @@ void bladeRFInput::stream() {
             }
             if (!write_samples(nullptr, gap))
                 return;
-            n_dropped += gap;
-            n_discont++;
             dropped_metric.inc(gap);
             discont_metric.inc();
+            {
+                std::lock_guard<std::mutex> lock(drop_mutex);
+                dropouts.samples += gap;
+                ++dropouts.gaps;
+            }
             gap_now = true;
         }
         if (gap_now) {
@@ -787,13 +831,6 @@ void bladeRFInput::stream() {
 
         const auto now = std::chrono::steady_clock::now();
         last_read = now;
-        if (n_dropped > reported_dropped && now >= next_drop_report) {
-            WARN("The bladeRF dropped {:d} samples ({:d} in total, in {:d} gaps), usually because "
-                 "USB or this stage fell behind; they are zeros in the stream.",
-                 n_dropped - reported_dropped, n_dropped, n_discont);
-            reported_dropped = n_dropped;
-            next_drop_report = now + report_interval;
-        }
         if (pll_metric != nullptr && now >= next_pll_check) {
             bool locked = false;
             // A failed read says nothing about the lock.
@@ -872,6 +909,4 @@ void bladeRFInput::publish_adcstat(const int8_t* frame, size_t n) {
         dump_adcstat = false;
     }
     adcstat_cv.notify_one();
-    INFO("bladeRF ADC mean ({:.2f}, {:.2f}), RMS ({:.2f}, {:.2f}), rail fraction {:g}", mean_i,
-         mean_q, rms_i, rms_q, railfrac);
 }
