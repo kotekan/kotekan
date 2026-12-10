@@ -280,6 +280,10 @@ def run(a):
     unstable = set()  # streams posted unresolved for their sign flips
     t_post = 0.0
     marks_cache = {}
+    sys_of_sig = {v[1]: v[0] for v in list(SOURCES.values()) + list(GEO_SOURCES.values())}
+    held = {(x[0], int(x[1:])) for x in a.hold_sats.split(",") if x}
+    if held:
+        log("held unresolved on every stream: %s" % ", ".join("%s%02d" % h for h in sorted(held)))
     rx = site_ecef(a.broker_yaml)
     recs, t_brdc, orbits = {}, -BRDC_RELOAD_S, None
     label_logged = []  # the last label logged, once one is
@@ -484,7 +488,7 @@ def run(a):
                     "k": k,
                     "sv": sv,
                     "sign": sg,
-                    "resolved": rs,
+                    "resolved": rs and (sys_of_sig.get(s), p) not in held,
                 }
                 for (s, p, i) in post
                 for (k, sv, sg, rs) in [anchors[(s, p, i)]]
@@ -510,6 +514,12 @@ def main():
         help="where nav_decode writes its --timemarks-file",
     )
     ap.add_argument("--every-s", type=float, default=2.0)
+    ap.add_argument(
+        "--hold-sats",
+        default="",
+        help="satellites, as C58,R25, whose anchors are always posted unresolved (the relay "
+        "drops them): a sign the marks cannot hold across the satellite's re-births",
+    )
     ap.add_argument(
         "--broker-yaml",
         default=os.environ.get(
