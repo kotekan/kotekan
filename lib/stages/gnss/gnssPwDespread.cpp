@@ -15,6 +15,8 @@ constexpr double TWO_PI = 6.283185307179586;
 constexpr double MIX_SCALE = 2048.0;
 // Samples per block of running sum, sized to stay in cache.
 constexpr size_t BLOCK = 16384;
+// The carrier loop's gain per axis window.
+constexpr double FLL_GAIN = 0.5;
 // The loop's largest step, chips.
 constexpr double MAX_STEP = 0.25;
 // 32.32 fixed point.
@@ -101,6 +103,10 @@ PwDespread::PwDespread(double sample_rate, double lo_hz, double carrier_hz, cons
 
 double PwDespread::doppler_at(const Sat& s, double dt) const {
     return s.model.doppler_hz + s.model.doppler_hz_per_s * dt;
+}
+
+double PwDespread::correction_at(const Sat& s, double sample) const {
+    return s.corr_cycles + s.corr_hz * (sample - (double)s.corr_sample) / _fs;
 }
 
 double PwDespread::carrier_at(const Sat& s, double dt) const {
@@ -269,6 +275,24 @@ void PwDespread::finish_dump(Sat& s, const std::complex<float>& z, int64_t end_s
     s.axis_q.push_back(s.rec_q);
     const size_t keep = (size_t)std::max(
         1.0, std::round(_p.axis_s * gps_p::CHIP_RATE_HZ / _p.dump_chips / _p.record_dumps));
+    // The carrier left in the dumps: sum(z^2) turns at twice it from record to record. Each
+    // axis window's estimate moves the wipe by half of it, so the dumps stop turning and the
+    // axis holds.
+    if (s.prev_j0 == s.rec.j0 - _p.record_dumps) {
+        s.fll += s.rec_q * std::conj(s.prev_q);
+        if (++s.fll_n >= (int)keep) {
+            const double t_rec = (double)_p.record_dumps * _p.dump_chips / gps_p::CHIP_RATE_HZ;
+            const double hz = std::arg(s.fll) / (2.0 * TWO_PI * t_rec);
+            s.corr_cycles = correction_at(s, (double)end_sample);
+            s.corr_sample = end_sample;
+            s.corr_hz += FLL_GAIN * hz;
+            s.refresh = 0;
+            s.fll = 0.0;
+            s.fll_n = 0;
+        }
+    }
+    s.prev_q = s.rec_q;
+    s.prev_j0 = s.rec.j0;
     while (s.axis_q.size() > keep)
         s.axis_q.pop_front();
     std::complex<double> q = 0.0;
@@ -305,9 +329,10 @@ bool PwDespread::run_window(Sat& s, std::vector<PwRecord>& out) {
             const double dn = (double)(s.pos_int - s.model.sample) + s.pos_frac;
             s.step = 1.0 / (_chip_per_sample + _chip_per_cycle * doppler_at(s, dn / _fs) / _fs);
             const double mid = (dn + 0.5 * N * s.step) / _fs;
-            const double c = carrier_at(s, mid);
+            const double c = carrier_at(s, mid) + correction_at(s, mid * _fs + s.model.sample);
             s.rot = std::polar(1.0, -TWO_PI * (c - std::floor(c)));
-            s.rot_step = std::polar(1.0, -TWO_PI * N * s.step / _fs * doppler_at(s, mid));
+            s.rot_step =
+                std::polar(1.0, -TWO_PI * N * s.step / _fs * (doppler_at(s, mid) + s.corr_hz));
             s.refresh = REFRESH;
         }
         const double step = s.step;
@@ -475,6 +500,7 @@ std::vector<PwStatus> PwDespread::status() const {
                           ? 10.0 * std::log10(s.excess * gps_p::CHIP_RATE_HZ / _p.dump_chips)
                           : 0.0;
         st.axis_cycles = s.axis;
+        st.carrier_corr_hz = s.corr_hz;
         st.records = s.records;
         st.searches = s.searches;
         st.losses = s.losses;

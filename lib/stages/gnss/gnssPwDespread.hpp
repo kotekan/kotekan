@@ -82,6 +82,7 @@ struct PwStatus {
     double excess = 0.0;       ///< prompt dump power over the noise tap's, less 1
     double cn0_dbhz = 0.0;     ///< from excess; 0 before the first window
     double axis_cycles = 0.0;
+    double carrier_corr_hz = 0.0; ///< the carrier loop's correction to the model
     long long records = 0, searches = 0, losses = 0, broken = 0;
 };
 
@@ -104,7 +105,9 @@ struct PwStatus {
  * loop only follows the ionosphere's code-carrier divergence). Each record_dumps dumps that
  * start on a record boundary and see no gap make a record. lose_windows windows in a row
  * under lose_sigma, or a tracked phase more than search_chips + 2 chips off the model, send it
- * back to searching.
+ * back to searching. A carrier loop measures the carrier the model leaves in the dumps (sum(z^2)
+ * from one record to the next) and folds it into the wipe, so that the axis, estimated over
+ * axis_s, holds still.
  *
  * Not safe for concurrent use.
  */
@@ -151,6 +154,13 @@ private:
         // The X1 and X2 indices of dump code_j's first chip (X2's negative in the week's first
         // PRN chips).
         int64_t code_j = -1, i1 = 0, i2 = 0;
+        // The carrier loop: the wipe's correction, corr_cycles at input sample corr_sample and
+        // turning at corr_hz, and the record-to-record product of sum(z^2) it measures with.
+        double corr_cycles = 0.0, corr_hz = 0.0;
+        int64_t corr_sample = 0;
+        std::complex<double> fll, prev_q;
+        int fll_n = 0;
+        int64_t prev_j0 = -1;
         int64_t n_dumps = 0, window_dumps = 0;
         int n_low = 0;
         int misses = 0;       ///< searches in a row that found nothing
@@ -169,6 +179,8 @@ private:
 
     double doppler_at(const Sat& s, double dt) const;
     double carrier_at(const Sat& s, double dt) const;
+    /// The carrier loop's correction to the model's carrier at input sample @p sample, cycles.
+    double correction_at(const Sat& s, double sample) const;
     /// Put @p s at the first dump of its model's code starting at or after input sample @p x.
     void seed(Sat& s, int64_t x);
     void start_search(Sat& s, int64_t x);

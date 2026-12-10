@@ -214,3 +214,49 @@ BOOST_AUTO_TEST_CASE(missed_search_backs_off) {
     BOOST_CHECK_EQUAL(d.status()[0].searches, 1);
     BOOST_CHECK(out.empty());
 }
+
+// A model whose Doppler is off by enough that sum(z^2) turns a whole cycle in each axis window
+// (live: ~0.5 Hz against 1 s): the carrier loop stops the turn, so the axis holds and the W sign
+// stays put from record to record.
+BOOST_AUTO_TEST_CASE(carrier_loop_holds_the_axis) {
+    gnss::PwParams p;
+    p.search_s = 0.05;
+    p.dll_s = 0.05;
+    p.axis_s = 0.045;
+    gnss::PwDespread d(FS, LO, FC, p, tables());
+    Sky sky;
+    gnss::PwModel m;
+    m.prn = PRN;
+    m.sample = sky.s0;
+    m.week = WEEK;
+    m.chip_int = sky.chip0;
+    m.carrier_cycles = sky.carr0 - sky.axis;
+    m.doppler_hz = sky.fd - 11.1; // a whole turn of sum(z^2) per 45 ms axis window
+    m.doppler_hz_per_s = sky.fdd;
+    d.set_models({m});
+    const size_t n = 245760;
+    std::vector<int8_t> iq;
+    std::vector<gnss::PwRecord> out;
+    for (int f = 0; f < 300; ++f) {
+        sky.frame(sky.s0 + (int64_t)f * (int64_t)n, n, iq);
+        d.process(iq.data(), n, sky.s0 + (int64_t)f * (int64_t)n, out);
+    }
+    BOOST_REQUIRE_GE(out.size(), 20u);
+    BOOST_CHECK_SMALL(d.status()[0].carrier_corr_hz - 11.1, 0.5);
+    // The last ten records: the W sign along the sent axis agrees with W, all the same way.
+    int sign = 0;
+    for (size_t k = out.size() - 10; k < out.size(); ++k) {
+        const auto& r = out[k];
+        const double c = std::cos(6.283185307179586 * r.axis_cycles),
+                     s = std::sin(6.283185307179586 * r.axis_cycles);
+        double agree = 0;
+        for (size_t i = 0; i < r.dumps.size(); ++i)
+            agree += ((r.dumps[i].real() * c + r.dumps[i].imag() * s) > 0 ? 1 : -1)
+                     * sky.w[r.j0 + (int64_t)i - sky.jw0];
+        agree /= (double)r.dumps.size();
+        BOOST_CHECK_GT(std::fabs(agree), 0.6);
+        if (sign == 0)
+            sign = agree > 0 ? 1 : -1;
+        BOOST_CHECK_EQUAL(agree > 0 ? 1 : -1, sign);
+    }
+}
