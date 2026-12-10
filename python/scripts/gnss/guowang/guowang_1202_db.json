@@ -2589,7 +2589,8 @@
    ]
   },
   "DIGUI-120": {
-   "status": "transmitting",
+   "status": "no_transmission",
+   "status_basis": "site census stop: chord no_power 11-12T22:24Z 0.7deg; chord no_power 11-18T01:20Z 0.8deg; chord no_power 11-25T22:47Z 3.8deg; chord no_power 11-27T17:51Z 0.6deg; chord no_power 12-04T15:51Z 2.2deg (2026-12-09T16:52:20Z)",
    "catnum": 67060,
    "g2_phase": 905,
    "theta_us": 7.7886,
@@ -5238,7 +5239,8 @@
    ["2026-12-09T16:27:30Z", false, "site census stop: chord no_power 11-16T02:01Z 2.5deg; chord no_power 11-17T01:28Z 4.0deg; chord no_power 11-25T18:33Z 2.0deg; chord no_power 11-30T21:28Z 1.6deg; chord no_power 12-01T20:55Z 4.9deg"]
   ],
   "DIGUI-120": [
-   ["2026-11-13T05:56:30Z", true, "track beam: PRN 906 with sender ID 84 (DIGUI-120's own), 1324 CRC-valid seconds 11-13 05:56 to 23:45"]
+   ["2026-11-13T05:56:30Z", true, "track beam: PRN 906 with sender ID 84 (DIGUI-120's own), 1324 CRC-valid seconds 11-13 05:56 to 23:45"],
+   ["2026-12-09T16:52:20Z", false, "site census stop: chord no_power 11-12T22:24Z 0.7deg; chord no_power 11-18T01:20Z 0.8deg; chord no_power 11-25T22:47Z 3.8deg; chord no_power 11-27T17:51Z 0.6deg; chord no_power 12-04T15:51Z 2.2deg"]
   ],
   "DIGUI-124": [
    ["2026-11-13T21:10:51Z", true, "track beam: PRN 1158 with sender ID 87 (DIGUI-124's own), 201 CRC-valid seconds 11-13 21:10 to 23:07"]
