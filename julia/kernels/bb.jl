@@ -1296,17 +1296,20 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                         "name" => "S",
                         "kotekan_name" => "bb_scale_name",
                         "type" => "int32",
+                        # The scale goes with the phases: same ring buffer depth and lifetime as `A`
                         "axes" => [
                             Dict("label" => "B", "length" => B, "dimscaling" => 1),
                             Dict("label" => "P", "length" => P, "dimscaling" => 1),
                             Dict("label" => "F", "length" => F, "dimscaling" => 1),
+                            Dict("label" => "Tbb", "length" => Tbb, "dimscaling" => 1),
                         ],
                         "isoutput" => false,
                         "isscalar" => false,
                         "hasbuffer" => true,
-                        "hasringbuffer" => false,
-                        "do_once" => true,
-                        "haslifetime" => false,
+                        "hasringbuffer" => true,
+                        "do_once" => false,
+                        "haslifetime" => true,
+                        "lifetime_config" => "bb_phase_lifetime_in_samples",
                     ),
                     Dict(
                         "name" => "J",
