@@ -664,10 +664,11 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             f"_n{numa}"
         )
         assert stage["in_buffers"]["host_bf_mask_ringbuffer"].endswith(f"_n{numa}")
+        assert domain["write_dtv"]["log_level"] == "warn"
         assert all(
-            row["kotekan_stage"] == "hdf5FileWrite"
-            and row["file_name"].endswith(f"_n{numa}")
-            for row in domain["write_dtv"].values()
+            domain["write_dtv"][name]["kotekan_stage"] == "hdf5FileWrite"
+            and domain["write_dtv"][name]["file_name"].endswith(f"_n{numa}")
+            for name in ("mask", "stat")
         )
         added = set(domain) - set(base[f"numa_{numa}"])
         assert added == {
@@ -676,7 +677,12 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             "run_dtv_detector",
             "write_dtv",
         }
-        assert list(domain["write_dtv"]) == ["mask", "stat"]
+        assert list(domain["write_dtv"]) == ["log_level", "mask", "stat"]
+        # a slow writer has 256 frames of slack before the detector waits on it
+        for name in ("mask", "stat"):
+            assert domain[f"host_dtv_{name}_buffer_n{numa}"]["num_frames"] == 256
+            dropped = detect_only[f"numa_{numa}"][f"host_dtv_{name}_buffer_n{numa}"]
+            assert dropped["num_frames"] == "host_buffer_depth"
         # a restart writes a new acq directory, and every frame keeps its metadata
         for name in ("mask", "stat"):
             writer = domain["write_dtv"][name]
@@ -685,13 +691,12 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
                 and writer["record_per_frame_metadata"] is True
             )
     # without HDF5 only the statistic is written, as raw frames
-    raw = yaml.safe_load(
-        template.render(dtv_enabled=True, dtv_write_enabled=True, dtv_write_raw=True)
-    )
+    raw = yaml.safe_load(template.render(dtv_enabled=True, dtv_write_raw=True))
     for numa in (0, 1):
         writers = raw[f"numa_{numa}"]["write_dtv"]
-        assert list(writers) == ["stat"]
+        assert list(writers) == ["log_level", "stat"]
         assert writers["stat"]["kotekan_stage"] == "rawFileWrite"
+        assert raw[f"numa_{numa}"][f"host_dtv_stat_buffer_n{numa}"]["num_frames"] == 256
 
 
 @pytest.mark.parametrize("reject_finite", [False, True])
