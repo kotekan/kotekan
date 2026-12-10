@@ -17,7 +17,7 @@ print(' '.join('%s=%s' % (k.upper(), re.search(r'\n    %s: ([-0-9.]+)' % k, s).g
 [ -n "$LAT" ] || { echo "set lat/lon/alt in $Y" >&2; exit 1; }
 O=$B/obs
 mkdir -p $O
-for c in gps_l5:G gal_e5a:E bds_b2a:C; do
+for c in gps_l5:G gal_e5a:E bds_b2a:C qzss_l5:J; do
     chain=${c%:*}
     nohup python3 -u gnss_observables.py --url http://127.0.0.1:12060 --combiner $chain \
         --search $chain --sys ${c#*:} --band $chain --carrier-hz 1176450000 \
@@ -26,7 +26,8 @@ for c in gps_l5:G gal_e5a:E bds_b2a:C; do
         --out "$O/${chain}_%Y%m%d.jsonl" >> $O/$chain.log 2>&1 &
 done
 # The mid band: chain:sys:carrier:chip rate:code length.
-for c in gps_l2c:G:1227600000:511500:10230 bds_b3i:C:1268520000:10230000:10230 \
+for c in gps_l2c:G:1227600000:511500:10230 qzss_l2c:J:1227600000:511500:10230 \
+         bds_b3i:C:1268520000:10230000:10230 \
          gal_e6:E:1278750000:5115000:5115; do
     IFS=: read chain sys fc chip len <<< "$c"
     nohup python3 -u gnss_observables.py --url http://127.0.0.1:12060 --combiner $chain \

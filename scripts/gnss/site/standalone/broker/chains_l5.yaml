@@ -374,6 +374,52 @@ chains:
         joint-source: trk
         joint-consume: clk,rate,slew
         seed-phase-transport: true
+    # QZSS L5-Q (bladerf_gnss.yaml qzss track, QZSS_L5_Q_NH on gps_l5's channels), added on the
+    # DRAO copy (the gx10 sees no QZSS) for the L6 work: 201 (QZS-7, 175 W, not yet in service, so
+    # HEALTH_GATE_EXEMPT) stands at az 243 el 11-16 all day; 194/195/196 rise in the north-west.
+    # Model-primary as CHORD's qzss_l5: no search, the dead-reckon seed from the BRDC's J records,
+    # the joint clock consumed. New here: it neither feeds the joint state nor publishes its clock
+    # until it has shown it tracks (the 11-23 donor lesson). Probes: 199 and 200 (geostationary,
+    # far below the horizon) and 193 (a code no satellite sends).
+    qzss_l5:
+        signal: qzss_l5
+        prn-reconfig: read
+        prn-reconfig-prns: "194,195,196,201,199,200,193"
+        probe-dark: true
+        probe-dark-prns: "199,200,193"
+        probe-require-slot: true
+        presence-admit-displaced: true
+        # The qzss_search's 20 ms windows place the NH20 overlay (long-cp), which the model alone
+        # placed 0 or 3 ms off from start to start.
+        detectors: http://localhost:12048/qzss_search
+        hint-skip-dr: true
+        acquire-snr: 6
+        trackers: http://localhost:12048/qzss_track
+        combiner: http://localhost:12048/qzss_combine
+        dll-combiners: http://localhost:12048/qzss_combine
+        dr-clock-adopt: true
+        dr-clock-publish: 0
+        joint-consume: clk,rate
+        seed-phase-transport: true
+    # QZSS L2C CL (bladerf_gnss.yaml qzss_l2c_track, on L2C's channels), as CHORD's qzss_l2c: GPS
+    # L2C's structure on PRNs 194/195/196 (199 is below the horizon; QZS-5/6/7 send no L2).
+    # Model-primary from the BRDC's J records, no search; the joint clock adopted, as qzss_l5, which
+    # takes the clock mod 20 ms from gps_l5's NH fit as gps_l2c does. Probes 199, 200 and 193.
+    qzss_l2c:
+        signal: qzss_l2c
+        prn-reconfig: read
+        prn-reconfig-prns: "194,195,196,199,200,193"
+        probe-dark: true
+        probe-dark-prns: "199,200,193"
+        probe-require-slot: true
+        presence-admit-displaced: true
+        trackers: http://localhost:12048/qzss_l2c_track
+        combiner: http://localhost:12048/qzss_l2c_combine
+        dll-combiners: http://localhost:12048/qzss_l2c_combine
+        dr-clock-adopt: true
+        dr-clock-publish: 0
+        joint-consume: clk,rate
+        seed-phase-transport: true
     # GLONASS L2OF (FDMA, bladerf_gnss.yaml glo_track): every satellite's C/A on its own carrier,
     # 1246.0 + k x 0.4375 MHz, k from BRDC here (signals.fdma_offsets) and in the tracker's
     # config, which must agree. Seeded from BRDC and the joint clock, kept mod 20 ms from

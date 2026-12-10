@@ -20,6 +20,7 @@ ExecStart=/usr/bin/python3 -u server/sky_server.py --port 8090 --name "gx10 blad
     --nav-progress-dir /home/lwlab/gnss/bladerf/navprog \
     --symbols-source GW_1202=http://localhost:12048/gw_symbols \
     --csk-url http://localhost:12048/gw_csk \
+    --l6-url http://localhost:12048/qzss_l6 \
     --data-source gps_l5:L5-I=http://localhost:12048/l5i_symbols \
     --data-source gal_e5a:E5a-I=http://localhost:12048/e5ai_symbols \
     --data-source bds_b2a:B2a-D=http://localhost:12048/b2ad_symbols \
