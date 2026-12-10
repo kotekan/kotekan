@@ -137,6 +137,13 @@
  *                         SNR 0.1 per element reads ~0.11).
  * @conf lane_min_new_frac Double. Gram-Schmidt: a direction with less than this fraction of
  *                         its energy outside the basis so far is a duplicate (0.1).
+ * @conf lane_one_per_sat_coh Double (0: off). One lane per satellite per channel: a satellite
+ *                         whose most coherent native lane (measured on this node, in this channel:
+ *                         board, not carried, not relayed) reaches this coherence keeps that lane
+ *                         alone; its other lanes (other native ones, e.g. L2C beside L2 P(Y), and
+ *                         every carried, relayed or planned one) are dropped before the
+ *                         Gram-Schmidt (gnssLaneSat.hpp; the lane dump records them as verdict 0,
+ *                         new_frac -2). A satellite without one keeps all its lanes.
  * @conf lane_conj         Bool. Conjugate the row into the N^2 frame (true).
  * @conf lane_probe        Bool. Measure what k_lanes_max cuts (false): each frame, one live
  *                         channel in turn continues the Gram-Schmidt past the cap without
@@ -408,6 +415,7 @@ private:
     const std::vector<int> lane_serve_freq_ids;
     const double lane_coh_min;
     const double lane_min_new_frac;
+    const double lane_one_per_sat_coh;
     const bool lane_conj;
     const bool lane_probe;
     std::vector<int> e2a;    ///< tracker element e -> index on the stations axis, -1 if absent

@@ -4,6 +4,7 @@
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "Telescope.hpp"         // for Telescope
 #include "chordMetadata.hpp"     // for chordMetadata
+#include "gnssLaneSat.hpp"       // for lane_sat, one_lane_per_sat
 #include "kotekanLogging.hpp"    // for INFO, WARN, FATAL_ERROR
 #include "prometheusMetrics.hpp" // for Metrics
 
@@ -91,6 +92,7 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         config.get_default<std::vector<int>>(unique_name, "lane_serve_freq_ids", {})),
     lane_coh_min(config.get_default<double>(unique_name, "lane_coh_min", 0.08)),
     lane_min_new_frac(config.get_default<double>(unique_name, "lane_min_new_frac", 0.1)),
+    lane_one_per_sat_coh(config.get_default<double>(unique_name, "lane_one_per_sat_coh", 0.0)),
     lane_conj(config.get_default<bool>(unique_name, "lane_conj", true)),
     lane_probe(config.get_default<bool>(unique_name, "lane_probe", false)),
     lane_dump_period_s(config.get_default<double>(unique_name, "lane_dump_period_s", 2.0)),
@@ -496,7 +498,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.xfer = e.xfer;
             c.fid_src = e.fid_src;
             c.carried = e.carried;
-            if (dump || probe)
+            if (dump || probe || lane_one_per_sat_coh > 0.0)
                 c.owner = e.owner;
             c.v.assign((size_t)n, cd(0.0, 0.0));
             for (int el = 0; el < e.n; ++el) {
@@ -565,7 +567,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.coh = fleet[l].coh;
             c.v = v;
             c.src = 1;
-            if (dump || probe)
+            if (dump || probe || lane_one_per_sat_coh > 0.0)
                 c.owner = fleet[l].id;
             if (dump) {
                 c.t_utc = fleet[l].t_utc;
@@ -593,7 +595,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             std::copy(pv.los_rate, pv.los_rate + 3, c.los_rate);
             if (lane_resteer && t_utc > 0.0)
                 turn_lane(w, c, t_utc, f_hz);
-            if (dump || probe)
+            if (dump || probe || lane_one_per_sat_coh > 0.0)
                 c.owner = "plan/" + pv.chain + "/lane/" + std::to_string(pv.prn);
         }
     if (cand.empty()) {
@@ -635,9 +637,25 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
         }
     }
     lap(w, PH_SELECT);
+    // One lane per satellite (lane_one_per_sat_coh): the satellite's best native lane alone.
+    std::vector<char> one_drop;
+    if (lane_one_per_sat_coh > 0.0) {
+        std::vector<gnss::LaneSatCand> ls(cand.size());
+        for (size_t i = 0; i < cand.size(); ++i)
+            ls[i] = {cand[i].owner, cand[i].coh,
+                     cand[i].src == 0 && cand[i].xfer == 0 && !cand[i].carried
+                         && cand[i].owner.find("//") == std::string::npos};
+        one_drop = gnss::one_lane_per_sat(ls, lane_one_per_sat_coh);
+    }
     int kf = 0, kh = 0;
     size_t i_cut = cand.size();
     for (size_t i = 0; i < cand.size(); ++i) {
+        if (!one_drop.empty() && one_drop[i]) {
+            cand[i].verdict = 0;
+            cand[i].new_frac = -2.0;
+            ++w.lane_dup;
+            continue;
+        }
         if (lanes.k >= k_lanes_max) {
             i_cut = i;
             break;

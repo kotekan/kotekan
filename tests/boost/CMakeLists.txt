@@ -54,6 +54,10 @@ target_include_directories(test_beidou_b3i_code PRIVATE ../../lib/stages ../../l
 add_executable(test_gps_p_code test_gps_p_code.cpp ../../lib/stages/gnss/gpsPCode.cpp)
 target_include_directories(test_gps_p_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# A projection lane's satellite and the one-lane-per-satellite rule
+add_executable(test_gnss_lane_sat test_gnss_lane_sat.cpp)
+target_include_directories(test_gnss_lane_sat PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # The semi-codeless P(Y) replica's chips: P times the measured W dumps
 add_executable(test_gnss_pw_code test_gnss_pw_code.cpp ../../lib/stages/gnss/gpsPCode.cpp)
 target_include_directories(test_gnss_pw_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
