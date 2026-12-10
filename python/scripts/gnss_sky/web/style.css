@@ -57,6 +57,8 @@ h1 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: 0.02em; }
 #layers-menu .chk { grid-row: span 2; align-self: start; margin-top: 2px; width: 12px; height: 12px; border-radius: 3px;
     border: 1.5px solid var(--muted); }
 #layers-menu button.on .chk { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 6px var(--accent); }
+#layers-menu button[data-show] .chk { border-radius: 50%; }
+#layers-menu .sep { height: 1px; margin: 5px 4px; background: var(--line); }
 #layers-menu small { color: var(--muted); display: block; line-height: 1.35; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--good); box-shadow: 0 0 10px var(--good); animation: breathe 2.4s ease-in-out infinite; }
