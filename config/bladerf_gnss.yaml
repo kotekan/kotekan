@@ -277,7 +277,7 @@ gw_search:
     signal: GW_1202
     prns: &gw_prns [1, 2, 3, 10, 124, 133, 188, 203, 266, 269, 272, 288, 303, 391, 556, 597, 600,
                     613, 648, 665, 703, 729, 747, 779, 793, 831, 857, 894, 896, 906, 910, 916,
-                    943, 1094, 1101, 1135, 1145, 1158, 1214, 1234, 1243, 1276, 1293, 1352, 1375,
+                    928, 943, 1094, 1101, 1135, 1145, 1158, 1214, 1234, 1243, 1276, 1293, 1352, 1375,
                     1378, 1381, 1403, 1425, 1443, 1457, 1459, 1483, 1519, 1554, 1561, 1586, 1606,
                     1611, 1676, 1696, 1829, 1836, 1891, 1897, 1923, 1941, 1951, 2028]
     f_offset: -22.975e6
@@ -401,19 +401,19 @@ cs_rec_buf:
     frame_size: 9 * 44 * 4 + 9 * 5 * 9 * 4
 
 # GuoWang (1202.025 MHz, 22.975 MHz below the LO): DFT bins 50 to 54, frame positions 18 to 22,
-# the main lobe and part of the first sidelobes. gnss_gpu::frame_bytes(69 PRNs, 5 channels, 4 rows,
+# the main lobe and part of the first sidelobes. gnss_gpu::frame_bytes(70 PRNs, 5 channels, 4 rows,
 # 1 element).
 gw_epl_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 8
-    frame_size: 653744
+    frame_size: 663216
 gw_rec_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 64
     # The records, then the comb block (chan_export): 5 channels of 9 floats per PRN.
-    frame_size: 69 * 44 * 4 + 69 * 5 * 9 * 4
+    frame_size: 70 * 44 * 4 + 70 * 5 * 9 * 4
 
 # BeiDou B2a pilot: the same channels again, dead-reckoned as E5a.
 # gnss_gpu::frame_bytes(31 PRNs, 12 channels, 4 rows, 1 element).
@@ -1177,7 +1177,7 @@ gw_assemble:
 gw_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [gw_rec_buf]
-    n_prn: 69
+    n_prn: 70
     integration_length: 200
     record_export: 64
     navwipe_bit_records: 4
@@ -1258,7 +1258,7 @@ cs_halves:
 gw_symbols:
     kotekan_stage: GnssNavSymbols
     data_buf: gw_rec_buf
-    n_prn: 69
+    n_prn: 70
     symbol_records: 4
     periods_per_symbol: 2
 
@@ -1649,8 +1649,8 @@ telem_buf:
     # Nine chains send ~2250 frames/s: 1536 frames ride out the broker's pauses (256 dropped
     # 1.3% of them at seven chains).
     num_frames: 1536
-    # The widest row's frame: gnss::telem_frame_bytes(4 records, 69 PRNs, 5 channels).
-    frame_size: 85120
+    # The widest row's frame: gnss::telem_frame_bytes(4 records, 70 PRNs, 5 channels).
+    frame_size: 86352
 telem_pack:
     kotekan_stage: GnssTelemPack
     out_buf: telem_buf
@@ -1682,8 +1682,8 @@ telem_pack:
         gw:
             in_buf: gw_rec_buf
             chain: gw_1202
-            n_prn: 69
-            max_prn: 69
+            n_prn: 70
+            max_prn: 70
             n_chan: 5
             channel_ids: [50, 51, 52, 53, 54]
         cs:
