@@ -117,7 +117,8 @@ public:
                const gps_p::Tables& tables);
 
     /// Take the satellites' models: new PRNs wait to search, PRNs left out stop. A tracked
-    /// satellite keeps its own code phase and takes the carrier. A satellite stops when its
+    /// satellite keeps its own code phase and its carrier wipe's phase, and takes the carrier's
+    /// rate. A satellite stops when its
     /// model is model_max_age_s older than the input.
     void set_models(const std::vector<PwModel>& models);
 

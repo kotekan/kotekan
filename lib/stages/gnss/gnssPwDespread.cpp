@@ -161,6 +161,18 @@ void PwDespread::set_models(const std::vector<PwModel>& models) {
     for (const PwModel& m : models) {
         auto it = _sats.find(m.prn);
         Sat s = it == _sats.end() ? Sat() : std::move(it->second);
+        if (it != _sats.end() && s.state == State::TRACK) {
+            // The wipe stays continuous across the new model: its step (a refit's) goes into
+            // the correction, since the axis comes from the dumps and only the model's rate
+            // matters.
+            const int64_t x = s.pos_int;
+            const double was =
+                carrier_at(s, (double)(x - s.model.sample) / _fs) + correction_at(s, (double)x);
+            s.model = m;
+            const double c = was - carrier_at(s, (double)(x - m.sample) / _fs);
+            s.corr_cycles = c - std::floor(c);
+            s.corr_sample = x;
+        }
         s.model = m;
         s.refresh = 0;
         next[m.prn] = std::move(s);
