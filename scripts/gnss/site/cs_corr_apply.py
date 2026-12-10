@@ -36,6 +36,11 @@ under catnum + 10000) and per pass:
           may be missing: then the dt the rest of the train had on that orbit (the satellites
           follow one ground track minutes apart and share most of dt) plus this satellite's
           usual offset from the train, else the median dt of its passes.
+Prior terms are retired (KV 12-10: a day-ahead orbit never predicts well enough for CHORD to lock;
+the site locks each satellite and its live fit is dead-reckoned): they are applied only with
+--prior-terms. Every record carries a record-level clk_sigma_s, the one the broker's seed gate
+reads (half a chip, 0.244 us at 2.046 Mcps): a live term's from its fit, NO_CLOCK_SIGMA_S on a
+record without one, so the broker seeds it from its own search, never from the model.
 A term is only applied to a record built from the SAME elements it was fitted against (TLE
 epoch within 1 s): dt means nothing against other elements. --write-elements writes the
 product's elements as a TLE file for the table builder, which keeps the two the same.
@@ -45,6 +50,7 @@ Records of satellites with no usable product are passed through untouched.
 import argparse
 import calendar
 import json
+import math
 import os
 import statistics
 import sys
@@ -61,6 +67,12 @@ SENTINEL = {
 BAKED_CLK_S = 50e-6
 # The train's six satellites pass within ~54 min on one orbit; the next orbit is ~108 min on.
 TRAIN_S = 3000.0
+# A record without a live term: no usable clock, so the broker's seed gate (clk_sigma_s at most
+# half a chip) leaves it to the search.
+NO_CLOCK_SIGMA_S = 1e-3
+# A live term's clock error over the pass: the fit's clock error and row scatter, and its dt error
+# times a typical range rate where CHORD crosses (above ~30 deg elevation at ~1000 km).
+LIVE_RDOT_MPS = 3000.0
 
 
 def gpst_of_unix(u):
@@ -234,6 +246,14 @@ def live_term(rec, e, max_dt_err, min_rows, pad_s=120.0):
     return c, None
 
 
+def live_sigma_s(c, e):
+    """A live term's clock sigma (s): its fit's clock error, row scatter and dt error."""
+    clk = float(e.get("clk_err_us") or 0.0) * 1e-6
+    rms = float(e.get("rms_us") or 0.0) * 1e-6
+    dt = float(c["dt_err_s"]) * LIVE_RDOT_MPS / 299792458.0
+    return math.sqrt(clk * clk + rms * rms + dt * dt)
+
+
 def db_theta(db):
     """{record name: theta_s} the staging table's builder baked into clk_s (its --db)."""
     out = {}
@@ -243,8 +263,9 @@ def db_theta(db):
     return out
 
 
-def apply(staging, prior, live, db=None, max_dt_err=0.015, min_rows=30, match_s=1800.0):
-    """(doc, counts): the corrected table from the staging doc and the products."""
+def apply(staging, prior, live, db=None, max_dt_err=0.015, min_rows=30, match_s=1800.0, prior_terms=False):
+    """(doc, counts): the corrected table from the staging doc and the products; prior terms only
+    with prior_terms."""
     sats = (prior or {}).get("satellites") or {}
     lsats = (live or {}).get("satellites") or {}
     repeat_s = float((prior or {}).get("dt_repeat_s", 86400 + 21.3 * 60))
@@ -256,6 +277,7 @@ def apply(staging, prior, live, db=None, max_dt_err=0.015, min_rows=30, match_s=
 
     for r in staging.get("records", []):
         r = dict(r)
+        r["clk_sigma_s"] = NO_CLOCK_SIGMA_S
         n = norad_of(r, sats)
         if n is None:
             note("no product")
@@ -264,6 +286,10 @@ def apply(staging, prior, live, db=None, max_dt_err=0.015, min_rows=30, match_s=
         c, why = (None, "no live entry")
         if n in lsats:
             c, why = live_term(r, lsats[n], max_dt_err, min_rows)
+        if c is None and not prior_terms:
+            note("no live term: " + why)
+            recs.append(r)
+            continue
         if c is None:
             c, why_p = prior_term(r, sats[n], repeat_s, match_s, sats=sats, norad=n)
             if c is None:
@@ -279,6 +305,8 @@ def apply(staging, prior, live, db=None, max_dt_err=0.015, min_rows=30, match_s=
             continue
         r["clk_s"] = clk0
         r["corr"] = c
+        if c["src"] == "live":
+            r["clk_sigma_s"] = round(live_sigma_s(c, lsats[n]), 10)
         note(c["src"] + {"med": " (median dt)", "tra": " (train dt)"}.get(c["dt_from"][:3], ""))
         recs.append(r)
     doc = {k: v for k, v in staging.items() if k != "records"}
@@ -344,7 +372,8 @@ def run_once(a, log=print):
     live = load_json(a.live)
     if a.write_elements and write_elements(a.write_elements, prior):
         log("elements written to %s" % a.write_elements)
-    doc, counts = apply(staging, prior, live, load_json(a.db), a.max_dt_err, a.min_rows, a.match_min * 60.0)
+    doc, counts = apply(staging, prior, live, load_json(a.db), a.max_dt_err, a.min_rows, a.match_min * 60.0,
+                        a.prior_terms)
     old = load_json(a.out)
     if old is not None and content_key(old) == content_key(doc):
         return False
@@ -374,6 +403,7 @@ def main(argv=None):
     ap.add_argument("--max-dt-err", type=float, default=0.015, help="largest live dt error used (s)")
     ap.add_argument("--min-rows", type=int, default=30, help="fewest fit rows of a live entry used")
     ap.add_argument("--match-min", type=float, default=30.0, help="pass matching window for the prior's dt (min)")
+    ap.add_argument("--prior-terms", action="store_true", help="apply the retired prior terms too (rollback only)")
     ap.add_argument("--write-elements", help="write the product's elements to this TLE file for the builder")
     ap.add_argument("--watch", type=float, default=0.0, help="poll the inputs every SECONDS and rewrite on change")
     a = ap.parse_args(argv)

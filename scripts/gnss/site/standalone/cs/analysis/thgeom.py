@@ -14,7 +14,8 @@ from sgp4.api import jday
 
 C, W = 299792458.0, 7.2921151467e-5
 _TLE = None
-TLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cs05.tle")  # the fits' elements (12-06 ~04Z)
+# The fits' elements: GNSS_CS_ELEMENTS when set (the daily refresh), else the 12-05 set beside this file.
+TLE_PATH = os.environ.get("GNSS_CS_ELEMENTS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "cs05.tle")
 
 
 def _sat(name):

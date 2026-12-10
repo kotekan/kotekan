@@ -76,7 +76,7 @@ def refresh_theta(day):
 
 
 def elements():
-    lines = [l.rstrip("\n") for l in open(os.path.join(AN, "cs05.tle")) if l.strip()]
+    lines = [l.rstrip("\n") for l in open(os.environ.get("GNSS_CS_ELEMENTS") or os.path.join(AN, "cs05.tle")) if l.strip()]
     out, epoch = {}, None
     for i in range(0, len(lines) - 2, 3):
         norad = lines[i + 1][2:7].strip()

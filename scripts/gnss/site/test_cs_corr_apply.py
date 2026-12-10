@@ -63,7 +63,7 @@ DB = dict(satellites={"CS05 69582 P1": dict(theta_us=268.98), "CS05 69582 P2": d
 
 class TestApply(unittest.TestCase):
     def test_prior_per_pass(self):
-        doc, counts = ca.apply(staging(), prior(), None, DB)
+        doc, counts = ca.apply(staging(), prior(), None, DB, prior_terms=True)
         r = doc["records_corr"]
         # both codes of the satellite get the dt of the same pass one repeat earlier
         self.assertEqual([x["corr"]["along_dt_s"] for x in r[:2]], [-0.207, -0.207])
@@ -79,25 +79,25 @@ class TestApply(unittest.TestCase):
         # a "poor" line still beats the base clock; a suspected step is not used
         pr = prior()
         pr["satellites"]["69582"]["status"] = "poor"
-        r = ca.apply(staging(), pr, None, DB)[0]["records_corr"]
+        r = ca.apply(staging(), pr, None, DB, prior_terms=True)[0]["records_corr"]
         self.assertAlmostEqual(r[0]["corr"]["clk_s"], -270e-6)
         self.assertEqual(r[0]["corr"]["prior_status"], "poor")
         pr["satellites"]["69582"]["status"] = "clock_step_suspect"
-        r = ca.apply(staging(), pr, None, DB)[0]["records_corr"]
+        r = ca.apply(staging(), pr, None, DB, prior_terms=True)[0]["records_corr"]
         self.assertNotIn("corr", r[0])
         self.assertEqual(r[0]["clk_s"], -268.98e-6)
 
     def test_prior_age(self):
-        r = ca.apply(staging(), prior(), None, DB)[0]["records_corr"]
+        r = ca.apply(staging(), prior(), None, DB, prior_terms=True)[0]["records_corr"]
         self.assertIn("prior_age_h", r[0]["corr"])
         pr = prior()
         for q in pr["satellites"]["69582"]["passes"]:
             q["t_unix"] -= 80 * 3600.0
-        r = ca.apply(staging(), pr, None, DB)[0]["records_corr"]
+        r = ca.apply(staging(), pr, None, DB, prior_terms=True)[0]["records_corr"]
         self.assertNotIn("corr", r[0])  # older than MAX_PRIOR_AGE_H: the base clock stays
 
     def test_live_takes_its_pass_only(self):
-        doc, _ = ca.apply(staging(), prior(), live(), DB)
+        doc, _ = ca.apply(staging(), prior(), live(), DB, prior_terms=True)
         r = doc["records_corr"]
         self.assertEqual([x["corr"]["src"] for x in r[:3]], ["live", "live", "prior"])
         self.assertEqual(r[0]["corr"]["along_dt_s"], -0.18)
@@ -106,7 +106,7 @@ class TestApply(unittest.TestCase):
     def test_live_refused(self):
         for kw, why in ((dict(dt_halves_flag=True), "halves disagree"), (dict(confirmed_utc=None), "not confirmed"),
                         (dict(dt_err_s=0.05), "dt error"), (dict(elements=dict(line1=L1.replace("339.5", "340.5"))), "elements")):
-            doc, _ = ca.apply(staging(), prior(), live(**kw), DB)
+            doc, _ = ca.apply(staging(), prior(), live(**kw), DB, prior_terms=True)
             c = doc["records_corr"][0]["corr"]
             self.assertEqual(c["src"], "prior")
             self.assertIn(why, c["live_not_used"])
@@ -114,18 +114,18 @@ class TestApply(unittest.TestCase):
     def test_other_elements_untouched(self):
         s = staging()
         s["records"][0]["tle_epoch_gpst"] += 86400.0
-        doc, counts = ca.apply(s, prior(), live(), DB)
+        doc, counts = ca.apply(s, prior(), live(), DB, prior_terms=True)
         self.assertNotIn("corr", doc["records_corr"][0])
         self.assertEqual(doc["records_corr"][0]["clk_s"], -268.98e-6)
         self.assertEqual(counts["uncorrected: elements differ"], 1)
 
     def test_baked_theta_without_db(self):
-        doc, counts = ca.apply(staging(), prior(), None, None)
+        doc, counts = ca.apply(staging(), prior(), None, None, prior_terms=True)
         self.assertNotIn("corr", doc["records_corr"][0])
         self.assertIn("uncorrected: clk_s holds a baked theta (give --db)", counts)
 
     def test_reads_back(self):
-        doc, _ = ca.apply(staging(), prior(), live(), DB)
+        doc, _ = ca.apply(staging(), prior(), live(), DB, prior_terms=True)
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "t.json")
             ca.write_atomic(p, json.dumps(doc))
@@ -147,16 +147,16 @@ class TestApply(unittest.TestCase):
         mk = lambda t, d: dict(t_utc=ca.iso(t), t_unix=t, dt_s=d, dt_err_s=0.004)
         pr["satellites"]["69582"]["passes"] = [
             mk(t1 - REPEAT, -0.160), mk(t1 - REPEAT + 6600, -0.110), mk(t1, -0.200), mk(t1 + 6600, -0.150)]
-        doc, _ = ca.apply(staging(), pr, None, DB)
+        doc, _ = ca.apply(staging(), pr, None, DB, prior_terms=True)
         c = doc["records_corr"][0]["corr"]
         self.assertAlmostEqual(c["along_dt_s"], -0.240, places=3)
         self.assertIn("drift", c["dt_from"])
         # one pair only: no drift taken
         pr["satellites"]["69582"]["passes"] = [mk(t1 - REPEAT, -0.160), mk(t1, -0.200)]
-        self.assertAlmostEqual(ca.apply(staging(), pr, None, DB)[0]["records_corr"][0]["corr"]["along_dt_s"], -0.200, places=3)
+        self.assertAlmostEqual(ca.apply(staging(), pr, None, DB, prior_terms=True)[0]["records_corr"][0]["corr"]["along_dt_s"], -0.200, places=3)
 
     def test_live_needs_high_rows(self):
-        doc, _ = ca.apply(staging(), prior(), live(dt_basis="all"), DB)
+        doc, _ = ca.apply(staging(), prior(), live(dt_basis="all"), DB, prior_terms=True)
         c = doc["records_corr"][0]["corr"]
         self.assertEqual(c["src"], "prior")
         self.assertIn("high-elevation", c["live_not_used"])
@@ -172,18 +172,30 @@ class TestApply(unittest.TestCase):
                                        clock=dict(theta_us=1.0, t_ref_unix=T0, rate_ns_s=0.0),
                                        passes=[dict(t_utc=ca.iso(t1 + 660), t_unix=t1 + 660, dt_s=a, dt_err_s=0.004),
                                                dict(t_utc=ca.iso(t1 + 7100), t_unix=t1 + 7100, dt_s=b, dt_err_s=0.004)])
-        doc, counts = ca.apply(staging(), pr, None, DB)
+        doc, counts = ca.apply(staging(), pr, None, DB, prior_terms=True)
         c = doc["records_corr"][2]["corr"]
         self.assertAlmostEqual(c["along_dt_s"], -0.052 - 0.099, places=3)
         self.assertTrue(c["dt_from"].startswith("train of 2 + 1 repeats"))
         self.assertEqual(counts["prior (train dt)"], 1)
 
     def test_rewrite_only_on_change(self):
-        a = ca.apply(staging(), prior(), live(), DB)[0]
-        b = ca.apply(staging(), prior(), dict(live(), generated_utc="2026-12-08T04:50:00Z"), DB)[0]
+        a = ca.apply(staging(), prior(), live(), DB, prior_terms=True)[0]
+        b = ca.apply(staging(), prior(), dict(live(), generated_utc="2026-12-08T04:50:00Z"), DB, prior_terms=True)[0]
         self.assertEqual(ca.content_key(a), ca.content_key(b))
-        c = ca.apply(staging(), prior(), live(dt_s=-0.17), DB)[0]
+        c = ca.apply(staging(), prior(), live(dt_s=-0.17), DB, prior_terms=True)[0]
         self.assertNotEqual(ca.content_key(a), ca.content_key(c))
+
+    def test_prior_retired_by_default(self):
+        doc, counts = ca.apply(staging(), prior(), live(clk_err_us=0.012, rms_us=0.04), DB)
+        r = doc["records_corr"]
+        # the live pass gets its term and a sigma under half a chip; the rest get no clock
+        self.assertEqual([("corr" in x) and x["corr"]["src"] for x in r[:3]], ["live", "live", False])
+        s = (0.012e-6 ** 2 + 0.04e-6 ** 2 + (0.01 * ca.LIVE_RDOT_MPS / 299792458.0) ** 2) ** 0.5
+        self.assertAlmostEqual(r[0]["clk_sigma_s"], s, places=10)  # written to 0.1 ns
+        self.assertLess(r[0]["clk_sigma_s"] * 2.046e6, 0.5)
+        self.assertEqual(r[2]["clk_sigma_s"], ca.NO_CLOCK_SIGMA_S)
+        self.assertTrue(all("clk_sigma_s" in x for x in r))
+        self.assertTrue(any(k.startswith("no live term") for k in counts))
 
 
 if __name__ == "__main__":
