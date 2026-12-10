@@ -2031,6 +2031,9 @@ pw_despread:
     in_buf: pw_in_buf
     freq: 1225.
     carrier_hz: 1227.6e6
+    # Satellites over two threads, each ~0.8 ms per 16 ms frame per satellite plus ~2.4 ms of
+    # running sum on a gx10 core: give the stage two cores where it has its own.
+    threads: 2
     # local only for now: mirror_sink.py --wbit-port
     server_ip: 127.0.0.1
     server_port: 12094

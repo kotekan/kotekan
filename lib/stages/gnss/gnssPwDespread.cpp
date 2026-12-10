@@ -224,20 +224,32 @@ void PwDespread::end_window(Sat& s) {
         s.taps = {0.0, -_p.dll_spacing, _p.dll_spacing, _p.ref_chips};
         s.stride = _p.tap_stride;
         s.window_dumps = std::llround(_p.dll_s * gps_p::CHIP_RATE_HZ / _p.dump_chips);
-        s.n_low = 0;
+        s.recent.clear();
+        s.holding = false;
     } else {
         // The prompt's noise from the noise tap's dumps, the excess against it from all.
         const double sigma = 1.0 / std::sqrt((double)s.count[nt - 1]);
         const double p = mean[0] - ref, e = mean[1] - ref, l = mean[2] - ref;
         s.excess = ref > 0.0 ? p / ref : 0.0;
-        if (s.excess < _p.lose_sigma * sigma) {
-            if (++s.n_low >= _p.lose_windows) {
+        // Below lose_sigma this window the loop holds (the code follows the carrier-aided
+        // rate); tracking ends when the last lose_windows windows together fall below it.
+        s.recent.emplace_back(s.excess, sigma);
+        if ((int)s.recent.size() > _p.lose_windows)
+            s.recent.pop_front();
+        if ((int)s.recent.size() == _p.lose_windows) {
+            double ex = 0.0, var = 0.0;
+            for (const auto& r : s.recent) {
+                ex += r.first;
+                var += r.second * r.second;
+            }
+            if (ex < _p.lose_sigma * std::sqrt(var)) {
                 ++s.losses;
                 s.state = State::WAIT;
                 return;
             }
-        } else {
-            s.n_low = 0;
+        }
+        s.holding = s.excess < _p.lose_sigma * sigma;
+        if (!s.holding) {
             // For an ideal triangle (l - e) / p is 4 (1 - dll_spacing) tau, tau the code
             // phase error in chips; a front end's wider one gives less, and a slower loop.
             const double tau = (l - e) / (4.0 * (1.0 - _p.dll_spacing) * p);
@@ -513,6 +525,7 @@ std::vector<PwStatus> PwDespread::status() const {
                           : 0.0;
         st.axis_cycles = s.axis;
         st.carrier_corr_hz = s.corr_hz;
+        st.holding = s.state == State::TRACK && s.holding;
         st.records = s.records;
         st.searches = s.searches;
         st.losses = s.losses;

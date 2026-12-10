@@ -7,6 +7,7 @@
 #include "kotekanLogging.hpp"   // for FATAL_ERROR, INFO, WARN
 #include "visUtil.hpp"          // for current_time
 
+#include <algorithm>    // for min_element
 #include <arpa/inet.h>  // for inet_pton
 #include <chrono>       // for duration
 #include <cstring>      // for strerror
@@ -67,8 +68,15 @@ GnssPwDespread::GnssPwDespread(Config& config, const std::string& unique_name,
                     unique_name);
         return;
     }
+    const int threads = config.get_default<int>(unique_name, "threads", 1);
+    if (threads < 1 || threads > 16) {
+        FATAL_ERROR("GnssPwDespread[{:s}]: threads must be 1 to 16", unique_name);
+        return;
+    }
     try {
-        _despread = std::make_unique<gnss::PwDespread>(_sample_rate, lo_hz, carrier_hz, p, _tables);
+        for (int k = 0; k < threads; ++k)
+            _despread.push_back(
+                std::make_unique<gnss::PwDespread>(_sample_rate, lo_hz, carrier_hz, p, _tables));
     } catch (const std::exception& e) {
         FATAL_ERROR("GnssPwDespread[{:s}]: {:s}", unique_name, e.what());
         return;
@@ -101,10 +109,65 @@ GnssPwDespread::~GnssPwDespread() {
         close(_fd);
 }
 
+void GnssPwDespread::split_models(const std::vector<gnss::PwModel>& models) {
+    std::map<int, size_t> part;
+    std::vector<size_t> load(_despread.size(), 0);
+    for (const gnss::PwModel& m : models) {
+        auto it = _part.find(m.prn);
+        if (it != _part.end()) {
+            part[m.prn] = it->second;
+            ++load[it->second];
+        }
+    }
+    for (const gnss::PwModel& m : models) {
+        if (part.count(m.prn))
+            continue;
+        const size_t k = (size_t)(std::min_element(load.begin(), load.end()) - load.begin());
+        part[m.prn] = k;
+        ++load[k];
+    }
+    _part.swap(part);
+    std::vector<std::vector<gnss::PwModel>> each(_despread.size());
+    for (const gnss::PwModel& m : models)
+        each[_part[m.prn]].push_back(m);
+    for (size_t k = 0; k < _despread.size(); ++k)
+        _despread[k]->set_models(each[k]);
+}
+
+void GnssPwDespread::work(size_t k) {
+    long long seen = 0;
+    while (true) {
+        const int8_t* iq;
+        size_t n;
+        int64_t s0;
+        {
+            std::unique_lock<std::mutex> lk(_wm);
+            _wcv.wait(lk, [&] { return _w_stop || _w_gen != seen; });
+            if (_w_stop)
+                return;
+            seen = _w_gen;
+            iq = _w_iq;
+            n = _w_n;
+            s0 = _w_seq;
+        }
+        _w_out[k].clear();
+        _despread[k]->process(iq, n, s0, _w_out[k]);
+        {
+            std::lock_guard<std::mutex> lk(_wm);
+            ++_w_done;
+        }
+        _wdone.notify_one();
+    }
+}
+
 void GnssPwDespread::read_input() {
     const size_t n = _in_buf->frame_size / 2;
     std::map<int, uint32_t> seq;
     std::vector<gnss::PwRecord> out;
+    _w_out.assign(_despread.size(), {});
+    std::vector<std::thread> workers;
+    for (size_t k = 1; k < _despread.size(); ++k)
+        workers.emplace_back(&GnssPwDespread::work, this, k);
     int64_t next = -1;
     int id = 0;
     while (!stop_thread) {
@@ -115,15 +178,31 @@ void GnssPwDespread::read_input() {
         {
             std::lock_guard<std::mutex> lk(_m);
             if (_models_new) {
-                _despread->set_models(_models);
+                split_models(_models);
                 _models_new = false;
             }
             ++_n_frames;
             _n_gaps += next >= 0 && s0 != next;
         }
         next = s0 + (int64_t)n;
+        {
+            std::lock_guard<std::mutex> lk(_wm);
+            _w_iq = iq;
+            _w_n = n;
+            _w_seq = s0;
+            _w_done = 0;
+            ++_w_gen;
+        }
+        _wcv.notify_all();
+        _w_out[0].clear();
+        _despread[0]->process(iq, n, s0, _w_out[0]);
+        {
+            std::unique_lock<std::mutex> lk(_wm);
+            _wdone.wait(lk, [&] { return _w_done + 1 == _despread.size(); });
+        }
         out.clear();
-        _despread->process(iq, n, s0, out);
+        for (const auto& v : _w_out)
+            out.insert(out.end(), v.begin(), v.end());
         _in_buf->mark_frame_empty(unique_name, id);
         id = (id + 1) % _in_buf->num_frames;
 
@@ -139,7 +218,10 @@ void GnssPwDespread::read_input() {
         }
         {
             std::lock_guard<std::mutex> lk(_m);
-            _status = _despread->status();
+            _status.clear();
+            for (const auto& dsp : _despread)
+                for (const gnss::PwStatus& st : dsp->status())
+                    _status.push_back(st);
             for (Pending& p : made) {
                 if (_queue.size() >= _queue_max) {
                     _queue.pop_front();
@@ -150,6 +232,13 @@ void GnssPwDespread::read_input() {
         }
         _cv.notify_one();
     }
+    {
+        std::lock_guard<std::mutex> lk(_wm);
+        _w_stop = true;
+    }
+    _wcv.notify_all();
+    for (std::thread& w : workers)
+        w.join();
 }
 
 void GnssPwDespread::main_thread() {
@@ -257,6 +346,7 @@ void GnssPwDespread::get_status_callback(kotekan::connectionInstance& conn) {
                             {"cn0_dbhz", s.cn0_dbhz},
                             {"axis_cycles", s.axis_cycles},
                             {"carrier_corr_hz", s.carrier_corr_hz},
+                            {"holding", s.holding},
                             {"records", s.records},
                             {"searches", s.searches},
                             {"losses", s.losses},

@@ -60,20 +60,26 @@
  * @conf search_chips   Double (default 2). The search's reach either side of the model, chips.
  * @conf search_step    Double (default 0.5). The search's step, chips.
  * @conf ref_chips      Double (default 12). The noise tap's offset, chips: off the correlation.
- * @conf search_s       Double (default 2). Seconds of dumps per search.
- * @conf detect_sigma   Double (default 6). A search's detection threshold.
+ * @conf search_s       Double (default 6). Seconds of dumps per search.
+ * @conf detect_sigma   Double (default 4). A search's detection threshold: with search_s 6,
+ *                      ~30.5 dB-Hz despread. A noise detection only sends noise dumps, which
+ *                      the node's coherence test drops, until the loss test ends it.
  * @conf dll_spacing    Double (default 0.5). The loop's early and late taps, chips.
  * @conf dll_s          Double (default 2). Seconds per loop step.
  * @conf dll_gain       Double (default 0.25). The loop's gain per step.
  * @conf tap_stride     Int (default 4). Tracking runs the early, late and noise taps every
  *                      tap_stride dumps.
- * @conf lose_sigma     Double (default 3). A loop step under this many sigma counts as low.
- * @conf lose_windows   Int (default 5). Low steps in a row that end tracking.
+ * @conf lose_sigma     Double (default 3). A loop window under this many sigma holds the loop.
+ * @conf lose_windows   Int (default 30). Tracking ends when these last windows together are
+ *                      under lose_sigma (60 s at dll_s 2).
  * @conf axis_s         Double (default 1). Seconds of dumps in each record's axis.
  * @conf max_searching  Int (default 2). Satellites searching at once.
  * @conf retry_s        Double (default 10). A satellite whose search found nothing searches
  *                      again after retry_s times its misses in a row, at most six.
  * @conf model_max_age_s Double (default 10). A model older than this stops its satellite.
+ * @conf threads        Int (default 1). The satellites are split over this many threads, each
+ *                      with its own running sums (so the mix and sum run once per thread) and
+ *                      its own max_searching; give the stage as many cores in cpu_affinity.
  * @conf server_ip      String (default "127.0.0.1").
  * @conf server_port    Int (default 12094).
  * @conf reconnect_time Double (default 5). Seconds between connection attempts.
@@ -91,6 +97,11 @@ public:
 private:
     /// in_buf's frames through the despread to the queue, until the stage stops.
     void read_input();
+    /// Worker @p k's share of each frame (instance 0 is the reader's).
+    void work(size_t k);
+    /// The models to the instances: a satellite keeps its instance, a new one goes to the
+    /// instance with the fewest.
+    void split_models(const std::vector<gnss::PwModel>& models);
     void set_models_callback(kotekan::connectionInstance& conn, nlohmann::json& body);
     void get_status_callback(kotekan::connectionInstance& conn);
 
@@ -104,7 +115,19 @@ private:
     double _sample_rate;
     double _frame0_s; ///< UTC of sample 0, Unix s
     gps_p::Tables _tables;
-    std::unique_ptr<gnss::PwDespread> _despread;
+    std::vector<std::unique_ptr<gnss::PwDespread>> _despread; ///< one per thread
+    std::map<int, size_t> _part;                              ///< PRN to instance
+
+    // The reader hands each frame to the workers and waits for them.
+    std::mutex _wm;
+    std::condition_variable _wcv, _wdone;
+    const int8_t* _w_iq = nullptr;
+    size_t _w_n = 0;
+    int64_t _w_seq = 0;
+    long long _w_gen = 0;
+    size_t _w_done = 0;
+    bool _w_stop = false;
+    std::vector<std::vector<gnss::PwRecord>> _w_out;
     gnss::PwParams _params;
     std::string _server_ip;
     int _server_port;

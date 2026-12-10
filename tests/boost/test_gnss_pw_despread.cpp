@@ -193,6 +193,7 @@ BOOST_AUTO_TEST_CASE(missed_search_backs_off) {
     gnss::PwParams p;
     p.search_s = 0.01;
     p.retry_s = 1.0;
+    p.detect_sigma = 6.0; // so that the noise never passes
     gnss::PwDespread d(FS, LO, FC, p, tables());
     Sky sky;
     sky.cn0 = 0.0; // noise only, to the despread
@@ -259,4 +260,46 @@ BOOST_AUTO_TEST_CASE(carrier_loop_holds_the_axis) {
             sign = agree > 0 ? 1 : -1;
         BOOST_CHECK_EQUAL(agree > 0 ? 1 : -1, sign);
     }
+}
+
+// A satellite under the loop's per-window bar but clear over the loss test's windows keeps
+// tracking with its loop held; once its signal stops it is dropped.
+BOOST_AUTO_TEST_CASE(weak_holds_and_silence_drops) {
+    gnss::PwParams p;
+    p.search_s = 0.2;
+    p.dll_s = 0.05;
+    p.lose_windows = 10;
+    gnss::PwDespread d(FS, LO, FC, p, tables());
+    Sky sky;
+    sky.cn0 = 40.0; // under 3 sigma per 0.05 s window (~42.6 dB-Hz), over it in ten (~37.6)
+    gnss::PwModel m;
+    m.prn = PRN;
+    m.sample = sky.s0;
+    m.week = WEEK;
+    m.chip_int = sky.chip0;
+    m.carrier_cycles = sky.carr0;
+    m.doppler_hz = sky.fd;
+    m.doppler_hz_per_s = sky.fdd;
+    d.set_models({m});
+    const size_t n = 245760;
+    std::vector<int8_t> iq;
+    std::vector<gnss::PwRecord> out;
+    int f = 0;
+    bool held = false;
+    for (; f < 500; ++f) { // 1 s
+        sky.frame(sky.s0 + (int64_t)f * (int64_t)n, n, iq);
+        d.process(iq.data(), n, sky.s0 + (int64_t)f * (int64_t)n, out);
+        held |= d.status()[0].holding;
+    }
+    BOOST_CHECK_EQUAL(std::string(d.status()[0].state), "track");
+    BOOST_CHECK_EQUAL(d.status()[0].losses, 0);
+    BOOST_CHECK(held);
+    BOOST_CHECK_GT(out.size(), 0u);
+    sky.cn0 = -100.0; // the signal stops
+    for (; f < 900; ++f) {
+        sky.frame(sky.s0 + (int64_t)f * (int64_t)n, n, iq);
+        d.process(iq.data(), n, sky.s0 + (int64_t)f * (int64_t)n, out);
+    }
+    BOOST_CHECK_EQUAL(d.status()[0].losses, 1);
+    BOOST_CHECK(std::string(d.status()[0].state) != "track");
 }
