@@ -186,6 +186,13 @@ protected:
  * @conf   lcore_start_delay Int. Default 40   Seconds to wait after port start before the
  *                                             lcore RX loop begins. Required on E810 NICs
  *                                             to allow ports to become ready.
+ * @conf   pause_frames     Bool. Default false. Enable Ethernet pause frames (IEEE 802.3x link
+ *                                             flow control) on every port, so a port asks its
+ *                                             link partner to stop sending while its receive
+ *                                             packet buffer is nearly full. The link partner
+ *                                             must have flow control enabled too. Startup
+ *                                             fails if the NIC driver cannot set it; the ice
+ *                                             driver (E810) needs DPDK 26.11 or later.
  *
  * @par Metrics
  * NIC hardware counters, each with a @c port label. The counters after
@@ -225,6 +232,12 @@ protected:
  *         MAC local faults: the NIC lost the incoming signal
  * @metric kotekan_dpdk_nic_mac_remote_errors_total
  *         MAC remote faults: the link partner lost the signal from the NIC
+ * @metric kotekan_dpdk_nic_tx_xoff_packets_total
+ *         Pause frames sent, each asking the link partner to stop sending. The NIC repeats
+ *         them for as long as its receive packet buffer stays nearly full (see
+ *         @c pause_frames).
+ * @metric kotekan_dpdk_nic_tx_xon_packets_total
+ *         Pause frames sent with a pause time of zero, each letting the link partner resume
  *
  * @par Rx loop metrics
  * Timing of the rx poll loop, with a @c port label, to tell an lcore that paused from one
@@ -406,6 +419,9 @@ private:
 
     /// Seconds to wait after port start before the lcore RX loop begins
     uint32_t lcore_start_delay;
+
+    /// Enable Ethernet pause frames (link flow control) on every port
+    bool pause_frames;
 
     /// One of these exists per system port
     dpdkRXhandler** handlers;

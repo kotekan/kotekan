@@ -58,8 +58,9 @@ static bool __eal_initalized = false;
 
 // NIC extended stats exported as kotekan_dpdk_nic_<name>_total, by their Intel driver names.
 static const vector<string> nic_xstat_names = {
-    "rx_crc_errors",    "rx_oversize_errors", "rx_undersized_errors", "rx_fragmented_errors",
-    "rx_jabber_errors", "mac_local_errors",   "mac_remote_errors"};
+    "rx_crc_errors",        "rx_oversize_errors", "rx_undersized_errors",
+    "rx_fragmented_errors", "rx_jabber_errors",   "mac_local_errors",
+    "mac_remote_errors",    "tx_xoff_packets",    "tx_xon_packets"};
 
 // The driver stat that counts packets discarded in the NIC receive packet buffer. On ice and
 // i40e it is the part of imissed that is not an rx ring overflow.
@@ -131,6 +132,7 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
     num_mem_channels = config.get_default<uint32_t>(unique_name, "num_mem_channels", 4);
     init_mem_alloc = config.get_default<std::string>(unique_name, "init_mem_alloc", "256");
     lcore_start_delay = config.get_default<uint32_t>(unique_name, "lcore_start_delay", 40);
+    pause_frames = config.get_default<bool>(unique_name, "pause_frames", false);
 
     // Setup the lcore mappings
     // Basically this is mapping the DPDK EAL framework way of assigning threads
@@ -184,6 +186,8 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
     port_conf.rxmode.mtu = max_rx_pkt_len;
     port_conf.rxmode.offloads =
         RTE_ETH_RX_OFFLOAD_KEEP_CRC | RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | RTE_ETH_RX_OFFLOAD_UDP_CKSUM;
+    // The ice driver only arms link flow control from the link status change interrupt.
+    port_conf.intr_conf.lsc = pause_frames;
 
 
     // Change hardcoded 2048 to support jumbo frames if configured
@@ -667,6 +671,24 @@ int32_t dpdkCore::port_init(uint8_t port, uint32_t lcore_id) {
             rte_eth_tx_queue_setup(port, q, tx_ring_size, rte_eth_dev_socket_id(port), nullptr);
         if (retval < 0) {
             ERROR("Failed to setupt TX queue for port {:d}, error: {:d}", port, retval);
+            return retval;
+        }
+    }
+
+    if (pause_frames) {
+        // Only the mode changes: the watermarks and pause time stay as the driver has them.
+        // Both directions are requested because a link partner that advertises symmetric
+        // pause agrees to nothing less, and these ports transmit nothing that could be paused.
+        struct rte_eth_fc_conf fc_conf = {};
+        retval = rte_eth_dev_flow_ctrl_get(port, &fc_conf);
+        if (retval == 0) {
+            fc_conf.mode = RTE_ETH_FC_FULL;
+            retval = rte_eth_dev_flow_ctrl_set(port, &fc_conf);
+        }
+        if (retval != 0) {
+            ERROR("Failed to enable pause frames on port {:d}: {:s}. The NIC driver must support "
+                  "link flow control (the ice driver does from DPDK 26.11).",
+                  port, rte_strerror(-retval));
             return retval;
         }
     }
