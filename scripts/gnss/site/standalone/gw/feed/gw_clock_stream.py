@@ -12,8 +12,11 @@ The receiver clock comes from 5 s bins of the GPS L5/L2C code residuals, as gw_p
 extrapolated along the newest segment's line for at most CLK_EXTRAP_S past its last bin. The priors
 and the receiver constant are the file feed's (its --state, read, never written).
 
-One JSON object per satellite per second, as a UDP datagram to --udp HOST:PORT when given and as a
-line of --log. This is the site half of the stream; nothing on CHORD reads it yet.
+One JSON object per satellite per second, as a UDP datagram to --udp HOST:PORT and as a line of --log
+when given. With --terms-out the same, as table terms (gw_pass_feed's site-gw-live/1 term form) for
+CHORD's gw_nav_table --site-stream, rewritten every second: a term per satellite held now, gated on the
+--horizon-s error, and a "prior" term per satellite from its last pass on the same elements, whose
+sigma gw_nav_table grows from SIGMA0_US at SIGMA_RATE_US_H (pass-to-pass clock wander, 12-10).
 
     gw_clock_stream.py --state /home/kvand/gnss/standalone/run/gw/gw_site_live_state.json \\
         --log /home/kvand/gnss/standalone/run/gw/stream/gw_clock_stream_YYYYMMDD.jsonl [--udp host:port]
@@ -40,6 +43,13 @@ FIT_WINDOW_S = 240.0
 STEP_PHASE_S = 0.35
 STATE_EVERY_S = 30.0  # re-read the file feed's state (priors, receiver constant)
 START_BACK_BYTES = 120 * 2**20  # start each obs log this far from its end (> F.KEEP_ROWS_S of rows)
+# Table terms (--terms-out), as gw_pass_feed's: gated when the horizon's error is at most GATE_US and the
+# clock's at most CLK_ERR_MAX_US; clk_sigma_s 3 x the horizon's error, between 0.1 and 0.2 us.
+GATE_US, CLK_ERR_MAX_US = 0.05, 0.05
+SIGMA_MIN_US, SIGMA_MAX_US = 0.1, 0.2
+# A last-pass prior: its sigma from the pass's end, and how far ahead it is offered (the TLE table's span).
+SIGMA0_US, SIGMA_RATE_US_H = 0.05, 0.16
+PRIOR_AHEAD_S = 3 * 3600.0
 
 
 class Stream(F.Feed):
@@ -116,8 +126,53 @@ class Stream(F.Feed):
                 sel = P["t"] >= P["t"][-1] - FIT_WINDOW_S
                 f = G.fit_prior(P, sel, prior) if prior else G.fit_pass(P, "clk_dt", sel=sel)
                 sig = G.sigma_pred_max(f, self.rd_horizon(P, now))
-                out.append(self.message(code, name, cat, sat, P, f, sig, prior, ref, now))
+                m = self.message(code, name, cat, sat, P, f, sig, prior, ref, now)
+                m["clk_err_us"] = round(float(f.get("clk_err_us", 0.0)), 4)
+                out.append(m)
         self.emit(out, now)
+        if self.a.terms_out:
+            self.write_terms(out, lib, ref, now)
+
+    def write_terms(self, msgs, lib, ref, now):
+        """The table terms (--terms-out): one per satellite held now, then the priors."""
+        gps = lambda u: u - G.GPS_EPOCH + G.GPS_UTC
+        terms = []
+        for m in msgs:
+            if "corr" not in m:
+                continue
+            gated = m["sig_h_us"] <= GATE_US and m["clk_err_us"] <= CLK_ERR_MAX_US
+            c = dict(m["corr"], clk_ref_gpst=round(gps(m["t_row_unix"]), 3), n_rows=m["n_rows"])
+            terms.append(dict(catnum=m["catnum"], prn=m["prn"], name=m["name"], prior=False, ended=False, gated=gated,
+                              tle_epoch_gpst=m["tle_epoch_gpst"], first_lock_gpst=m["first_lock_gpst"],
+                              fit_to_gpst=round(gps(m["t_row_unix"]), 3), sig_pred_us=m["sig_h_us"],
+                              clk_sigma_s=round(min(SIGMA_MAX_US, max(SIGMA_MIN_US, 3 * m["sig_h_us"])) * 1e-6, 10),
+                              corr=c))
+        held = {t["catnum"] for t in terms}
+        sats, omm = G.elements_at(now)
+        theta_lib = {n: e.get("theta_us") for es in lib.values() for n, e in es}
+        for cat, q in (self.state.get("prior") or {}).items():
+            cat = int(cat)
+            th = theta_lib.get(q.get("name"))
+            if cat in held or ref is None or th is None or q.get("omm") != omm or cat not in sats:
+                continue  # held now, no theta, or fitted on other elements: dt means nothing here
+            age_h = (now - q["t_end"]) / 3600.0
+            theta = th + q["clk_off_us"] - ref
+            corr = dict(along_dt_s=q["dt_s"], dR_m=0.0, dN_m=0.0, clk_s=round(-theta * 1e-6, 12), clk_rate=0.0,
+                        clk_ref_gpst=round(gps(q["t_end"]), 3), src="site-prior")
+            terms.append(dict(catnum=cat, name=q.get("name"), prior=True, ended=True, gated=True,
+                              tle_epoch_gpst=round(gps(G.tle_epoch_unix(sats[cat])), 3),
+                              first_lock_gpst=round(gps(q["t_end"]) + 300.0, 3),
+                              fit_to_gpst=round(gps(now + PRIOR_AHEAD_S), 3),
+                              sigma_ref_gpst=round(gps(q["t_end"]), 3), sigma0_s=SIGMA0_US * 1e-6,
+                              sigma_rate=SIGMA_RATE_US_H * 1e-6 / 3600.0,
+                              clk_sigma_s=round((SIGMA0_US + SIGMA_RATE_US_H * max(0.0, age_h)) * 1e-6, 10),
+                              corr=corr))
+        doc = dict(schema="site-gw-stream/1", generated_unix=round(now, 3), rx_const_us=ref,
+                   clock_offset_us=G.CLOCK_OFFSET_US, terms=terms)
+        tmp = self.a.terms_out + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(doc, fh, separators=(",", ":"))
+        os.replace(tmp, self.a.terms_out)
 
     def rd_horizon(self, P, now):
         """Inertial range rates over the next --horizon-s."""
@@ -141,7 +196,7 @@ class Stream(F.Feed):
         return m
 
     def emit(self, msgs, now):
-        if not msgs:
+        if not msgs or (self.sock is None and not self.a.log):
             return
         lines = [json.dumps(m, separators=(",", ":"), sort_keys=True) for m in msgs]
         if self.sock is not None:
@@ -150,6 +205,8 @@ class Stream(F.Feed):
                     self.sock.sendto(s.encode(), self.dest)
                 except OSError:
                     pass
+        if not self.a.log:
+            return
         day = time.strftime("%Y%m%d", time.gmtime(now))
         path = self.a.log.replace("YYYYMMDD", day)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -160,7 +217,8 @@ class Stream(F.Feed):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", required=True, help="the file feed's state (read only)")
-    ap.add_argument("--log", required=True, help="JSONL path; YYYYMMDD is the UTC day")
+    ap.add_argument("--log", help="JSONL path; YYYYMMDD is the UTC day (~1 GB a day: tests only)")
+    ap.add_argument("--terms-out", help="table terms for gw_nav_table --site-stream, rewritten every step")
     ap.add_argument("--udp", help="HOST:PORT for one datagram per satellite per second")
     ap.add_argument("--horizon-s", type=float, default=10.0)
     ap.add_argument("--every-s", type=float, default=1.0)

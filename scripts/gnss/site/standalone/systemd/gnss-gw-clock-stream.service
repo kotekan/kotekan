@@ -1,0 +1,17 @@
+[Unit]
+Description=GuoWang clock stream: every held satellite's term refreshed each second, and last-pass priors, for CHORD's GuoWang table (gw_clock_stream.py --terms-out)
+PartOf=gnss.target
+After=gnss-gw-pass-feed.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/bladerf/gw/feed
+# Reads what gw_pass_feed reads plus its state (priors, receiver constant; never written); writes
+# gw/gw_site_stream.json (the VM's gw_nav_table --site-stream) every second. No kotekan or broker
+# contact: restart any time.
+ExecStart=/usr/bin/python3 -u gw_clock_stream.py --state /home/lwlab/gnss/bladerf/gw/gw_site_live_state.json --terms-out /home/lwlab/gnss/bladerf/gw/gw_site_stream.json
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=gnss.target
