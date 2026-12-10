@@ -102,8 +102,8 @@ struct PrnCtl {
     int32_t job0;       ///< first of this PRN's rows (E, P, L, P_HEAD); meaningless if !run
     float fcar_report;  ///< record slot 1 (physical-signed reported Doppler)
     float n_owned;      ///< record slot 6 (covering channels owned by this subband)
-    double cp_seed;     ///< record slot 2: the code-phase argument handed to the despread this
-                        ///< record, chips; meaningful only with the Doppler in fcar_report
+    double cp_seed;     ///< record slot 2: this record's despread argument re-expressed at the
+                        ///< float32 Doppler in fcar_report, chips; meaningful only with it
                         ///< (gnssRecord.hpp slot-2 contract)
     double f_nco;       ///< NCO slope for this record, Hz, internal convention (cudaGnssInject
                         ///< sets the applied carrier trim)

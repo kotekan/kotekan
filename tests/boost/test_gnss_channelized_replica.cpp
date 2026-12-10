@@ -1139,3 +1139,26 @@ BOOST_AUTO_TEST_CASE(arg_at_reported_doppler) {
     BOOST_CHECK_SMALL(std::remainder(bank.phase_from_arg(arg_f, w, dop_f) - ph, L), 1e-6);
     BOOST_CHECK_GT(std::fabs(std::remainder(bank.phase_from_arg(arg, w, dop_f) - ph, L)), 1.0);
 }
+
+// The same pairing at CHORD's sample counts (2e15 samples): the round trip in
+// TrackChain::record_specs keeps the generators' own phase (cps in double, n0*cps in long
+// double, as window_advance_chips) to well under a thousandth of a chip.
+BOOST_AUTO_TEST_CASE(arg_at_reported_doppler_long_uptime) {
+    auto bank = make_bank("GPS_L5_Q", {1});
+    const long double L = (long double)bank.eff_code_length();
+    const long long w = 2000000000000000LL;
+    const double dop_f = (double)(float)-27318.4407;
+    const double dop = dop_f - 0.0009;
+    BOOST_REQUIRE_EQUAL((double)(float)dop, dop_f);
+    const double arg = 6543.21;
+    auto gen_phase = [&](double a, double d) {
+        const double cps =
+            bank.eff_chip_rate() / FS * (1.0 + bank.code_doppler_sign * d / bank.carrier_hz());
+        const long double x = (long double)bank.comb_mult() * a
+                              + (long double)(w + bank.fft_len() - 1) * (long double)cps;
+        return x - std::floor(x / L) * L;
+    };
+    const double arg_f = bank.arg_from_phase(bank.phase_from_arg(arg, w, dop), w, dop_f);
+    BOOST_CHECK_SMALL((double)std::remainder(gen_phase(arg_f, dop_f) - gen_phase(arg, dop), L),
+                      1e-4);
+}
