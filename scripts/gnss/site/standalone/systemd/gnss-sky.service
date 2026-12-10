@@ -29,6 +29,7 @@ ExecStart=/usr/bin/python3 -u server/sky_server.py --port 8090 --name "gx10 blad
     --data-source cs_1176:1176-D=http://localhost:12048/cs_halves \
     --data-source gw_1202:CSK=http://localhost:12048/gw_csk \
     --data-source glo_l3oc:L3OC-D=http://localhost:12048/l3ocd_symbols \
+    --pw-url http://localhost:12048/pw_despread \
     --kotekan-rest http://localhost:12048 \
     --payload-dir /home/lwlab/gnss/bladerf/navpay \
     --gw-decoded-log /home/lwlab/gnss/bladerf/gw/decoded.jsonl \

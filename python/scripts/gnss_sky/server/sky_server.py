@@ -20,7 +20,8 @@ the receiver's state each second:
 
 The receiver side reads a kotekan GNSS broker's publisher (get_chains, <chain>/get_status,
 get_sky), nav_decode's decode-health and decoded-ephemeris files, the GuoWang table, and the
-cached broadcast ephemeris. Without --broker the viewer shows orbits alone.
+cached broadcast ephemeris; and, as chains of their own, the QZSS L6 CSK stage (--l6-url) and the
+semi-codeless GPS L2 P(Y) stage (--pw-url). Without --broker the viewer shows orbits alone.
 """
 
 import argparse
@@ -1062,6 +1063,7 @@ class Receiver:
         self.data_src = data_sources(args.data_source)
         self.l6_url = args.l6_url.rstrip("/") if args.l6_url else None
         self.l6_nsym = None
+        self.pw_url = args.pw_url.rstrip("/") if args.pw_url else None
         self.data = {}
         self.t_data = 0.0
         self.t_save = time.time()
@@ -1211,7 +1213,51 @@ class Receiver:
                     "data_short": "L6E",
                 }
             )
+        if self.pw_url:
+            # Beside the L2C chain whose models it despreads with.
+            at = next(
+                (i + 1 for i, e in enumerate(out) if e["chain"] == "gps_l2c"), len(out)
+            )
+            out.insert(
+                at,
+                {
+                    "chain": "gps_l2py",
+                    "label": "GPS L2 P(Y), semi-codeless",
+                    "short": "L2 P(Y)",
+                    "sigid": "GPS_L2W",
+                    "constellation": "G",
+                    "rf_band": "L2",
+                    "data_only": False,
+                    "carrier_mhz": 1227.6,
+                    "capable": None,
+                },
+            )
         return out
+
+    def pw(self, sats, chains):
+        """The semi-codeless P(Y) stage (pw_despread) as a chain: a satellite is present while
+        it tracks, with the C/N0 of its W-bit dumps (W squared out); a search shows it tracked
+        but not present."""
+        try:
+            st = get_json(self.pw_url + "/get_status", timeout=2.0)
+        except Exception:
+            chains.append({"chain": "gps_l2py", "ok": False})
+            return
+        rows = st.get("satellites", []) if isinstance(st, dict) else []
+        n = 0
+        for r in rows:
+            if not r.get("prn"):
+                continue
+            track = r.get("state") == "track"
+            sats["G%02d" % int(r["prn"])]["sig"]["gps_l2py"] = {
+                "present": track,
+                "cn0": rnd(r.get("cn0_dbhz"), 1) if track else None,
+                "cn0_src": "dumps" if track else None,
+            }
+            n += track
+        chains.append(
+            {"chain": "gps_l2py", "ok": True, "tracked": len(rows), "present": n}
+        )
 
     def l6(self, sats, chains):
         """The L6 CSK stage (qzss_l6) as a chain: L6D, and L6E as its second component. Both carry
@@ -1308,6 +1354,8 @@ class Receiver:
             )
         if self.l6_url:
             self.l6(sats, chains)
+        if self.pw_url:
+            self.pw(sats, chains)
         if self.data_src and now - self.t_data >= DATA_EVERY_S:
             self.t_data = now
             self.data = self.read_data()
@@ -2204,6 +2252,10 @@ def main():
     )
     ap.add_argument(
         "--l6-url", help="the QZSS L6 CSK stage (qzss_l6), shown as an L6D/L6E chain"
+    )
+    ap.add_argument(
+        "--pw-url",
+        help="the semi-codeless P(Y) stage (pw_despread), shown as a GPS L2 P(Y) chain",
     )
     ap.add_argument("--payload-dir", help="nav_decode's --payload-file files")
     ap.add_argument(
