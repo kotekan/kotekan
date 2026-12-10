@@ -49,6 +49,13 @@
  * the quantized phases of that beam, frequency and polarization. With inputs of equal noise
  * sigma, a beam has noise bb_gain sigma before quantization. S is 0 for a beam that is off.
  *
+ * With `bb_voltage_scale` in place of `bb_gain`, the beams are calibrated voltages. The beam
+ * voltage is the mean of the calibrated voltages g E of the good inputs, phased to the beam and
+ * weighted by 1/|g|^2; the beamformer's J is bb_voltage_scale times that, at every frequency and
+ * polarization and whatever the bad feeds: S = bb_voltage_scale 2^24 127.5 min|g| / Σ |A|^2,
+ * with the smallest |g| of the good inputs. The noise of a beam then follows the gains and the
+ * number of good inputs.
+ *
  * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
  * frame. For each gains frame, a log line gives the first FPGA sample it applies to.
  *
@@ -61,7 +68,9 @@
  *
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
  * @conf bb_gain             Double. The noise of a beam in units of the noise of an input,
- *                           before quantization.
+ *                           before quantization. Not with `bb_voltage_scale`.
+ * @conf bb_voltage_scale    Double. The beam voltage J of a calibrated beam voltage of 1, in
+ *                           place of `bb_gain`.
  * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
  *                           given, they are the `coarse_freq` of the first beam position frame
  *                           (setBBBeams copies them from its metadata source).
@@ -81,8 +90,11 @@ class calcBBPhase : public kotekan::Stage {
 
     // Baseband beamformer setup
     const int bb_num_beams = config.get<int>(unique_name, "bb_num_beams");
-    // The noise of a beam in units of the noise of an input
-    const double bb_gain = config.get<double>(unique_name, "bb_gain");
+    // The noise of a beam in units of the noise of an input, or 0 with bb_voltage_scale
+    const double bb_gain = config.get_default<double>(unique_name, "bb_gain", 0.0);
+    // J of a calibrated beam voltage of 1, or 0 with bb_gain
+    const double bb_voltage_scale =
+        config.get_default<double>(unique_name, "bb_voltage_scale", 0.0);
 
     // Each phase matrix is valid for this many FPGA samples. It is the cadence at which this
     // stage produces frames, and the `dimscaling` of the phase matrix's leading time axis.
@@ -200,8 +212,11 @@ public:
             "S", {1, num_frequencies, num_polarizations, bb_num_beams}, {"Tbb", "F", "P", "B"},
             {bb_phase_lifetime_in_samples, 1, 1, 1}));
 
-        if (!(bb_gain > 0 && std::isfinite(bb_gain)))
-            FATAL_ERROR("bb_gain is {:g}, but must be positive", bb_gain);
+        const double scale = bb_gain + bb_voltage_scale;
+        if (bb_gain * bb_voltage_scale != 0 || !(scale > 0 && std::isfinite(scale)))
+            FATAL_ERROR("One of bb_gain ({:g}) and bb_voltage_scale ({:g}) must be given, and "
+                        "be positive",
+                        bb_gain, bb_voltage_scale);
     }
 
     virtual ~calcBBPhase() {}
@@ -431,12 +446,15 @@ public:
                                 continue;
                             }
                             const double S =
-                                bb_gain * std::exp2(24) / std::sqrt(double(sum_abs2_A));
+                                bb_voltage_scale > 0
+                                    ? bb_voltage_scale * std::exp2(24) * bb_amplitude * min_abs_g
+                                          / double(sum_abs2_A)
+                                    : bb_gain * std::exp2(24) / std::sqrt(double(sum_abs2_A));
                             if (!(S >= 1 && S < 0x7fffffff))
-                                FATAL_ERROR("bb_gain is {:g}, which gives the scale {:g} for "
-                                            "frequency {:d}, polarization {:d}, beam {:d}; it must "
-                                            "be in [1, 2^31)",
-                                            bb_gain, S, freq, polr, beam);
+                                FATAL_ERROR("bb_gain {:g} or bb_voltage_scale {:g} gives the "
+                                            "scale {:g} for frequency {:d}, polarization {:d}, "
+                                            "beam {:d}; it must be in [1, 2^31)",
+                                            bb_gain, bb_voltage_scale, S, freq, polr, beam);
                             S_frame[S_idx] = std::int32_t(std::lrint(S));
                         }
                     }

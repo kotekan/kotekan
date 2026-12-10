@@ -37,7 +37,7 @@ using kotekan::div_noremainder;
  * value is at most 64516.
  *
  * The power is that of the beamformer's int8 output: it is rounded to integers and too low where
- * the beam voltage reaches ±127. A `bb_gain` that gives the beams a noise of about 8 per
+ * the beam voltage reaches ±127. A calcBBPhase scale that gives the beams a noise of about 8 per
  * component keeps both effects below 1% up to 30 times the noise power. The number of clipped
  * samples is not reported.
  *

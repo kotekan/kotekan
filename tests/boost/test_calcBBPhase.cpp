@@ -33,7 +33,8 @@ BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
 // Four dishes on a 2 x 2 grid, 6.3 m apart in x and 8.5 m in y, and two beams: one at the grid
 // zenith, where every dish has phase 0, and one off it. A phase matrix entry is
 // 127.5 w exp(2 pi i f n.x / c), rounded and clamped to 127, with the gain weight w. The scale
-// of a beam is bb_gain 2^24 / sqrt(Σ |A|^2).
+// of a beam is bb_gain 2^24 / sqrt(Σ |A|^2), or with bb_voltage_scale the scale that gives a
+// source of unit calibrated voltage the beam voltage bb_voltage_scale.
 static const int num_dishes = 4;
 static const int num_polarizations = 2;
 static const int num_elements = num_dishes * num_polarizations;
@@ -80,13 +81,15 @@ struct harness {
 
     // The phase of an input is -2π ν n·r / c in the first Nyquist zone, +2π ν n·r / c in the second
     const double phase_sign;
+    // Given to the stage in place of bb_gain if not 0
+    const double voltage_scale;
 
     // `frequency_channels` is given to the stage if not empty. Without `start`, the test calls
     // the stage's main_thread itself.
     explicit harness(bool with_gains, const std::vector<int>& frequency_channels = {},
-                     bool start = true, int nyquist_zone = 1) :
+                     bool start = true, int nyquist_zone = 1, double voltage_scale = 0) :
         pool(metadataPool::create(32, sizeof(chordMetadata), "pool", "chordMetadata")),
-        phase_sign(nyquist_zone == 1 ? -1 : +1) {
+        phase_sign(nyquist_zone == 1 ? -1 : +1), voltage_scale(voltage_scale) {
         chordMetadata metadata; // register the metadata type from the static library
         json cfg = {{"cpu_affinity", {0}},
                     {"log_level", "WARN"},
@@ -96,8 +99,11 @@ struct harness {
                     {"num_frequencies", num_frequencies},
                     {"num_times", lifetime},
                     {"bb_num_beams", num_beams},
-                    {"bb_gain", bb_gain},
                     {"bb_phase_lifetime_in_samples", lifetime}};
+        if (voltage_scale != 0)
+            cfg["bb_voltage_scale"] = voltage_scale;
+        else
+            cfg["bb_gain"] = bb_gain;
         add_test_telescope_config(cfg);
         for (const char* key : {"telescope", "/telescope"}) {
             cfg[key]["num_dishes"] = num_dishes;
@@ -244,6 +250,9 @@ struct harness {
                     // Σ |A|^2 of the phases the stage wrote, and Σ |w|^2
                     std::int64_t sum_abs2_A = 0;
                     double sum_abs2_w = 0;
+                    // Σ A E for a source at the beam with calibrated voltage g E = 1 in every
+                    // input
+                    std::complex<double> response = 0;
                     for (int dish = 0; dish < num_dishes; ++dish) {
                         const int e = dish + polr * num_dishes;
                         // [F][P][B][D][C]
@@ -258,6 +267,12 @@ struct harness {
                             telescope.to_freq_MHz(static_cast<freq_id_t>(coarse_freq.at(f))) * 1e6;
                         std::complex<double> entry =
                             std::polar(1.0, phase_sign * 2 * M_PI * freq_hz * delay);
+                        const std::complex<double> g =
+                            weights < 0 ? 1.0
+                                        : std::polar(gain_abs[weights == 2][e], gain_angle(f, e));
+                        if (std::abs(g) > 0)
+                            response += std::complex<double>(A[2 * idx], A[2 * idx + 1])
+                                        * std::conj(entry) / g;
                         if (weights >= 0)
                             entry *= std::polar(weight_abs[weights][e], gain_angle(f, e));
                         if (e == bad || (beam == 1 && !second_beam_on))
@@ -277,6 +292,12 @@ struct harness {
                     const std::int32_t got = S[(f * num_polarizations + polr) * num_beams + beam];
                     if (sum_abs2_w == 0) {
                         BOOST_CHECK_EQUAL(got, 0);
+                        continue;
+                    }
+                    if (voltage_scale != 0) {
+                        const std::complex<double> J = double(got) / std::exp2(24) * response;
+                        BOOST_CHECK_CLOSE(J.real(), voltage_scale, 1.0);
+                        BOOST_CHECK_SMALL(J.imag(), 0.01 * voltage_scale);
                         continue;
                     }
                     // Exactly from the phases, and within their rounding from the weights
@@ -331,6 +352,26 @@ BOOST_AUTO_TEST_CASE(test_gain_weights) {
     h.put_position(3, false);
     h.put_mask(3, -1);
     h.check_phase(3, 2, -1, false);
+}
+
+BOOST_AUTO_TEST_CASE(test_voltage_scale) {
+    harness h(true, {}, true, 1, 8.0);
+    h.put_position(0);
+    h.put_gains(0, 0);
+    h.put_mask(0, -1);
+    h.check_phase(0, 0, -1);
+    // The beam voltage of a source does not depend on the bad feeds or on the gains
+    h.put_position(1);
+    h.put_mask(1, 3);
+    h.check_phase(1, 1, 3);
+    h.put_gains(1, 1);
+    h.put_position(2, false);
+    h.put_mask(2, -1);
+    h.check_phase(2, 2, -1, false);
+}
+
+BOOST_AUTO_TEST_CASE(test_scale_not_positive) {
+    BOOST_CHECK_THROW(harness(false, {}, false, 1, -8.0), FatalError);
 }
 
 BOOST_AUTO_TEST_CASE(test_frequency_mismatch) {
