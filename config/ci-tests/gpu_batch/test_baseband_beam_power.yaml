@@ -1,0 +1,19 @@
+---
+# Standalone test of the baseband beam power CUDA kernel: the testBasebandBeamPower stage invents
+# data, runs the GPU kernel and the CPU reference, and compares them exactly.
+# All test parameters are hard-coded in the stage, so no config is required beyond the stage itself.
+
+type: config
+log_level: INFO
+
+cpu_affinity: [0]
+
+# Required by the default telescope setup (the stage itself reads no config).
+num_polarizations: 2
+num_dishes: 512
+
+test_baseband_beam_power:
+    kotekan_stage: testBasebandBeamPower
+    # Safety cap for the GPU-vs-CPU sweep in debug builds (the test runs in a few seconds).
+    join_timeout: 60
+log_config_usage: fatal_error
