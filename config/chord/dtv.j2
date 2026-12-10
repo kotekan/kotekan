@@ -21,6 +21,8 @@
   dtv_relay_record_dir records what it releases (DtvRelayReceiver).
   dtv_relay_sister_freq_ids limits the relay to the listed bins; every other bin keeps
   the local gate.
+  dtv_relay_multicast: false sends by unicast to dtv_relay_fanout,
+  {"<channel>": ["host" or "host:port", ...]}, and the receiver binds dtv_relay_interface.
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
   Profiles bind by receiver_channel_id against each NUMA half's coarse_freq.
@@ -248,6 +250,9 @@ receive_dtv_relay:
 {%- if dtv_relay_sister_freq_ids is defined %}
         relay_sister_freq_ids: {{ dtv_relay_sister_freq_ids }}
 {%- endif %}
+{%- if dtv_relay_multicast is defined %}
+        relay_multicast: {{ dtv_relay_multicast|lower }}
+{%- endif %}
 {% endfor %}
 
 # The keep bits of the pilots on this node, to the nodes that hold their sister bins. A half
@@ -266,6 +271,12 @@ send_dtv_relay:
         relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
 {%- if dtv_mask_control|default(false) %}
         relay_mask_control: true
+{%- endif %}
+{%- if dtv_relay_multicast is defined %}
+        relay_multicast: {{ dtv_relay_multicast|lower }}
+{%- endif %}
+{%- if dtv_relay_fanout is defined %}
+        relay_fanout: {{ dtv_relay_fanout|tojson }}
 {%- endif %}
 {% endfor %}
 {%- endif %}

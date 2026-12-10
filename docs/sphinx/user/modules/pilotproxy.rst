@@ -349,8 +349,10 @@ decisions do not depend on ``/dtv_mask_enabled``.
 The stage copies the pilot rows and releases the frame before it sends. The
 socket is non-blocking: a packet it cannot take at once is dropped and counted,
 and the receivers' gap rule covers it. Multicast loops back to the host, for the
-receiver of the other half. Without multicast (``relay_multicast: false``) the
-stage sends each channel to its ``relay_fanout`` list instead. The metrics are
+receiver of the other half. Without multicast (``relay_multicast: false``,
+``dtv_relay_multicast``) the stage sends each channel to its ``relay_fanout``
+list (``dtv_relay_fanout``) instead, and the receiver binds
+``dtv_relay_interface`` on ``dtv_relay_port``. The metrics are
 ``kotekan_dtvrelaysender_decisions_total{channel, decision}``,
 ``kotekan_dtvrelaysender_sent_packets_total{channel}`` and
 ``kotekan_dtvrelaysender_send_errors_total{channel, reason}`` (reason
