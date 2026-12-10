@@ -500,10 +500,11 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             f"_n{numa}"
         )
         assert stage["in_buffers"]["host_bf_mask_ringbuffer"].endswith(f"_n{numa}")
+        assert domain["write_dtv"]["log_level"] == "warn"
         assert all(
-            row["kotekan_stage"] == "hdf5FileWrite"
-            and row["file_name"].endswith(f"_n{numa}")
-            for row in domain["write_dtv"].values()
+            domain["write_dtv"][name]["kotekan_stage"] == "hdf5FileWrite"
+            and domain["write_dtv"][name]["file_name"].endswith(f"_n{numa}")
+            for name in ("mask", "stat")
         )
         added = set(domain) - set(base[f"numa_{numa}"])
         assert added == {
@@ -512,7 +513,12 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             "run_dtv_detector",
             "write_dtv",
         }
-        assert list(domain["write_dtv"]) == ["mask", "stat"]
+        assert list(domain["write_dtv"]) == ["log_level", "mask", "stat"]
+        # a slow writer has 256 frames of slack before the detector waits on it
+        for name in ("mask", "stat"):
+            assert domain[f"host_dtv_{name}_buffer_n{numa}"]["num_frames"] == 256
+            dropped = detect_only[f"numa_{numa}"][f"host_dtv_{name}_buffer_n{numa}"]
+            assert dropped["num_frames"] == "host_buffer_depth"
         # a restart writes a new acq directory, and every frame keeps its metadata
         for name in ("mask", "stat"):
             writer = domain["write_dtv"][name]

@@ -19,10 +19,25 @@ when ``dtv_enabled`` is set, and ``dtv_runtime_bundle_dir`` and ``dtv_output_dir
 name the bundle and the output directory. No visibility or count consumer is
 routed through the detector.
 The detector drops the inputs flagged by ``bufferBadInputs``.
-It writes only the mask and ``dtv_stat``, with ``hdf5FileWrite`` and
-``record_per_frame_metadata``, so each frame stores its json metadata rather than
-the full ``chordMetadata``. A restart keeps the earlier files: each run writes
-into its own ``acq_`` directory under ``dtv_output_dir``.
+With ``dtv_enabled`` alone nothing is written: the two outputs have no consumer
+and each frame is dropped.
+``dtv_write_enabled`` writes the mask and ``dtv_stat``, with ``hdf5FileWrite``,
+uncompressed, and ``record_per_frame_metadata``, so each frame stores its json
+metadata rather than the full ``chordMetadata``. A restart keeps the earlier
+files: each run writes into its own ``acq_`` directory under ``dtv_output_dir``.
+It needs a build with ``-DUSE_HDF5=ON``, which requires HDF5, HighFive and an
+HDF5 plugin directory at configure time.
+The writer is the only DTV consumer that can block. When its input buffer is
+full the detector waits, and the transposer then waits on the detector, so the
+writer's buffers hold ``dtv_writer_buffer_frames`` frames (256, or 10.7 s). A
+writer that cannot write its directory stops Kotekan, so check that
+``dtv_output_dir`` is writable and has room before a run.
+The detector checks the bundle's digests with OpenSSL and stops at start
+without it; build with ``-DUSE_OPENSSL=ON`` so a missing library fails at
+configure time.
+The recorded metadata of a frame is the voltage ring's metadata with the
+frame's FPGA sequence number and time. It does not carry that frame's lost
+samples, which another product must supply, joined by sequence number.
 
 ``DtvRfiMask`` accepts 8192- and 16384-sample blocks, and its RFImask has the
 shape ``[num_times/1024, F, 128]``. Both the visibility and count consumers

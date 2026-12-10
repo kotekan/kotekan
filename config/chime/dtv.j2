@@ -9,9 +9,16 @@
   [n_peak, d_rho] to HDF5 under dtv_output_dir, with the metadata of every frame.
   Without it they have no consumer and each frame is dropped. The words are fixed
   (PilotProxy bind-fixed-words), so no product is recorded for calibration.
+  The writer is the only consumer that can block: when its input buffer is full the
+  detector waits, and the transposer waits on the detector. The writer's buffers are
+  therefore dtv_writer_buffer_frames deep (256 frames, 10.7 s; a frame is 16 or 256
+  bytes plus its metadata).
 -#}
-{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") %}
+{#- make install puts the bundle under <prefix>/etc/kotekan/chime/dtv_bundles; a run may name another. #}
+{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chime/dtv_bundles/chime-fixed-word-5a180a8b") %}
 {% set dtv_output_dir = dtv_output_dir|default("/scratch/dtv") %}
+{% set dtv_write = dtv_write_enabled|default(false) %}
+{% set dtv_host_frames = dtv_writer_buffer_frames|default(256) if dtv_write else "host_buffer_depth" %}
     ############################################################################
     # DTV detector
 
@@ -20,7 +27,7 @@
     # One frame per 16384-sample block: the mask and the v3 statistic.
     host_dtv_mask_buffer{{ numa_sfx }}:
         kotekan_buffer: ndarray
-        num_frames: host_buffer_depth
+        num_frames: {{ dtv_host_frames }}
         value_type: int8
         extents: [1, num_freq_gpu_buf]
         quantity_name: "dtv_mask"
@@ -30,7 +37,7 @@
 
     host_dtv_stat_buffer{{ numa_sfx }}:
         kotekan_buffer: ndarray
-        num_frames: host_buffer_depth
+        num_frames: {{ dtv_host_frames }}
         value_type: uint64
         extents: [1, num_freq_gpu_buf, 2]
         quantity_name: "dtv_stat"
@@ -72,8 +79,10 @@
           gpu_mem: dtv_stat_buffer
           out_buf: host_dtv_stat
 
-{% if dtv_write_enabled|default(false) %}
+{% if dtv_write %}
     write_dtv:
+        # The writer logs one line per frame at info.
+        log_level: warn
 {% for product in ["mask", "stat"] %}
         {{ product }}:
             kotekan_stage: hdf5FileWrite
