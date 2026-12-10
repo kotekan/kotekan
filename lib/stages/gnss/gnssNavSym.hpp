@@ -27,8 +27,11 @@ struct NavSymRow {
     double sym_dt; ///< the symbol period on the receive-time grid, s
     double t_dec;  ///< host UTC when the decisions were made
     int8_t sign[NAV_SYM_MAX]; ///< +-1, the stream's open sign
+    /// A code shift keyed signal's symbols (QZSS L6), 0..255, in place of sign; first is then
+    /// the satellite-time index.
+    uint8_t value[NAV_SYM_MAX];
 };
-static_assert(sizeof(NavSymRow) == 56, "NavSymRow should be 56 bytes");
+static_assert(sizeof(NavSymRow) == 64, "NavSymRow should be 64 bytes");
 
 /// Bytes of an out_buf frame for @p n_prn slots.
 inline size_t nav_sym_frame_bytes(int n_prn) {
@@ -46,13 +49,14 @@ struct NavSymAnchor {
 };
 
 /// One NSYM v1 record with its u32 length prefix, little-endian: u32 magic "NSYM", u16
-/// version, u32 seq, u8 sys, u8 sig, u16 prn, u32 stream_id, u16 flags (bit0 resolved), u16 n,
-/// i64 sym0, f64 t_dec, f64 t_out, f64 rx_utc_sym0, then ceil(n/8) bytes of signs (bit 1 = -1,
-/// LSB first). No signs and sys, sig and prn 0 make a heartbeat.
+/// version, u32 seq, u8 sys, u8 sig, u16 prn, u32 stream_id, u16 flags (bit0 resolved, bit2
+/// values), u16 n, i64 sym0, f64 t_dec, f64 t_out, f64 rx_utc_sym0, then ceil(n/8) bytes of
+/// signs (bit 1 = -1, LSB first) and, with @p values, n u8 values after zero sign bytes. No
+/// symbols and sys, sig and prn 0 make a heartbeat.
 std::vector<uint8_t> nsym_record(uint32_t seq, char sys, uint8_t sig, uint16_t prn,
                                  uint32_t stream_id, bool resolved, int64_t sym0,
                                  const std::vector<int8_t>& signs, double t_dec, double t_out,
-                                 double rx_utc_sym0);
+                                 double rx_utc_sym0, const std::vector<uint8_t>& values = {});
 
 /// The NSYM header's length, without the length prefix.
 constexpr size_t NSYM_HEADER_BYTES = 4 + 2 + 4 + 1 + 1 + 2 + 4 + 2 + 2 + 8 + 8 + 8 + 8;

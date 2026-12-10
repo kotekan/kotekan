@@ -60,3 +60,19 @@ BOOST_AUTO_TEST_CASE(open_sign_unflagged) {
     BOOST_CHECK_EQUAL(at<uint16_t>(r, 22), 0); // flags: not resolved
     BOOST_CHECK_EQUAL(at<uint16_t>(r, 24), 4); // n
 }
+
+// A code shift keyed stream (QZSS L6D, sig 11): flag bit 2, zero sign bytes, then n u8 values.
+BOOST_AUTO_TEST_CASE(values_after_zero_signs) {
+    const std::vector<uint8_t> values{26, 207, 252, 29, 0, 3, 255, 9, 100};
+    const auto r =
+        gnss::nsym_record(9, 'J', 11, 201, 5, true, 448000000000LL, {}, 1.0, 2.0, 3.0, values);
+    BOOST_REQUIRE_EQUAL(r.size(), 4 + 54 + 2 + 9);
+    BOOST_CHECK_EQUAL(at<uint32_t>(r, 0), 54u + 2u + 9u);
+    BOOST_CHECK_EQUAL(at<uint8_t>(r, 14), 'J');
+    BOOST_CHECK_EQUAL(at<uint16_t>(r, 22), 1 | 4); // resolved, values
+    BOOST_CHECK_EQUAL(at<uint16_t>(r, 24), 9);
+    BOOST_CHECK_EQUAL(r[58], 0);
+    BOOST_CHECK_EQUAL(r[59], 0);
+    for (size_t i = 0; i < values.size(); ++i)
+        BOOST_CHECK_EQUAL(r[60 + i], values[i]);
+}

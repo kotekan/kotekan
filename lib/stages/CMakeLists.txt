@@ -213,6 +213,7 @@ if(FFTW_FOUND)
                 gnss/gnssMirrorBand.cpp
                 gnss/GnssMirrorBand.cpp
                 gnss/GnssMirrorCheck.cpp
+                gnss/GnssL6CskDespread.cpp
                 gnss/GnssN2RecordAssemble.cpp
                 gnss/gnssEplAssemble.cpp
                 gnss/GnssGpuRecordAssemble.cpp

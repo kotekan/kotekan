@@ -34,8 +34,12 @@ GnssNavSymbolSend::GnssNavSymbolSend(Config& config, const std::string& unique_n
         b->register_consumer(unique_name);
     const auto sys = config.get<std::vector<std::string>>(unique_name, "sys");
     _sig = config.get<std::vector<int>>(unique_name, "sig");
-    if (sys.size() != _in_bufs.size() || _sig.size() != _in_bufs.size())
-        FATAL_ERROR("GnssNavSymbolSend[{:s}]: sys and sig need one entry per in_buf", unique_name);
+    _values = config.get_default<std::vector<bool>>(unique_name, "values",
+                                                    std::vector<bool>(_in_bufs.size(), false));
+    if (sys.size() != _in_bufs.size() || _sig.size() != _in_bufs.size()
+        || _values.size() != _in_bufs.size())
+        FATAL_ERROR("GnssNavSymbolSend[{:s}]: sys, sig and values need one entry per in_buf",
+                    unique_name);
     for (const auto& s : sys) {
         if (s.size() != 1)
             FATAL_ERROR("GnssNavSymbolSend[{:s}]: sys entries are one letter, not '{:s}'",
@@ -90,18 +94,22 @@ void GnssNavSymbolSend::read_input(size_t idx) {
             for (int32_t r = 0; r < n_rows; ++r) {
                 gnss::NavSymRow row;
                 std::memcpy(&row, frame + 8 + (size_t)r * sizeof(row), sizeof(row));
-                auto it = _anchors.find(Key{idx, row.prn, row.stream_id});
-                if (it == _anchors.end()) {
-                    _unanchored[{idx, row.prn}] = row.stream_id;
-                    continue;
+                // A values row is already in satellite time and resolved.
+                gnss::NavSymAnchor a{row.first, row.first, 1, true};
+                if (!_values[idx]) {
+                    auto it = _anchors.find(Key{idx, row.prn, row.stream_id});
+                    if (it == _anchors.end()) {
+                        _unanchored[{idx, row.prn}] = row.stream_id;
+                        continue;
+                    }
+                    _unanchored.erase({idx, row.prn});
+                    a = it->second.first;
+                    it->second.second = now;
                 }
-                _unanchored.erase({idx, row.prn});
-                const gnss::NavSymAnchor& a = it->second.first;
-                it->second.second = now;
                 const int64_t sym0 = a.sv + (row.first - a.k);
                 auto o = open.find({row.prn, row.stream_id});
                 // A batch holds contiguous symbols only.
-                if (o != open.end() && o->second.sym0 + (int64_t)o->second.signs.size() != sym0) {
+                if (o != open.end() && o->second.sym0 + o->second.n_symbols() != sym0) {
                     enqueue(std::move(o->second));
                     open.erase(o);
                     o = open.end();
@@ -113,19 +121,24 @@ void GnssNavSymbolSend::read_input(size_t idx) {
                                              row.stream_id,
                                              sym0,
                                              {},
+                                             {},
                                              row.t_dec,
                                              row.t0 + (double)row.first * row.sym_dt,
                                              row.sym_dt,
                                              a.resolved})
                             .first;
-                for (int i = 0; i < row.n && i < gnss::NAV_SYM_MAX; ++i)
-                    o->second.signs.push_back((int8_t)(row.sign[i] * a.sign));
+                for (int i = 0; i < row.n && i < gnss::NAV_SYM_MAX; ++i) {
+                    if (_values[idx])
+                        o->second.values.push_back(row.value[i]);
+                    else
+                        o->second.signs.push_back((int8_t)(row.sign[i] * a.sign));
+                }
             }
             // A batch goes out once it spans batch_s of symbols or its first symbol was decided
             // batch_s ago.
             for (auto o = open.begin(); o != open.end();) {
                 const Pending& p = o->second;
-                if ((double)p.signs.size() * p.sym_dt >= _batch_s - 1e-9
+                if ((double)p.n_symbols() * p.sym_dt >= _batch_s - 1e-9
                     || now - p.t_dec >= _batch_s) {
                     enqueue(std::move(o->second));
                     o = open.erase(o);
@@ -242,14 +255,14 @@ void GnssNavSymbolSend::main_thread() {
             const auto rec =
                 gnss::nsym_record(_seq, _sys[p.idx], (uint8_t)_sig[p.idx], (uint16_t)p.prn,
                                   (uint32_t)(p.stream_id & 0xFFFFFFFF), p.resolved, p.sym0, p.signs,
-                                  p.t_dec, current_time(), p.rx_utc);
+                                  p.t_dec, current_time(), p.rx_utc, p.values);
             ok = send_all(rec);
             if (ok) {
                 ++_seq;
                 t_last = current_time();
                 std::lock_guard<std::mutex> lk(_m);
                 ++_n_records;
-                _n_symbols += (long long)p.signs.size();
+                _n_symbols += p.n_symbols();
             }
         }
         if (_fd >= 0 && ok && current_time() - t_last >= _heartbeat_s) {

@@ -37,7 +37,10 @@
  * messages and posts here. Symbol i then goes out as index sv + (i - k) with sign x sign, and
  * the records are flagged resolved. An anchor posted with resolved false (GLONASS P, whose
  * data no decoder reads) places the stream in satellite time but leaves its sign open, and
- * its records go out unflagged. A row of an unanchored stream is dropped.
+ * its records go out unflagged. A row of an unanchored stream is dropped. An input flagged in
+ * @c values carries a code shift keyed signal (QZSS L6, GnssL6CskDespread): its rows hold
+ * values, not signs, and are already in satellite time (the stage anchors each stream on the
+ * message preamble), so they go out resolved with no anchor.
  *
  * One reader thread per input takes its frames as they fill and gathers each stream's symbols
  * into a record, which it hands on once the record spans @c batch_s of symbols or its first
@@ -56,8 +59,9 @@
  *     @buffer_format gnss::nav_sym_frame_bytes(n_prn) (gnssNavSym.hpp)
  *     @buffer_metadata none
  *
- * @conf sys            Array<String>. Each input's constellation letter (G, E, C, R, S, W).
+ * @conf sys            Array<String>. Each input's constellation letter (G, E, C, R, S, W, J).
  * @conf sig            Array<Int>. Each input's NSYM signal code.
+ * @conf values         Array<Bool> (default all false). The inputs whose rows carry values.
  * @conf server_ip      String (default "127.0.0.1").
  * @conf server_port    Int (default 12080).
  * @conf reconnect_time Double (default 5). Seconds between connection attempts.
@@ -93,10 +97,14 @@ private:
         int64_t stream_id;
         int64_t sym0;
         std::vector<int8_t> signs;
+        std::vector<uint8_t> values; ///< in place of signs, for a values input
         double t_dec;  ///< when its first symbol was decided
         double rx_utc; ///< its first symbol's start, host-labelled
         double sym_dt; ///< the symbol period on the receive-time grid, s
         bool resolved; ///< the anchor gave the stream's sign
+        int64_t n_symbols() const {
+            return (int64_t)(values.empty() ? signs.size() : values.size());
+        }
     };
     /// Queue one record, dropping the oldest past queue_max; called with _m held.
     void enqueue(Pending&& p);
@@ -105,6 +113,7 @@ private:
     std::vector<Buffer*> _in_bufs;
     std::vector<char> _sys;
     std::vector<int> _sig;
+    std::vector<bool> _values;
     std::string _server_ip;
     int _server_port;
     double _reconnect_s, _send_timeout_s, _heartbeat_s, _anchor_ttl_s, _batch_s;
