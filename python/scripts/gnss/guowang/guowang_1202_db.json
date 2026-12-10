@@ -3671,7 +3671,6 @@
   },
   "DIGUI-158": {
    "status": "no_transmission",
-   "status_basis": "site census stop: site C 12-09T18:13Z el85 exp52.8/thr40.8 cov760s; site C 12-09T20:07Z el75 exp53.2/thr40.8 cov820s; site C 12-09T22:01Z el33 exp51.2/thr42.0 cov540s (2026-12-09T22:09:55Z)",
    "catnum": 68132,
    "g2_phase": 895,
    "theta_us": 3.1938,
@@ -3684,17 +3683,18 @@
    "ref_input": 116,
    "drift_ns_s": 4.88,
    "last_observed_utc": "2026-11-23T01:58:07Z",
-   "last_checked_utc": "2026-12-03T17:55:55Z",
-   "last_checked_sep_deg": 3.9,
+   "last_checked_utc": "2026-12-10T15:56:00Z",
+   "last_checked_sep_deg": 1.2,
    "passes_found": 3,
-   "passes_silent": 3,
+   "passes_silent": 4,
    "passes": [
     ["2026-11-03T03:35:52Z", 4.57, true],
     ["2026-11-09T05:57:53Z", 2.42, true],
     ["2026-11-23T01:58:07Z", 3.3, true],
     ["2026-11-30T23:24:45Z", 0.7, false],
     ["2026-12-02T18:29:20Z", 2.6, false],
-    ["2026-12-03T17:55:55Z", 3.9, false]
+    ["2026-12-03T17:55:55Z", 3.9, false],
+    ["2026-12-10T15:56:00Z", 1.2, false]
    ]
   },
   "DIGUI-159": {
