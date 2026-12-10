@@ -58,6 +58,7 @@ GnssPwDespread::GnssPwDespread(Config& config, const std::string& unique_name,
     p.lose_windows = config.get_default<int>(unique_name, "lose_windows", p.lose_windows);
     p.axis_s = config.get_default<double>(unique_name, "axis_s", p.axis_s);
     p.max_searching = config.get_default<int>(unique_name, "max_searching", p.max_searching);
+    p.retry_s = config.get_default<double>(unique_name, "retry_s", p.retry_s);
     p.model_max_age_s =
         config.get_default<double>(unique_name, "model_max_age_s", p.model_max_age_s);
     if (p.dump_chips > 65535 || (size_t)_in_buf->frame_size % 2 != 0) {

@@ -186,9 +186,13 @@ void PwDespread::end_window(Sat& s) {
         const double ex = ref > 0.0 ? mean[best] / ref - 1.0 : 0.0;
         s.excess = ex;
         if (ex <= _p.detect_sigma * sigma) {
+            // Not found: search again after retry_s, longer with each miss.
+            ++s.misses;
+            s.retry_at = _end + std::llround(std::min(s.misses, 6) * _p.retry_s * _fs);
             s.state = State::WAIT;
             return;
         }
+        s.misses = 0;
         double o = s.taps[best];
         if (best > 0 && best + 2 < nt) {
             const double a = mean[best - 1], b = mean[best], c = mean[best + 1];
@@ -436,7 +440,7 @@ void PwDespread::process(const int8_t* iq, size_t n, int64_t seq, std::vector<Pw
         int searching = 0;
         for (auto& kv : _sats) {
             searching += kv.second.state == State::SEARCH;
-            if (kv.second.state == State::WAIT)
+            if (kv.second.state == State::WAIT && kv.second.retry_at <= _end)
                 waiting.push_back(&kv.second);
         }
         std::sort(waiting.begin(), waiting.end(),

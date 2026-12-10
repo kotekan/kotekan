@@ -57,7 +57,7 @@
  * @conf carrier_hz     Double (default 1227.6e6). GPS L2.
  * @conf dump_chips     Int (default 22). P chips per dump: one W bit.
  * @conf record_dumps   Int (default 6975). Dumps per record (15 ms).
- * @conf search_chips   Double (default 3). The search's reach either side of the model, chips.
+ * @conf search_chips   Double (default 2). The search's reach either side of the model, chips.
  * @conf search_step    Double (default 0.5). The search's step, chips.
  * @conf ref_chips      Double (default 12). The noise tap's offset, chips: off the correlation.
  * @conf search_s       Double (default 2). Seconds of dumps per search.
@@ -71,6 +71,8 @@
  * @conf lose_windows   Int (default 5). Low steps in a row that end tracking.
  * @conf axis_s         Double (default 1). Seconds of dumps in each record's axis.
  * @conf max_searching  Int (default 2). Satellites searching at once.
+ * @conf retry_s        Double (default 10). A satellite whose search found nothing searches
+ *                      again after retry_s times its misses in a row, at most six.
  * @conf model_max_age_s Double (default 10). A model older than this stops its satellite.
  * @conf server_ip      String (default "127.0.0.1").
  * @conf server_port    Int (default 12094).

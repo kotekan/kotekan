@@ -187,3 +187,30 @@ BOOST_AUTO_TEST_CASE(gap_breaks_one_record) {
         BOOST_CHECK(step == 6975 || step == 2 * 6975 || step == 3 * 6975);
     }
 }
+
+// A satellite with nothing to find searches once and then waits retry_s before the next search.
+BOOST_AUTO_TEST_CASE(missed_search_backs_off) {
+    gnss::PwParams p;
+    p.search_s = 0.01;
+    p.retry_s = 1.0;
+    gnss::PwDespread d(FS, LO, FC, p, tables());
+    Sky sky;
+    sky.cn0 = 0.0; // noise only, to the despread
+    gnss::PwModel m;
+    m.prn = PRN;
+    m.sample = sky.s0;
+    m.week = WEEK;
+    m.chip_int = sky.chip0;
+    m.doppler_hz = sky.fd;
+    d.set_models({m});
+    const size_t n = 245760;
+    std::vector<int8_t> iq;
+    std::vector<gnss::PwRecord> out;
+    for (int f = 0; f < 50; ++f) { // 0.1 s: ten searches' worth without the back-off
+        sky.frame(sky.s0 + (int64_t)f * (int64_t)n, n, iq);
+        d.process(iq.data(), n, sky.s0 + (int64_t)f * (int64_t)n, out);
+    }
+    BOOST_CHECK_EQUAL(std::string(d.status()[0].state), "wait");
+    BOOST_CHECK_EQUAL(d.status()[0].searches, 1);
+    BOOST_CHECK(out.empty());
+}

@@ -57,7 +57,7 @@ struct PwRecord {
 struct PwParams {
     int dump_chips = 22;
     int record_dumps = 6975;
-    double search_chips = 3.0;
+    double search_chips = 2.0;
     double search_step = 0.5;
     double ref_chips = 12.0;
     double search_s = 2.0;
@@ -70,6 +70,7 @@ struct PwParams {
     int lose_windows = 5;
     double axis_s = 1.0;
     int max_searching = 2;
+    double retry_s = 10.0;
     double model_max_age_s = 10.0;
 };
 
@@ -97,7 +98,8 @@ struct PwStatus {
  *
  * A satellite with a model starts by searching (at most max_searching at a time): the dump
  * power at code offsets within +-search_chips of the model, over search_s, against a noise tap
- * ref_chips off. A peak over detect_sigma starts tracking there: an early/late loop on the dump
+ * ref_chips off; a miss waits retry_s times the misses in a row (at most six) before the next
+ * search. A peak over detect_sigma starts tracking there: an early/late loop on the dump
  * power at +-dll_spacing, run every dll_s with the code rate from the carrier model (so the
  * loop only follows the ionosphere's code-carrier divergence). Each record_dumps dumps that
  * start on a record boundary and see no gap make a record. lose_windows windows in a row
@@ -151,6 +153,8 @@ private:
         int64_t code_j = -1, i1 = 0, i2 = 0;
         int64_t n_dumps = 0, window_dumps = 0;
         int n_low = 0;
+        int misses = 0;       ///< searches in a row that found nothing
+        int64_t retry_at = 0; ///< input sample before which it does not search again
         double excess = 0.0;
         // The record being filled.
         bool rec_ok = false;
