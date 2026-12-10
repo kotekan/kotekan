@@ -22,6 +22,7 @@
 #include <stddef.h>           // for size_t
 #include <stdint.h>           // for int8_t, int64_t, uint64_t
 #include <string>             // for string
+#include <thread>             // for thread
 
 /**
  * @class bladeRFInput
@@ -46,7 +47,8 @@
  * the second read starts a few samples before the first one ended. The first read after a
  * dropout is kept only if the next read follows it exactly or repeats the overlapping samples;
  * otherwise it is written as zeros up to where the next read starts. Any other step back in the
- * timestamps stops kotekan.
+ * timestamps stops kotekan. The dropouts are logged every 30 s from a thread of their own: the
+ * reads never wait on the log, which may be a file on a network file system.
  *
  * This producer depends on ``libbladeRF`` 2.5 or later, and needs FPGA 0.15.1 or later
  * for correct timestamps with 8-bit samples.
@@ -164,6 +166,10 @@ private:
     bool write_rfic_register(uint16_t addr, uint8_t val);
     /// Reads from the device until the stage stops, writing samples and zero-fill to frames.
     void stream();
+    /// Logs the dropouts @c stream() counts, every 30 s and when the stream ends.
+    void report_dropouts();
+    /// Ends @c report_dropouts() and waits for it.
+    void stop_reporter();
 
     /// Appends @p n samples (or zeros, when @p src is null) to the frame stream.
     /// False once the buffer has shut down.
@@ -240,6 +246,17 @@ private:
     std::atomic<bool> dump_adcstat{false};
     bool adcstat_ready = false;
     float adc_mean_i = 0, adc_mean_q = 0, adc_rms_i = 0, adc_rms_q = 0, adc_railfrac = 0;
+
+    /// The dropouts so far, counted by @c stream() under @c drop_mutex: samples written as
+    /// zeros, gaps, and steps back after a dropout whose read was kept or written as zeros.
+    struct Dropouts {
+        uint64_t samples = 0, gaps = 0, back_kept = 0, back_zeroed = 0, last_back = 0;
+    };
+    std::mutex drop_mutex;
+    std::condition_variable drop_cv;
+    Dropouts dropouts;
+    bool stream_done = false;
+    std::thread drop_reporter;
 };
 
 #endif
