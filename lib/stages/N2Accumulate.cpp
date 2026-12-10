@@ -247,6 +247,7 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     _n_valid_sample_diff_sq_sum = std::vector<float>(_num_freq_per_n2k_frame, 0);
     _n_usable_variance_pairs = std::vector<int32_t>(_num_freq_per_n2k_frame, 0);
     _n_rfi_samples_in_vis = std::vector<uint64_t>(_num_freq_per_n2k_frame, 0);
+    _n_rfi_second_stage_only_samples_in_vis = std::vector<uint64_t>(_num_freq_per_n2k_frame, 0);
     _n_pl_samples_in_vis = std::vector<uint64_t>(_num_freq_per_n2k_frame, 0);
     _accum_bad_feed_mask = std::vector<uint8_t>(_num_elements, 1u);
 
@@ -728,32 +729,27 @@ void N2Accumulate::main_thread() {
             EOP eop_t1 =
                 _tel.get_EOP_at_time(_tel.to_time(seq + _n_fpga_samples_per_n2k_correlation / 2));
 
-            int64_t n_samples_per_pair = 2 * _n_fpga_samples_per_n2k_correlation;
-
 #ifdef WITH_OMP
 #pragma omp parallel for num_threads(_num_workers)
 #endif
             for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
 
-                // Second: accum packet loss, it's always present.
+                int64_t count_idx = f * counts_stride_f;
+                int32_t count_t0 = counts_mat_t0[count_idx];
+                int32_t count_t1 = counts_mat_t1[count_idx];
+
+                // Accumulate first-stage counts for all pairs, independent of second-stage mask.
                 _n_pl_samples_in_vis[f] += plcounts_t0[f] + plcounts_t1[f];
+                _n_rfi_samples_in_vis[f] += rficounts_t0[f] + rficounts_t1[f];
 
                 // Second-stage RFI excision.
                 if ((!rfiframemask_t0[f]) || (!rfiframemask_t1[f])) {
-                    _n_rfi_samples_in_vis[f] += n_samples_per_pair;
+                    _n_rfi_second_stage_only_samples_in_vis[f] += count_t0 + count_t1;
                     _vis_input_frames_skipped_rfi.at(f) += 1;
                     continue;
                 }
 
-                // Third: accum RFI samples
-                _n_rfi_samples_in_vis[f] += rficounts_t0[f] + rficounts_t1[f];
-
-                // Fourth: Normalization - accum the remaining good ticks.
-                int64_t count_idx = f * counts_stride_f;
-
-                int32_t count_t0 = counts_mat_t0[count_idx];
-                int32_t count_t1 = counts_mat_t1[count_idx];
-
+                // Normalization - accum the remaining good ticks.
                 _n_valid_fpga_samples_in_vis[f] += count_t0 + count_t1;
 
                 // Both frames need samples to estimate variance; either can contribute to the mean.
@@ -1315,8 +1311,11 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         meta->frame_length_fpga_ticks = ticks_in_accum;
         meta->n_valid_fpga_ticks = _n_valid_fpga_samples_in_vis.at(f);
         meta->n_rfi_fpga_ticks = _n_rfi_samples_in_vis.at(f);
+        meta->n_rfi_second_stage_only_fpga_ticks = _n_rfi_second_stage_only_samples_in_vis.at(f);
+        const uint64_t n_valid_first_stage =
+            meta->n_valid_fpga_ticks + meta->n_rfi_second_stage_only_fpga_ticks;
         meta->n_rfi_only_fpga_ticks =
-            ticks_in_accum - _n_valid_fpga_samples_in_vis.at(f) - _n_pl_samples_in_vis.at(f);
+            ticks_in_accum - n_valid_first_stage - _n_pl_samples_in_vis.at(f);
         meta->n_pl_fpga_ticks = _n_pl_samples_in_vis.at(f);
         meta->n_rfi_first_stage_enabled_fpga_ticks = _n_rfi_first_stage_enabled_ticks;
         meta->n_dtv_mask_enabled_fpga_ticks = _n_dtv_mask_enabled_ticks;
@@ -1333,10 +1332,9 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         }
         N2FrameView out_vis(out_buf, out_frame_id + f);
 
-        // Update some prometheus metrics here, since metadata is already available
+        // Update first-stage prometheus metrics here, decoupled from second-stage frame drops.
         auto fid = std::to_string(meta->freq_id);
-        n_valid_gauge.labels({fid}).set(static_cast<float>(meta->n_valid_fpga_ticks)
-                                        / ticks_in_accum);
+        n_valid_gauge.labels({fid}).set(static_cast<float>(n_valid_first_stage) / ticks_in_accum);
         n_pl_gauge.labels({fid}).set(static_cast<float>(meta->n_pl_fpga_ticks) / ticks_in_accum);
         n_rfi_gauge.labels({fid}).set(static_cast<float>(meta->n_rfi_fpga_ticks) / ticks_in_accum);
         n_rfi_only_gauge.labels({fid}).set(static_cast<float>(meta->n_rfi_only_fpga_ticks)
@@ -1516,6 +1514,8 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
     std::fill(_n_valid_sample_diff_sq_sum.begin(), _n_valid_sample_diff_sq_sum.end(), 0);
     std::fill(_n_usable_variance_pairs.begin(), _n_usable_variance_pairs.end(), 0);
     std::fill(_n_rfi_samples_in_vis.begin(), _n_rfi_samples_in_vis.end(), 0);
+    std::fill(_n_rfi_second_stage_only_samples_in_vis.begin(),
+              _n_rfi_second_stage_only_samples_in_vis.end(), 0);
     std::fill(_n_pl_samples_in_vis.begin(), _n_pl_samples_in_vis.end(), 0);
     std::fill(_accum_bad_feed_mask.begin(), _accum_bad_feed_mask.end(), 1u);
 

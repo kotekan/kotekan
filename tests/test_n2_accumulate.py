@@ -1069,6 +1069,7 @@ def expected_accum(
     accum_usable_pairs = np.zeros(count_shape, dtype=np.int64)
     accum_plcount = np.zeros(count_shape, dtype=np.int32)
     accum_rficount = np.zeros(count_shape, dtype=np.int32)
+    accum_rfi_second_stage_only = np.zeros(count_shape, dtype=np.int32)
     accum_n2 = np.zeros((num_accum, num_freq, num_n2_prod), dtype=np.complex128)
     accum_n2_var_pos = np.zeros((num_accum, num_freq, num_n2_prod), dtype=float)
     accum_n2_var_chime = np.zeros((num_accum, num_freq, num_n2_prod), dtype=np.float32)
@@ -1098,19 +1099,14 @@ def expected_accum(
             # apply the RFI frame mask and accumulate!
             accum_corr[i] += corr_mask * (corr1 + corr2)
             accum_count[i] += mask * (N1 + N2)
+            accum_rfi_second_stage_only[i] += (1 - mask) * (N1 + N2)
             accum_usable_pairs[i] += (mask != 0) & (N1 > 0) & (N2 > 0)
-            # Packet loss is accumulated regardless of the rfi frame mask
+            # First-stage packet loss and RFI counts are accumulated regardless of the rfi frame mask
             accum_plcount[i] += (
                 plcount_data[tf1].data[tc1] + plcount_data[tf2].data[tc2]
             )
-
-            # RFI count: sum per-sample rfi counts on unmasked pairs;
-            # for frame-masked pairs the entire pair is treated as rfi-flagged.
-            n_samples_per_pair = 2 * config["sub_integration_ntime"]
-            accum_rficount[i] += np.where(
-                mask,
-                rficount_data[tf1].data[tc1] + rficount_data[tf2].data[tc2],
-                n_samples_per_pair,
+            accum_rficount[i] += (
+                rficount_data[tf1].data[tc1] + rficount_data[tf2].data[tc2]
             )
 
             # Accumulate the CHIMEv1 variance and bias.
@@ -1169,7 +1165,15 @@ def expected_accum(
     elif accum_setup["variance_mode"] == "EvenOddPosDef":
         w = safe_invert(accum_n2_var_pos, float)
 
-    return vis, w, accum_count, accum_rficount, accum_plcount, accum_usable_pairs
+    return (
+        vis,
+        w,
+        accum_count,
+        accum_rficount,
+        accum_plcount,
+        accum_usable_pairs,
+        accum_rfi_second_stage_only,
+    )
 
 
 def test_structure(accum_data, accum_list, setup):
@@ -1337,7 +1341,7 @@ def test_counts(accum_data, expected_accum, accum_list, setup):
 
     config = setup["config"]
 
-    _, _, exp_cnts, exp_rficnts, exp_plcnts, exp_pairs = expected_accum
+    _, _, exp_cnts, exp_rficnts, exp_plcnts, exp_pairs, exp_rfi_2nd_only = expected_accum
 
     for idx, frame in enumerate(accum_data):
         t = idx // config["num_local_freq"]
@@ -1347,8 +1351,12 @@ def test_counts(accum_data, expected_accum, accum_list, setup):
         assert frame.metadata.n_rfi_fpga_ticks == exp_rficnts[t, f]
         assert frame.metadata.n_pl_fpga_ticks == exp_plcnts[t, f]
         assert frame.metadata.n_usable_variance_pairs == exp_pairs[t, f]
+        assert (
+            frame.metadata.n_rfi_second_stage_only_fpga_ticks
+            == exp_rfi_2nd_only[t, f]
+        )
         assert frame.metadata.n_rfi_only_fpga_ticks == accum_list[t]["seq_len"] - (
-            exp_cnts[t, f] + exp_plcnts[t, f]
+            exp_cnts[t, f] + exp_rfi_2nd_only[t, f] + exp_plcnts[t, f]
         )
 
 
