@@ -319,8 +319,9 @@ void cudaGnssInject::enqueue_pw_fill(Row& row, const std::vector<GnssCudaDesprea
         j.n_lvl = row.pw_lvl;
         const int held =
             S.frame0_utc > 0.0 ? board.levels(prn, j.j0, row.pw_lvl, levels + i * row.pw_lvl) : 0;
+        // No dump at all: a stand-in sequence, so the slot is a noise probe and not a dark one.
         if (held == 0)
-            std::fill(levels + i * row.pw_lvl, levels + (i + 1) * row.pw_lvl, int8_t(0));
+            gnss::pw::probe_levels(prn, j.j0, row.pw_lvl, levels + i * row.pw_lvl);
         ++row.pw_filled;
         row.pw_empty += held == 0;
     }

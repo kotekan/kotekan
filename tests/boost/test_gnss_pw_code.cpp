@@ -178,3 +178,24 @@ BOOST_AUTO_TEST_CASE(a_wbit_record_reaches_the_board) {
                                                    std::sin(2 * (float)M_PI * axis)));
     BOOST_CHECK_EQUAL(b.levels(21, j0, 10, lv.data()), 0);
 }
+
+BOOST_AUTO_TEST_CASE(probe_levels_are_balanced_and_unrelated) {
+    const int n = 200000;
+    std::vector<int8_t> a(n), b(n), c(n);
+    pw::probe_levels(5, 1000000, n, a.data());
+    pw::probe_levels(5, 1000000, n, b.data());
+    pw::probe_levels(6, 1000000, n, c.data());
+    long sa = 0, sab = 0, sac = 0, lag = 0;
+    for (int k = 0; k < n; ++k) {
+        BOOST_REQUIRE(a[k] == 4 || a[k] == -4);
+        sa += a[k];
+        sab += a[k] * b[k];
+        sac += a[k] * c[k];
+        if (k)
+            lag += a[k] * a[k - 1];
+    }
+    BOOST_CHECK_EQUAL(sab, 16L * n); // deterministic
+    BOOST_CHECK(std::abs(sa) < 4L * 4 * 450);
+    BOOST_CHECK(std::abs(sac) < 16L * 4 * 450);
+    BOOST_CHECK(std::abs(lag) < 16L * 4 * 450);
+}

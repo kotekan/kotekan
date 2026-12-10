@@ -167,6 +167,25 @@ inline int fill_axis(const gps_p::Tables& t, int prn, int64_t k0, int n, const W
 }
 
 /**
+ * Stand-in levels for dumps @p j0 ... @p j0 + n - 1 of @p prn that never arrived: +-4 from a hash
+ * of (prn, dump index), the same on every node and frame. A slot whose satellite has no dumps
+ * (below the horizon, or not tracked by the sender) then despreads P times this sequence instead of
+ * nothing: a replica with a real code's energy that matches nothing in the sky, which is what the
+ * broker's noise probes and presence floor need, and whose lane stays incoherent instead of holding
+ * an old direction.
+ */
+inline void probe_levels(int prn, int64_t j0, int n, int8_t* out) {
+    for (int k = 0; k < n; ++k) {
+        uint64_t x =
+            (uint64_t)(j0 + k) * 0x9E3779B97F4A7C15ull ^ (uint64_t)prn * 0xC2B2AE3D27D4EB4Full;
+        x ^= x >> 31;
+        x *= 0xBF58476D1CE4E5B9ull;
+        x ^= x >> 29;
+        out[k] = (x >> 40) & 1 ? int8_t(4) : int8_t(-4);
+    }
+}
+
+/**
  * The week chip index of the X1 epoch start that a tracked code phase belongs to.
  *
  * A chain that tracks P as a 1.5 s code knows the phase @p c_x1 (chips, [0, X1_CHIPS)) at some
