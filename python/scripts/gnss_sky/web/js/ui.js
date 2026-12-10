@@ -146,8 +146,8 @@ export function renderSystems(app) {
                       return g ? `<span class="sig" title="${esc(tip)}">${cn0Bar(g.cn0, g.present, d, c.data_only)}</span>`
                                : `<span class="sig none"></span>`;
                   }).join("")}</span>
-                  <span class="nav ${navOk ? (navEph ? "eph" : "on") : ""}${fresh ? " fresh" : ""}" title="${navOk ? "nav data synced" +
-                      (navEph ? ", ephemeris decoded" : "") : "no nav sync"}"></span>
+                  ${app.cfg.nav === false ? "<span></span>" : `<span class="nav ${navOk ? (navEph ? "eph" : "on") : ""}${fresh ? " fresh" : ""}" title="${navOk ? "nav data synced" +
+                      (navEph ? ", ephemeris decoded" : "") : "no nav sync"}"></span>`}
                   ${ephqDot(app, sat)}
                 </div>`;
             }).join("") + `</div>`;

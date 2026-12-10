@@ -2155,7 +2155,12 @@ class Handler(SimpleHTTPRequestHandler):
         rx = app["rx"]
         if u.path == "/api/config":
             return self.send_json(
-                {"site": app["site"], "name": app["name"], "chains": rx.config()}
+                {
+                    "site": app["site"],
+                    "name": app["name"],
+                    "nav": app["nav"],
+                    "chains": rx.config(),
+                }
             )
         if u.path == "/api/elements":
             return self.send_json(app["elements"].get())
@@ -2227,6 +2232,13 @@ def main():
     )
     ap.add_argument("--broker", help="broker publisher, e.g. http://localhost:12060")
     ap.add_argument("--decode-health-dir")
+    ap.add_argument(
+        "--nav-lights",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="each satellite's nav-sync light and the Nav decoding layer: auto shows them when "
+        "--decode-health-dir is an existing directory (a receiver that decodes its data)",
+    )
     ap.add_argument("--navdec-dir", help="nav_decode's --eph-out files")
     ap.add_argument("--nav-progress-dir", help="nav_decode's --progress-file files")
     ap.add_argument("--gw-table", help="GuoWang table (gw_ephem.json)")
@@ -2330,6 +2342,12 @@ def main():
     srv.app = {
         "site": None if lat is None else {"lat": lat, "lon": lon, "alt": alt},
         "name": args.name,
+        "nav": args.nav_lights == "on"
+        or (
+            args.nav_lights == "auto"
+            and bool(args.decode_health_dir)
+            and os.path.isdir(args.decode_health_dir)
+        ),
         "rx": rx,
         "elements": elements,
         "brdc": brdc,

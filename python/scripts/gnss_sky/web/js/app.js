@@ -95,9 +95,11 @@ function layersMenu() {
     const m = $("layers-menu");
     if (!m.hidden) { m.hidden = true; return; }
     $("site-menu").hidden = true;
+    // Without data decoding (cfg.nav false) the Nav decoding ring never fires.
+    const layers = LAYERS.filter(([k]) => k !== "nav" || app.cfg.nav !== false);
     m.innerHTML = SHOW.map(([k, name, tip]) =>
         `<button data-show="${k}" class="${app.layers.show === k ? "on" : ""}"><span class="chk"></span>${name}<small>${tip}</small></button>`
-    ).join("") + `<div class="sep"></div>` + LAYERS.map(([k, name, tip]) => {
+    ).join("") + `<div class="sep"></div>` + layers.map(([k, name, tip]) => {
         const on = k === "tracks" ? app.showTracks : app.layers[k];
         return `<button data-layer="${k}" class="${on ? "on" : ""}"><span class="chk"></span>${name}<small>${tip}</small></button>`;
     }).join("");
