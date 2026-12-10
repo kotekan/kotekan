@@ -13,14 +13,16 @@
 #include "fmt.hpp" // for compile_string_to_view, format, format_string, fmt
 
 #include <arpa/inet.h>  // for htons, inet_addr
-#include <cerrno>       // for errno
-#include <chrono>       // for seconds
+#include <cerrno>       // for errno, EINPROGRESS, EINTR, ETIMEDOUT
+#include <chrono>       // for seconds, steady_clock
 #include <cstring>      // for strerror, size_t
+#include <fcntl.h>      // for fcntl, F_GETFL, F_SETFL, O_NONBLOCK
 #include <functional>   // for bind, ref, function
 #include <memory>       // for __shared_ptr_access, shared_ptr
+#include <poll.h>       // for poll, pollfd, POLLOUT
 #include <stdexcept>    // for runtime_error
 #include <strings.h>    // for bzero
-#include <sys/socket.h> // for send, MSG_NOSIGNAL, AF_INET, connect, setsockopt, socket
+#include <sys/socket.h> // for send, MSG_NOSIGNAL, AF_INET, connect, getsockopt, setsockopt, socket
 #include <sys/time.h>   // for timeval
 #include <thread>       // for thread
 #include <unistd.h>     // for close
@@ -57,6 +59,9 @@ bufferSend::bufferSend(Config& config, const std::string& unique_name,
     server_port = config.get_default<uint32_t>(unique_name, "server_port", 11024);
 
     send_timeout = config.get_default<uint32_t>(unique_name, "send_timeout", 20);
+    connect_timeout = config.get_default<uint32_t>(unique_name, "connect_timeout", 5);
+    if (connect_timeout == 0)
+        FATAL_ERROR("connect_timeout must be at least 1 second");
     reconnect_time = config.get_default<uint32_t>(unique_name, "reconnect_time", 5);
     drop_frames = config.get_default<bool>(unique_name, "drop_frames", true);
     drop_threshold = config.get_default<float>(unique_name, "drop_threshold", 0.6);
@@ -289,10 +294,11 @@ void bufferSend::connect_to_server() {
             throw std::runtime_error(msg);
         }
 
-        if (connect(socket_fd, (struct sockaddr*)&server_addr, sizeof(server_addr)) == -1) {
-            WARN("Could not connect to server {:s}:{:d}, error: {:s}({:d}), waiting {:d} seconds "
-                 "to retry...",
-                 server_ip, server_port, strerror(errno), errno, reconnect_time);
+        if (!connect_socket()) {
+            if (!stop_thread)
+                WARN("Could not connect to server {:s}:{:d}, error: {:s}({:d}), waiting {:d} "
+                     "seconds to retry...",
+                     server_ip, server_port, strerror(errno), errno, reconnect_time);
             close(socket_fd);
             socket_fd = -1;
             // A stop ends this wait early: main_thread() notifies before it joins this thread.
@@ -339,6 +345,41 @@ void bufferSend::connect_to_server() {
         std::unique_lock<std::mutex> connection_lock(connection_state_mutex);
         connection_state_cv.wait(connection_lock, [&]() { return !connected || stop_thread; });
     }
+}
+
+bool bufferSend::connect_socket() {
+    // Non-blocking, so that a server that drops packets holds this thread for at most
+    // connect_timeout instead of the kernel's SYN retries, and a stop ends the wait within a poll.
+    const int flags = fcntl(socket_fd, F_GETFL, 0);
+    if (flags == -1 || fcntl(socket_fd, F_SETFL, flags | O_NONBLOCK) == -1)
+        return false;
+    if (connect(socket_fd, (struct sockaddr*)&server_addr, sizeof(server_addr)) == -1) {
+        if (errno != EINPROGRESS)
+            return false;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(connect_timeout);
+        int err = ETIMEDOUT;
+        while (!stop_thread && std::chrono::steady_clock::now() < deadline) {
+            struct pollfd pfd = {socket_fd, POLLOUT, 0};
+            const int rc = poll(&pfd, 1, 200);
+            if (rc == -1 && errno != EINTR) {
+                err = errno;
+                break;
+            }
+            if (rc > 0) {
+                socklen_t len = sizeof(err);
+                if (getsockopt(socket_fd, SOL_SOCKET, SO_ERROR, &err, &len) == -1)
+                    err = errno;
+                break;
+            }
+        }
+        if (err != 0) {
+            errno = err;
+            return false;
+        }
+    }
+    // Blocking again, so that send() waits up to send_timeout.
+    return fcntl(socket_fd, F_SETFL, flags) != -1;
 }
 
 void bufferSend::add_graph_details(kotekan::PipelineGraph& graph) const {
