@@ -76,6 +76,9 @@ This section maps common CMake options (see :doc:`cmake_options`) to the package
 - ``USE_AIRSPY`` (Airspy producer)
   - Ubuntu packages: ``libairspy-dev``
 
+- ``USE_BLADERF`` (bladeRF producer)
+  - Ubuntu packages: ``libbladerf-dev`` (libbladeRF 2.5 or later)
+
 - ``USE_FFTW`` (FFTW F-engine)
   - Ubuntu packages: ``libfftw3-dev``
 
@@ -250,6 +253,8 @@ feature when its dependencies are present and otherwise continues without it. Se
     Time the DPDK rx poll loop and export it as the ``kotekan_dpdk_rx_loop_*`` metrics. Off by default because it costs cycles in the packet loop.
 * ``-DUSE_AIRSPY=<AUTO|ON|OFF>`` (default ``AUTO``)
     Build the Airspy capture stages when ``libairspy`` is present.
+* ``-DUSE_BLADERF=<AUTO|ON|OFF>`` (default ``AUTO``)
+    Build the bladeRF producer when ``libbladeRF`` 2.5 or later is present.
 * ``-DUSE_ASDF``, ``-DUSE_GDAL``, ``-DUSE_HDF5`` (each default ``AUTO``)
     Enable ASDF, GDAL, and HDF5 output stages when their dependencies are installed. Disable explicitly with ``=OFF`` if you do not want the feature even when the libraries are available.
 * ``-DUSE_FFTW=<AUTO|ON|OFF>``, ``-DUSE_LAPACK_BLAZE=<AUTO|ON|OFF>`` (defaults ``AUTO``)

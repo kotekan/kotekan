@@ -48,6 +48,7 @@ RUN apt-get update && \
         graphviz \
         iwyu \
         libairspy-dev \
+        libbladerf-dev \
         libblosc2-dev \
         libboost-filesystem-dev \
         libboost-system-dev \
