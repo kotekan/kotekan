@@ -21,6 +21,9 @@
  *                                 of frequency bins.
  * @conf  nyquist_zone    int.     The Nyquist zone we are sampling in (zone=1 is standard
  *                                 sampling, zone>=2 is alias sampling).
+ * @conf  scrambled_freq_order  bool.  The F-engine sends the frequency bins in the order its
+ *                                 FFT outputs them, 0, N/2, 1, N/2 + 1, ... for N bins, instead
+ *                                 of unscrambling them. Default: false.
  * @conf  query_gps       bool.    Should the telescope object get the GPS from a remote source
  *                                 if not available, or false, will try to retrieve from config.
  * @conf  gps_host        string.  The GPS server IP address
@@ -127,6 +130,9 @@ protected:
 
     // The number of frequencies per stream
     uint32_t _num_freq_per_stream;
+
+    /// The F-engine sends the frequency bins in FFT output order
+    bool _scrambled_freq_order = false;
 
     // The zeroth frequency and spacing in MHz.
     double freq0_MHz;

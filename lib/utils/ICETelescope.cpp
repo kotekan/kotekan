@@ -35,6 +35,7 @@ ICETelescope::ICETelescope(const kotekan::Config& config, const std::string& pat
 
     // TODO: rename this parameter to `num_freq_per_stream` in the config
     _num_freq_per_stream = config.get_default<uint32_t>(path, "num_local_freq", 128);
+    _scrambled_freq_order = config.get_default<bool>(path, "scrambled_freq_order", false);
 
     set_sampling_params(config, path);
 
@@ -166,25 +167,38 @@ freq_id_t ICETelescope::to_freq_id(stream_t stream, uint32_t ind) const {
 
     auto stream_id = ice_extract_stream_id(stream);
 
+    // Position of the frequency in the order the F-engine sends them.
     // The default mapping is directly related to the number of ICEBoards in the system,
     // and as a result the number of frequencies in each data stream, so we can select on that.
+    freq_id_t pos;
     switch (_num_freq_per_stream) {
         case 1: // 128 ICEBoards (2048 elements) e.g. CHIME
-            return stream_id.crate_id * 16 + stream_id.slot_id + stream_id.link_id * 32
-                   + stream_id.unused * 256;
+            pos = stream_id.crate_id * 16 + stream_id.slot_id + stream_id.link_id * 32
+                  + stream_id.unused * 256;
+            break;
         case 4: // 32 ICEBoards (512 elements) e.g. HIRAX-256
-            return stream_id.slot_id + stream_id.crate_id * 16 + stream_id.link_id * 32 + ind * 256;
+            pos = stream_id.slot_id + stream_id.crate_id * 16 + stream_id.link_id * 32 + ind * 256;
+            break;
         case 8: // 16 ICEBoards (256 elements) e.g. Pathfinder, HIRAX-128, GBO, Hat Creek
-            return stream_id.slot_id + stream_id.link_id * 16 + ind * 128;
+            pos = stream_id.slot_id + stream_id.link_id * 16 + ind * 128;
+            break;
         case 16: // 8 ICEBoards (128 elements) e.g. Princeton
-            return stream_id.slot_id + stream_id.link_id * 8 + ind * 64;
+            pos = stream_id.slot_id + stream_id.link_id * 8 + ind * 64;
+            break;
         case 128: // 1 ICEBoard (16 elements) e.g. ARO, Synthesis telescope, etc.
-            return stream_id.link_id + ind * 8;
+            pos = stream_id.link_id + ind * 8;
+            break;
         default:
             FATAL_ERROR("No known frequency mapping for num_freq_per_stream = {:d}",
                         _num_freq_per_stream);
             return 0;
     }
+
+    // The FFT puts bin c at position 2c and bin nfreq / 2 + c at position 2c + 1
+    if (_scrambled_freq_order)
+        return (pos % 2) * (nfreq / 2) + pos / 2;
+
+    return pos;
 }
 
 

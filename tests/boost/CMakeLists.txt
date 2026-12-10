@@ -319,6 +319,9 @@ endif()
 add_executable(test_CHORDTelescope test_CHORDTelescope.cpp)
 target_link_libraries(test_CHORDTelescope PRIVATE kotekan_utils)
 
+add_executable(test_ICETelescope test_ICETelescope.cpp)
+target_link_libraries(test_ICETelescope PRIVATE kotekan_utils)
+
 # test_N2FrameDesc - unit tests for N2FrameDesc product list features
 add_executable(test_N2FrameDesc test_N2FrameDesc.cpp)
 target_link_libraries(test_N2FrameDesc PRIVATE kotekan_metadata kotekan_utils libexternal)

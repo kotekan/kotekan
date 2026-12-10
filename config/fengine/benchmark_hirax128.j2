@@ -1,0 +1,31 @@
+# -*-yaml-*-
+
+################################################################################
+#
+# Run a HIRAX-128 benchmark
+#
+################################################################################
+
+---
+log_level: info
+
+base_dir: data/fengine_benchmark_hirax128 # unused
+prefix_hostname: false
+prefix_host_rank: true
+
+# Copy to the host only what output_benchmark*.j2 consumes
+{% set benchmark = True %}
+
+{% include "include/defs.j2" %}
+{% include "include/fengine_hirax128.j2" %}
+
+{% include "include/rfi_hirax128.j2" %}
+{% include "include/xpose256_hirax128.j2" %}
+{% include "include/n2k_hirax128.j2" %}
+{% include "include/bb_hirax128.j2" %}
+{% include "include/upchan_hirax128.j2" %}
+{% include "include/frb_hirax128.j2" %}
+
+{% include "include/invent_voltage_hirax128.j2" %}
+{% include "include/output_benchmark.j2" %}
+...

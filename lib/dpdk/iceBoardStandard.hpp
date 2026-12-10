@@ -9,6 +9,7 @@
 
 #include "Config.hpp"
 #include "ICETelescope.hpp"
+#include "NDArray.hpp" // for GenericNDArray, NDArray
 #include "Telescope.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
@@ -19,6 +20,8 @@
 #include "restServer.hpp"
 #include "util.h"
 
+#include <vector> // for vector
+
 /**
  * @brief DPDK Packet handler for capturing one port's data and placing it in one buffer
  *        with deterministic memory positioning (based on seq number) and missing frame zeroing.
@@ -26,6 +29,9 @@
  * This handler strips header and footers and only places the data part of the
  * packet in the output frame in a location determined by the seq number in the header.
  * This means the location in the output frame corresponds to an exact seq number and time.
+ *
+ * Packets the F-engine flagged in the footer (an error in the within-crate data shuffle, see
+ * iceBoardShuffle) are dropped, and their samples are marked lost.
  *
  * @note It is important that this handler is paired with a zeroSample stage to zero out
  *       memory which this handler did not fill because the packet was lost or invalid.
@@ -36,11 +42,12 @@
  *
  * @par Buffers
  * @buffer out_buf  Kotekan buffer to place the packets in.
- *       @buffer_format unit8_t array of FPGA packet contents
+ *       @buffer_format int4x2_swapped_withoffset "E" [T, F, E]: every time sample holds the
+ *                      num_local_freq frequencies of the stream, each with all elements
  *       @buffer_metadata chordMetadata
  * @buffer lost_samples_buf Kotekan buffer of flags (one per time sample)
- *       @buffer_format unit8_t array of flags
- *       @buffer_metadata none
+ *       @buffer_format uint8 "lost_samples" [T], 1 = lost
+ *       @buffer_metadata chordMetadata
  *
  * @conf  fpga_dataset          String. The dataset ID for the data being received from
  *                              the F-engine.
@@ -61,6 +68,14 @@ protected:
     bool handle_lost_samples(int64_t lost_samples);
 
     bool copy_packet(struct rte_mbuf* mbuf);
+
+    /**
+     * @brief Checks the FPGA shuffle flags in the footer, and adds to their counters.
+     *
+     * @param mbuf The packet to check
+     * @return true if the packet can be used, false if an error flag is set.
+     */
+    bool check_fpga_shuffle_flags(struct rte_mbuf* mbuf);
 
     /// The output buffer
     Buffer* out_buf;
@@ -88,6 +103,19 @@ protected:
 
     /// Maximum number of frames to capture (used for burst captures), 0 = unlimited
     uint64_t capture_n_frames;
+
+    /// Error counts of each of the 16 lanes of the within-crate data shuffle
+    uint64_t fpga_second_stage_shuffle_errors[16] = {0};
+
+    /// Counters of the flags for a CRC error, a missing or short packet, a long packet and a
+    /// FIFO overflow (sticky) on ANY lane of the within-crate data shuffle
+    uint64_t fpga_second_stage_crc_errors = 0;
+    uint64_t fpga_second_stage_missing_short_errors = 0;
+    uint64_t fpga_second_stage_long_errors = 0;
+    uint64_t fpga_second_stage_fifo_overflow_errors = 0;
+
+    /// The number of packets dropped because an error flag was set
+    uint64_t rx_shuffle_flags_set = 0;
 };
 
 iceBoardStandard::iceBoardStandard(kotekan::Config& config, const std::string& unique_name,
@@ -105,6 +133,16 @@ iceBoardStandard::iceBoardStandard(kotekan::Config& config, const std::string& u
     // We want to make sure the flag buffers are zeroed between uses.
     lost_samples_buf->zero_frames();
 
+    out_buf->ensure_frame_desc(
+        kotekan::NDArray<kotekan::GetType<kotekan::int4x2_swapped_withoffset>::type, 3>::describe(
+            "E",
+            {ptrdiff_t(out_buf->frame_size) / sample_size, num_local_freq,
+             sample_size / num_local_freq},
+            {"T", "F", "E"}, {1, 1, 1}));
+    lost_samples_buf->ensure_frame_desc(
+        kotekan::NDArray<kotekan::GetType<kotekan::uint8>::type, 1>::describe(
+            "lost_samples", {ptrdiff_t(lost_samples_buf->frame_size)}, {"T"}, {1}));
+
     fpga_dataset = config.get_default<dset_id_t>("/fpga_dataset", "id", dset_id_t::null);
 
     // Number of frames to capture before stopping, 0 = unlimited
@@ -116,6 +154,17 @@ iceBoardStandard::iceBoardStandard(kotekan::Config& config, const std::string& u
     kotekan::restServer::instance().register_get_callback(
         endpoint_name, [&](kotekan::connectionInstance& conn) {
             nlohmann::json info = get_json_port_info();
+
+            std::vector<uint64_t> second_stage_errors;
+            second_stage_errors.assign(fpga_second_stage_shuffle_errors,
+                                       fpga_second_stage_shuffle_errors + 16);
+            info["fpga_second_stage_shuffle_errors"] = second_stage_errors;
+            info["fpga_second_stage_crc_errors"] = fpga_second_stage_crc_errors;
+            info["fpga_second_stage_missing_short_errors"] = fpga_second_stage_missing_short_errors;
+            info["fpga_second_stage_long_errors"] = fpga_second_stage_long_errors;
+            info["fpga_second_stage_fifo_overflow_errors"] = fpga_second_stage_fifo_overflow_errors;
+            info["shuffle_flags_set"] = rx_shuffle_flags_set;
+
             conn.send_json_reply(info);
         });
 }
@@ -133,9 +182,17 @@ inline int iceBoardStandard::handle_packet(struct rte_mbuf* mbuf) {
         // Setup the first buffer frame for copying data into
         if (!iceBoardStandard::advance_frame(last_seq, true))
             return -1; // This catches the exit condition.
+
+        // The frame starts at the alignment edge.  If this packet is past the edge, or is
+        // dropped below, the samples up to the next accepted packet are lost.
+        last_seq -= samples_per_packet;
     } else {
         cur_seq = iceBoardHandler::get_mbuf_seq_num(mbuf);
     }
+
+    // Check footers.  The lost packet system fills in the samples of a dropped packet.
+    if (unlikely(!iceBoardStandard::check_fpga_shuffle_flags(mbuf)))
+        return 0;
 
     int64_t diff = iceBoardHandler::get_packet_diff();
 
@@ -201,19 +258,48 @@ inline bool iceBoardStandard::advance_frame(uint64_t new_seq, bool first_time) {
 
     // Set metadata values.
     out_buf->allocate_new_metadata_object(out_frame_id);
+    auto meta = get_chord_metadata(out_buf, out_frame_id);
+    meta->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
+    meta->set_first_packet_recv_time(now);
+    meta->set_fpga_seq_num(new_seq);
+    meta->set_time_downsampling_fpga(1);
 
-    get_chord_metadata(out_buf, out_frame_id)->set_first_packet_recv_time(now);
-
-    get_chord_metadata(out_buf, out_frame_id)->set_fpga_seq_num(new_seq);
-
-    if (tel.gps_time_enabled()) {
-        struct timespec gps_time = tel.to_time(new_seq);
-        get_chord_metadata(out_buf, out_frame_id)->set_gps_time(gps_time);
-    }
+    struct timespec gps_time = {0, 0};
+    if (tel.gps_time_enabled())
+        gps_time = tel.to_time(new_seq);
+    meta->set_gps_time(gps_time);
 
     stream_t encoded_id = ice_encode_stream_id(port_stream_id);
-    get_chord_metadata(out_buf, out_frame_id)->set_stream_id(encoded_id);
-    get_chord_metadata(out_buf, out_frame_id)->set_dataset_id(fpga_dataset);
+    meta->set_stream_id(encoded_id);
+    meta->set_dataset_id(fpga_dataset);
+
+    // The frequencies of this stream, in the order they are in each time sample
+    std::vector<int> coarse_freq(num_local_freq);
+    for (int32_t i = 0; i < num_local_freq; ++i)
+        coarse_freq[i] = tel.to_freq_id(encoded_id, i);
+    const std::vector<int> freq_upchan_factor(num_local_freq, 1);
+    const std::vector<int> freq_upchan_index(num_local_freq, 0);
+    meta->set_coarse_freq(coarse_freq);
+    meta->set_freq_upchan_factor(freq_upchan_factor);
+    meta->set_freq_upchan_index(freq_upchan_index);
+
+    // The zeroSamples stage adds the lost samples of the frame to this count
+    meta->set_lost_timesamples(0);
+    meta->set_rfi_flagged_samples(0);
+
+    // The lost samples flags cover all frequencies of the stream
+    lost_samples_buf->allocate_new_metadata_object(lost_samples_frame_id);
+    auto lost_samples_meta = get_chord_metadata(lost_samples_buf, lost_samples_frame_id);
+    lost_samples_meta->set_from_frame_desc(
+        lost_samples_buf->get_frame_desc<kotekan::GenericNDArray>());
+    lost_samples_meta->set_first_packet_recv_time(now);
+    lost_samples_meta->set_fpga_seq_num(new_seq);
+    lost_samples_meta->set_time_downsampling_fpga(1);
+    lost_samples_meta->set_gps_time(gps_time);
+    lost_samples_meta->set_dataset_id(fpga_dataset);
+    lost_samples_meta->set_coarse_freq(coarse_freq);
+    lost_samples_meta->set_freq_upchan_factor(freq_upchan_factor);
+    lost_samples_meta->set_freq_upchan_index(freq_upchan_index);
 
     return true;
 }
@@ -268,6 +354,39 @@ inline bool iceBoardStandard::copy_packet(struct rte_mbuf* mbuf) {
     copy_block(&mbuf, (uint8_t*)&out_frame[sample_location * sample_size],
                sample_size * samples_per_packet, &pkt_offset);
     return true;
+}
+
+inline bool iceBoardStandard::check_fpga_shuffle_flags(struct rte_mbuf* mbuf) {
+
+    const int flag_len = 4; // 32-bits = 4 bytes
+    const int rounding_factor = 2;
+
+    while (mbuf->next != nullptr)
+        mbuf = mbuf->next;
+
+    assert(mbuf->data_len >= flag_len + rounding_factor);
+    const uint32_t flag_value =
+        *rte_pktmbuf_mtod_offset(mbuf, uint32_t*, mbuf->data_len - flag_len - rounding_factor);
+
+    // The most significant 16 bits are the flags of the within-crate data shuffle, laid out
+    // as in iceBoardShuffle.  A single crate has no between-crate shuffle, but its error
+    // flags (bits 8 to 10) reject a packet all the same.  The FIFO overflow flags are sticky,
+    // so they are counted but do not reject a packet.
+    fpga_second_stage_fifo_overflow_errors += (flag_value >> 31) & 1;
+    if ((flag_value & 0x70000700) == 0)
+        return true;
+
+    for (int i = 0; i < 16; ++i)
+        fpga_second_stage_shuffle_errors[i] += (flag_value >> (12 + i)) & 1;
+
+    fpga_second_stage_missing_short_errors += (flag_value >> 28) & 1;
+    fpga_second_stage_long_errors += (flag_value >> 29) & 1;
+    fpga_second_stage_crc_errors += (flag_value >> 30) & 1;
+
+    rx_shuffle_flags_set += 1;
+    rx_errors_total += 1;
+
+    return false;
 }
 
 #endif
