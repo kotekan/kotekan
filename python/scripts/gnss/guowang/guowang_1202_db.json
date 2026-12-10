@@ -2214,7 +2214,8 @@
    ]
   },
   "DIGUI-103": {
-   "status": "transmitting",
+   "status": "no_transmission",
+   "status_basis": "site census stop: chord no_power 11-16T19:38Z 1.5deg; chord no_power 11-26T12:09Z 2.0deg; chord no_power 12-03T10:09Z 0.8deg; chord no_power 12-08T13:04Z 0.6deg (2026-12-10T06:16:42Z)",
    "catnum": 66419,
    "g2_phase": 1100,
    "theta_us": -6.2213,
@@ -5432,6 +5433,9 @@
   ],
   "DIGUI-104": [
    ["2026-12-10T06:04:45Z", false, "site census stop: chord no_power 11-15T19:58Z 0.6deg; chord no_power 11-18T14:29Z 3.7deg; chord no_power 11-25T12:29Z 0.9deg; chord no_power 11-30T15:25Z 1.4deg; chord no_power 12-07T13:25Z 1.4deg"]
+  ],
+  "DIGUI-103": [
+   ["2026-12-10T06:16:42Z", false, "site census stop: chord no_power 11-16T19:38Z 1.5deg; chord no_power 11-26T12:09Z 2.0deg; chord no_power 12-03T10:09Z 0.8deg; chord no_power 12-08T13:04Z 0.6deg"]
   ]
  },
  "rejected": {
