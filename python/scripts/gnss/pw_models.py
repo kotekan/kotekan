@@ -14,7 +14,9 @@ newest record (the broker's chain status):
            +-search_chips about it.
   carrier  The combiner's adr_cycles less the stage's mix to the L2 carrier (whole cycles at
            sample 0), fit with a quadratic over the last --fit-s seconds of the arc and
-           evaluated at the code's sample.
+           evaluated at the code's sample. The stage keeps its wipe continuous and takes the
+           rate: over 4 s the fit's rate wandered by up to ~1 Hz from second to second, which
+           turns the dumps' axis; over 20 s it holds to a few hundredths.
 
     pw_models.py [--rest URL] [--stage NAME] [--broker URL] [--chain NAME] [--period S]
                  [--fit-s S] [--min-snr X] [--range-s S] [--offset-chips C]
@@ -138,7 +140,7 @@ def main():
     ap.add_argument("--chain", default="gps_l2c", help="the broker's L2C chain")
     ap.add_argument("--period", type=float, default=1.0, help="seconds between posts")
     ap.add_argument(
-        "--fit-s", type=float, default=4.0, help="seconds of carrier in each fit"
+        "--fit-s", type=float, default=20.0, help="seconds of carrier in each fit"
     )
     ap.add_argument("--min-snr", type=float, default=10.0, help="least deep_snr")
     ap.add_argument(
