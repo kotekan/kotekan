@@ -10,11 +10,12 @@ re-issued every 5 minutes (guowang1202_nav). This job polls the receiver's symbo
 each decoded issue's arc in place of its TLE: ITRS position and velocity on a 10 s grid from
 the broadcast orbit, and clk_s = af0 + offset, the broadcast bias being the sender's clock
 offset as GPS's af0 is, and offset (--clock-offset-us) one constant for the receiver. Satellites
-share codes, so each issue takes its shell, name and code fields from the TLE record of its PRN
-that flies where the issue puts it. The satellites outside the almanac (sender IDs 109 and up)
-send only fill pages, which are skipped. A TLE segment is cut around the decoded arcs, so the TLE
-still covers the rest of the pass. The output is rewritten (atomically) whenever an issue or the
-TLE table changes; the broker reloads it by mtime (gw-table).
+share codes, so each issue takes its name and code fields from the TLE record of its PRN that
+flies where the issue puts it, on whichever of the two shells that is. The satellites outside
+the almanac (sender IDs 109 and up) send only fill pages, which are skipped. A TLE segment is
+cut around the decoded arcs, so the TLE still covers the rest of the pass. The output is
+rewritten (atomically) whenever an issue or the TLE table changes; the broker reloads it by
+mtime (gw-table).
 
 With --decode-health-file it also exports each code's decode state for the viewer's
 decode-health panel (decode_health.py): subframes decoded, whether its symbols decode now, and
@@ -65,30 +66,27 @@ def gpst(bdt_week, sow):
     return (bdt_week + 1356) * 604800.0 + sow - BDT_GPST
 
 
-def shell_of(rec):
-    """50 or 86 from a TLE record: the 50 deg shell flies lower."""
-    rad = float(np.mean([np.linalg.norm(p) for p in rec["pos"]]))
-    return 50 if rad < 7.54e6 else 86
-
-
 def sender(w, recs):
-    """The TLE record among `recs` (one PRN's) of the satellite that sent the issue `w`: the one
-    that puts the satellite nearest the issue's position on the record's own shell, at the
-    record's grid point nearest toe within the issue's arc; None if none is within MATCH_M.
-    """
+    """(record, shell): the TLE record among `recs` (one PRN's) of the satellite that sent the
+    issue `w`, and the shell the issue is on: the record and shell that put the issue's
+    position nearest the record's, at the record's grid point nearest toe within the issue's
+    arc; (None, None) if none is within MATCH_M. Both shells are tried: a record's radius does
+    not tell them apart (the 86 deg satellites pass at 7538-7551 km, the 50 deg ones at
+    7513-7526 km), and the wrong shell puts the satellite thousands of km off."""
     week, toe = int(w["week"]), w["toe"]
-    best, best_d = None, MATCH_M
+    best, best_shell, best_d = None, None, MATCH_M
     for r in recs:
         k = int(round((gpst(week, toe) - r["t0_gpst"]) / r["dt"]))
         k = min(max(k, 0), len(r["pos"]) - 1)
         sow = toe + r["t0_gpst"] + k * r["dt"] - gpst(week, toe)
         if not ARC[0] <= sow - toe <= ARC[1]:
             continue
-        p = gn.Ephemeris(shell=shell_of(r)).position(w, sow)
-        d = float(np.linalg.norm(p - np.array(r["pos"][k])))
-        if d < best_d:
-            best, best_d = r, d
-    return best
+        for shell in gn.SHELL:
+            p = gn.Ephemeris(shell=shell).position(w, sow)
+            d = float(np.linalg.norm(p - np.array(r["pos"][k])))
+            if d < best_d:
+                best, best_shell, best_d = r, shell, d
+    return best, best_shell
 
 
 def is_fill(sf):
@@ -98,13 +96,13 @@ def is_fill(sf):
     return bool(np.all(b[-24:] == 0x2D + 8 * (sf.page - 1)))
 
 
-def nav_record(prn, eph, w, offset_s, step_s, like):
-    """A table record over the issue's fit arc from its words `w`; `like` (its sender's TLE
-    record) supplies the shell, the satellite's name and code fields."""
+def nav_record(prn, eph, w, offset_s, step_s, like, shell):
+    """A table record over the issue's fit arc from its words `w` on `shell`; `like` (its
+    sender's TLE record) supplies the satellite's name and code fields."""
     toe = w["toe"]
     week = int(w["week"])
     sows = np.arange(toe + ARC[0], toe + ARC[1] + 0.5 * step_s, step_s)
-    orbit = gn.Ephemeris(shell=shell_of(like))
+    orbit = gn.Ephemeris(shell=shell)
     pos = [orbit.position(w, s) for s in sows]
     vel = [(orbit.position(w, s + 0.5) - orbit.position(w, s - 0.5)) for s in sows]
     bias = eph.clock(w, toe + 0.5 * (ARC[0] + ARC[1]))
@@ -242,7 +240,7 @@ def main():
                 ev.setdefault(prn, []).append(
                     (round(unix_of(sf.sow + 3, time.time()), 2), 1)
                 )
-                # The shell is the sender's, found once an issue is complete (nav_record).
+                # The shell is the sender's, found once an issue is complete (sender).
                 if not is_fill(sf):
                     ephs.setdefault(prn, gn.Ephemeris(shell=50)).add(sf)
                 if logf:
@@ -290,10 +288,10 @@ def main():
                 if not (toe + ARC[0] - 300 <= now_sow <= toe + ARC[1]):
                     continue
                 w = eph.words(toe)
-                like = sender(w, recs.get(prn, []))
+                like, shell = sender(w, recs.get(prn, []))
                 if like is None:
                     continue
-                nav.append(nav_record(prn, eph, w, offset_s, a.step_s, like))
+                nav.append(nav_record(prn, eph, w, offset_s, a.step_s, like, shell))
                 keys.append((prn, toe))
         with_arc = {k[0] for k in keys}
         for prn in n_sf:
