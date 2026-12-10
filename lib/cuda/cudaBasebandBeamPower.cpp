@@ -1,7 +1,7 @@
 #include "cudaBasebandBeamPower.hpp" // for launch_bb_power
 
 #include "Config.hpp"              // for Config
-#include "DataType.hpp"            // for uint1x8_t, int4x2_swapped_withoffset, GetType_t
+#include "DataType.hpp"            // for uint1x8_t
 #include "NDArray.hpp"             // for NDArray
 #include "NDArrayBuffer.hpp"       // for NDArrayBuffer
 #include "NDArrayRingBuffer.hpp"   // for NDArrayRingBuffer, read_descriptor_t
@@ -16,8 +16,9 @@
 #include "fmt.hpp" // for compile_string_to_view
 
 #include <array>          // for array
+#include <complex>        // for complex
 #include <cstddef>        // for ptrdiff_t
-#include <cstdint>        // for uint8_t, uint16_t, uint64_t, uintptr_t
+#include <cstdint>        // for int8_t, uint16_t, uint64_t, uintptr_t
 #include <driver_types.h> // for cudaEvent_t
 #include <memory>         // for shared_ptr
 #include <string>         // for string
@@ -29,16 +30,17 @@ using kotekan::div_noremainder;
  * @class cudaBasebandBeamPower
  * @brief cudaCommand for the power of the baseband beams, averaged in time.
  *
- * For each beam, frequency and output time bin: 512 times the mean of |J|^2 over the bin's
- * samples of both polarizations that the baseband beamformer PL mask marks valid, as uint16. If
- * X and Y have the same valid samples, that is 256 times the mean of |J_X|^2 + |J_Y|^2. If they
- * do not, the polarization with more valid samples has more weight. The value is 0 for a bin
- * without a valid sample, as it is for a beam that is off. The beamformer limits each component
- * to ±7, so the value is at most 50176; a larger value would saturate at 65535.
+ * For each beam, frequency and output time bin: twice the mean of |J|^2 over the bin's samples
+ * of both polarizations that the baseband beamformer PL mask marks valid, as uint16. If X and Y
+ * have the same valid samples, that is the mean of |J_X|^2 + |J_Y|^2. If they do not, the
+ * polarization with more valid samples has more weight. The value is 0 for a bin without a valid
+ * sample, as it is for a beam that is off. The beamformer limits each component to ±127, so the
+ * value is at most 64516.
  *
- * The power is that of the beamformer's int4 output. It is too low where the beam voltage
- * reaches the int4 range, so `bb_gain` must leave room for the brightest source. The number of
- * clipped samples is not reported.
+ * The power is that of the beamformer's int8 output: it is rounded to integers and too low where
+ * the beam voltage reaches ±127. A `bb_gain` that gives the beams a noise of about 8 per
+ * component keeps both effects below 1% up to 30 times the noise power. The number of clipped
+ * samples is not reported.
  *
  * The beams are read from the baseband beamformer's per-frame output, and one frame of the PL mask
  * ring buffer is claimed with each frame of beams; the two must start at the same FPGA sample.
@@ -47,7 +49,7 @@ using kotekan::div_noremainder;
  * @gpu_mem Input baseband beams
  *   @gpu_mem_buffer    @c array
  *   @gpu_mem_quantity  @c J
- *   @gpu_mem_type      @c int4x2_swapped_withoffset
+ *   @gpu_mem_type      @c cint8
  *   @gpu_mem_dim_name  [@c Thi][@c B][@c F][@c P][@c T]
  *   @gpu_mem_shape     [1][@c bb_num_beams][@c num_frequencies][2][@c num_times]
  *   @gpu_mem_metadata  @c chordMetadata
@@ -100,7 +102,7 @@ private:
     const int bb_num_beams;
 
     // Buffers
-    NDArrayBuffer<kotekan::GetType_t<kotekan::int4x2_swapped_withoffset>, 5> bb_beams;
+    NDArrayBuffer<std::complex<std::int8_t>, 5> bb_beams;
     NDArrayRingBuffer<kotekan::uint1x8_t, 4> bb_pl_mask;
     NDArrayBuffer<std::uint16_t, 3> bb_power;
 };
@@ -199,7 +201,7 @@ cudaEvent_t cudaBasebandBeamPower::execute(cudaPipelineState& /*pipestate*/,
 
     const std::ptrdiff_t ringbuf_size = bb_pl_mask.get_ndarray().extent(0);
     launch_bb_power(reinterpret_cast<std::uint16_t*>(bb_power.get_ndarray().data()),
-                    reinterpret_cast<const std::uint8_t*>(bb_beams.get_ndarray().data()),
+                    reinterpret_cast<const std::int8_t*>(bb_beams.get_ndarray().data()),
                     reinterpret_cast<const std::uint64_t*>(bb_pl_mask.get_ndarray().data()),
                     bb_num_beams, num_frequencies, num_times, num_times_per_output, ringbuf_size,
                     bb_pl_mask.get_read_valid().begin() % ringbuf_size,

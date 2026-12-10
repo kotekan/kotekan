@@ -171,7 +171,7 @@ host_bb_scale_ringbuffer:
 host_bb_beams_buffer:
     kotekan_buffer: ndarray
     num_frames: buffer_depth
-    value_type: int4x2_swapped_withoffset
+    value_type: cint8
     extents: [1, bb_num_beams, num_frequencies, num_polarizations, num_times]
     quantity_name: "J"
     dimnames: ["Thi", "B", "F", "P", "T"]

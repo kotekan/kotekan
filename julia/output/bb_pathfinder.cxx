@@ -103,7 +103,7 @@ private:
 
     // Kernel name:
     static constexpr const char* kernel_symbol =
-        "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES4_S5_S5_";
+        "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES2_S5_S5_";
 
     // Kernel arguments:
     enum class args { T_min, T_max, A, E, S, J, info, log, count };
@@ -235,7 +235,7 @@ private:
     //
     // J: bb_beams_name
     static constexpr const char* J_quantity = "J";
-    static constexpr kotekan::DataType J_type = kotekan::int4x2_swapped_withoffset;
+    static constexpr kotekan::DataType J_type = kotekan::cint8;
     enum J_indices {
         J_index_T,
         J_index_P,
@@ -647,7 +647,7 @@ cudaBasebandBeamformer_pathfinder::execute(cudaPipelineState& /*pipestate*/,
     // Copy inputs to device memory
 
     if (poison_buffers) {
-        J_buffer.set_to_poison(0x00);
+        J_buffer.set_to_poison(0x80);
         info_buffer.set_to_poison(0xff);
         log_buffer.set_to_poison(0xff);
 
@@ -726,7 +726,7 @@ cudaBasebandBeamformer_pathfinder::execute(cudaPipelineState& /*pipestate*/,
                      val, i);
         }
 
-        J_buffer.check_for_poison(0x00);
+        J_buffer.check_for_poison(0x80);
     } // if (poison_buffers)
 
     return record_end_event();

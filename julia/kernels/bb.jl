@@ -127,6 +127,14 @@ else
     @assert false
 end
 
+# The beams are int8 for CHORD and the pathfinder. The other setups keep CHIME's baseband format:
+# int4, offset encoded, with the real and imaginary parts swapped.
+const J_bits = setup ∈ (:chord, :pathfinder, :smallfinder) ? 8 : 4
+const J_max = J_bits == 8 ? 127 : 7
+const J_memory_type = J_bits == 8 ? Int8x4 : Int4x8
+# Complex beam samples per 32-bit word
+const J_per_word = idiv(32, 2 * J_bits)
+
 const Tout = idiv(T, 4)         # always process 1/4 of the ringbuffer at a time
 
 # The phase matrix is recalculated periodically, and the matrices are handed to the GPU through a
@@ -385,7 +393,17 @@ function make_bb_kernel()
 
     # J-matrix layout
 
-    layout_J_memory = Layout([
+    layout_J8_memory = Layout([
+        int8value => SIMD(:simd, 1, 8),
+        cplx => SIMD(:simd, 8, 2),
+        time0 => SIMD(:simd, 16, 2),
+        Time(:time, 2, idiv(Tout, 2)) => Memory(:memory, 1, idiv(Tout, 2)),
+        polr => Memory(:memory, idiv(Tout, 2), P),
+        freq => Memory(:memory, idiv(Tout, 2) * P, F),
+        beam => Memory(:memory, idiv(Tout, 2) * P * F, B),
+    ])
+
+    layout_J4_memory = Layout([
         int4value => SIMD(:simd, 1, 4),
         cplx => SIMD(:simd, 4, 2),
         time01 => SIMD(:simd, 8, 4),
@@ -624,6 +642,8 @@ function make_bb_kernel()
     ])
 
     # J-matrix layout
+
+    layout_J_memory = J_bits == 8 ? layout_J8_memory : layout_J4_memory
 
     # Section 5, eqn. (24)
     layout_J_registers = Layout([
@@ -978,39 +998,54 @@ function make_bb_kernel()
 
             @assert emitter.environment[:J] == layout_J_registers
 
-            # Scale and quantize: J = clamp(round(J S / 2^24), -7, +7)
+            # Scale and quantize: J = clamp(round(J S / 2^24), -J_max, +J_max)
             apply!(emitter, :J, [:J, :S], (J, S) -> quote
                 let
                     Jscaled = (Int64($J) * Int64($S) + $(Int64(1) << 23)) >> 24
-                    Jnew = clamp(Jscaled, $(-Int64(7)):$(+Int64(7)))
+                    Jnew = clamp(Jscaled, $(-Int64(J_max)):$(+Int64(J_max)))
                     hasoverflow |= Jnew != Jscaled
                     Jnew % Int32
                 end
             end)
-            narrow3!(
-                emitter,
-                :J,
-                :J,
-                Register(:cplx, 1, C) => SIMD(:simd, 4, 2),
-                Register(:time, 8, 2) => SIMD(:simd, 8, 2),
-                Register(:time, 16, 2) => SIMD(:simd, 16, 2);
-                swapped_withoffset=true,
-            )
+            if J_bits == 8
+                narrow!(emitter, :J, :J, Register(:time, 8, 2) => SIMD(:simd, 16, 2))
+                narrow!(emitter, :J, :J, Register(:cplx, 1, C) => SIMD(:simd, 8, 2))
 
-            unselect!(emitter, :Jper, :J, loopT2 => Register(:time, loopT2.offset, loopT2.length))
+                # Store each pass of this loop: the int8 beams of all its passes do not fit in
+                # the registers. Time bit 0 goes to the SIMD position, bit 1 to the register and
+                # bits 2 to 4 to the threads, so that the threads of a beam store adjacent memory.
+                permute!(emitter, :J, :J, Register(:time, 16, 2), SIMD(:simd, 16, 2))
+                permute!(emitter, :J, :J, Register(:time, 16, 2), Thread(:thread, 1, 2))
+                permute!(emitter, :J, :J, Register(:time, 16, 2), SIMD(:simd, 16, 2))
+                permute!(emitter, :J, :J, Register(:time, 16, 2), Thread(:thread, 2, 2))
+                store!(emitter, :J_memory => layout_J_memory, :J; align=8)
+            else
+                narrow3!(
+                    emitter,
+                    :J,
+                    :J,
+                    Register(:cplx, 1, C) => SIMD(:simd, 4, 2),
+                    Register(:time, 8, 2) => SIMD(:simd, 8, 2),
+                    Register(:time, 16, 2) => SIMD(:simd, 16, 2);
+                    swapped_withoffset=true,
+                )
+                unselect!(emitter, :Jper, :J, loopT2 => Register(:time, loopT2.offset, loopT2.length))
+            end
 
             return nothing
         end
 
-        permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), SIMD(:simd, 8, 2))
-        permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), Thread(:thread, 1, 2))
-        permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), SIMD(:simd, 8, 2))
-        permute!(emitter, :Jper, :Jper, Register(:time, 64, 2), Thread(:thread, 2, 2))
-        permute!(emitter, :Jper, :Jper, Register(:time, 64, 2), SIMD(:simd, 16, 2))
-        permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), Thread(:thread, 4, 2))
-        permute!(emitter, :Jper, :Jper, Register(:time, 64, 2), Thread(:thread, 1, 2))
+        if J_bits == 4
+            permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), SIMD(:simd, 8, 2))
+            permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), Thread(:thread, 1, 2))
+            permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), SIMD(:simd, 8, 2))
+            permute!(emitter, :Jper, :Jper, Register(:time, 64, 2), Thread(:thread, 2, 2))
+            permute!(emitter, :Jper, :Jper, Register(:time, 64, 2), SIMD(:simd, 16, 2))
+            permute!(emitter, :Jper, :Jper, Register(:time, 32, 2), Thread(:thread, 4, 2))
+            permute!(emitter, :Jper, :Jper, Register(:time, 64, 2), Thread(:thread, 1, 2))
 
-        store!(emitter, :J_memory => layout_J_memory, :Jper; align=16)
+            store!(emitter, :J_memory => layout_J_memory, :Jper; align=16)
+        end
 
         return nothing
     end
@@ -1089,7 +1124,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
         CUDA.zeros(Int8x4, 0),
         CUDA.zeros(Int4x8, 0),
         CUDA.zeros(Int32, 0),
-        CUDA.zeros(Int4x8, 0),
+        CUDA.zeros(J_memory_type, 0),
         CUDA.zeros(Int32, 0),
         CUDA.zeros(Int32, 0),
     )
@@ -1119,7 +1154,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                                          CuDeviceVector{Int8x4,1},
                                          CuDeviceVector{Int4x8,1},
                                          CuDeviceVector{Int32,1},
-                                         CuDeviceVector{Int4x8,1},
+                                         CuDeviceVector{J_memory_type,1},
                                          CuDeviceVector{Int32,1},
                                          CuDeviceVector{Int32,1}};
                            cap=compute_capability, ptx=ptx_compat,
@@ -1183,7 +1218,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
               strides: [1, $B, $(B*P)]
             - name: "J"
               intent: out
-              type: Int4
+              type: Int$J_bits
               indices: [C, T, P, F, B, Thi]
               shape: [$C, $Tout, $P, $F, $B, 1]
               strides: [1, $C, $(C*Tout), $(C*Tout*P), $(C*Tout*P*F), $(C*Tout*P*F*1)]
@@ -1210,6 +1245,8 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
             Dict(
                 "kernel_name" => "BasebandBeamformer_$setup",
                 "cuda_arch" => cuda_arch,
+                # A byte the kernel never writes to J
+                "J_poison" => J_bits == 8 ? "0x80" : "0x00",
                 "kernel_design_parameters" => [
                     Dict("type" => "int", "name" => "cuda_number_of_beams", "value" => "$B"),
                     Dict("type" => "int", "name" => "cuda_number_of_complex_components", "value" => "$C"),
@@ -1313,7 +1350,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                     ),
                     Dict(
                         "name" => "J",
-                        "type" => "int4x2_swapped_withoffset",
+                        "type" => J_bits == 8 ? "cint8" : "int4x2_swapped_withoffset",
                         "kotekan_name" => "bb_beams_name",
                         "axes" => [
                             Dict("label" => "T", "length" => Tout, "dimscaling" => 1),
@@ -1371,7 +1408,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     A_memory = Array{Int8x4}(undef, idiv(D, 2) * B * P * F)
     E_memory = Array{Int4x8}(undef, idiv(D, 4) * P * F * T)
     S_memory = Array{Int32}(undef, B * P * F)
-    J_wanted = Array{Int4x8}(undef, idiv(Tout, 4) * P * F * B)
+    J_wanted = Array{J_memory_type}(undef, idiv(Tout, J_per_word) * P * F * B)
     info_wanted = Array{Int32}(undef, num_threads * num_warps * num_blocks)
     log_wanted = Array{Int32}(undef, num_blocks)
 
@@ -1379,7 +1416,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     map!(i -> zero(Int8x4), A_memory, A_memory)
     map!(i -> zero(Int4x8), E_memory, E_memory)
     map!(i -> Int32(1) << 20, S_memory, S_memory)
-    map!(i -> zero(Int4x8), J_wanted, J_wanted)
+    map!(i -> zero(J_memory_type), J_wanted, J_wanted)
     map!(i -> zero(Int32), info_wanted, info_wanted)
     map!(i -> zero(Int32), log_wanted, log_wanted)
     # map!(i -> rand(Int8x4), A_memory, A_memory)
@@ -1468,9 +1505,13 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                     Ju += A * E
                 end
                 J = scale(Ju, S)
-                reinterpret(Int4x2, J_wanted)[((b * F + f) * P + p) * Tout + t + 1] = Int4x2(
-                    Int32(clamp(J.re, -7:+7)), Int32(clamp(J.im, -7:+7))
-                )
+                Jq = clamp(J, (-J_max):(+J_max))
+                Jidx = ((b * F + f) * P + p) * Tout + t + 1
+                if J_bits == 8
+                    reinterpret(NTuple{2,Int8}, J_wanted)[Jidx] = (Int8(Jq.re), Int8(Jq.im))
+                else
+                    reinterpret(Int4x2, J_wanted)[Jidx] = Int4x2(Int32(Jq.re), Int32(Jq.im))
+                end
             end
         end
     end
@@ -1479,7 +1520,8 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     A_cuda = CuArray(A_memory)
     E_cuda = CuArray(swap_offset.(E_memory))
     S_cuda = CuArray(S_memory)
-    J_cuda = CUDA.fill(swap_offset(Int4x8(-8, -8, -8, -8, -8, -8, -8, -8)), idiv(Tout, 4) * P * F * B)
+    J_poison = J_bits == 8 ? Int8x4(-128, -128, -128, -128) : swap_offset(Int4x8(-8, -8, -8, -8, -8, -8, -8, -8))
+    J_cuda = CUDA.fill(J_poison, idiv(Tout, J_per_word) * P * F * B)
     info_cuda = CUDA.fill(-1i32, num_threads * num_warps * num_blocks)
     log_cuda = CUDA.fill(0i32, num_blocks)
 
@@ -1553,7 +1595,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     end
 
     println("Copying data back from GPU to CPU...")
-    J_memory = swap_offset.(Array(J_cuda))
+    J_memory = J_bits == 8 ? Array(J_cuda) : swap_offset.(Array(J_cuda))
     info_memory = Array(info_cuda)
     log_memory = Array(log_cuda)
     @assert all(info_memory .== 0)
@@ -1563,11 +1605,11 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
         println("Checking results...")
         error_count = 0
         checked_J = falses(B, Tout, P, F)
-        for f in 0:(F - 1), p in 0:(P - 1), t in 0:4:(Tout - 1), b in 0:(B - 1)
-            @assert !any(checked_J[b + 1, (t + 1):(t + 4), p + 1, f + 1])
-            checked_J[b + 1, (t + 1):(t + 4), p + 1, f + 1] .= true
-            J = J_memory[idiv(((b * F + f) * P + p) * Tout + t, 4) + 1]
-            Jwant = J_wanted[idiv(((b * F + f) * P + p) * Tout + t, 4) + 1]
+        for f in 0:(F - 1), p in 0:(P - 1), t in 0:J_per_word:(Tout - 1), b in 0:(B - 1)
+            @assert !any(checked_J[b + 1, (t + 1):(t + J_per_word), p + 1, f + 1])
+            checked_J[b + 1, (t + 1):(t + J_per_word), p + 1, f + 1] .= true
+            J = J_memory[idiv(((b * F + f) * P + p) * Tout + t, J_per_word) + 1]
+            Jwant = J_wanted[idiv(((b * F + f) * P + p) * Tout + t, J_per_word) + 1]
             if J ≠ Jwant
                 if error_count ≤ 100
                     println("    ERROR: freq=$f polr=$p time=$t beam=$b J=$J Jwant=$Jwant")

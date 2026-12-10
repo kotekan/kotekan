@@ -2,7 +2,6 @@
 //
 // See cudaBasebandBeamPower.hpp for the public launcher API.
 
-#include "DataType.hpp" // for int4x2_swapped_withoffset_t
 #include "cudaBasebandBeamPower.hpp"
 
 #include <cassert>
@@ -14,20 +13,20 @@ namespace {
 
 constexpr int threads_per_block = 256;
 
-// |J|^2 of one sample
-__device__ inline std::uint32_t sample_power(const std::uint8_t b) {
-    const int re = int(b >> 4) - 8;
-    const int im = int(b & 15) - 8;
+// |J|^2 of one sample: the real part in the low byte, the imaginary part in the high byte
+__device__ inline std::uint32_t sample_power(const std::uint16_t s) {
+    const int re = std::int8_t(s & 0xff);
+    const int im = std::int8_t(s >> 8);
     return std::uint32_t(re * re + im * im);
 }
 
-// 512 times the mean of `sum` over `count` samples, rounded to nearest and saturating; 0 for no
+// Twice the mean of `sum` over `count` samples, rounded to nearest and saturating; 0 for no
 // samples
 __host__ __device__ inline std::uint16_t scaled_mean(const std::uint64_t sum,
                                                      const std::uint64_t count) {
     if (count == 0)
         return 0;
-    const std::uint64_t value = (512 * sum + count / 2) / count;
+    const std::uint64_t value = (2 * sum + count / 2) / count;
     return std::uint16_t(value < 65535 ? value : 65535);
 }
 
@@ -35,7 +34,7 @@ __host__ __device__ inline std::uint16_t scaled_mean(const std::uint64_t sum,
 
 // One block per (beam, frequency); one thread per 64 samples of one polarization at a time
 __global__ void
-bb_power_kernel(std::uint16_t* __restrict__ const power, const std::uint8_t* __restrict__ const J,
+bb_power_kernel(std::uint16_t* __restrict__ const power, const std::int8_t* __restrict__ const J,
                 const std::uint64_t* __restrict__ const bb_pl_mask, const std::ptrdiff_t num_beams,
                 const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
                 const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
@@ -60,17 +59,17 @@ bb_power_kernel(std::uint16_t* __restrict__ const power, const std::uint8_t* __r
         const std::uint64_t valid =
             bb_pl_mask[(((ringbuf_pos + row) % ringbuf_size) * num_frequencies + freq) * 2 + polr];
         const uint4* const samples = reinterpret_cast<const uint4*>(
-            &J[((beam * num_frequencies + freq) * 2 + polr) * num_times + row * 64]);
+            &J[2 * (((beam * num_frequencies + freq) * 2 + polr) * num_times + row * 64)]);
         std::uint32_t sum = 0;
 #pragma unroll
-        for (int q = 0; q < 4; ++q) {
+        for (int q = 0; q < 8; ++q) {
             const uint4 v = samples[q];
             const std::uint32_t words[4] = {v.x, v.y, v.z, v.w};
 #pragma unroll
-            for (int i = 0; i < 16; ++i) {
-                const int t = 16 * q + i;
+            for (int i = 0; i < 8; ++i) {
+                const int t = 8 * q + i;
                 if ((valid >> t) & 1)
-                    sum += sample_power(std::uint8_t(words[i / 4] >> (8 * (i % 4))));
+                    sum += sample_power(std::uint16_t(words[i / 2] >> (16 * (i % 2))));
             }
         }
         const std::ptrdiff_t o = row * 64 / num_times_per_output;
@@ -83,7 +82,7 @@ bb_power_kernel(std::uint16_t* __restrict__ const power, const std::uint8_t* __r
         power[(o * num_beams + beam) * num_frequencies + freq] = scaled_mean(sums[o], counts[o]);
 }
 
-void launch_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
+void launch_bb_power(std::uint16_t* const power, const std::int8_t* const J,
                      const std::uint64_t* const bb_pl_mask, const std::ptrdiff_t num_beams,
                      const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
                      const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
@@ -106,7 +105,7 @@ void launch_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
         ringbuf_size, ringbuf_pos);
 }
 
-void cpu_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
+void cpu_bb_power(std::uint16_t* const power, const std::int8_t* const J,
                   const std::uint64_t* const bb_pl_mask, const std::ptrdiff_t num_beams,
                   const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
                   const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
@@ -127,9 +126,10 @@ void cpu_bb_power(std::uint16_t* const power, const std::uint8_t* const J,
                         const std::uint64_t valid =
                             bb_pl_mask[(row * num_frequencies + freq) * 2 + polr];
                         if ((valid >> (t % 64)) & 1) {
-                            // Decoded with the host type, independently of the kernel
-                            const kotekan::int4x2_swapped_withoffset_t sample{
-                                J[((beam * num_frequencies + freq) * 2 + polr) * num_times + t]};
+                            const std::int8_t* const sample =
+                                &J[2
+                                   * (((beam * num_frequencies + freq) * 2 + polr) * num_times
+                                      + t)];
                             sum += sample[0] * sample[0] + sample[1] * sample[1];
                             ++count;
                         }
