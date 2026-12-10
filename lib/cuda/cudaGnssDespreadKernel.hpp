@@ -108,6 +108,11 @@ struct DespreadParams {
     /// than a change to gnss44, whose pack and unpack must stay inverses. Read only by
     /// launch_correlate_nm (cudaGnssChordDespread.cu); the despread kernel here ignores it.
     int conj_data = 0;
+    /// Bit ci: local channel ci is a second-Nyquist-zone channel (a channel id above
+    /// spectrum_length, gnss::Channelization), whose data are the conjugate of the frame channel
+    /// it reads: launch_correlate_nm flips @c conj_data for it. GnssCudaDespread sets it from
+    /// the channel ids.
+    unsigned long long conj_flip = 0;
     /// Row stride, in hops, of the [n_chan][data_stride] data array: n_hops for a packed
     /// per-record buffer, or more when the window is read in place from a longer buffer, in
     /// which case the window must be contiguous within each channel row.

@@ -85,6 +85,8 @@ public:
     long code_length() const;
 
     /// Upload one record window ([hop][chan] complex float) for @ref despread_batch.
+    /// The data are taken as given: a second-zone channel's (second_zone_mask) must already be
+    /// decoded in its own convention, without the F-engine conjugate (GnssChordDequantize).
     void upload_window(const std::complex<float>* window, long long window_start_sample);
 
     /// One PRN's E/P/L despread request.
@@ -173,6 +175,12 @@ public:
     /// 512 MiB: a table spans one primary period of the code, so a code with no short period
     /// (GLO_L2P) needs the Phi path.
     void set_psi_synth(double refresh_hz = 30.0);
+
+    /// Bit ci: local channel ci is a second-Nyquist-zone channel (an id above spectrum_length
+    /// under gnss::Channelization::second_zone), whose data are the conjugate of the frame
+    /// channel it reads (DespreadParams::conj_flip). The N x M correlation flips its data, the
+    /// pack (launch_pack44) its replica; set_psi_synth refuses such a chain.
+    unsigned long long second_zone_mask() const;
 
     /// Under @ref set_psi_synth: may PRN slot @p p be despread this record at this Doppler?
     /// True when its Psi tables are on the device and within twice the refresh band. Otherwise

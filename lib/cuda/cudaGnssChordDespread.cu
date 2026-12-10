@@ -1,5 +1,4 @@
 #include "cudaGnssChordDespread.hpp"
-
 #include "cudaGnssReplicaDevice.cuh"
 
 #include <cuda_runtime.h>
@@ -33,15 +32,14 @@ using gnss_cuda::cmulf;
 /// A job's streamed data signs (DespreadJob::nav) multiply each hop's carrier phasor; not with
 /// DATA, whose pair carries no data signs.
 template<int MAXT, class PHI = float2, bool ROT = false, bool IMAGE_A = true, bool DATA = false>
-__global__ __launch_bounds__(MAXT) void
-gnss_waveform_kernel(const int8_t* __restrict__ code,
-                     const gnss_cuda::DespreadJob* __restrict__ jobs, gnss_cuda::DespreadParams p,
-                     const float* __restrict__ rot, // ROT only: [n_job][nchan]
-                     float2* __restrict__ wave,     // [3*n_job][nchan][n_hops]
-                     double* __restrict__ energy,   // [4*n_job][nchan]
-                     const int8_t* __restrict__ code2,
-                     const gnss_cuda::DespreadJob* __restrict__ jobs2,
-                     float2* __restrict__ wave2, double* __restrict__ energy2) {
+__global__ __launch_bounds__(MAXT) void gnss_waveform_kernel(
+    const int8_t* __restrict__ code, const gnss_cuda::DespreadJob* __restrict__ jobs,
+    gnss_cuda::DespreadParams p,
+    const float* __restrict__ rot, // ROT only: [n_job][nchan]
+    float2* __restrict__ wave,     // [3*n_job][nchan][n_hops]
+    double* __restrict__ energy,   // [4*n_job][nchan]
+    const int8_t* __restrict__ code2, const gnss_cuda::DespreadJob* __restrict__ jobs2,
+    float2* __restrict__ wave2, double* __restrict__ energy2) {
     static_assert(!DATA || ROT, "the data prompt rides the prompt-only walk");
     const int b = blockIdx.x;
     const int ci = blockIdx.y;
@@ -82,8 +80,7 @@ gnss_waveform_kernel(const int8_t* __restrict__ code,
         if (!covered) {
 #pragma unroll
             for (int t = 0; t < 3; ++t) {
-                wave[((size_t)(3 * b + t) * n_chan + ci) * p.n_hops + mh] =
-                    make_float2(0.f, 0.f);
+                wave[((size_t)(3 * b + t) * n_chan + ci) * p.n_hops + mh] = make_float2(0.f, 0.f);
                 if (DATA)
                     wave2[((size_t)(3 * b + t) * n_chan + ci) * p.n_hops + mh] =
                         make_float2(0.f, 0.f);
@@ -100,7 +97,7 @@ gnss_waveform_kernel(const int8_t* __restrict__ code,
         // cross-record estimators (deep fold, ADR, spectrum window sum) integrate.
         int chip0[3];
         float phi[3];
-        float2 pa = gnss_cuda::hop_phase<ROT ? 1 : 3>(hp, mh, chip0, phi);
+        float2 pa = gnss_cuda::hop_phase < ROT ? 1 : 3 > (hp, mh, chip0, phi);
         if (!DATA && job.nav_n > 0) {
             int k = 0;
             while (k < job.nav_n - 1 && mh >= job.nav_edge[k])
@@ -270,8 +267,10 @@ __global__ void gnss_correlate_nm_kernel(const unsigned char* __restrict__ data,
                 active ? gnss_cuda::unpack_44(
                              data[((size_t)mh * frame_chan_stride + fc) * elem_stride + e0], scale)
                        : make_float2(0.f, 0.f);
-            if (p.conj_data)
-                dd.y = -dd.y; // F-engine conjugation -- see DespreadParams::conj_data
+            // F-engine conjugation, except on a second-zone channel, whose data are already
+            // the conjugate -- see DespreadParams::conj_data and conj_flip.
+            if (p.conj_data ^ (int)((p.conj_flip >> ci) & 1ULL))
+                dd.y = -dd.y;
             const bool in_head = (mh < m_head);
 
 #pragma unroll
@@ -364,12 +363,12 @@ cudaError_t launch_waveform_r(const int8_t* code, const gnss_cuda::DespreadJob* 
                               float2* wave, double* energy, const WaveData& w2,
                               cudaStream_t stream) {
     if (w2.code)
-        return launch_waveform_t<PHI, true, IMAGE_A, true>(code, jobs, grid, threads, p, rot,
-                                                            wave, energy, w2, stream);
+        return launch_waveform_t<PHI, true, IMAGE_A, true>(code, jobs, grid, threads, p, rot, wave,
+                                                           energy, w2, stream);
     return rot ? launch_waveform_t<PHI, true, IMAGE_A, false>(code, jobs, grid, threads, p, rot,
-                                                               wave, energy, w2, stream)
+                                                              wave, energy, w2, stream)
                : launch_waveform_t<PHI, false, IMAGE_A, false>(code, jobs, grid, threads, p, rot,
-                                                                wave, energy, w2, stream);
+                                                               wave, energy, w2, stream);
 }
 
 template<bool IMAGE_A>
@@ -381,8 +380,8 @@ cudaError_t launch_waveform_a(const int8_t* code, const gnss_cuda::DespreadJob* 
     // the jobs point at must already be half storage, which GnssCudaDespread::ensure_phi
     // guarantees.
     if (p.phi_half)
-        return launch_waveform_r<__half2, IMAGE_A>(code, jobs, grid, threads, p, rot, wave,
-                                                   energy, w2, stream);
+        return launch_waveform_r<__half2, IMAGE_A>(code, jobs, grid, threads, p, rot, wave, energy,
+                                                   w2, stream);
     return launch_waveform_r<float2, IMAGE_A>(code, jobs, grid, threads, p, rot, wave, energy, w2,
                                               stream);
 }
@@ -410,8 +409,8 @@ cudaError_t launch_waveform_w(const int8_t* code, const DespreadJob* jobs, int n
 } // namespace
 
 cudaError_t launch_waveform(const int8_t* code, const DespreadJob* jobs, int n_job, int n_chan,
-                            const DespreadParams& p, const float* rot, float2* wave,
-                            double* energy, cudaStream_t stream) {
+                            const DespreadParams& p, const float* rot, float2* wave, double* energy,
+                            cudaStream_t stream) {
     return launch_waveform_w(code, jobs, n_job, n_chan, p, rot, wave, energy, WaveData{}, stream);
 }
 
@@ -454,13 +453,13 @@ cudaError_t launch_correlate_nm(const unsigned char* data, const float* chan_sca
     const dim3 grid(n_job, n_chan);
     const size_t shmem = (size_t)ex * hy * sizeof(float2);
     if (rot)
-        gnss_correlate_nm_kernel<true><<<grid, block, shmem, stream>>>(
-            data, chan_scale, chan_ids, wave, jobs, rot, p, n_elem, elem_stride,
-            frame_chan_stride, corr);
+        gnss_correlate_nm_kernel<true>
+            <<<grid, block, shmem, stream>>>(data, chan_scale, chan_ids, wave, jobs, rot, p, n_elem,
+                                             elem_stride, frame_chan_stride, corr);
     else
-        gnss_correlate_nm_kernel<false><<<grid, block, shmem, stream>>>(
-            data, chan_scale, chan_ids, wave, jobs, rot, p, n_elem, elem_stride,
-            frame_chan_stride, corr);
+        gnss_correlate_nm_kernel<false>
+            <<<grid, block, shmem, stream>>>(data, chan_scale, chan_ids, wave, jobs, rot, p, n_elem,
+                                             elem_stride, frame_chan_stride, corr);
     return cudaGetLastError();
 }
 
@@ -484,15 +483,12 @@ namespace {
 /// from the energy rows and divides it out; it matches this s for E/P/L but not for P_HEAD (see
 /// launch_pack44). Values clamp to [-7,7]: -8 corrupts the whole N^2 launch (n2k's
 /// negate_4bit).
-__global__ void gnss_pack44_kernel(const float2* __restrict__ wave,
-                                   const double* __restrict__ energy,
-                                   double* __restrict__ energy_scale,
-                                   const gnss_cuda::DespreadJob* __restrict__ jobs,
-                                   const int* __restrict__ slot2spec, int n_slot,
-                                   int lanes_per_slot, int n_chan, int n_hops,
-                                   const int* __restrict__ chan_map, int frame_chan_stride,
-                                   int n_lanes, int lane_base, int lane_pitch,
-                                   unsigned char* __restrict__ synth) {
+__global__ void gnss_pack44_kernel(
+    const float2* __restrict__ wave, const double* __restrict__ energy,
+    double* __restrict__ energy_scale, const gnss_cuda::DespreadJob* __restrict__ jobs,
+    const int* __restrict__ slot2spec, int n_slot, int lanes_per_slot, int n_chan, int n_hops,
+    const int* __restrict__ chan_map, int frame_chan_stride, int n_lanes, int lane_base,
+    int lane_pitch, unsigned char* __restrict__ synth, unsigned long long conj_flip) {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     const int lane = idx % n_lanes;
     const int c = (idx / n_lanes) % n_chan;
@@ -528,7 +524,10 @@ __global__ void gnss_pack44_kernel(const float2* __restrict__ wave,
                 int qr = __float2int_rn(s * w.x);
                 // Conjugate the replica, not the data (see launch_pack44): the mixed tile
                 // then equals the tracker's sum_t conj(D) conj(R) directly.
-                int qi = __float2int_rn(-s * w.y);
+                // Except on a second-zone channel (bit c of conj_flip), whose data are already
+                // the conjugate: its replica is packed as is, the tile is then the conjugate of
+                // the tracker's sum, and assemble_epl conjugates it back (EplShape::conj_mask).
+                int qi = __float2int_rn(((conj_flip >> c) & 1ULL) ? s * w.y : -s * w.y);
                 qr = qr < -7 ? -7 : (qr > 7 ? 7 : qr);
                 qi = qi < -7 ? -7 : (qi > 7 ? 7 : qi);
                 out = (unsigned char)(((qr + 8) << 4) | ((qi + 8) & 0xf));
@@ -544,7 +543,7 @@ cudaError_t launch_pack44(const float2* wave, const double* energy, double* ener
                           const DespreadJob* jobs, const int* slot2spec, int n_slot,
                           int lanes_per_slot, int n_chan, int n_hops, const int* chan_map,
                           int frame_chan_stride, int n_lanes, int lane_base, int lane_pitch,
-                          unsigned char* synth, cudaStream_t stream) {
+                          unsigned char* synth, cudaStream_t stream, unsigned long long conj_flip) {
     if (lanes_per_slot != 4 && lanes_per_slot != 2)
         return cudaErrorInvalidValue;
     const long total = (long)n_hops * n_chan * n_lanes;
@@ -552,7 +551,7 @@ cudaError_t launch_pack44(const float2* wave, const double* energy, double* ener
     const long blocks = (total + threads - 1) / threads;
     gnss_pack44_kernel<<<(unsigned)blocks, threads, 0, stream>>>(
         wave, energy, energy_scale, jobs, slot2spec, n_slot, lanes_per_slot, n_chan, n_hops,
-        chan_map, frame_chan_stride, n_lanes, lane_base, lane_pitch, synth);
+        chan_map, frame_chan_stride, n_lanes, lane_base, lane_pitch, synth, conj_flip);
     return cudaGetLastError();
 }
 

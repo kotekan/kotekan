@@ -168,12 +168,16 @@ cudaError_t launch_correlate_nm(const unsigned char* data, const float* chan_sca
  *                   one tile row), so several chains can share one array
  * @param lane_pitch length of the synth array's lane axis
  * @param synth      base of this record's rows: [n_hops][frame_chan_stride][lane_pitch] bytes
+ * @param conj_flip  bit c: local channel c is a second-Nyquist-zone channel (DespreadParams::
+ *                   conj_flip): its replica is packed unconjugated, and the tile is the
+ *                   conjugate of the tracker's sum (EplShape::conj_mask undoes it)
  */
 cudaError_t launch_pack44(const float2* wave, const double* energy, double* energy_scale,
                           const DespreadJob* jobs, const int* slot2spec, int n_slot,
                           int lanes_per_slot, int n_chan, int n_hops, const int* chan_map,
                           int frame_chan_stride, int n_lanes, int lane_base, int lane_pitch,
-                          unsigned char* synth, cudaStream_t stream);
+                          unsigned char* synth, cudaStream_t stream,
+                          unsigned long long conj_flip = 0);
 
 } // namespace gnss_cuda
 

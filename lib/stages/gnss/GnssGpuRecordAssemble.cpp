@@ -92,6 +92,18 @@ GnssGpuRecordAssemble::GnssGpuRecordAssemble(Config& config, const std::string& 
                 read_gpu_row(config, hr, row);
             row.epl_shape.check(hr.name, row.tiles_buf->frame_size);
             row.fft_len = config.get<int64_t>(hr.cfg_path, "fft_len");
+            // Second-Nyquist-zone channels (ids above fft_len / 2 on real input): the injector
+            // packs their replica unconjugated (GnssCudaDespread::second_zone_mask), so their
+            // tiles are conjugated back here. Both sides read the same channel_ids.
+            if (config.get_default<std::string>(hr.cfg_path, "input_type", "real") == "real") {
+                const auto ids = config.get<std::vector<int>>(hr.cfg_path, "channel_ids");
+                for (size_t c = 0; c < ids.size() && c < 64; ++c)
+                    if ((int64_t)ids[c] > row.fft_len / 2)
+                        row.epl_shape.conj_mask |= 1ULL << c;
+                if (row.epl_shape.conj_mask)
+                    INFO("{:s}: second-Nyquist-zone channels {:#x} (conjugated tiles)", hr.name,
+                         (unsigned long long)row.epl_shape.conj_mask);
+            }
             row.epl_bytes = gnss_gpu::frame_bytes(row.epl_shape.n_prn, row.epl_shape.n_chan,
                                                   gnss_gpu::ROWS_PLAIN, row.epl_shape.n_live);
             row.epl.reset(new uint8_t[row.epl_bytes]);

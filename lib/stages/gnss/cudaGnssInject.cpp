@@ -475,7 +475,8 @@ void cudaGnssInject::enqueue_row(Row& row, const cudaPipelineState& pipestate, l
             CHECK_CUDA_ERROR(gnss_cuda::launch_pack44(
                 d_wave, d_energy_r, d_energy0, d_jobs_r, d_slot2spec + (size_t)r * S.n_prn, S.n_prn,
                 row.lanes_per_slot, S.n_chan, S.hops_per_record, d_chan_map, _synth_n_chan,
-                row.num_synth, row.lane_base, _synth_lane_pitch, d_synth_rec, stream));
+                row.num_synth, row.lane_base, _synth_lane_pitch, d_synth_rec, stream,
+                S.despread->second_zone_mask()));
     }
 
     hdr->n_jobs = n_jobs_frame * gnss_gpu::ROWS_PLAIN;

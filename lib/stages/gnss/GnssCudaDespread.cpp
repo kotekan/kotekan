@@ -206,6 +206,8 @@ struct GnssCudaDespread::Impl {
     std::vector<gnss_cuda::DespreadJob> h_jobs;
     std::vector<double2> h_corr;
     std::vector<double> h_energy;
+    /// Bit ci: local channel ci is a second-Nyquist-zone channel (DespreadParams::conj_flip).
+    unsigned long long conj_flip = 0;
 
     Impl(gnss::ChannelizedReplicaBank& b, int np, int nc, int nh, double fs_, double rh,
          const std::vector<int>& ids) :
@@ -221,11 +223,21 @@ struct GnssCudaDespread::Impl {
         all_chans = ids;
         // Validate against the spectrum, and reject duplicates: a repeated bin would double
         // that channel's weight in the coherent sum and bias every correlation.
+        // With second_zone (real input), ids above spectrum_length name second-Nyquist-zone
+        // channels: the folded image of a carrier above the Nyquist frequency, whose data are
+        // the conjugate of the frame channel fft_len - id (gnss::Channelization). conj_flip
+        // marks them for the kernels; the Nyquist bin itself is never a channel.
+        const bool zone2 =
+            bank.channelization().second_zone && !bank.channelization().complex_input;
+        const int id_end = zone2 ? bank.fft_len() : bank.spectrum_length();
         for (int i = 0; i < nc; ++i) {
-            if (all_chans[i] < 0 || all_chans[i] >= bank.spectrum_length())
-                throw std::runtime_error("GnssCudaDespread: channel id "
-                                         + std::to_string(all_chans[i]) + " outside [0, "
-                                         + std::to_string(bank.spectrum_length()) + ")");
+            if (all_chans[i] < 0 || all_chans[i] >= id_end
+                || (zone2 && all_chans[i] == bank.spectrum_length()))
+                throw std::runtime_error(
+                    "GnssCudaDespread: channel id " + std::to_string(all_chans[i]) + " outside [0, "
+                    + std::to_string(id_end) + ")" + (zone2 ? " or the Nyquist bin" : ""));
+            if (all_chans[i] > bank.spectrum_length())
+                conj_flip |= 1ULL << i;
             for (int j = 0; j < i; ++j)
                 if (all_chans[i] == all_chans[j])
                     throw std::runtime_error("GnssCudaDespread: duplicate channel id "
@@ -846,11 +858,16 @@ struct GnssCudaDespread::Impl {
         // frame_chan_stride and elem_stride; data_stride does not apply.
         par.data_stride = n_hops;
         par.conj_data = conjugate ? 1 : 0;
+        par.conj_flip = conj_flip;
         par.complex_input = bank.channelization().complex_input ? 1 : 0;
         par.rot_prompt_only = epl_rot ? 1 : 0; // the correlator rotates E and L from P
         return par;
     }
 };
+
+unsigned long long GnssCudaDespread::second_zone_mask() const {
+    return _impl->conj_flip;
+}
 
 GnssCudaDespread::GnssCudaDespread(gnss::ChannelizedReplicaBank& bank, int n_prn,
                                    const std::vector<int>& chan_ids, int n_hops, double sample_rate,
@@ -1015,6 +1032,11 @@ static constexpr double PSI_MAX_DOPPLER_FRAC = 5e-5;
 
 void GnssCudaDespread::set_psi_synth(double refresh_hz) {
     Impl& im = *_impl;
+    // The Psi table carries the near carrier image only, and near the Nyquist frequency the far
+    // one is not negligible: a second-zone chain takes the Phi path.
+    if (im.conj_flip)
+        throw std::runtime_error("GnssCudaDespread: second-Nyquist-zone channels need the Phi "
+                                 "path (psi_synth false)");
     // A Psi table spans one primary period of the code, the shortest one above the PFB span. A
     // code with no shorter period (GLO_L2P's 1 s m-sequence) would need a table as long as the
     // code, hundreds of MB per slot: refuse it here, at startup, rather than at the first build.

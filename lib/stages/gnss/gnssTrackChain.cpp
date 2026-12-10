@@ -131,6 +131,16 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
     if (psi_synth && (chz.complex_input || chz.time_order_fold))
         FATAL_ERROR("cudaGnssChordTrack: psi_synth supports neither I/Q input nor "
                     "pfb_time_order");
+    // A channel id above spectrum_length names a second-Nyquist-zone channel (real input): the
+    // folded image of a carrier above the Nyquist frequency, as GLONASS L1OF at 1602 MHz is at
+    // CHORD's 3200 MS/s. The replica, covering and steering then take the carrier as it is
+    // (gnss::Channelization); the despread flips the conjugation of those channels.
+    for (int id : channel_ids)
+        if (!chz.complex_input && id > chz.spectrum_length)
+            chz.second_zone = true;
+    if (chz.second_zone && psi_synth)
+        FATAL_ERROR("cudaGnssChordTrack: second-Nyquist-zone channel ids need psi_synth false: "
+                    "the Psi table carries the near carrier image only");
     replica = std::make_unique<gnss::ChannelizedReplicaBank>(
         *sig, chz, f_offset_hz, prns,
         config.get_default<std::vector<int>>(cfg_path, "bds3s_prns", {}));

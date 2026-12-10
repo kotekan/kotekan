@@ -9,7 +9,8 @@
 namespace gnss_gpu {
 
 int assemble_epl(const CtlView& ctl, const TilesView& tiles, uint8_t* out, size_t out_bytes,
-                 int n_prn, int lanes_per_slot, int num_elements, int n_live, int hops_per_record) {
+                 int n_prn, int lanes_per_slot, int num_elements, int n_live, int hops_per_record,
+                 uint64_t conj_mask) {
     // The tile geometry of cudaCorrelatorDual::build_tile_selection.
     const int na16 = num_elements / 16;
     const int nlive16 = (n_live + 15) / 16;
@@ -104,6 +105,7 @@ int assemble_epl(const CtlView& ctl, const TilesView& tiles, uint8_t* out, size_
 
                 for (int c = 0; c < n_chan && c < tiles.n_chan; ++c) {
                     const int32_t* slice = tiles.slice(r, c);
+                    const bool conj_c = c < 64 && ((conj_mask >> c) & 1ULL);
 
                     // The pack's scale, for the E, P and L lanes; the pack takes the P_HEAD
                     // lane's rms over its m_head hops instead of hops_per_record.
@@ -122,11 +124,13 @@ int assemble_epl(const CtlView& ctl, const TilesView& tiles, uint8_t* out, size_
                         const int mix_k = (ihi - na16) * nlive16 + jhi;
                         const int32_t* tv = slice + (size_t)mix_k * 512 + 32 * ilo + 2 * jlo;
                         // The replica is conjugated in the pack, so V needs no conjugate
-                        // here (see GnssN2RecordAssemble).
+                        // here (see GnssN2RecordAssemble), except on a second-zone channel
+                        // (conj_mask): its replica is packed as is and the tile is the
+                        // conjugate of the tracker's sum (launch_pack44's conj_flip).
                         const size_t oi = ((orow * n_chan + c) * (size_t)n_live + e) * 2;
                         const double inv_s = (s > 0.0) ? 1.0 / s : 0.0;
                         ocorr[oi + 0] = (double)tv[0] * inv_s;
-                        ocorr[oi + 1] = (double)tv[1] * inv_s;
+                        ocorr[oi + 1] = (double)tv[1] * (conj_c ? -inv_s : inv_s);
                     }
                 }
             }
@@ -188,7 +192,7 @@ int EplShape::assemble(const std::string& who, const uint8_t* ctl, const int32_t
     const int fg = fg_total > 0 ? fg_total : n_chan;
     const TilesView tv{tiles, (size_t)fg * n_tile() * 512, fg_offset, n_chan, n_tile()};
     return assemble_epl({ctl}, tv, out, out_bytes, n_prn, lanes_per_slot, num_elements, n_live,
-                        hops_per_record);
+                        hops_per_record, conj_mask);
 }
 
 } // namespace gnss_gpu

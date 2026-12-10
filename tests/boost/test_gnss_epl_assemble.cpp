@@ -131,3 +131,32 @@ BOOST_AUTO_TEST_CASE(scale_by_first_running_record) {
         }
     }
 }
+
+// A second-Nyquist-zone channel (conj_mask) assembles as the conjugate of the same tiles
+// assembled plainly; the other channels and every energy are untouched.
+BOOST_AUTO_TEST_CASE(second_zone_channel_is_conjugated) {
+    const std::vector<uint8_t> ctl = make_ctl();
+    std::vector<int32_t> tiles((size_t)N_REC * N_CHAN * N_TILE * TILE);
+    for (size_t i = 0; i < tiles.size(); ++i)
+        tiles[i] = (int32_t)(i % 4093) - 2000;
+    const size_t nb = frame_bytes(N_PRN, N_CHAN, ROWS_PLAIN, N_LIVE);
+    std::vector<uint8_t> plain(nb, 0), flip(nb, 0);
+    const TilesView tv{tiles.data(), (size_t)N_CHAN * N_TILE * TILE, 0, N_CHAN, N_TILE};
+    assemble_epl({ctl.data()}, tv, plain.data(), nb, N_PRN, LANES_FULL, N_ELEM, N_LIVE, HOPS);
+    assemble_epl({ctl.data()}, tv, flip.data(), nb, N_PRN, LANES_FULL, N_ELEM, N_LIVE, HOPS,
+                 /*conj_mask=*/1ULL << 1);
+    const auto* a = (const double*)(plain.data() + off_corr(N_PRN));
+    const auto* b = (const double*)(flip.data() + off_corr(N_PRN));
+    int n_conj = 0;
+    for (int row = 0; row < N_REC * N_PRN * ROWS_PLAIN; ++row)
+        for (int c = 0; c < N_CHAN; ++c)
+            for (int e = 0; e < N_LIVE; ++e) {
+                const size_t oi = (((size_t)row * N_CHAN + c) * N_LIVE + e) * 2;
+                BOOST_CHECK_EQUAL(b[oi], a[oi]);
+                BOOST_CHECK_EQUAL(b[oi + 1], c == 1 ? -a[oi + 1] : a[oi + 1]);
+                n_conj += (c == 1 && a[oi + 1] != 0.0);
+            }
+    BOOST_CHECK(n_conj > 0);
+    // Everything before the correlations (header, controls, energies) is the same.
+    BOOST_CHECK(std::equal(plain.begin(), plain.begin() + off_corr(N_PRN), flip.begin()));
+}
