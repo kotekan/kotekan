@@ -1,0 +1,12 @@
+[Unit]
+# Template, not installed: copy to ~/.config/systemd/user/ on KV's go (SPEC.md section 6).
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+Description=Run the GuoWang transmission census every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

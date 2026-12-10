@@ -1,0 +1,318 @@
+"""The 12-09 review's fixes: attribution and foreign senders on real elements, the heartbeats, the
+kotekan frame0 hold, learned gates (highest switch, standing, withdrawal), the theta population
+check, the implied plan's identity, late ledger lines, stale elements, renames by catnum."""
+import gzip
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import census_cover as K  # noqa: E402
+import census_inputs as I  # noqa: E402
+import census_state as S  # noqa: E402
+import gw_census as C  # noqa: E402
+import test_gw_census as T  # noqa: E402
+
+P = I.parse_iso
+OMM = os.path.join(HERE, "fixtures", "omm")
+G = K.G
+
+
+def kinds(c):
+    return [e["kind"] for e in c.events]
+
+
+class AttributionTest(unittest.TestCase):
+    """attribute() and foreign() on the 12-09 16:25Z elements of DIGUI-67, -96, -123, -125."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.empty = tempfile.mkdtemp()
+        c = T.census(cls.tmp, "--omm-dir", OMM, "--vm-omm-dir", cls.empty)
+        cls.path, cls.sats = c.elements(P("2026-12-10T00:00:00"))
+        gt = np.arange(P("2026-12-09T16:30:00"), P("2026-12-10T00:30:00"), 10.0)
+        el = K.sample({67065: cls.sats[67065]}, gt, K.site_frame())[67065]["el"]
+        k = int(np.argmax(el))
+        cls.t_mid, cls.el_max = gt[k], el[k]
+
+    def census(self, sats=None, extra_cat=None):
+        c = T.census(tempfile.mkdtemp(), "--omm-dir", OMM, "--vm-omm-dir", self.empty)
+        sats = dict(sats or self.sats)
+        cat_of = {"DIGUI-125": 67065, "DIGUI-123": 67063, "DIGUI-96": 66412, "DIGUI-67": 65173}
+        if extra_cat:
+            sats[extra_cat] = self.sats[67065]  # a twin of DIGUI-125: the same orbit under another number
+            cat_of["TWIN"] = extra_cat
+        c.st["sats"].update({n: S.bootstrap(n, cat, None) for n, cat in cat_of.items() if n not in c.st["sats"]})
+        gt = np.arange(self.t_mid - 1800.0, self.t_mid + 1800.0, 10.0)
+        geo = K.sample(sats, gt, K.site_frame())
+        return c, sats, cat_of, gt, geo
+
+    def rows(self, prn, dop_off=0.0, n=300):
+        t = self.t_mid - n / 2 + np.arange(float(n))
+        dop = K.doppler_pred(self.sats[67065], t)[0] + dop_off
+        hop = np.round((t - G.FRAME0_S) * G.FS / G.HOP).astype(np.int64)
+        return dict(t=t, prn=np.full(n, prn, np.int32), rec_hop=hop, dop_rec_hz=dop, cn0_prompt_dbhz=np.full(n, 45.0, np.float32))
+
+    def run_attr(self, prn, holders, dop_off=0.0, extra_cat=None):
+        c, sats, cat_of, gt, geo = self.census(extra_cat=extra_cat)
+        c.buf["rows"] = self.rows(prn, dop_off)
+        c.st["u_done"], c.t_b = gt[0], gt[-1]
+        c.events = []
+        out = c.attribute(gt[0], gt[-1], holders, sats, cat_of, geo, gt, T.NOW)
+        return c, out
+
+    def test_pass_is_up(self):
+        self.assertGreater(self.el_max, 20.0)
+
+    def test_doppler_picks_the_holder_in_the_sky(self):
+        c, out = self.run_attr(1836, {1836: ["DIGUI-125", "DIGUI-123"]})
+        self.assertEqual(sorted(out), ["DIGUI-125"])  # DIGUI-123 is kHz off (or not up)
+        self.assertEqual(sum(len(x["t"]) for x in out["DIGUI-125"]), 300)
+        self.assertEqual(kinds(c), [])
+
+    def test_unexpected_sender(self):
+        c, out = self.run_attr(501, {501: ["DIGUI-96"]})  # DIGUI-125's Doppler on DIGUI-96's code
+        self.assertEqual(out, {})
+        self.assertEqual(kinds(c), ["unexpected_sender"])
+        self.assertEqual((c.events[0]["sat"], c.events[0]["prn"]), ("DIGUI-125", 501))
+        self.assertEqual(c.st["sats"]["DIGUI-125"]["unexpected"][-1][1:], [501, "site"])
+
+    def test_ambiguous_and_unknown(self):
+        c, _ = self.run_attr(777, {}, extra_cat=99999)
+        self.assertEqual(kinds(c), ["ambiguous_track"])
+        self.assertEqual(sorted(c.events[0]["sats"]), ["DIGUI-125", "TWIN"])
+        c, _ = self.run_attr(777, {}, dop_off=5000.0)
+        self.assertEqual(kinds(c), ["unknown_track"])
+
+    def test_old_track_not_tested_again(self):
+        c, sats, cat_of, gt, geo = self.census()
+        c.buf["rows"] = self.rows(777)
+        c.st["u_done"], c.t_b = gt[-1], gt[-1] + 600  # the run ended before u_done: judged last run
+        c.events = []
+        c.attribute(gt[0], gt[-1], {}, sats, cat_of, geo, gt, T.NOW)
+        self.assertEqual(kinds(c), [])
+
+    def test_elements_from_either_cache_and_stale(self):
+        c, sats, *_ = self.census()
+        got, path = c.elements_at(P("2026-12-10T00:00:00"))
+        self.assertEqual(path, self.path)
+        self.assertIn(67065, got)
+        age = P("2026-12-13T00:00:00") - G.tle_epoch_unix(sats[67065])
+        self.assertGreater(age, K.STALE_S)  # three days on: stale
+
+
+class HeartbeatTest(unittest.TestCase):
+    PROBE = (b'{"t":1796777807.375,"prn":1,"rec_hop":3158414160000,"dop_rec_hz":0.63,"prompt_lock":false,'
+             b'"noise_probe":true,"cn0_prompt_dbhz":null}\n')
+
+    def test_probe_rows_are_the_heartbeat(self):
+        hb = []
+        rows = I.parse_obs(self.PROBE * 3, hb)
+        self.assertEqual(len(rows["t"]), 0)  # never a sky row
+        self.assertEqual(hb, [1796777807.0] * 3)
+
+    def test_obs_down_and_search_stalled(self):
+        import test_census_cover as TC
+
+        p = TC.a_pass()
+        t = p["t"]
+        self.assertEqual(K.judge(p, TC.ctx(hb=t.copy(), srch=np.array([[t[0], t[-1]]])))["out"], "C")
+        r = K.judge(TC.a_pass(), TC.ctx(hb=np.array([0.0]), srch=np.array([[t[0], t[-1]]])))
+        self.assertEqual((r["out"], r["why"]), ("N", "obs_down"))
+        r = K.judge(TC.a_pass(), TC.ctx(hb=t.copy(), srch=np.zeros((0, 2))))
+        self.assertEqual((r["out"], r["why"]), ("N", "search_stalled"))
+        # the heartbeat stops after 2 min: 2 min covered (+ the 5 s tolerance), a W
+        r = K.judge(TC.a_pass(), TC.ctx(hb=t[:13].copy(), srch=np.array([[t[0], t[-1]]])))
+        self.assertEqual((r["out"], r["cov_s"]), ("C", 130.0))
+        r = K.judge(TC.a_pass(stale=True), TC.ctx())
+        self.assertEqual((r["out"], r["why"]), ("N", "stale_elements"))
+
+    def test_segments(self):
+        seg = I.merge_segments([[0, 10], [10, 20], [50, 60], [55, 70]])
+        self.assertEqual(seg.tolist(), [[0, 20], [50, 70]])
+        m = K.in_segments(np.array([-30.0, -10.0, 15.0, 35.0, 69.0, 95.0]), seg, 20.0)
+        self.assertEqual(m.tolist(), [False, True, True, True, True, False])
+
+
+def kline(prn, hop, snr=9.0):
+    return ("INFO: /gw_search: GnssChannelizedSearch[/gw_search]: PRN %d snr %.1f dop -17631 | hop %d coarse 1 refine +0.07 nh -1 -> cp0 1\n"
+            % (prn, snr, hop))
+
+
+PASS = ("INFO: /gw_search: GnssChannelizedSearch[/gw_search]: pass best snr 3.50 (PRN 133), threshold 6.00, pure-noise ceiling ~3.13, "
+        "done 377 ms after its snapshot closed (8 PRNs, 32 Doppler bins, 3 channels, 0 ms refining)\n")
+EPOCH = "INFO: cudaGnssChordTrack: record epoch from the TELESCOPE, frame0_utc 1795132800.000000000 (live GPS time0)\n"
+HOPS = 122880000 // 64  # hops per second
+
+
+class KotekanTest(unittest.TestCase):
+    def write(self, text, frame0_log_text=""):
+        d = tempfile.mkdtemp()
+        p, f0 = os.path.join(d, "sa-kotekan.log"), os.path.join(d, "gw_1202.log")
+        with open(p, "w") as fh:
+            fh.write(text)
+        with open(f0, "w") as fh:
+            fh.write(frame0_log_text)
+        return p, f0
+
+    def test_no_frame0_holds_the_offset(self):
+        p, f0 = self.write(kline(1443, 1000 * HOPS), "Traceback (most recent call last):\n")
+        kr = I.KotekanReader(p, f0, None, from_start=True)
+        dets, h = kr.read(2e9, 1 << 20)
+        self.assertEqual((len(dets), kr.tail.st.get("off", 0), kr.undated), (0, 0, True))
+        with open(f0, "w") as fh:
+            fh.write("gnss_observables: F-engine sample 0 at 1795132800.000000000\n")
+        dets, _ = I.KotekanReader(p, f0, kr.state(), from_start=True).read(2e9, 1 << 20)
+        self.assertEqual(len(dets), 1)  # read again once frame0 is known
+
+    def test_stream_frame0_and_search_segments(self):
+        t0 = 3000
+        text = EPOCH + kline(1696, t0 * HOPS) + PASS * 30 + kline(1696, (t0 + 60) * HOPS)  # 30 passes in 60 s: alive
+        text += PASS * 5 + kline(133, (t0 + 600) * HOPS)  # 5 passes in 540 s: stalled
+        p, f0 = self.write(text)
+        kr = I.KotekanReader(p, f0, None, from_start=True, pass_interval_s=2.0)
+        dets, _ = kr.read(2e9, 1 << 20)
+        self.assertEqual(len(dets), 3)
+        self.assertAlmostEqual(dets[0, 0], 1795132800.0 + t0, places=3)
+        f = 1795132800.0
+        self.assertEqual(kr.srch.tolist(), [[f + t0, f + t0 + 60], [f + t0 + 600, f + t0 + 600]])
+        self.assertEqual(kr.state()["frame0"], 1795132800.0)
+
+
+class GateTest(unittest.TestCase):
+    def sat(self, c, name="DIGUI-61"):
+        s = S.bootstrap(name, 64000, {"status": "transmitting"})
+        s.update(incl=86.5, track_lat_min=[58.2, 59.0, 60.5], south_miss_lat=[50.1, 52.3], switch_lat=[59.75, 59.70])
+        c.st["sats"][name] = s
+        return s
+
+    def test_learned_at_the_highest_switch_and_proposed_after_standing(self):
+        c = T.census(tempfile.mkdtemp())
+        s = self.sat(c)
+        c.learn_gate(T.NOW, "DIGUI-61", s)
+        self.assertEqual(s["gate"]["kind"], "learned")
+        self.assertGreaterEqual(s["gate"]["lat"], 59.7)  # not the lowest latitude heard (58.2)
+        self.assertEqual(c.props, [])  # census-only
+        c.learn_gate(T.NOW + 6 * 86400.0, "DIGUI-61", s)
+        self.assertEqual(c.props, [])
+        c.learn_gate(T.NOW + 7 * 86400.0, "DIGUI-61", s)
+        self.assertEqual([p["kind"] for p in c.props], ["gate"])
+        self.assertEqual(c.props[0]["lat_gate"]["kind"], "learned")
+        c.clear_gate(T.NOW + 8 * 86400.0, "DIGUI-61", 64000, s, dict(lat=[48.5, 55.0], t0=T.NOW + 8 * 86400.0), "site A")
+        self.assertIsNone(s["gate"])
+        self.assertEqual([p["kind"] for p in c.props], ["gate", "gate_withdrawn"])
+        self.assertIn("gate_cleared", kinds(c))
+
+    def test_cleared_before_standing_never_proposed(self):
+        c = T.census(tempfile.mkdtemp())
+        s = self.sat(c, "DIGUI-166")
+        c.learn_gate(T.NOW, "DIGUI-166", s)
+        c.clear_gate(T.NOW + 6600.0, "DIGUI-166", 64000, s, dict(lat=[48.5, 55.0], t0=T.NOW + 6600.0), "site A")
+        c.learn_gate(T.NOW + 8 * 86400.0, "DIGUI-166", s)
+        self.assertEqual(c.props, [])
+
+    def test_no_gate_from_one_switch_or_a_southern_track(self):
+        c = T.census(tempfile.mkdtemp())
+        s = self.sat(c)
+        s["switch_lat"] = [59.7]
+        c.learn_gate(T.NOW, "DIGUI-61", s)
+        self.assertIsNone(s["gate"])
+        s["switch_lat"], s["track_lat_min"] = [59.7, 59.75], [50.0, 59.0, 60.0]
+        c.learn_gate(T.NOW, "DIGUI-61", s)
+        self.assertIsNone(s["gate"])
+
+
+class ThetaTest(unittest.TestCase):
+    def setup(self, offsets):
+        c = T.census(tempfile.mkdtemp())
+        for i, off in enumerate(offsets):
+            n = "DIGUI-%d" % (300 + i)
+            c.lib[n] = {"status": "transmitting", "catnum": 70000 + i, "g2_phase": 10 + i, "theta_us": 1.0}
+            s = c.st["sats"][n] = S.bootstrap(n, 70000 + i, c.lib[n])
+            s["theta"] = [[T.NOW - 86400.0, 1.0 + off]]
+        s = c.st["sats"]["DIGUI-125"]
+        s["period_s"] = 6480.0
+        c.lib["DIGUI-125"]["theta_us"] = 4.195
+        c.st["priors"]["67065"] = [[P("2026-12-09T10:00:00"), 2.52 + 0.0534, 0.0534], [P("2026-12-09T12:00:00"), 2.55 + 0.0534, 0.0534]]
+        c.events, c.props = [], []
+        c.theta_events(P("2026-12-09T13:00:00"))
+        return c
+
+    def test_convention_mismatch_proposes_nothing(self):
+        c = self.setup([2.5] * 12)  # 12-09: median +2.5 us
+        self.assertEqual(kinds(c), ["theta_convention"])
+        self.assertEqual(c.props, [])
+
+    def test_population_centred_proposes(self):
+        c = self.setup([0.01, -0.02, 0.03, 0.0, -0.01, 0.02, -0.03, 0.01, 0.0, -0.01, 0.02])
+        self.assertEqual(kinds(c), ["theta_jump"])
+        self.assertEqual([p["kind"] for p in c.props], ["theta"])
+
+    def test_too_few_satellites(self):
+        c = self.setup([0.0] * 3)
+        self.assertEqual(kinds(c), ["theta_convention"])
+
+
+class ImpliedAndLedgerTest(unittest.TestCase):
+    def test_plan_not_repeated_at_later_runs(self):
+        c = T.census(tempfile.mkdtemp())
+        cur = {"about": "x.", "satellites": {}}
+        slots = {"DIGUI-215": dict(catnum=1, unit="p4", slot=3, placed=True, on_station=True, g2=1093, status="predicted")}
+        got = []
+        for k in range(3):
+            c.events = []
+            c.implied(T.NOW + 600 * k, cur, slots, {"prns": {1094}}, 0.738)
+            got.append(sorted(kinds(c)))
+        self.assertEqual(got, [["implied_add", "implied_plan"], [], []])
+
+    def test_late_lines_join_the_gzipped_day(self):
+        c = T.census(tempfile.mkdtemp())
+        sd = os.path.join(c.a.out_dir, "site")
+        os.makedirs(sd)
+        with gzip.open(os.path.join(sd, "ledger_20261209.jsonl.gz"), "wt") as fh:
+            fh.write("x\n" * 1500)
+        with open(os.path.join(sd, "ledger_20261209.jsonl"), "w") as fh:
+            fh.write("late\n" * 3)
+        c.st["gzip_day"] = "20261210"
+        c.gzip_old(P("2026-12-11T01:05:00"))
+        with gzip.open(os.path.join(sd, "ledger_20261209.jsonl.gz"), "rt") as fh:
+            lines = fh.read().splitlines()
+        self.assertEqual((len(lines), lines[-1]), (1503, "late"))
+        self.assertFalse(os.path.exists(os.path.join(sd, "ledger_20261209.jsonl")))
+
+
+class RenameTest(unittest.TestCase):
+    def test_state_follows_the_catnum(self):
+        c = T.census(tempfile.mkdtemp())
+        s = c.st["sats"]["GUOWANG-30 OBJECT C"] = S.bootstrap("GUOWANG-30 OBJECT C", 68001, None)
+        s["n"]["C"] = 4
+        c.status_proposal(T.NOW, "GUOWANG-30 OBJECT C", s, dict(kind="stop", at=C.iso(T.NOW), evidence=["site C"]))
+        self.assertEqual(c.props, [])  # no new_entry under a placeholder name
+        self.assertIn("provisional_name_held", kinds(c))
+        c.renames(T.NOW, {68001: "DIGUI-247"})
+        self.assertNotIn("GUOWANG-30 OBJECT C", c.st["sats"])
+        self.assertEqual(c.st["sats"]["DIGUI-247"]["n"]["C"], 4)
+        self.assertIn("renamed", kinds(c))
+
+
+class OmmSetsTest(unittest.TestCase):
+    def test_newest_across_both_caches(self):
+        a, b = tempfile.mkdtemp(), tempfile.mkdtemp()
+        for d, stamps in ((a, ["20261205T100000Z"]), (b, ["20261205T100000Z", "20261209T100000Z"])):
+            for st in stamps:
+                open(os.path.join(d, "gp_hulianwang_%s.csv" % st), "w").close()
+        p = I.elements_path(P("2026-12-09T11:00:00"), a, b)
+        self.assertTrue(p.startswith(b) and p.endswith("20261209T100000Z.csv"))  # the site's fetch stopped on 12-05
+        p = I.elements_path(P("2026-12-06T00:00:00"), a, b)
+        self.assertTrue(p.startswith(a))  # the same fetch in both: the site's copy
+
+
+if __name__ == "__main__":
+    unittest.main()

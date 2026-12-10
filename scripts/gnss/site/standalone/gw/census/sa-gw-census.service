@@ -1,0 +1,33 @@
+[Unit]
+# Template, not installed: copy to ~/.config/systemd/user/ on KV's go (SPEC.md section 6).
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+Description=GuoWang transmission census: every pass of every GuoWang object over the site antenna, judged from the site's logs; per-satellite state, events and library proposals (gw_census.py)
+
+[Service]
+Environment=HOME=/home/kvand/gnss/standalone/home
+Environment=PATH=/home/kvand/gnss/standalone/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=GNSS_BLADERF_DIR=/home/kvand/gnss/standalone/run
+Environment=GNSS_SITE_YAML=/home/kvand/gnss/standalone/run/broker/chains_l5.yaml
+Environment=GNSS_OBS_DIR=/home/kvand/gnss/standalone/run/obs
+Environment=GNSS_CS_DIR=/home/kvand/gnss/standalone/run/cs
+# One BLAS/OpenMP thread: numpy's default started 64 threads (12-09 replay: 459 s user for 123 s wall;
+# with one thread 72 s user for the same wall time).
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+StandardOutput=append:/home/kvand/gnss/standalone/run/runs/live/sa-gw-census.log
+StandardError=inherit
+Type=oneshot
+# Off cx40's kotekan/broker cores; reads only the site's logs and snapshots.
+Nice=19
+IOSchedulingClass=idle
+CPUAffinity=0-7
+MemoryMax=2G
+# Over the slot-rule subprocess's 240 s timeout (gw_census.py SLOT_RULE_TIMEOUT_S) plus a catch-up run.
+TimeoutStartSec=600
+WorkingDirectory=/home/kvand/gnss/standalone-wt/scripts/gnss/site/standalone/gw/census
+# Writes /home/kvand/gnss/builds/gwcensus (site/, census.json, events.jsonl, proposals/, digest.log).
+# The implied list is written only with --apply-implied, added by a drop-in on KV's go.
+# -B: no bytecode written beside the imported feed code.
+ExecStart=/home/kvand/gnss/standalone/venv/bin/python3 -I -B gw_census.py

@@ -1,0 +1,8 @@
+{
+ "about": "Declared latitude gates (site census, SPEC.md 2.5): polar-ring slot-0 satellites that transmit only north of a latitude line, switching off heading south at 59.7-59.8 N and on heading north at 58.2-59.8 N, within one 2 ms frame, by 25-36 dB; their ring-mates do not switch. lat_deg is the on-region's edge the census judges by: the highest switch latitude seen. Established 2026-12-09 (guowang session).",
+ "gates": {
+  "DIGUI-35": {"lat_deg": 59.8, "on_north_deg": [58.2, 59.8], "off_south_deg": [59.7, 59.8], "evidence": "polar ring slot 0, switches as DIGUI-67 and DIGUI-82 (guowang session 2026-12-09)", "utc": "2026-12-09T00:00:00Z"},
+  "DIGUI-67": {"lat_deg": 59.8, "on_north_deg": [58.2, 59.8], "off_south_deg": [59.7, 59.8], "evidence": "off heading south at 59.7-59.8 N, on heading north at 58.2-59.8 N; switch within one 2 ms frame, 25-36 dB (guowang session 2026-12-09)", "utc": "2026-12-09T00:00:00Z"},
+  "DIGUI-82": {"lat_deg": 59.8, "on_north_deg": [58.2, 59.8], "off_south_deg": [59.7, 59.8], "evidence": "off heading south at 59.7-59.8 N, on heading north at 58.2-59.8 N; switch within one 2 ms frame, 25-36 dB (guowang session 2026-12-09)", "utc": "2026-12-09T00:00:00Z"}
+ }
+}

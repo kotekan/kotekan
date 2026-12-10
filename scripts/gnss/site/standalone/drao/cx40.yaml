@@ -1,0 +1,72 @@
+# The site standalone on cx40 (KV 12-08 ~23Z: cx40, not cx46; Jim finishing its setup. PROVISIONAL until checked
+# on the node: lscpu, isolcpus, nvidia-smi topo -m, the bladeRF's USB root and its NUMA node). Not a choco node.
+# Assumed: a cx node like cx19 (2 x Xeon Gold 5416S, 64 lcores, NUMA0 = 0-15,32-47 with GPU0 and the USB 3
+# root, NUMA1 = 16-31,48-63 with GPU1, isolcpus 4-7,20-23,36-39,52-55), dedicated to the standalone (no CHORD
+# kotekan, so the REST port stays 12048).
+node: cx40
+gpu_id: 0
+# gx10 core -> cx40 core. Every core the gx10 pins must be here (site_render.py fails otherwise).
+core_map:
+    5: 4     # bladerf_input: an isolated NUMA0 core
+    14: 5    # fengine: an isolated NUMA0 core (one 5416S core ran fftwEngine at >= 1.7x real time, cf06 bench 12-08)
+    6: 8     # the kotekan pool: NUMA0, beside GPU0
+    7: 9
+    8: 10
+    9: 11
+    15: 12
+    16: 13
+    17: 14
+    18: 15
+    10: 16   # the CPU searches: NUMA1
+    11: 17
+    12: 18
+    13: 19
+    19: 29
+    0: 24    # nav decoders, gw_csk / cs_halves stages, guowang_csk: NUMA1
+    1: 25
+    2: 26
+    3: 27
+    4: 28
+# FFTW wisdom for GnssMirrorBand's 393216-point transform, made on cx40 core 53 (fftwf-wisdom -n cof393216, PATIENT,
+# 12-09): 1.0 ms a transform; cf06's MEASURE wisdom (fftwf_wisdom_xeon5416s) ran 1.86 ms here.
+# Regenerate on cx40 if its CPU differs.
+fftw_wisdom: fftwf_wisdom_cx40
+# The antenna position (lat, lon in degrees, alt in metres above the WGS84 ellipsoid, as the broker's site block).
+# KV 12-08: on the roof of the CHORD receiver hut. A priori from KV's site plan (fixtures/beamjones_1121/bj_scat_fig.py
+# HUTS: the hut spans 54-66 m east, 48-53 m north of the pathfinder's south-west dish), taken from the steering-frame
+# origin of the 12-07 DRAO tie (49.319964703, -119.622629778, h 532.559; A01 within 0.6 m of it): the hut's centre,
+# ~5 m horizontally; the height is the dish feeds' less 1.5 m for the roof, a guess good to a few metres. A
+# self-survey after the first lock replaces it.
+site: [49.3204187, -119.6218046, 531.0]
+# The CentiSpace prior for cs_pass_feed and cs_corr_apply: the gx10's hourly product (read in place, it refreshes
+# while the gx10's CS feeds run) until the site's own cs_orbit_product has 3 days of its own cs_1176 logs (gx10
+# 12-08). Then remove this line, re-render and restart sa-cs-feed and sa-cs-corr.
+cs_prior: /home/gnss_tunnel/oddsats/gx10_nav/gx10_cs_orbit.json
+# bladeRF RX gain (dB). 12-09 00:59Z: 49 (the gx10's) gave 39 counts RMS, 0.27% at the rails in the 8-bit OVERSAMPLE
+# samples; gx10 aims for 24-32 counts, rails ~1e-5..1e-4, and its 46 cost ~1 dB of C/N0 there. 47 -> ~31 counts, rails ~1e-4:
+# the gx10's own operating point. Antenna at ground level; re-check on the roof.
+gain: 47
+# gnss-sky's listen address. KV 12-09 ~01:45Z: visible from elsewhere on site (the gx10 bound it to localhost, off site).
+sky_bind: 0.0.0.0
+# CHORD's relay on the gnss VM (KV 12-09): L2 P(Y) mirror MIRR :12090 and MPHS :12091, semi-codeless WBIT :12094.
+mirror_relay: 10.222.0.56
+# CHORD's channel-sample grid, ns past an even GPS second, for the running F-engine start (thinking 12-09: frame0
+# 1796775648, (3890 + live tau 14729) mod 5120; the alternative 3379 is open until the canary's lag). It changes at
+# every F-engine start (builds/gw1202/frame0.json): re-render and restart sa-mirror-clock.
+mirror_grid_offset_ns: 3259
+# Stages pinned to their own idle isolated NUMA0 cores (node cores, not mapped). On the pool (8-15, 70-90% busy)
+# GnssMirrorBand's single-threaded FFTW ran at 100% of a core and mirror_valve shed 24-28% of frames (12-09 19:20Z).
+stage_cores:
+    GnssMirrorBand: [6]
+    GnssMirrorCheck: [7]
+    # semi-codeless P(Y) (gx10 12-09: ~1/3 of an X925 core with six satellites): an isolated NUMA1 core. Its
+    # pw_valve stays on the pool (three Valves share the kind).
+    GnssPwDespread: [20]
+# The mirror band, freq_ids inclusive: GPS L2 P(Y)'s main lobe, which is all a CHORD mirror row takes (thinking 12-09:
+# the generator's --mirror-freq-ids default). Never narrower: the node drops a record missing any of its channels.
+# The full 6180-6390 cost GnssMirrorBand more than a cx40 core (mirror_valve shed 20-27%).
+mirror_freq_ids: [6233, 6338]
+# Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
+# stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
+# sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births.
+navsym_hold_sats: C58

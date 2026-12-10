@@ -1,0 +1,17 @@
+[Unit]
+Description=GuoWang per-pass feed: each tracked pass's clock offset and along-track shift against its TLE and library theta, and each decoded issue's measured error, for CHORD's GuoWang table (gw_pass_feed.py)
+PartOf=gnss.target
+After=gnss-obs.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/lwlab/gnss/bladerf/gw/feed
+# Reads obs/gw_1202, gps_l5 and gps_l2c, gw/decoded.jsonl, the library and the VM table builder's element sets;
+# writes gw/gw_site_live.json (the VM's gw_nav_table --site-live) at least every minute. No kotekan or broker
+# contact: restart any time.
+ExecStart=/usr/bin/python3 -u gw_pass_feed.py --out /home/lwlab/gnss/bladerf/gw/gw_site_live.json --state /home/lwlab/gnss/bladerf/gw/gw_site_live_state.json
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=gnss.target
