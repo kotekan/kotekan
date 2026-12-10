@@ -775,7 +775,8 @@
    ]
   },
   "DIGUI-41": {
-   "status": "no_transmission",
+   "status": "transmitting",
+   "status_basis": "site census start: site A 12-10T03:46Z el21 cn0 41.3 687s (2026-12-10T03:51:46Z)",
    "catnum": 65044,
    "g2_phase": 1950,
    "orbit": "tle",
@@ -5404,6 +5405,9 @@
   ],
   "DIGUI-229": [
    ["2026-12-10T03:28:32Z", true, "site census start: site A 12-10T03:23Z el12 cn0 41.5 438s"]
+  ],
+  "DIGUI-41": [
+   ["2026-12-10T03:51:46Z", true, "site census start: site A 12-10T03:46Z el21 cn0 41.3 687s"]
   ]
  },
  "rejected": {
