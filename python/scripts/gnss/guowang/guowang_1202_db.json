@@ -5000,7 +5000,8 @@
    ]
   },
   "DIGUI-229": {
-   "status": "no_transmission",
+   "status": "transmitting",
+   "status_basis": "site census start: site A 12-10T03:23Z el12 cn0 41.5 438s (2026-12-10T03:28:32Z)",
    "catnum": 101191,
    "g2_phase": 265,
    "orbit": "tle",
@@ -5394,6 +5395,9 @@
   ],
   "DIGUI-230": [
    ["2026-12-10T03:16:01Z", true, "site census start: site A 12-10T03:11Z el14 cn0 41.5 515s"]
+  ],
+  "DIGUI-229": [
+   ["2026-12-10T03:28:32Z", true, "site census start: site A 12-10T03:23Z el12 cn0 41.5 438s"]
   ]
  },
  "rejected": {
