@@ -271,7 +271,7 @@ host_voltage_buffer_{{ n.id }}:
 # Baseband dump frames from basebandReadout, waiting to be sent to the baseband receiver:
 # int4x2_swapped_withoffset [1, baseband_samples_per_frame, 2, num_elements/2] {F, T, P, D},
 # one frequency per frame, named in the frame's BasebandMetadata. The last frame of a
-# frequency is zero padded past the metadata's valid_to.
+# frequency is padded with 0x88 (0 + 0i) past the metadata's valid_to.
 {% for n in numa_halves %}
 baseband_output_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray

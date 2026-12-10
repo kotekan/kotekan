@@ -139,8 +139,8 @@ static void check_dump(Buffer& out, int& out_frame_id, uint64_t event_id, int fr
         bool data_ok = true;
         for (int64_t t = 0; t < dump_frame_samples; ++t)
             for (int e = 0; e < num_elements; ++e)
-                data_ok &=
-                    frame[t * num_elements + e] == (t < valid ? sample(seq + t, freq_idx, e) : 0);
+                data_ok &= frame[t * num_elements + e]
+                           == (t < valid ? sample(seq + t, freq_idx, e) : 0x88);
         BOOST_CHECK_MESSAGE(data_ok, "wrong samples for freq_id "
                                          << freq_ids[freq_idx] << " in the frame at seq " << seq);
 

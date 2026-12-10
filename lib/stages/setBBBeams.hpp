@@ -42,9 +42,9 @@
  * `updatable_config/tracking_beams`, they come instead from that updatable config block, whose
  * `tracking_beams` entry is the same list: a POST to it re-points the tracking beams from the next
  * output frame. The number of tracking beams is that of the initial block and does not change.
- * An update with another number, a missing field or a position that is not finite is rejected,
- * which stops kotekan, as it does for every updatable config block. `out_pointing_buf` records
- * which beam pointed where from which FPGA sample.
+ * An update with another number, a missing field, or a position that is not finite or has
+ * |Dec| > 90 is rejected, which stops kotekan, as it does for every updatable config block.
+ * `out_pointing_buf` records which beam pointed where from which FPGA sample.
  *
  * A tracking beam is on if it has `active: true` (the default) and its target is above the
  * horizon of the GRID frame. A beam that is off has the position (NaN, NaN). calcBBPhase turns
@@ -52,7 +52,8 @@
  *
  * The output beam position buffer contains the nx and ny components of each beam pointing
  * vector in the GRID frame (ie. direction cosines relative to the telescope). Tracking beams will
- * have time dependent beam positions.
+ * have time dependent beam positions. The position of a tracking beam is that at the centre of
+ * the frame.
  *
  * Beam IDs are u64 values used to identify beams in post.
  *
@@ -70,7 +71,7 @@
  * @buffer out_pos_buf      Output beam positions in the GRID frame.
  *      @buffer_format      NDArray float32 [num_beams, 2]
  *      @buffer_metadata    chordMetadata
- * @buffer out_id_buf       Output beam IDs in the GRID frame.
+ * @buffer out_id_buf       Output beam IDs.
  *      @buffer_format      NDArray uint64 [num_beams]
  *      @buffer_metadata    chordMetadata
  * @buffer out_pointing_buf Optional. The record of which beam pointed where, and when. A
@@ -91,7 +92,7 @@
  * @conf num_beams          uint32. Total number of beams to produce (fixed + tracking). Must be
  *                          consistent with fixed + tracking.
  * @conf time_downsampling_fpga   uint64. Number of fpga sequence number ticks between output
- * frames.
+ *                          frames.
  * @conf fixed_beams        List of FixedBBBeam.  For `fixed_mode` = "manual". Beams to produce.
  * @conf num_x              uint32. For `fixed_mode` = "grid" or "grid_degrees". Number of beams in
  *                          grid X direction (~East/West)

@@ -9,7 +9,7 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format
 
-#include <algorithm>  // for clamp, max, min, nth_element
+#include <algorithm>  // for clamp, max, min
 #include <array>      // for array
 #include <cassert>    // for assert
 #include <cmath>      // for exp2, hypot, isfinite, isnan, lrint, sqrt, INFINITY, M_PI
@@ -33,31 +33,36 @@
  *
  * The phase of input d for a beam at n is the conjugate of the phase a source at n gives the
  * voltage of that input. In an odd Nyquist zone the voltage has the phase +2π ν n·r_d / c, as
- * measured on the CHORD pathfinder; in an even zone, as on CHIME, the spectrum is mirrored and
- * the voltage has the opposite phase.
+ * measured on the CHORD pathfinder; in an even zone, as on CHIME, the sampled signal is
+ * conjugated, and the voltage has the opposite phase.
  *
  * With the optional `gains` buffer, each phase is multiplied by a weight w from the complex gain
  * g of its input. The gains have an amplitude and a phase, in the convention of the N2 files: the
  * calibrated voltage of an input is g E. The weight is 1/conj(g) = g/|g|^2 times a real factor.
  * It removes the phase of the input and weights the inputs by 1/|g|; with inputs of equal noise,
  * as the F-engine's digital gains make them, that maximizes the signal-to-noise ratio of the
- * beam. The factor is the same for all inputs of a frequency and polarization: an input with
- * the median |g| has |w| = 1/2. No weight is larger than 1, so that a weighted phase fits in
- * int8: an input with less than half the median |g| has |w| = 1. An input whose gain is 0 or not
- * finite has weight 0.
+ * beam. An input whose gain is 0 or not finite has weight 0. Without gains, all weights are 1.
+ *
+ * The phases use the int8 range in each frequency and polarization: the good input with the
+ * largest weight has |A| = 127.5, and bad feeds do not count. The scale S then makes the noise of
+ * each beam the same, whatever the gains and bad feeds: S = bb_gain 2^24 / sqrt(Σ |A|^2), from
+ * the quantized phases of that beam, frequency and polarization. With inputs of equal noise
+ * sigma, a beam has noise bb_gain sigma before quantization to int4. S is 0 for a beam that is
+ * off.
  *
  * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
- * frame. A log line gives the first FPGA sample of the first phase matrix made from each gains
- * frame.
+ * frame. For each gains frame, a log line gives the first FPGA sample it applies to.
  *
  * @par Buffers
  * @buffer bb_beam_positions The beam positions, [B][X/Y], float32
  * @buffer bf_mask           The bad feed mask, [Tbf=1][P][D], int8, 1 = good
  * @buffer gains             Optional. The gains, [F][P][D][C], float32
  * @buffer bb_phase          The phases, [Tbb=1][F][P][B][D][C], int8
- * @buffer bb_scale          The scale, [F][P][B], int32; written once
+ * @buffer bb_scale          The scale, [Tbb=1][F][P][B], int32; one frame per phase matrix
  *
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
+ * @conf bb_gain             Double. The noise of a beam in units of the noise of an input,
+ *                           before quantization to int4.
  * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
  *                           given, they are the `coarse_freq` of the first beam position frame
  *                           (setBBBeams copies them from its metadata source).
@@ -77,8 +82,7 @@ class calcBBPhase : public kotekan::Stage {
 
     // Baseband beamformer setup
     const int bb_num_beams = config.get<int>(unique_name, "bb_num_beams");
-    // The beams are J = bb_gain · Σ_d w_d exp(iφ_d) E_d, with the weights w_d = 1 without the
-    // gains buffer.
+    // The noise of a beam in units of the noise of an input
     const double bb_gain = config.get<double>(unique_name, "bb_gain");
 
     // Each phase matrix is valid for this many FPGA samples. It is the cadence at which this
@@ -101,55 +105,29 @@ class calcBBPhase : public kotekan::Stage {
     Buffer* const A_buffer;
     Buffer* const S_buffer;
 
-    // The weight w of each input, [F][P][D]. All 1 without the gains buffer.
-    std::vector<std::complex<float>> gain_weights;
-    // An input with the median |g| of its frequency and polarization has this |w|
-    static constexpr float median_weight = 0.5f;
+    // The gain of each input, [F][P][D], as its phase g/|g| and |g|. An input that does not
+    // contribute has |g| = 0. All 1 without the gains buffer.
+    std::vector<std::complex<float>> gain_phasors;
+    std::vector<float> gain_abs;
 
-    /// Set `gain_weights` from `gains`, [F][P][D][C]; the class comment has the definition.
-    /// `min_median` and `max_median` return the range of the median |g| over frequencies and
-    /// polarizations.
-    void set_gain_weights(const float* const gains, float& min_median, float& max_median) {
-        min_median = INFINITY;
-        max_median = 0;
-        std::vector<float> abs_g(num_dishes);
-        std::vector<float> contributing;
-        for (int fp = 0; fp < num_frequencies * num_polarizations; ++fp) {
-            const float* const g = gains + std::ptrdiff_t(2) * fp * num_dishes;
-            // |g| of each input; 0 for an input that does not contribute
-            contributing.clear();
-            for (int d = 0; d < num_dishes; ++d) {
-                const float a = std::hypot(g[2 * d], g[2 * d + 1]);
-                abs_g[d] = std::isfinite(a) ? a : 0;
-                if (abs_g[d] > 0)
-                    contributing.push_back(abs_g[d]);
+    /// Set `gain_phasors` and `gain_abs` from `gains`, [F][P][D][C]
+    void set_gains(const float* const gains) {
+        for (std::size_t i = 0; i < gain_abs.size(); ++i) {
+            const float a = std::hypot(gains[2 * i], gains[2 * i + 1]);
+            if (!(std::isfinite(a) && a > 0)) {
+                gain_phasors[i] = 0;
+                gain_abs[i] = 0;
+                continue;
             }
-            float median = 0;
-            if (!contributing.empty()) {
-                const auto middle = contributing.begin() + contributing.size() / 2;
-                std::nth_element(contributing.begin(), middle, contributing.end());
-                median = *middle;
-                min_median = std::min(min_median, median);
-                max_median = std::max(max_median, median);
-            }
-            // w = g/|g|^2 * (median_weight * median), with |w| limited to 1. Written as a unit
-            // phasor times |w| so that a very small |g| does not overflow.
-            for (int d = 0; d < num_dishes; ++d) {
-                std::complex<float>& w = gain_weights[std::size_t(fp) * num_dishes + d];
-                if (abs_g[d] == 0) {
-                    w = 0;
-                    continue;
-                }
-                const std::complex<float> phasor(g[2 * d] / abs_g[d], g[2 * d + 1] / abs_g[d]);
-                w = phasor * std::min(1.0f, median_weight * median / abs_g[d]);
-            }
+            gain_phasors[i] = std::complex<float>(gains[2 * i] / a, gains[2 * i + 1] / a);
+            gain_abs[i] = a;
         }
     }
 
     /// Take the gains frames produced since the last call, the first one waiting, and set
-    /// `gain_weights` from the newest. `seq_num` is the first FPGA sample of the phase matrix
-    /// that will use them. Returns false at shutdown.
-    bool update_gain_weights(int& gains_frame_id, bool& have_gains, const std::uint64_t seq_num) {
+    /// the gains from the newest. `seq_num` is the first FPGA sample of the phase matrix that
+    /// will use them. Returns false at shutdown.
+    bool update_gains(int& gains_frame_id, bool& have_gains, const std::uint64_t seq_num) {
         while (true) {
             if (have_gains) {
                 if (gains_buffer->wait_for_full_frame_timeout(unique_name, gains_frame_id, {0, 0})
@@ -164,13 +142,10 @@ class calcBBPhase : public kotekan::Stage {
                 || gains_meta->get_coarse_freq() != frequency_channels)
                 FATAL_ERROR("The frequencies of {:s}[{:d}] are not those of the phases",
                             gains_buffer->buffer_name, gains_frame_id);
-            float min_median, max_median;
-            set_gain_weights(static_cast<const float*>(
-                                 static_cast<const void*>(gains_buffer->frames[gains_frame_id])),
-                             min_median, max_median);
-            INFO("Gain weights from {:s}[{:d}] apply from FPGA sample {:d}; the median |g| of a "
-                 "frequency and polarization is {:g} to {:g}",
-                 gains_buffer->buffer_name, gains_frame_id, seq_num, min_median, max_median);
+            set_gains(static_cast<const float*>(
+                static_cast<const void*>(gains_buffer->frames[gains_frame_id])));
+            INFO("Gains from {:s}[{:d}] apply from FPGA sample {:d}", gains_buffer->buffer_name,
+                 gains_frame_id, seq_num);
             gains_buffer->mark_frame_empty(unique_name, gains_frame_id);
             gains_frame_id = (gains_frame_id + 1) % gains_buffer->num_frames;
             have_gains = true;
@@ -188,7 +163,8 @@ public:
         bf_mask_buffer(get_buffer("bf_mask")),
         gains_buffer(config.exists(unique_name, "gains") ? get_buffer("gains") : nullptr),
         A_buffer(get_buffer("bb_phase")), S_buffer(get_buffer("bb_scale")),
-        gain_weights(std::size_t(num_frequencies) * num_elements, std::complex<float>(1, 0))
+        gain_phasors(std::size_t(num_frequencies) * num_elements, std::complex<float>(1, 0)),
+        gain_abs(std::size_t(num_frequencies) * num_elements, 1.0f)
     //
     {
         assert(bb_beam_positions_buffer);
@@ -221,8 +197,12 @@ public:
             "A", {1, num_frequencies, num_polarizations, bb_num_beams, num_dishes, num_components},
             {"Tbb", "F", "P", "B", "D", "C"}, {bb_phase_lifetime_in_samples, 1, 1, 1, 1, 1}));
 
-        S_buffer->require_frame_desc(kotekan::NDArray<std::int32_t, 3>::describe(
-            "S", {num_frequencies, num_polarizations, bb_num_beams}, {"F", "P", "B"}, {1, 1, 1}));
+        S_buffer->require_frame_desc(kotekan::NDArray<std::int32_t, 4>::describe(
+            "S", {1, num_frequencies, num_polarizations, bb_num_beams}, {"Tbb", "F", "P", "B"},
+            {bb_phase_lifetime_in_samples, 1, 1, 1}));
+
+        if (!(bb_gain > 0 && std::isfinite(bb_gain)))
+            FATAL_ERROR("bb_gain is {:g}, but must be positive", bb_gain);
     }
 
     virtual ~calcBBPhase() {}
@@ -242,15 +222,9 @@ public:
             telescope.get_feed_positions_m(num_elements, telescope.fiducial_element_order());
         assert(std::ptrdiff_t(feed_pos_m.size()) == num_elements);
 
-        // The phases have the full amplitude |A| = 127.5, and the beamformer's scale S carries the
-        // gain: it computes J = S / 2^24 Σ A E, so bb_gain = 127.5 S / 2^24.
+        // The largest |A| of a frequency and polarization. The beamformer computes
+        // J = S / 2^24 Σ A E.
         const float bb_amplitude = 127.5f;
-        const double bb_scale_real = bb_gain * std::exp2(24) / bb_amplitude;
-        if (!(bb_scale_real >= 1 && bb_scale_real < 0x7fffffff))
-            FATAL_ERROR("bb_gain is {:g}, but must be in [{:g}, {:g})", bb_gain,
-                        bb_amplitude / std::exp2(24),
-                        double(0x7fffffff) * bb_amplitude / std::exp2(24));
-        const std::int32_t bb_scale = std::int32_t(std::lrint(bb_scale_real));
 
         // Frequencies, set with the first beam position frame
         std::vector<float> frequencies(num_frequencies); // [Hz]
@@ -273,6 +247,7 @@ public:
                 frame_index % bb_beam_positions_buffer->num_frames;
             const int bf_mask_frame_id = frame_index % bf_mask_buffer->num_frames;
             const int A_frame_id = frame_index % A_buffer->num_frames;
+            const int S_frame_id = frame_index % S_buffer->num_frames;
 
             // Wait for buffers. Blocking here paces production to the consumers.
             DEBUG("[{:s}/{:d}] Waiting for buffer...", bb_beam_positions_buffer->buffer_name,
@@ -324,7 +299,7 @@ public:
                 }
             }
 
-            if (gains_buffer && !update_gain_weights(gains_frame_id, have_gains, seq_num))
+            if (gains_buffer && !update_gains(gains_frame_id, have_gains, seq_num))
                 return;
 
             DEBUG("[{:s}/{:d}] Waiting for buffer...", bf_mask_buffer->buffer_name, frame_index);
@@ -340,6 +315,12 @@ public:
             if (!A_frame)
                 return;
 
+            DEBUG("[{:s}/{:d}] Waiting for buffer...", S_buffer->buffer_name, frame_index);
+            std::int32_t* const S_frame = static_cast<std::int32_t*>(
+                static_cast<void*>(S_buffer->wait_for_empty_frame(unique_name, S_frame_id)));
+            if (!S_frame)
+                return;
+
             // Set A metadata
             A_buffer->allocate_new_metadata_object(A_frame_id);
             const auto& A_meta = get_chord_metadata(A_buffer->get_metadata(A_frame_id));
@@ -350,6 +331,17 @@ public:
             A_meta->set_freq_upchan_factor(freq_upchan_factor);
             A_meta->set_freq_upchan_index(freq_upchan_index);
             A_meta->check_frame_desc(A_buffer->get_frame_desc<kotekan::GenericNDArray>());
+
+            // Set S metadata
+            S_buffer->allocate_new_metadata_object(S_frame_id);
+            const auto& S_meta = get_chord_metadata(S_buffer->get_metadata(S_frame_id));
+            S_meta->set_from_frame_desc(S_buffer->get_frame_desc<kotekan::GenericNDArray>());
+            S_meta->set_fpga_seq_num(seq_num);
+            S_meta->set_time_downsampling_fpga(bb_phase_lifetime_in_samples);
+            S_meta->set_coarse_freq(frequency_channels);
+            S_meta->set_freq_upchan_factor(freq_upchan_factor);
+            S_meta->set_freq_upchan_index(freq_upchan_index);
+            S_meta->check_frame_desc(S_buffer->get_frame_desc<kotekan::GenericNDArray>());
 
             // The geometric delay of each element for each beam, [B][E] in seconds
             std::vector<float> delays(std::size_t(bb_num_beams) * num_elements);
@@ -370,16 +362,41 @@ public:
                 }
             }
 
-            // Set A
+            // Set A and S
             {
                 const std::ptrdiff_t str_dish = 1;
                 const std::ptrdiff_t str_beam = str_dish * num_dishes;
                 const std::ptrdiff_t str_polr = str_beam * bb_num_beams;
                 const std::ptrdiff_t str_freq = str_polr * num_polarizations;
+                const std::ptrdiff_t S_str_beam = 1;
+                const std::ptrdiff_t S_str_polr = S_str_beam * bb_num_beams;
+                const std::ptrdiff_t S_str_freq = S_str_polr * num_polarizations;
+                std::vector<std::complex<float>> weights(num_dishes);
                 for (int freq = 0; freq < num_frequencies; ++freq) {
                     const float two_pi_f = 2 * float(M_PI) * frequencies.at(freq);
                     for (int polr = 0; polr < num_polarizations; ++polr) {
+                        // The weights relative to the largest, that of the smallest |g| of the
+                        // good inputs. Bad feeds and inputs without a gain have weight 0.
+                        const std::size_t fp_offset =
+                            (std::size_t(freq) * num_polarizations + polr) * num_dishes;
+                        float min_abs_g = INFINITY;
+                        for (int dish = 0; dish < num_dishes; ++dish) {
+                            const float abs_g = gain_abs[fp_offset + dish];
+                            if (bf_mask_frame[dish + polr * num_dishes] && abs_g > 0)
+                                min_abs_g = std::min(min_abs_g, abs_g);
+                        }
+                        for (int dish = 0; dish < num_dishes; ++dish) {
+                            const float abs_g = gain_abs[fp_offset + dish];
+                            if (bf_mask_frame[dish + polr * num_dishes] && abs_g > 0)
+                                weights[dish] =
+                                    gain_phasors[fp_offset + dish] * (min_abs_g / abs_g);
+                            else
+                                weights[dish] = 0;
+                        }
+
                         for (int beam = 0; beam < bb_num_beams; ++beam) {
+                            // Σ |A|^2 of the quantized phases
+                            std::int64_t sum_abs2_A = 0;
                             for (int dish = 0; dish < num_dishes; ++dish) {
                                 const std::ptrdiff_t idx = str_dish * dish + str_beam * beam
                                                            + str_polr * polr + str_freq * freq;
@@ -387,8 +404,8 @@ public:
                                        && idx < std::ptrdiff_t(A_buffer->frame_size
                                                                / sizeof *A_frame));
                                 const int element = dish + polr * num_dishes;
-                                // Bad feeds and beams that are off do not contribute
-                                if (beam_is_off[beam] || !bf_mask_frame[element]) {
+                                // Beams that are off have no phases
+                                if (beam_is_off[beam]) {
                                     A_frame[idx] = std::complex<std::int8_t>(0, 0);
                                     continue;
                                 }
@@ -398,58 +415,33 @@ public:
                                     * delays[std::size_t(beam) * num_elements + element];
                                 // |A| is at most bb_amplitude, since no weight is larger than 1
                                 const std::complex<float> A =
-                                    polar(bb_amplitude, phi)
-                                    * gain_weights[std::size_t(freq) * num_elements + element];
-                                A_frame[idx] = std::complex<std::int8_t>(
-                                    clamp(int(lrint(real(A))), -127, +127),
-                                    clamp(int(lrint(imag(A))), -127, +127));
+                                    polar(bb_amplitude, phi) * weights[dish];
+                                const int A_re = clamp(int(lrint(real(A))), -127, +127);
+                                const int A_im = clamp(int(lrint(imag(A))), -127, +127);
+                                A_frame[idx] = std::complex<std::int8_t>(A_re, A_im);
+                                sum_abs2_A += A_re * A_re + A_im * A_im;
                             }
+
+                            const std::ptrdiff_t S_idx =
+                                S_str_beam * beam + S_str_polr * polr + S_str_freq * freq;
+                            assert(S_idx >= 0
+                                   && S_idx
+                                          < std::ptrdiff_t(S_buffer->frame_size / sizeof *S_frame));
+                            if (sum_abs2_A == 0) {
+                                S_frame[S_idx] = 0;
+                                continue;
+                            }
+                            const double S =
+                                bb_gain * std::exp2(24) / std::sqrt(double(sum_abs2_A));
+                            if (!(S >= 1 && S < 0x7fffffff))
+                                FATAL_ERROR("bb_gain is {:g}, which gives the scale {:g} for "
+                                            "frequency {:d}, polarization {:d}, beam {:d}; it must "
+                                            "be in [1, 2^31)",
+                                            bb_gain, S, freq, polr, beam);
+                            S_frame[S_idx] = std::int32_t(std::lrint(S));
                         }
                     }
                 }
-            }
-
-            // The scale vector does not change, so it is written once and then held by the GPU
-            // (its `cudaInputData` is configured `do_once`).
-            if (frame_index == 0) {
-                DEBUG("[{:s}/{:d}] Waiting for buffer...", S_buffer->buffer_name, frame_index);
-                std::int32_t* const S_frame = static_cast<std::int32_t*>(
-                    static_cast<void*>(S_buffer->wait_for_empty_frame(unique_name, 0)));
-                if (!S_frame)
-                    return;
-
-                S_buffer->allocate_new_metadata_object(0);
-                const auto& S_meta = get_chord_metadata(S_buffer->get_metadata(0));
-                S_meta->set_from_frame_desc(S_buffer->get_frame_desc<kotekan::GenericNDArray>());
-                S_meta->set_fpga_seq_num(seq_num);
-                S_meta->set_time_downsampling_fpga(
-                    bb_beam_positions_meta->get_time_downsampling_fpga());
-                S_meta->set_coarse_freq(frequency_channels);
-                S_meta->set_freq_upchan_factor(freq_upchan_factor);
-                S_meta->set_freq_upchan_index(freq_upchan_index);
-                S_meta->check_frame_desc(S_buffer->get_frame_desc<kotekan::GenericNDArray>());
-
-                // Set S
-                {
-                    const std::ptrdiff_t str_beam = 1;
-                    const std::ptrdiff_t str_polr = str_beam * bb_num_beams;
-                    const std::ptrdiff_t str_freq = str_polr * num_polarizations;
-                    for (int freq = 0; freq < num_frequencies; ++freq) {
-                        for (int polr = 0; polr < num_polarizations; ++polr) {
-                            for (int beam = 0; beam < bb_num_beams; ++beam) {
-                                const std::ptrdiff_t idx =
-                                    str_beam * beam + str_polr * polr + str_freq * freq;
-                                assert(idx >= 0
-                                       && idx < std::ptrdiff_t(S_buffer->frame_size
-                                                               / sizeof *S_frame));
-                                S_frame[idx] = bb_scale;
-                            }
-                        }
-                    }
-                }
-
-                DEBUG("[{:s}/{:d}] Marking buffer as full...", S_buffer->buffer_name, frame_index);
-                S_buffer->mark_frame_full(unique_name, 0);
             }
 
             // Mark buffers as full
@@ -463,6 +455,9 @@ public:
 
             DEBUG("[{:s}/{:d}] Marking buffer as full...", A_buffer->buffer_name, frame_index);
             A_buffer->mark_frame_full(unique_name, A_frame_id);
+
+            DEBUG("[{:s}/{:d}] Marking buffer as full...", S_buffer->buffer_name, frame_index);
+            S_buffer->mark_frame_full(unique_name, S_frame_id);
         }
     }
 };

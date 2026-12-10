@@ -33,8 +33,8 @@ using kotekan::div_noremainder;
  * samples of both polarizations that the baseband beamformer PL mask marks valid, as uint16. If
  * X and Y have the same valid samples, that is 256 times the mean of |J_X|^2 + |J_Y|^2. If they
  * do not, the polarization with more valid samples has more weight. The value is 0 for a bin
- * without a valid sample, as it is for a beam that is off. Values above 65535 (a mean |J|^2 of
- * 128 or more) saturate there.
+ * without a valid sample, as it is for a beam that is off. The beamformer limits each component
+ * to ±7, so the value is at most 50176; a larger value would saturate at 65535.
  *
  * The power is that of the beamformer's int4 output. It is too low where the beam voltage
  * reaches the int4 range, so `bb_gain` must leave room for the brightest source. The number of

@@ -1,5 +1,6 @@
 #define BOOST_TEST_MODULE "test_calcBBPhase"
 
+#include "CHORDTelescope.hpp"        // for CHORDTelescope
 #include "Config.hpp"                // for Config
 #include "NDArray.hpp"               // for NDArray
 #include "StageFactory.hpp"          // for StageFactoryRegistry
@@ -16,8 +17,8 @@
 
 #include <algorithm>                         // for clamp
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK_EQUAL, BOOST_REQUIRE
-#include <cmath>                             // for cos, sin, lrint, sqrt, NAN, M_PI
-#include <complex>                           // for complex, polar
+#include <cmath>                             // for cos, exp2, sin, lrint, sqrt, NAN, M_PI
+#include <complex>                           // for complex, norm, polar
 #include <cstdint>                           // for int8_t, int32_t
 #include <memory>                            // for unique_ptr
 #include <string>                            // for string
@@ -31,7 +32,8 @@ BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
 
 // Four dishes on a 2 x 2 grid, 6.3 m apart in x and 8.5 m in y, and two beams: one at the grid
 // zenith, where every dish has phase 0, and one off it. A phase matrix entry is
-// 127.5 w exp(2 pi i f n.x / c), rounded and clamped to 127, with the gain weight w.
+// 127.5 w exp(2 pi i f n.x / c), rounded and clamped to 127, with the gain weight w. The scale
+// of a beam is bb_gain 2^24 / sqrt(Σ |A|^2).
 static const int num_dishes = 4;
 static const int num_polarizations = 2;
 static const int num_elements = num_dishes * num_polarizations;
@@ -43,17 +45,21 @@ static const double beam_x = 0.3, beam_y = -0.2; // the second beam
 
 // The gains of element e = dish + polarization * num_dishes: |g| from one of two tables, at
 // the phase gain_angle(f, e). The weights are worked by hand from the definition in
-// calcBBPhase's class comment: the phase is that of g, and |w| is half the median |g| of the
-// polarization over |g|, at most 1, where the median of an even number of gains is the upper
-// of the two middle ones.
-//   Table 0, X: |g| = 1, 1.5, 2, 0.25. Median 1.5. Dish 3 is far below the others: |w| = 1.
-//            Y: |g| = 2, NaN, 0, 3. Dishes 1 and 2 do not contribute. Median 3.
-//   Table 1, X: |g| = 1, 1, 1, 1. Median 1.
-//            Y: |g| = 1, 1, 4, 1. Median 1.
+// calcBBPhase's class comment: the phase is that of g, and |w| is the smallest |g| of the good
+// inputs of the polarization over |g|.
+//   Table 0, X: |g| = 1, 1.5, 2, 0.25. Smallest 0.25. Weights 1/4, 1/6, 1/8, 1.
+//            With dish 3 a bad feed, the smallest is 1. Weights 1, 2/3, 1/2, 0.
+//            Y: |g| = 2, NaN, 0, 3. Dishes 1 and 2 do not contribute. Smallest 2.
+//            Weights 1, 0, 0, 2/3.
+//   Table 1, X: |g| = 1, 1, 1, 1. Weights 1.
+//            Y: |g| = 1, 1, 4, 1. Weights 1, 1, 1/4, 1.
 static const double gain_abs[2][num_elements] = {{1, 1.5, 2, 0.25, 2, NAN, 0, 3},
                                                  {1, 1, 1, 1, 1, 1, 4, 1}};
-static const double weight_abs[2][num_elements] = {{0.75, 0.5, 0.375, 1, 0.75, 0, 0, 0.5},
-                                                   {0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.125, 0.5}};
+// The weights of table 0, of table 0 with dish 3 in X a bad feed, and of table 1
+static const double weight_abs[3][num_elements] = {{1.0 / 4, 1.0 / 6, 1.0 / 8, 1, 1, 0, 0, 2.0 / 3},
+                                                   {1, 2.0 / 3, 1.0 / 2, 0, 1, 0, 0, 2.0 / 3},
+                                                   {1, 1, 1, 1, 1, 1, 1.0 / 4, 1}};
+static const double bb_gain = 0.125;
 
 static double gain_angle(int f, int e) {
     return 0.3 + 0.7 * f + 1.1 * e;
@@ -90,7 +96,7 @@ struct harness {
                     {"num_frequencies", num_frequencies},
                     {"num_times", lifetime},
                     {"bb_num_beams", num_beams},
-                    {"bb_gain", 0.125},
+                    {"bb_gain", bb_gain},
                     {"bb_phase_lifetime_in_samples", lifetime}};
         add_test_telescope_config(cfg);
         for (const char* key : {"telescope", "/telescope"}) {
@@ -143,10 +149,11 @@ struct harness {
                      kotekan::NDArray<std::int8_t, 6>::describe(
                          "A", {1, num_frequencies, num_polarizations, num_beams, num_dishes, 2},
                          {"Tbb", "F", "P", "B", "D", "C"}, {lifetime, 1, 1, 1, 1, 1}));
-        scale = make(
-            "scale", num_frequencies * num_polarizations * num_beams * sizeof(std::int32_t),
-            kotekan::NDArray<std::int32_t, 3>::describe(
-                "S", {num_frequencies, num_polarizations, num_beams}, {"F", "P", "B"}, {1, 1, 1}));
+        scale =
+            make("scale", num_frequencies * num_polarizations * num_beams * sizeof(std::int32_t),
+                 kotekan::NDArray<std::int32_t, 4>::describe(
+                     "S", {1, num_frequencies, num_polarizations, num_beams},
+                     {"Tbb", "F", "P", "B"}, {lifetime, 1, 1, 1}));
         positions->register_producer("test");
         mask->register_producer("test");
         gains->register_producer("test");
@@ -212,10 +219,11 @@ struct harness {
         gains->mark_frame_full("test", id);
     }
 
-    // Consume phase frame `frame` and compare it with the geometric phases times the weights of
-    // `table` (no gains if negative), for the bad feed `bad`
-    void check_phase(int frame, int table, int bad, bool second_beam_on = true) {
-        const Telescope& telescope = Telescope::instance();
+    // Consume phase and scale frame `frame` and compare them with the geometric phases times the
+    // weights `weight_abs[weights]` (no gains if negative), for the bad feed `bad`
+    void check_phase(int frame, int weights, int bad, bool second_beam_on = true) {
+        // The cast also links CHORDTelescope's registration from the static library
+        const auto& telescope = Telescope::instance().cast<CHORDTelescope>();
         const std::vector<vec3d_t> feed_pos_m =
             telescope.get_feed_positions_m(num_elements, telescope.fiducial_element_order());
         // The geometry is that of the grid: without it the second beam would test nothing
@@ -226,9 +234,16 @@ struct harness {
         const std::int8_t* A = (const std::int8_t*)phase->wait_for_full_frame("test", id);
         BOOST_REQUIRE(A != nullptr);
         BOOST_CHECK(get_chord_metadata(phase.get(), id)->get_coarse_freq() == coarse_freq);
+        const std::int32_t* S = (const std::int32_t*)scale->wait_for_full_frame("test", id);
+        BOOST_REQUIRE(S != nullptr);
+        BOOST_CHECK_EQUAL(get_chord_metadata(scale.get(), id)->get_fpga_seq_num(),
+                          frame * lifetime);
         for (int f = 0; f < num_frequencies; ++f)
             for (int polr = 0; polr < num_polarizations; ++polr)
-                for (int beam = 0; beam < num_beams; ++beam)
+                for (int beam = 0; beam < num_beams; ++beam) {
+                    // Σ |A|^2 of the phases the stage wrote, and Σ |w|^2
+                    std::int64_t sum_abs2_A = 0;
+                    double sum_abs2_w = 0;
                     for (int dish = 0; dish < num_dishes; ++dish) {
                         const int e = dish + polr * num_dishes;
                         // [F][P][B][D][C]
@@ -243,10 +258,11 @@ struct harness {
                             telescope.to_freq_MHz(static_cast<freq_id_t>(coarse_freq.at(f))) * 1e6;
                         std::complex<double> entry =
                             std::polar(1.0, phase_sign * 2 * M_PI * freq_hz * delay);
-                        if (table >= 0)
-                            entry *= std::polar(weight_abs[table][e], gain_angle(f, e));
+                        if (weights >= 0)
+                            entry *= std::polar(weight_abs[weights][e], gain_angle(f, e));
                         if (e == bad || (beam == 1 && !second_beam_on))
                             entry = 0;
+                        sum_abs2_w += std::norm(entry);
                         const std::complex<int> want = quantize(entry);
                         // The stage computes in float, this test in double: allow 1 in the last
                         // place
@@ -255,8 +271,23 @@ struct harness {
                                             "f=" << f << " e=" << e << " beam=" << beam << ": got ("
                                                  << int(A[2 * idx]) << ", " << int(A[2 * idx + 1])
                                                  << "), want " << want);
+                        sum_abs2_A += A[2 * idx] * A[2 * idx] + A[2 * idx + 1] * A[2 * idx + 1];
                     }
+                    // [F][P][B]
+                    const std::int32_t got = S[(f * num_polarizations + polr) * num_beams + beam];
+                    if (sum_abs2_w == 0) {
+                        BOOST_CHECK_EQUAL(got, 0);
+                        continue;
+                    }
+                    // Exactly from the phases, and within their rounding from the weights
+                    BOOST_CHECK_EQUAL(
+                        got, std::lrint(bb_gain * std::exp2(24) / std::sqrt(double(sum_abs2_A))));
+                    BOOST_CHECK_CLOSE(double(got),
+                                      bb_gain * std::exp2(24) / (127.5 * std::sqrt(sum_abs2_w)),
+                                      1.0);
+                }
         phase->mark_frame_empty("test", id);
+        scale->mark_frame_empty("test", id);
     }
 };
 
@@ -282,20 +313,24 @@ BOOST_AUTO_TEST_CASE(test_second_nyquist_zone) {
 BOOST_AUTO_TEST_CASE(test_gain_weights) {
     harness h(true);
     // The first phase matrix waits for the first gains. Dish 3 in X has the smallest gain by
-    // far; its weight is limited to 1 and the other weights do not depend on it.
+    // far and the largest weight.
     h.put_position(0);
     h.put_gains(0, 0);
     h.put_mask(0, -1);
     h.check_phase(0, 0, -1);
-    // The weights are the same when that dish is a bad feed
+    // When that dish is a bad feed, the next smallest gain has the largest weight
     h.put_position(1);
     h.put_mask(1, 3);
-    h.check_phase(1, 0, 3);
+    h.check_phase(1, 1, 3);
     // New gains reach the next phase matrix
     h.put_gains(1, 1);
     h.put_position(2);
     h.put_mask(2, -1);
-    h.check_phase(2, 1, -1);
+    h.check_phase(2, 2, -1);
+    // A beam that is off has scale 0
+    h.put_position(3, false);
+    h.put_mask(3, -1);
+    h.check_phase(3, 2, -1, false);
 }
 
 BOOST_AUTO_TEST_CASE(test_frequency_mismatch) {

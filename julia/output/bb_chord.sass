@@ -63,25 +63,24 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 
 .L_x_2:
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        S2R R18, SR_TID.X ;
-        IMAD.MOV.U32 R48, RZ, RZ, 0x4 ;
-        IMAD.MOV.U32 R5, RZ, RZ, 0x1 ;
-        S2R R17, SR_CTAID.X ;
+        S2R R18, SR_TID.Y ;
+        IMAD.MOV.U32 R49, RZ, RZ, 0x4 ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1054
         IMAD.MOV.U32 R0, RZ, RZ, c[0x0][0x170] ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        S2R R16, SR_TID.Y ;
+        S2R R17, SR_TID.X ;
+        S2R R16, SR_CTAID.X ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1054
         ISETP.GT.U32.AND P0, PT, R0, 0x7fff, PT ;
-; Location ./int.jl:87
-        IMAD R3, R17, 0x300, R18 ;
 ; Location ./int.jl:88
-        IMAD.SHL.U32 R44, R16, 0x20, RZ ;
+        IMAD.SHL.U32 R44, R18, 0x20, RZ ;
 ; Location ./int.jl:87
-        IMAD.IADD R3, R44, 0x1, R3 ;
+        IMAD.IADD R3, R44, 0x1, R17 ;
+        IMAD R24, R16, 0x300, R3 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.WIDE.U32 R24, R3, R48, c[0x0][0x1f8] ;
-        STG.E [R24.64], R5 ;
+        IMAD.MOV.U32 R3, RZ, RZ, 0x1 ;
+        IMAD.WIDE.U32 R24, R24, R49, c[0x0][0x1f8] ;
+        STG.E [R24.64], R3 ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1054
     @P0 BRA `(.L_x_4) ;
         IMAD.MOV.U32 R23, RZ, RZ, c[0x0][0x174] ;
@@ -116,22 +115,22 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 
 .L_x_5:
 ; Location ./int.jl:88
-        LOP3.LUT R29, R17, 0x1, RZ, 0xc0, !PT ;
-        IMAD.SHL.U32 R28, R16, 0x4, RZ ;
+        LOP3.LUT R29, R16, 0x1, RZ, 0xc0, !PT ;
+        IMAD.SHL.U32 R28, R18, 0x4, RZ ;
 ; Location ./int.jl:301
-        SHF.R.U32.HI R45, RZ, 0x1, R17 ;
-        SHF.R.U32.HI R47, RZ, 0x3, R18 ;
+        SHF.R.U32.HI R45, RZ, 0x1, R16 ;
+        SHF.R.U32.HI R47, RZ, 0x3, R17 ;
 ; Location ./int.jl:88
         IMAD.MOV R0, RZ, RZ, -R29 ;
 ; Location ./int.jl:87
-        IMAD.IADD R49, R28, 0x1, R47 ;
+        IMAD.IADD R48, R47, 0x1, R28 ;
 ; Location ./int.jl:88
         LOP3.LUT R0, R0, 0x60, RZ, 0xc0, !PT ;
 ; Location ./int.jl:87
-        IMAD R0, R45, 0xc0, R0 ;
-        IMAD.IADD R3, R49, 0x1, R0 ;
+        IMAD R3, R45, 0xc0, R0 ;
+        IMAD.IADD R2, R48, 0x1, R3 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.WIDE.U32 R2, R3, R48, c[0x0][0x1b8] ;
+        IMAD.WIDE.U32 R2, R2, R49, c[0x0][0x1b8] ;
         LDG.E R2, [R2.64] ;
 ; Location ./int.jl:520
         ISETP.GT.AND P0, PT, R2, -0x1, PT ;
@@ -157,9 +156,9 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 
 .L_x_7:
 ; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1054
-        LOP3.LUT P0, RZ, R18, RZ, R16, 0xfa, !PT ;
+        LOP3.LUT P0, RZ, R17, RZ, R18, 0xfa, !PT ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.WIDE.U32 R4, R17, R48, c[0x0][0x218] ;
+        IMAD.WIDE.U32 R4, R16, R49, c[0x0][0x218] ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/synchronization.jl:17
         WARPSYNC 0xffffffff ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
@@ -171,18 +170,18 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         ISETP.GT.AND P0, PT, R23, c[0x0][0x170], PT ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1054
    @!P0 BRA `(.L_x_9) ;
-        IMAD.SHL.U32 R46, R18, 0x20, RZ ;
+        IMAD.SHL.U32 R0, R17, 0x20, RZ ;
         ISETP.NE.AND P0, PT, R29, RZ, PT ;
-        IMAD.SHL.U32 R3, R16, 0x80, RZ ;
-        IMAD R5, R45, 0xc000, RZ ;
-        LOP3.LUT R0, R46, 0x60, RZ, 0xc0, !PT ;
-        SEL R4, RZ, 0x6000, !P0 ;
-        LOP3.LUT R0, R0, 0x80, R3, 0xf8, !PT ;
-        SHF.R.U32.HI R3, RZ, 0x2, R18 ;
-        LOP3.LUT R7, R0.reuse, R5, RZ, 0xfc, !PT ;
+        IMAD.SHL.U32 R3, R18, 0x80, RZ ;
+        IMAD R4, R45, 0xc000, RZ ;
+        LOP3.LUT R6, R0, 0x60, RZ, 0xc0, !PT ;
+        SEL R5, RZ, 0x6000, !P0 ;
+        LOP3.LUT R7, R6, 0x80, R3, 0xf8, !PT ;
+        SHF.R.U32.HI R3, RZ, 0x2, R17 ;
+        LOP3.LUT R6, R7, R4, RZ, 0xfc, !PT ;
         LOP3.LUT R28, R3, 0x78, R28, 0xf8, !PT ;
-        IADD3 R5, R0, R4, R5 ;
-        IMAD.IADD R7, R4, 0x1, R7 ;
+        IADD3 R7, R7, R5, R4 ;
+        IMAD.IADD R5, R5, 0x1, R6 ;
         IMAD R5, R28.reuse, 0x100, R5 ;
         IMAD R7, R28, 0x100, R7 ;
         IMAD.SHL.U32 R5, R5, 0x4, RZ ;
@@ -217,81 +216,82 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         IMAD.X R41, RZ, RZ, c[0x0][0x17c], P0 ;
         LDG.E.128 R36, [R36.64] ;
         LDG.E.128 R40, [R40.64] ;
-        IMAD.SHL.U32 R4, R18.reuse, 0x4, RZ ;
-        PLOP3.LUT P3, PT, PT, PT, PT, 0x8, 0x0 ;
-        IMAD.SHL.U32 R6, R18, 0x10, RZ ;
+        IMAD.SHL.U32 R4, R16, 0x80, RZ ;
+        LOP3.LUT R46, R44, 0x20, RZ, 0xc0, !PT ;
+        IMAD.SHL.U32 R5, R17, 0x4, RZ ;
+        LOP3.LUT R0, R0, 0x40, RZ, 0xc0, !PT ;
+        IMAD.SHL.U32 R7, R16, 0x800, RZ ;
+        LOP3.LUT R4, R4, 0x80, RZ, 0xc0, !PT ;
+        IMAD.SHL.U32 R6, R18, 0x2, RZ ;
+        LOP3.LUT R5, R5, 0x1c, RZ, 0xc0, !PT ;
         UMOV UR4, URZ ;
-        IMAD.SHL.U32 R0, R16, 0x2, RZ ;
-        LOP3.LUT R5, R4, 0x1c, RZ, 0xc0, !PT ;
-        IMAD.SHL.U32 R4, R17, 0x800, RZ ;
-        LOP3.LUT R50, R6, 0x10, RZ, 0xc0, !PT ;
-        IMAD.SHL.U32 R7, R18, 0x8, RZ ;
-        LOP3.LUT R5, R5, 0x20, R44, 0xf8, !PT ;
-        LOP3.LUT R47, R47, 0x1c, R0, 0xf8, !PT ;
-        IMAD.SHL.U32 R0, R17, 0x80, RZ ;
-        LOP3.LUT R44, R4, 0x800, RZ, 0xc0, !PT ;
-        IMAD.SHL.U32 R4, R16, 0x40, RZ ;
-        LOP3.LUT R19, R50, 0x20, R7, 0xf8, !PT ;
-        LOP3.LUT R7, R16, 0x1, RZ, 0xc0, !PT ;
-        IMAD R50, R45, 0x1000, R44 ;
-        LOP3.LUT R0, R0, 0x80, RZ, 0xc0, !PT ;
-        IMAD R44, R47, 0x81, RZ ;
+        LOP3.LUT R50, R7, 0x800, RZ, 0xc0, !PT ;
+        IMAD R4, R45, 0x100, R4 ;
+        LOP3.LUT R47, R47, 0x1c, R6, 0xf8, !PT ;
+        LOP3.LUT R6, R18.reuse, 0x1, RZ, 0xc0, !PT ;
+        IMAD R19, R45, 0x1000, R50 ;
+        LOP3.LUT R44, R5.reuse, 0x20, R44, 0xf8, !PT ;
+        IMAD.SHL.U32 R50, R18, 0x8, RZ ;
+        IADD3 R46, R5, R4, R46 ;
+        IMAD.SHL.U32 R5, R17.reuse, 0x10, RZ ;
+        LOP3.LUT R7, R17, 0x3, RZ, 0xc0, !PT ;
+        IMAD.MOV R45, RZ, RZ, -R6 ;
+        LOP3.LUT R51, R50, 0xfffffff0, RZ, 0xc0, !PT ;
+        IMAD.SHL.U32 R4, R18, 0x40, RZ ;
+        LOP3.LUT R6, R0, 0x10, R5, 0xf8, !PT ;
+        IMAD R19, R48.reuse, 0x30000, R19 ;
+        LOP3.LUT R0, R45, 0x1880, RZ, 0xc0, !PT ;
+        IMAD.SHL.U32 R48, R48, 0x2, RZ ;
         LOP3.LUT R4, R4, 0x40, RZ, 0xc0, !PT ;
-        IMAD.MOV R7, RZ, RZ, -R7 ;
-        LOP3.LUT R63, R6, 0x30, RZ, 0xc0, !PT ;
-        IMAD R0, R45, 0x100, R0 ;
-        LOP3.LUT R53, R4, 0x30, R6, 0xf8, !PT ;
-        IMAD R6, R3, 0x81, R4 ;
-        LOP3.LUT R45, R18, 0x3, RZ, 0xc0, !PT ;
-        IMAD.IADD R62, R5, 0x1, R44 ;
-        LOP3.LUT R4, R7, 0x1880, RZ, 0xc0, !PT ;
-        IMAD.SHL.U32 R7, R16, 0x8, RZ ;
-        LOP3.LUT R46, R19, 0x40, R46, 0xf8, !PT ;
-        IMAD R19, R49, 0x30000, R50 ;
-        IMAD R4, R45, 0x188, R4 ;
-        LOP3.LUT R7, R7, 0xfffffff0, RZ, 0xc0, !PT ;
-        IMAD.IADD R45, R5, 0x1, R0 ;
-        LOP3.LUT R0, R18, 0x7, RZ, 0xc0, !PT ;
-        IMAD.SHL.U32 R49, R49, 0x2, RZ ;
-        IMAD.IADD R52, R4, 0x1, R7 ;
-        IMAD R4, R0, 0xc4, RZ ;
-        IMAD R51, R3, 0x2, R52 ;
-        SHF.R.U64 R52, R18, 0x2, RZ ;
-        IMAD R7, R0, 0xc4, R49 ;
+        IMAD.SHL.U32 R45, R17, 0x8, RZ ;
+        LOP3.LUT R63, R5, 0x30, RZ, 0xc0, !PT ;
+        IMAD R0, R7, 0x188, R0 ;
+        LOP3.LUT R52, R4, 0x30, R5, 0xf8, !PT ;
+        IMAD R4, R3, 0x81, R4 ;
+        LOP3.LUT R7, R17, 0x7, RZ, 0xc0, !PT ;
+        IMAD R5, R47, 0x81, RZ ;
+        LOP3.LUT R45, R6, 0x20, R45, 0xf8, !PT ;
+        IMAD.IADD R63, R63, 0x1, R4 ;
+        SHF.R.U64 R54, R17, 0x2, RZ ;
+        IMAD.IADD R0, R0, 0x1, R51 ;
+        PLOP3.LUT P3, PT, PT, PT, PT, 0x8, 0x0 ;
+        IMAD R4, R7, 0xc4, RZ ;
+        IMAD.IADD R62, R44.reuse, 0x1, R5.reuse ;
+        IMAD.IADD R44, R44, 0x1, R5 ;
+        LOP3.LUT R5, R17, 0x18, RZ, 0xfc, !PT ;
+        IMAD R50, R3, 0x2, R0 ;
         IADD3 R3, R4, 0x620, RZ ;
-        IMAD.IADD R63, R63, 0x1, R6 ;
-        IADD3 R0, R49, 0x1880, RZ ;
-        IMAD.SHL.U32 R61, R53, 0x4, RZ ;
-        LOP3.LUT R6, R18, 0x18, RZ, 0xfc, !PT ;
-        IMAD.IADD R44, R5, 0x1, R44 ;
-        IADD3 R50, R4, 0xc40, RZ ;
-        IMAD.IADD R5, R49, 0x1, R3.reuse ;
-        IADD3 R53, R51, 0xc4, RZ ;
+        IMAD.SHL.U32 R61, R52, 0x4, RZ ;
+        IADD3 R0, R48, 0x1880, RZ ;
+        IMAD R6, R5, 0xc4, R48 ;
+        IADD3 R51, R4, 0xc40, RZ ;
+        IMAD.IADD R5, R48, 0x1, R3.reuse ;
+        IADD3 R52, R50, 0xc4, RZ ;
         IMAD.IADD R4, R0, 0x1, R3 ;
-        IMAD R6, R6, 0xc4, R49 ;
-        IMAD.IADD R3, R49, 0x1, R50.reuse ;
-        IMAD.IADD R0, R0, 0x1, R50 ;
-        IMAD R61, R52, 0x204, R61 ;
-        PRMT R49, R8.reuse, 0x5410, R9.reuse ;
-        PRMT R50, R8, 0x7632, R9 ;
-        IMAD R8, R51, R48.reuse, c[0x2][0x0] ;
-        PRMT R51, R10.reuse, 0x5410, R11.reuse ;
-        IMAD R9, R53, R48, c[0x2][0x0] ;
-        PRMT R52, R10, 0x7632, R11 ;
-        PRMT R53, R12.reuse, 0x5410, R13.reuse ;
+        IMAD R7, R7, 0xc4, R48 ;
+        IMAD.IADD R3, R48, 0x1, R51.reuse ;
+        IMAD.IADD R0, R0, 0x1, R51 ;
+        IMAD R61, R54, 0x204, R61 ;
+        PRMT R48, R8.reuse, 0x5410, R9.reuse ;
+        PRMT R51, R8, 0x7632, R9 ;
+        IMAD R8, R50, R49.reuse, c[0x2][0x0] ;
+        PRMT R50, R10, 0x7632, R11.reuse ;
+        IMAD R9, R52, R49, c[0x2][0x0] ;
+        PRMT R49, R10, 0x5410, R11 ;
+        PRMT R10, R48.reuse, 0x6240, R51.reuse ;
+        PRMT R11, R48, 0x7351, R51 ;
+        PRMT R51, R12.reuse, 0x5410, R13.reuse ;
         PRMT R12, R12, 0x7632, R13 ;
-        PRMT R10, R49.reuse, 0x6240, R50.reuse ;
-        PRMT R11, R49, 0x7351, R50 ;
-        PRMT R48, R51.reuse, 0x6240, R52.reuse ;
-        PRMT R49, R51, 0x7351, R52 ;
-        PRMT R13, R14.reuse, 0x5410, R15.reuse ;
+        PRMT R48, R49.reuse, 0x6240, R50.reuse ;
+        PRMT R49, R49, 0x7351, R50 ;
+        PRMT R53, R14.reuse, 0x5410, R15.reuse ;
         PRMT R14, R14, 0x7632, R15 ;
-        PRMT R50, R53.reuse, 0x6240, R12.reuse ;
-        PRMT R51, R53, 0x7351, R12 ;
+        PRMT R50, R51.reuse, 0x6240, R12.reuse ;
+        PRMT R51, R51, 0x7351, R12 ;
         PRMT R12, R22.reuse, 0x5410, R23.reuse ;
         PRMT R23, R22, 0x7632, R23 ;
-        PRMT R52, R13.reuse, 0x6240, R14.reuse ;
-        PRMT R53, R13, 0x7351, R14 ;
+        PRMT R52, R53.reuse, 0x6240, R14.reuse ;
+        PRMT R53, R53, 0x7351, R14 ;
         PRMT R13, R24.reuse, 0x5410, R25.reuse ;
         PRMT R14, R24, 0x7632, R25 ;
         PRMT R24, R12.reuse, 0x6240, R23.reuse ;
@@ -350,47 +350,42 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         UMOV UR5, URZ ;
 
 .L_x_13:
-        ISETP.GE.U32.AND P0, PT, R16, 0x10, PT ;
+        ISETP.GE.U32.AND P0, PT, R18, 0x10, PT ;
     @P0 BRA `(.L_x_10) ;
 ; Location ./int.jl:87
         IMAD.U32 R12, RZ, RZ, UR5 ;
-; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.MOV.U32 R21, RZ, RZ, 0x4 ;
-; Location ./int.jl:87
-        IADD3 R12, R61, c[0x0][0x170], R12 ;
-        IMAD R12, R12, 0x3000, R45 ;
+        IADD3 R13, R61, c[0x0][0x170], R12 ;
+        IMAD R13, R13, 0x3000, R46 ;
 ; Location ./int.jl:301
-        IMAD.HI R13, R12.reuse, 0x2aaaaaab, RZ ;
+        IMAD.HI R12, R13.reuse, 0x2aaaaaab, RZ ;
 ; Location ./int.jl:87
-        IADD3 R15, R12, 0x40, RZ ;
+        IADD3 R14, R13, 0x40, RZ ;
 ; Location ./int.jl:301
-        SHF.R.U32.HI R14, RZ, 0x1f, R13 ;
-        LEA.HI.SX32 R14, R13, R14, 0x6 ;
+        SHF.R.U32.HI R15, RZ, 0x1f, R12 ;
+        IMAD.HI R20, R14, 0x2aaaaaab, RZ ;
+        LEA.HI.SX32 R15, R12, R15, 0x6 ;
+        SHF.R.U32.HI R21, RZ, 0x1f, R20 ;
 ; Location ./int.jl:88
-        IMAD R13, R14, 0x18000000, RZ ;
-; Location ./promotion.jl:637
-        ISETP.NE.AND P0, PT, R13, R12, PT ;
+        IMAD R12, R15, 0x18000000, RZ ;
 ; Location ./int.jl:301
-        IMAD.HI R13, R15, 0x2aaaaaab, RZ ;
-        ISETP.LT.AND P0, PT, R12, RZ, P0 ;
-        SHF.R.U32.HI R20, RZ, 0x1f, R13 ;
-        LEA.HI.SX32 R20, R13, R20, 0x6 ;
-; Location ./int.jl:86
-        IADD3 R13, R14, -0x1, RZ ;
-        LEA.HI.SX32 R20, R15, R20, 0x1 ;
-   @!P0 IMAD.MOV R13, RZ, RZ, R14 ;
-; Location ./int.jl:87
-        IMAD R20, R20, -0x18000000, R15 ;
-; Location ./int.jl:86
-        IMAD R13, R13, -0x18000000, R12 ;
-; Location ./int.jl:87
-        IADD3 R20, R20, 0x1, RZ ;
+        LEA.HI.SX32 R21, R20, R21, 0x6 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.WIDE R12, R13, R21, c[0x0][0x198] ;
-        IMAD.WIDE R20, R20, R21, c[0x0][0x198] ;
+        IMAD.MOV.U32 R20, RZ, RZ, 0x4 ;
+; Location ./promotion.jl:637
+        ISETP.NE.AND P0, PT, R12, R13, PT ;
+; Location ./int.jl:86
+        IADD3 R12, R15, -0x1, RZ ;
+        ISETP.LT.AND P0, PT, R13, RZ, P0 ;
+        LEA.HI.SX32 R21, R14, R21, 0x1 ;
+        IMAD R21, R21, -0x18000000, R14 ;
+   @!P0 IMAD.MOV R12, RZ, RZ, R15 ;
+        IMAD R12, R12, -0x18000000, R13 ;
+; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
+        IMAD.WIDE R12, R12, R20, c[0x0][0x198] ;
+        IMAD.WIDE R20, R21, R20, c[0x0][0x198] ;
 ; Location /home/eschnett/.julia/packages/IndexSpaces/bESA7/src/IndexSpaces.jl:1024
         LDG.E.128 R12, [R12.64] ;
-        LDG.E.128 R20, [R20.64+-0x4] ;
+        LDG.E.128 R20, [R20.64] ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         STS [R43], R12 ;
         STS [R44.X4+0x4], R13 ;
@@ -1003,14 +998,11 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         BRA `(.L_x_13) ;
 
 .L_x_12:
-        R2P PR, R18, 0x7 ;
-; Location ./int.jl:88
-        IMAD.U32 R63, RZ, RZ, UR4 ;
-; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        PRMT R23, R23, 0x6240, R70 ;
+        R2P PR, R17, 0x7 ;
 ; Location ./promotion.jl:637
         UISETP.NE.AND UP0, UPT, UR4, 0x7f80, UPT ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
+        PRMT R23, R23, 0x6240, R70 ;
         PRMT R22, R22, 0x7351, R71 ;
         PRMT R69, R69, 0x6240, R20.reuse ;
         PRMT R68, R68, 0x7351, R20 ;
@@ -1057,11 +1049,14 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         SEL R12, R13, R15, !P2 ;
         SEL R13, R15, R62, !P2 ;
         SEL R21, R14, R20, !P2 ;
+; Location ./int.jl:88
+        IMAD.U32 R14, RZ, RZ, UR4 ;
+; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1054
         SEL R22, R20, R69, !P2 ;
         SEL R23, R21, R12, !P0 ;
         SEL R61, R22, R13, !P0 ;
 ; Location ./int.jl:88
-        LOP3.LUT R14, R46, 0x1f80, R63, 0xf8, !PT ;
+        LOP3.LUT R14, R45, 0x1f80, R14, 0xf8, !PT ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         SHFL.BFLY PT, R23, R23, 0x1, 0x1f ;
 ; Location ./int.jl:88
@@ -1104,27 +1099,28 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         ISETP.NE.U32.AND P0, PT, R0, RZ, PT ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R3, SR_TID.Y ;
-        IMAD.MOV.U32 R4, RZ, RZ, 0x4 ;
         S2R R0, SR_TID.X ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/synchronization.jl:46
         BAR.RED.OR.DEFER_BLOCKING 0x0, P0 ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1054
         LOP3.LUT R2, R0, RZ, R3, 0xfa, !PT ;
-; Location ./int.jl:87
-        IMAD R0, R17, 0x300, R0 ;
 ; Location ./int.jl:88
         IMAD.SHL.U32 R3, R3, 0x20, RZ ;
 ; Location ./int.jl:87
         IMAD.IADD R5, R3, 0x1, R0 ;
+; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
+        IMAD.MOV.U32 R3, RZ, RZ, 0x4 ;
 ; Location /home/eschnett/.julia/packages/CUDA/bjncr/src/device/intrinsics/synchronization.jl:46
         B2R.RESULT RZ, P0 ;
         ISETP.NE.OR P0, PT, R2, RZ, !P0 ;
+; Location ./int.jl:87
+        IMAD R2, R16.reuse, 0x300, R5 ;
 ; Location /home/eschnett/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
-        IMAD.WIDE.U32 R2, R17, R4, c[0x0][0x218] ;
-        IMAD.WIDE.U32 R4, R5, R4, c[0x0][0x1f8] ;
-   @!P0 IMAD.MOV.U32 R7, RZ, RZ, 0x1 ;
-   @!P0 STG.E [R2.64], R7 ;
-        STG.E [R4.64], RZ ;
+        IMAD.WIDE.U32 R16, R16, R3, c[0x0][0x218] ;
+        IMAD.WIDE.U32 R2, R2, R3, c[0x0][0x1f8] ;
+   @!P0 IMAD.MOV.U32 R5, RZ, RZ, 0x1 ;
+   @!P0 STG.E [R16.64], R5 ;
+        STG.E [R2.64], RZ ;
 ; Location /home/eschnett/src/kotekan/julia/kernels/bb.jl:1055
         EXIT ;
         .type           $_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES4_S5_S5_$gpu_report_exception,@function
