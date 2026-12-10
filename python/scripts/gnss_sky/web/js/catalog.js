@@ -46,16 +46,19 @@ export function sbasService(prn) {
 
 // Signals: band label, carrier (MHz), and the receiver sigids/decoders that belong to it.
 const SIG = {
-    L1CA: {name: "L1 C/A", f: 1575.42},
-    L1C: {name: "L1C", f: 1575.42},
+    L1CA: {name: "L1 C/A", f: 1575.42, sig: /^GPS_L1CA/},
+    // The underscore keeps L1C's pattern off GPS_L1CA.
+    L1C: {name: "L1C", f: 1575.42, sig: /^GPS_L1C_/},
     L2C: {name: "L2C", f: 1227.60, sig: /^GPS_L2C/, nav: /^GPS_L2C/},
+    // P(Y), semi-codeless: CHORD's L2PW chains and the standalone's pw_despread (GPS_L2W).
+    L2P: {name: "L2 P(Y)", f: 1227.60, sig: /^GPS_L2(PW|W)/},
     L5: {name: "L5", f: 1176.45, sig: /^GPS_L5/, nav: /^GPS_L5/},
-    E1: {name: "E1 OS", f: 1575.42, nav: /^GAL_E1/},
+    E1: {name: "E1 OS", f: 1575.42, sig: /^GAL_E1/, nav: /^GAL_E1/},
     E5a: {name: "E5a", f: 1176.45, sig: /^GAL_E5A/, nav: /^GAL_E5A/},
     E5b: {name: "E5b", f: 1207.14, sig: /^GAL_E5B/, nav: /^GAL_E5B/},
     E6: {name: "E6 (HAS)", f: 1278.75, sig: /^GAL_E6/, nav: /^GAL_E6/},
-    B1I: {name: "B1I", f: 1561.098},
-    B1C: {name: "B1C", f: 1575.42},
+    B1I: {name: "B1I", f: 1561.098, sig: /^BDS_B1I/},
+    B1C: {name: "B1C", f: 1575.42, sig: /^BDS_B1C/},
     B2a: {name: "B2a", f: 1176.45, sig: /^BDS_B2A/, nav: /^BDS_B2A/},
     B2b: {name: "B2b", f: 1207.14, sig: /^BDS_B2B/, nav: /^BDS_B2B/},
     B2I: {name: "B2I", f: 1207.14},
@@ -65,7 +68,7 @@ const SIG = {
     G2P: {name: "L2 P", f: 1246.0, sig: /^GLO_L2P/},
     G2C: {name: "L2OC (K only)", f: 1248.06, sig: /^GLO_L2OC/},
     G3: {name: "L3OC (K, M+)", f: 1202.025, sig: /^GLO_L3/, nav: /^GLO_L3/},
-    SL1: {name: "L1", f: 1575.42},
+    SL1: {name: "L1", f: 1575.42, sig: /^SBAS_L1/},
     SL5: {name: "L5 DFMC", f: 1176.45, sig: /^SBAS_L5/, nav: /^SBAS_L5/},
     QL1: {name: "L1 C/A", f: 1575.42},
     QL1C: {name: "L1C", f: 1575.42},
@@ -90,6 +93,7 @@ export function broadcasts(sat) {
         ids = ["L1CA"];
         if (block === "III" || block === "IIIF") ids.push("L1C");
         if (block !== "IIR") ids.push("L2C");
+        ids.push("L2P");
         if (block === "IIF" || block === "III" || block === "IIIF") ids.push("L5");
         block = block ? "Block " + block.replace("IIRM", "IIR-M") : null;
     } else if (sat.sys === "E") {

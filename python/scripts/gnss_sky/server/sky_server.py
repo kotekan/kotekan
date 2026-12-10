@@ -140,6 +140,14 @@ def read_json(path):
         return None
 
 
+def gw_records(doc):
+    """A GuoWang table's pass records. A corrected table (schema chord-gnss-gw-ephem/1) keeps
+    them under "records_corr", its "records" holding one sentinel entry for older readers.
+    """
+    doc = doc or {}
+    return doc["records_corr"] if "records_corr" in doc else doc.get("records", [])
+
+
 def read_site(path):
     """lat, lon, alt from the broker yaml's site block."""
     with open(path) as f:
@@ -296,7 +304,9 @@ class Elements:
                     "passes": s.get("passes_silent"),
                     "checked": (s.get("last_checked_utc") or "")[:10],
                 }
-        for r in doc.get("records", []):
+        for r in gw_records(doc):
+            if "catnum" not in r:
+                continue
             codes[int(r["catnum"])].add(int(r["prn"]))
             if r.get("implied"):
                 predicted.add(int(r["catnum"]))
@@ -1136,7 +1146,7 @@ class Receiver:
             self.gw_doc = (mt, read_json(self.gw_table) or {})
         recs = [
             r
-            for r in self.gw_doc[1].get("records", [])
+            for r in gw_records(self.gw_doc[1])
             if r.get("catnum") == cat and r.get("source") == "nav"
         ]
         if not recs:
@@ -1531,7 +1541,7 @@ class Receiver:
         for key in self.decoded:
             out[key] = "fine"
         doc = read_json(self.gw_table) if self.gw_table else None
-        for r in (doc or {}).get("records", []):
+        for r in gw_records(doc):
             if not r.get("catnum"):
                 continue
             k = "W-%d" % int(r["catnum"])
@@ -1726,7 +1736,7 @@ class Position:
             mt = os.path.getmtime(self.gw_table)
             if mt != self.gw_nav[0]:
                 spans = collections.defaultdict(list)
-                for r in (read_json(self.gw_table) or {}).get("records", []):
+                for r in gw_records(read_json(self.gw_table)):
                     if r.get("source") == "nav":
                         spans[int(r["prn"])].append(
                             (float(r["t0_gpst"]), float(r["t1_gpst"]))
@@ -2145,7 +2155,12 @@ class Handler(SimpleHTTPRequestHandler):
         rx = app["rx"]
         if u.path == "/api/config":
             return self.send_json(
-                {"site": app["site"], "name": app["name"], "chains": rx.config()}
+                {
+                    "site": app["site"],
+                    "name": app["name"],
+                    "nav": app["nav"],
+                    "chains": rx.config(),
+                }
             )
         if u.path == "/api/elements":
             return self.send_json(app["elements"].get())
@@ -2217,6 +2232,13 @@ def main():
     )
     ap.add_argument("--broker", help="broker publisher, e.g. http://localhost:12060")
     ap.add_argument("--decode-health-dir")
+    ap.add_argument(
+        "--nav-lights",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="each satellite's nav-sync light and the Nav decoding layer: auto shows them when "
+        "--decode-health-dir is an existing directory (a receiver that decodes its data)",
+    )
     ap.add_argument("--navdec-dir", help="nav_decode's --eph-out files")
     ap.add_argument("--nav-progress-dir", help="nav_decode's --progress-file files")
     ap.add_argument("--gw-table", help="GuoWang table (gw_ephem.json)")
@@ -2320,6 +2342,12 @@ def main():
     srv.app = {
         "site": None if lat is None else {"lat": lat, "lon": lon, "alt": alt},
         "name": args.name,
+        "nav": args.nav_lights == "on"
+        or (
+            args.nav_lights == "auto"
+            and bool(args.decode_health_dir)
+            and os.path.isdir(args.decode_health_dir)
+        ),
         "rx": rx,
         "elements": elements,
         "brdc": brdc,

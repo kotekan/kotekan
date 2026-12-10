@@ -40,6 +40,7 @@ Self-test: python3 cnav_predictor.py  (synthetic continuous CNAV stream chopped 
 polarity-scrambled emits -> the CRC-guided decoder must recover the messages and the
 ephemeris; g2=False wins there because the synthetic symbols use the module convention).
 """
+
 import itertools
 import math
 import os
@@ -92,6 +93,10 @@ COLD_BACKOFF_MAX = (
 SYM_MAX = 9600  # keep ~3 min of L2C symbols per PRN
 DECODED_MAX = 80  # keep the last ~80 decoded messages (~16 min)
 TRY_EVERY_SYMS = 200  # attempt a decode once per ~4 s of new symbols per PRN
+# Warm attempts in a row without a message after which a PRN's symbol phase is searched again. A
+# warm window holds two messages, so a held lock decodes almost every attempt; a restart of the
+# symbol stream (kotekan's) can shift the pairing, and the stale phase then never decodes.
+WARM_FAIL_MAX = 10
 # A PRN takes part in the decode rotation while its emits keep arriving: nav_decode polls an
 # L2C source every ~22 s, the broker every second.
 ROUND_LIVE_S = 60.0
@@ -116,7 +121,8 @@ def _crc_msgs(bits):
 
 def _g2(x, on):
     """Apply the G2-inversion convention toggle to a phase-aligned symbol array: flip the 2nd
-    symbol of every pair. `on` False decodes the module's native (G2-inverted) convention."""
+    symbol of every pair. `on` False decodes the module's native (G2-inverted) convention.
+    """
     if not on:
         return x
     y = x.copy()
@@ -162,6 +168,7 @@ class _PrnState:
         self.cold_next_t = (
             0.0  # earliest wall time to retry a cold decode (exp backoff)
         )
+        self.warm_fail = 0  # warm attempts in a row that decoded nothing
 
 
 class CnavPredictor:
@@ -186,7 +193,8 @@ class CnavPredictor:
     # ---------------- ingest ----------------
     def ingest(self, prn, obs):
         """Store one combiner nav_obs (hard +-1 symbols) on absolute slots: merged into the
-        newest polarity island when they share enough symbols, else an island of its own."""
+        newest polarity island when they share enough symbols, else an island of its own.
+        """
         st = self._p.setdefault(prn, _PrnState())
         try:
             utc_ref = float(obs["utc_ref"])
@@ -290,8 +298,19 @@ class CnavPredictor:
             ]
             if all(p2 in self._round for p2 in eligible):
                 self._round.clear()
+            before = st.n_decoded
             self._try_decode(prn, st)
             self._last_decode = time.time()
+            if not cold:
+                st.warm_fail = 0 if st.n_decoded > before else st.warm_fail + 1
+                if st.warm_fail >= WARM_FAIL_MAX:
+                    self._log(
+                        "cnav PRN %d: no message in %d warm attempts; searching both symbol "
+                        "phases again" % (prn, st.warm_fail)
+                    )
+                    st.phase = None
+                    st.pol.clear()
+                    st.warm_fail = 0
             if cold:
                 if st.phase is not None:  # locked this attempt -> full speed again
                     st.cold_fail = 0
@@ -556,9 +575,9 @@ def _selftest():
         payload = (
             p10
             if mt == 10
-            else p11
-            if mt == 11
-            else rng.randint(0, 2, C.DATA_BITS - 38).astype(np.int8)
+            else (
+                p11 if mt == 11 else rng.randint(0, 2, C.DATA_BITS - 38).astype(np.int8)
+            )
         )
         msg_bits += C.build_cnav_message(prn, mt, tow0 + i, data=payload)
     sym = conv_encode(msg_bits, flush=True)
