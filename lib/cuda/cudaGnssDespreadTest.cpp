@@ -429,6 +429,51 @@ int main(int argc, char** argv) {
                    "energy %.3e (exact) %s\n",
                    cmax, CORR_TOL, emax, split_ok ? "OK" : "FAIL");
 
+            // --- Second-Nyquist-zone channels (DespreadParams::conj_flip): channel 1's bytes
+            // conjugated (imag nibble negated) and flagged must correlate exactly as the same
+            // bytes unconjugated and unflagged, on every row, channel and element. The base
+            // copy moves channel 1's imag -8 to -7, whose negation 4 bits can hold.
+            {
+                std::vector<unsigned char> qb = qt, qc;
+                for (int m = 0; m < n_hops; ++m) {
+                    unsigned char& b = qb[((size_t)m * n_chan + 1) * n_elem + 0];
+                    if ((b & 0x0f) == 0)
+                        b = (unsigned char)((b & 0xf0) | 1);
+                }
+                qc = qb;
+                for (int m = 0; m < n_hops; ++m) {
+                    unsigned char& b = qc[((size_t)m * n_chan + 1) * n_elem + 0];
+                    const int im = (int)(b & 0x0f) - 8;
+                    b = (unsigned char)((b & 0xf0) | ((-im + 8) & 0x0f));
+                }
+                auto run = [&](const std::vector<unsigned char>& bytes,
+                               const gnss_cuda::DespreadParams& pp) {
+                    CK(cudaMemcpy(d_qt, bytes.data(), bytes.size(), cudaMemcpyHostToDevice));
+                    CK(gnss_cuda::launch_correlate_nm(d_qt, d_scale, d_chan_ids, d_wave, d_jobs,
+                                                      nullptr, n_spec, n_chan, n_elem, n_elem,
+                                                      n_chan, pp, d_ncorr, 0));
+                    CK(cudaDeviceSynchronize());
+                    std::vector<double2> out(nc.size());
+                    CK(cudaMemcpy(out.data(), d_ncorr, out.size() * sizeof(double2),
+                                  cudaMemcpyDeviceToHost));
+                    return out;
+                };
+                gnss_cuda::DespreadParams pf = p;
+                pf.conj_flip = 1ULL << 1;
+                const std::vector<double2> ref = run(qb, p), flip = run(qc, pf);
+                CK(cudaMemcpy(d_qt, qt.data(), qt.size(), cudaMemcpyHostToDevice));
+                size_t ndiff = 0, nlive = 0;
+                for (size_t i = 0; i < ref.size(); ++i) {
+                    ndiff += (flip[i].x != ref[i].x || flip[i].y != ref[i].y);
+                    nlive += (ref[i].x != 0.0 || ref[i].y != 0.0);
+                }
+                const bool zone2_ok = ndiff == 0 && nlive > 0 && n_chan > 1;
+                printf("second-zone channel (conj_flip) on conjugated bytes == plain: %zu of %zu "
+                       "differ (%zu non-zero) %s\n",
+                       ndiff, ref.size(), nlive, zone2_ok ? "OK" : "FAIL");
+                split_ok = split_ok && zone2_ok;
+            }
+
             // --- Streamed data signs on the waveform path: job 0 carries three symbols, the
             // middle one negative; its wave rows must be the unsigned ones negated over exactly
             // the middle symbol's hops, and every other job and every energy unchanged.
@@ -687,6 +732,36 @@ int main(int argc, char** argv) {
                            bad, (long)n_hops * n_chan * n_slot * 2, live, stray,
                            pack_ok ? "OK" : "FAIL");
                     split_ok = split_ok && pack_ok;
+                    // Second-zone channel 1 (conj_flip): its replica bytes are the plain pack's
+                    // with the imag nibble negated (the pack clamps to +-7, symmetric), and
+                    // every other byte is the same.
+                    {
+                        CK(cudaMemset(d_s2, 0, sbytes));
+                        CK(gnss_cuda::launch_pack44(d_wave, d_nenergy, nullptr, d_jobs, d_s2s,
+                                                    n_slot, 4, n_chan, n_hops, d_cmap, n_chan,
+                                                    4 * n_slot, 0, pitch, d_s2, 0, 1ULL << 1));
+                        CK(cudaDeviceSynchronize());
+                        std::vector<unsigned char> hf(sbytes);
+                        CK(cudaMemcpy(hf.data(), d_s2, sbytes, cudaMemcpyDeviceToHost));
+                        long fbad = 0, flive = 0;
+                        for (int m = 0; m < n_hops; ++m)
+                            for (int c = 0; c < n_chan; ++c)
+                                for (int l = 0; l < pitch; ++l) {
+                                    const size_t i = ((size_t)m * n_chan + c) * pitch + l;
+                                    unsigned char want = h4[i];
+                                    if (c == 1) {
+                                        const int im = (int)(h4[i] & 0x0f) - 8;
+                                        want = (unsigned char)((h4[i] & 0xf0) | ((-im + 8) & 0x0f));
+                                        flive += (h4[i] != 0x88 && h4[i] != 0);
+                                    }
+                                    fbad += (hf[i] != want);
+                                }
+                        const bool flip_ok = fbad == 0 && flive > 0;
+                        printf("pack, second-zone channel (conj_flip): replica imag negated on "
+                               "channel 1 only, %ld mismatches (%ld live) %s\n",
+                               fbad, flive, flip_ok ? "OK" : "FAIL");
+                        split_ok = split_ok && flip_ok;
+                    }
                     CK(cudaFree(d_s2s));
                     CK(cudaFree(d_cmap));
                     CK(cudaFree(d_s4));
