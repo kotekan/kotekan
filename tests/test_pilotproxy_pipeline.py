@@ -134,8 +134,7 @@ def test_truncated_frames_or_missing_timing_are_rejected(tmp_path, data):
 
 @pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
 @pytest.mark.parametrize(
-    "fault",
-    [None, "mask", "stat", "timing", "missing", "uncalibrated", "no_receiver"],
+    "fault", [None, "mask", "stat", "timing", "missing", "uncalibrated", "no_receiver"],
 )
 def test_verifier_cli_checks_capture_products(
     tmp_path, monkeypatch, capsys, channel_key, fault

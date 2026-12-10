@@ -448,7 +448,7 @@ def test_production_geometry_soak(
     record_property("pipeline_timeout_seconds", timeout)
     record_property(
         "voltage_gib",
-        frames * pipeline.block_samples * num_freq * 2 * num_dishes / 2**30,
+        frames * pipeline.block_samples * num_freq * 2 * num_dishes / 2 ** 30,
     )
     print(
         f"Verified {frames} production-size blocks; pipeline took {pipeline.elapsed:.2f}s"
@@ -533,7 +533,7 @@ def test_statistic_of_pilots_and_control_matches_the_reference(pipeline):
         for f in range(num_freq):
             if f not in bound:
                 # not evaluated: every word keeps it
-                assert pairs[f].tolist() == [0, 2**64 - 1], f
+                assert pairs[f].tolist() == [0, 2 ** 64 - 1], f
                 continue
             assert fine[bound.index(f)].any(), f
             want = fine_stat_v3(np.ascontiguousarray(fine[bound.index(f)]))
