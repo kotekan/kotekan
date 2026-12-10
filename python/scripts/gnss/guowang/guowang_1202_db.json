@@ -5027,6 +5027,25 @@
     ["2026-11-20T02:13:17Z", 1.2, false]
    ]
   },
+  "DIGUI-231": {
+   "status": "transmitting",
+   "catnum": 101193,
+   "g2_phase": 599,
+   "orbit": "tle",
+   "measured_utc": "2026-12-10T03:02:15Z",
+   "source": "site census: 610 s track of PRN 600 at the TLE Doppler (median residual 0.3 Hz)",
+   "sep_deg": 79.3,
+   "ref_input": 116,
+   "note": "site census new_code",
+   "last_observed_utc": "2026-12-10T03:02:15Z",
+   "last_checked_utc": "2026-12-10T03:02:15Z",
+   "last_checked_sep_deg": 79.3,
+   "passes_found": 1,
+   "passes_silent": 0,
+   "passes": [
+    ["2026-12-10T03:02:15Z", 79.3, true]
+   ]
+  },
   "DIGUI-232": {
    "status": "no_transmission",
    "catnum": 101320,
@@ -5352,6 +5371,9 @@
   ],
   "DIGUI-223": [
    ["2026-12-10T02:49:31Z", true, "site census: a census track of an object not in the library"]
+  ],
+  "DIGUI-231": [
+   ["2026-12-10T03:02:15Z", true, "site census: a census track of an object not in the library"]
   ]
  },
  "rejected": {
