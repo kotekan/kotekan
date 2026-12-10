@@ -63,7 +63,7 @@ const SIG = {
     B2b: {name: "B2b", f: 1207.14, sig: /^BDS_B2B/, nav: /^BDS_B2B/},
     B2I: {name: "B2I", f: 1207.14},
     B3I: {name: "B3I", f: 1268.52, sig: /^BDS_B3I/, nav: /^BDS_B3I/},
-    G1: {name: "L1OF", f: 1602.0},
+    G1: {name: "L1OF", f: 1602.0, sig: /^GLO_L1OF/, nav: /^GLO_L1OF/},
     G2: {name: "L2OF", f: 1246.0, sig: /^GLO_L2OF/, nav: /^GLO_L2OF/},
     G2P: {name: "L2 P", f: 1246.0, sig: /^GLO_L2P/},
     G2C: {name: "L2OC (K only)", f: 1248.06, sig: /^GLO_L2OC/},

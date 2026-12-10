@@ -88,7 +88,8 @@ export function renderSystems(app) {
     const el = $("systems");
     const st = app.demo ? null : app.state;
     const chains = app.demo ? [] : (app.cfg.chains || []);
-    let html = chains.length ? `<div class="barkey" title="each column is one tracked chain: a pilot code full colour, ` +
+    // The pilot/data key, where the receiver despreads data components (cfg.bar_key).
+    let html = chains.length && app.cfg.bar_key !== false ? `<div class="barkey" title="each column is one tracked chain: a pilot code full colour, ` +
         `a data code pale; where a chain despreads its data component beside the pilot, it is the thinner bar below">` +
         `<span class="bar"><i></i></span>pilot <span class="bar data"><i></i></span>data</div>` : "";
     for (const sys of SYS_ORDER) {
