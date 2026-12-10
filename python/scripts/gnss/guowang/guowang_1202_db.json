@@ -176,14 +176,21 @@
    "catnum": 62972,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-11T12:49:20Z",
-   "last_checked_sep_deg": 0.46,
+   "last_checked_utc": "2026-12-08T09:11:40Z",
+   "last_checked_sep_deg": 0.8,
    "passes_found": 0,
-   "passes_silent": 3,
+   "passes_silent": 10,
    "passes": [
     ["2026-11-03T15:22:42Z", 3.25, false],
     ["2026-11-08T18:18:09Z", 2.8, false],
-    ["2026-11-11T12:49:20Z", 0.46, false]
+    ["2026-11-11T12:49:20Z", 0.46, false],
+    ["2026-11-19T10:16:00Z", 4.2, false],
+    ["2026-11-23T13:44:55Z", 1.8, false],
+    ["2026-11-26T08:16:05Z", 1.5, false],
+    ["2026-11-30T11:45:00Z", 4.5, false],
+    ["2026-12-01T11:11:35Z", 2.0, false],
+    ["2026-12-03T06:16:10Z", 1.3, false],
+    ["2026-12-08T09:11:40Z", 0.8, false]
    ]
   },
   "DIGUI-13": {
@@ -291,14 +298,21 @@
    "catnum": 62977,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T10:07:38Z",
-   "last_checked_sep_deg": 0.46,
+   "last_checked_utc": "2026-12-10T08:29:55Z",
+   "last_checked_sep_deg": 1.1,
    "passes_found": 0,
-   "passes_silent": 3,
+   "passes_silent": 10,
    "passes": [
     ["2026-11-05T14:40:51Z", 1.43, false],
     ["2026-11-10T17:36:21Z", 0.91, false],
-    ["2026-11-20T10:07:38Z", 0.46, false]
+    ["2026-11-20T10:07:38Z", 0.46, false],
+    ["2026-11-25T13:03:10Z", 0.5, false],
+    ["2026-11-27T08:07:45Z", 3.2, false],
+    ["2026-11-28T07:34:20Z", 3.3, false],
+    ["2026-12-02T11:03:15Z", 2.7, false],
+    ["2026-12-03T10:29:50Z", 3.8, false],
+    ["2026-12-05T05:34:25Z", 0.6, false],
+    ["2026-12-10T08:29:55Z", 1.1, false]
    ]
   },
   "DIGUI-18": {
@@ -2053,15 +2067,17 @@
    "ref_input": 116,
    "drift_ns_s": 1.46,
    "last_observed_utc": "2026-11-20T14:12:16Z",
-   "last_checked_utc": "2026-11-20T14:12:16Z",
-   "last_checked_sep_deg": 4.17,
+   "last_checked_utc": "2026-12-06T09:07:00Z",
+   "last_checked_sep_deg": 3.3,
    "passes_found": 4,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-03T23:42:14Z", 1.93, true],
     ["2026-11-10T21:42:19Z", 4.72, true],
     ["2026-11-19T18:35:37Z", 5.48, true],
-    ["2026-11-20T14:12:16Z", 4.17, true]
+    ["2026-11-20T14:12:16Z", 4.17, true],
+    ["2026-12-05T09:40:25Z", 3.2, false],
+    ["2026-12-06T09:07:00Z", 3.3, false]
    ]
   },
   "DIGUI-97": {
@@ -2079,14 +2095,17 @@
    "ref_input": 116,
    "drift_ns_s": -2.87,
    "last_observed_utc": "2026-11-21T18:19:38Z",
-   "last_checked_utc": "2026-11-21T18:19:38Z",
-   "last_checked_sep_deg": 2.88,
+   "last_checked_utc": "2026-12-09T08:17:35Z",
+   "last_checked_sep_deg": 1.7,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-02T19:23:55Z", 2.44, true],
     ["2026-11-07T22:19:26Z", 2.87, true],
-    ["2026-11-21T18:19:38Z", 2.88, true]
+    ["2026-11-21T18:19:38Z", 2.88, true],
+    ["2026-12-06T13:46:20Z", 1.7, false],
+    ["2026-12-07T13:13:00Z", 4.9, false],
+    ["2026-12-09T08:17:35Z", 1.7, false]
    ]
   },
   "DIGUI-98": {
@@ -2105,14 +2124,17 @@
    "ref_input": 116,
    "drift_ns_s": 0.05,
    "last_observed_utc": "2026-11-22T13:44:33Z",
-   "last_checked_utc": "2026-11-22T13:44:33Z",
-   "last_checked_sep_deg": 12.41,
+   "last_checked_utc": "2026-12-08T08:38:25Z",
+   "last_checked_sep_deg": 0.5,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-05T23:13:51Z", 4.84, true],
     ["2026-11-20T18:41:30Z", 3.8, true],
-    ["2026-11-22T13:44:33Z", 12.41, true]
+    ["2026-11-22T13:44:33Z", 12.41, true],
+    ["2026-12-05T14:07:15Z", 2.8, false],
+    ["2026-12-06T13:33:50Z", 3.8, false],
+    ["2026-12-08T08:38:25Z", 0.5, false]
    ]
   },
   "DIGUI-99": {
@@ -2130,14 +2152,16 @@
    "ref_input": 116,
    "drift_ns_s": 3.04,
    "last_observed_utc": "2026-11-19T14:34:26Z",
-   "last_checked_utc": "2026-11-19T14:34:26Z",
-   "last_checked_sep_deg": 5.41,
+   "last_checked_utc": "2026-12-09T12:56:40Z",
+   "last_checked_sep_deg": 4.0,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-03T00:03:05Z", 3.23, true],
     ["2026-11-10T21:29:45Z", 0.54, true],
-    ["2026-11-19T14:34:26Z", 5.41, true]
+    ["2026-11-19T14:34:26Z", 5.41, true],
+    ["2026-12-05T09:27:50Z", 2.0, false],
+    ["2026-12-09T12:56:40Z", 4.0, false]
    ]
   },
   "DIGUI-100": {
@@ -2156,14 +2180,16 @@
    "drift_ns_s": 4.91,
    "note": "partial copy, 56/64 channels",
    "last_observed_utc": "2026-11-20T18:26:47Z",
-   "last_checked_utc": "2026-11-20T18:26:47Z",
-   "last_checked_sep_deg": 1.55,
+   "last_checked_utc": "2026-12-05T13:54:35Z",
+   "last_checked_sep_deg": 2.6,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-05T23:01:10Z", 0.46, true],
     ["2026-11-12T21:00:59Z", 2.29, true],
-    ["2026-11-20T18:26:47Z", 1.55, true]
+    ["2026-11-20T18:26:47Z", 1.55, true],
+    ["2026-12-04T14:27:55Z", 4.1, false],
+    ["2026-12-05T13:54:35Z", 2.6, false]
    ]
   },
   "DIGUI-101": {
@@ -2181,14 +2207,17 @@
    "ref_input": 116,
    "drift_ns_s": 3.42,
    "last_observed_utc": "2026-11-21T13:52:52Z",
-   "last_checked_utc": "2026-11-21T13:52:52Z",
-   "last_checked_sep_deg": 3.38,
+   "last_checked_utc": "2026-12-07T08:46:20Z",
+   "last_checked_sep_deg": 4.4,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-05T22:48:11Z", 5.48, true],
     ["2026-11-12T20:49:03Z", 2.78, true],
-    ["2026-11-21T13:52:52Z", 3.38, true]
+    ["2026-11-21T13:52:52Z", 3.38, true],
+    ["2026-12-04T14:15:05Z", 1.2, false],
+    ["2026-12-06T09:19:40Z", 2.3, false],
+    ["2026-12-07T08:46:20Z", 4.4, false]
    ]
   },
   "DIGUI-102": {
@@ -2207,14 +2236,16 @@
    "ref_input": 116,
    "drift_ns_s": -0.66,
    "last_observed_utc": "2026-11-19T14:22:05Z",
-   "last_checked_utc": "2026-11-19T14:22:05Z",
-   "last_checked_sep_deg": 0.54,
+   "last_checked_utc": "2026-12-09T12:44:15Z",
+   "last_checked_sep_deg": 1.0,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-02T23:50:49Z", 1.7, true],
     ["2026-11-10T21:17:26Z", 5.36, true],
-    ["2026-11-19T14:22:05Z", 0.54, true]
+    ["2026-11-19T14:22:05Z", 0.54, true],
+    ["2026-12-04T09:48:45Z", 0.9, false],
+    ["2026-12-09T12:44:15Z", 1.0, false]
    ]
   },
   "DIGUI-103": {
@@ -2232,18 +2263,19 @@
    "ref_input": 116,
    "drift_ns_s": 1.16,
    "last_observed_utc": "2026-11-19T14:09:10Z",
-   "last_checked_utc": "2026-11-19T14:09:10Z",
-   "last_checked_sep_deg": 4.82,
+   "last_checked_utc": "2026-12-08T13:04:50Z",
+   "last_checked_sep_deg": 0.6,
    "passes_found": 2,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-08T22:11:19Z", 2.25, true],
-    ["2026-11-19T14:09:10Z", 4.82, true]
+    ["2026-11-19T14:09:10Z", 4.82, true],
+    ["2026-12-03T10:09:20Z", 0.8, false],
+    ["2026-12-08T13:04:50Z", 0.6, false]
    ]
   },
   "DIGUI-104": {
    "status": "no_transmission",
-   "status_basis": "site census stop: chord no_power 11-15T19:58Z 0.6deg; chord no_power 11-18T14:29Z 3.7deg; chord no_power 11-25T12:29Z 0.9deg; chord no_power 11-30T15:25Z 1.4deg; chord no_power 12-07T13:25Z 1.4deg (2026-12-10T06:04:45Z)",
    "catnum": 66420,
    "g2_phase": 915,
    "theta_us": 3.846,
@@ -2258,15 +2290,17 @@
    "drift_ns_s": -0.03,
    "note": "partial copy, 48/64 channels",
    "last_observed_utc": "2026-11-23T17:25:22Z",
-   "last_checked_utc": "2026-11-23T17:25:22Z",
-   "last_checked_sep_deg": 4.26,
+   "last_checked_utc": "2026-12-10T07:56:40Z",
+   "last_checked_sep_deg": 1.9,
    "passes_found": 4,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-02T19:36:30Z", 3.79, true],
     ["2026-11-07T22:31:59Z", 3.39, true],
     ["2026-11-22T17:58:43Z", 2.37, true],
-    ["2026-11-23T17:25:22Z", 4.26, true]
+    ["2026-11-23T17:25:22Z", 4.26, true],
+    ["2026-12-07T13:25:30Z", 1.4, false],
+    ["2026-12-10T07:56:40Z", 1.9, false]
    ]
   },
   "DIGUI-105": {
@@ -2325,16 +2359,21 @@
    "catnum": 66917,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T04:04:56Z",
-   "last_checked_sep_deg": 3.33,
+   "last_checked_utc": "2026-12-09T03:00:30Z",
+   "last_checked_sep_deg": 1.8,
    "passes_found": 0,
-   "passes_silent": 5,
+   "passes_silent": 10,
    "passes": [
     ["2026-11-05T08:38:16Z", 2.31, false],
     ["2026-11-09T12:07:06Z", 3.7, false],
     ["2026-11-10T11:33:42Z", 2.81, false],
     ["2026-11-19T04:38:22Z", 3.18, false],
-    ["2026-11-20T04:04:56Z", 3.33, false]
+    ["2026-11-20T04:04:56Z", 3.33, false],
+    ["2026-11-27T02:05:00Z", 0.6, false],
+    ["2026-12-02T05:00:30Z", 1.1, false],
+    ["2026-12-04T00:05:05Z", 2.2, false],
+    ["2026-12-04T23:31:40Z", 4.4, false],
+    ["2026-12-09T03:00:30Z", 1.8, false]
    ]
   },
   "DIGUI-108": {
@@ -2416,13 +2455,19 @@
    "catnum": 66921,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-09T07:27:46Z",
-   "last_checked_sep_deg": 1.36,
+   "last_checked_utc": "2026-12-06T03:50:20Z",
+   "last_checked_sep_deg": 0.5,
    "passes_found": 0,
-   "passes_silent": 2,
+   "passes_silent": 8,
    "passes": [
     ["2026-11-06T12:56:47Z", 1.8, false],
-    ["2026-11-09T07:27:46Z", 1.36, false]
+    ["2026-11-09T07:27:46Z", 1.36, false],
+    ["2026-11-21T08:23:30Z", 0.8, false],
+    ["2026-11-23T03:28:05Z", 4.2, false],
+    ["2026-11-28T06:23:35Z", 3.6, false],
+    ["2026-11-29T05:50:15Z", 3.0, false],
+    ["2026-12-01T00:54:50Z", 0.5, false],
+    ["2026-12-06T03:50:20Z", 0.5, false]
    ]
   },
   "DIGUI-112": {
@@ -2455,14 +2500,20 @@
    "catnum": 66923,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T08:31:53Z",
-   "last_checked_sep_deg": 2.93,
+   "last_checked_utc": "2026-12-06T23:03:10Z",
+   "last_checked_sep_deg": 0.9,
    "passes_found": 0,
-   "passes_silent": 3,
+   "passes_silent": 9,
    "passes": [
     ["2026-11-07T08:09:47Z", 1.42, false],
     ["2026-11-19T09:05:18Z", 3.58, false],
-    ["2026-11-20T08:31:53Z", 2.93, false]
+    ["2026-11-20T08:31:53Z", 2.93, false],
+    ["2026-11-22T03:36:30Z", 0.5, false],
+    ["2026-11-29T01:36:35Z", 3.2, false],
+    ["2026-11-30T01:03:10Z", 3.4, false],
+    ["2026-12-04T04:32:00Z", 2.6, false],
+    ["2026-12-05T03:58:35Z", 4.0, false],
+    ["2026-12-06T23:03:10Z", 0.9, false]
    ]
   },
   "DIGUI-114": {
@@ -2602,20 +2653,21 @@
    "drift_ns_s": -0.09,
    "note": "partial copy, 40/64 channels",
    "last_observed_utc": "2026-11-22T19:10:01Z",
-   "last_checked_utc": "2026-11-22T19:10:01Z",
-   "last_checked_sep_deg": 5.96,
+   "last_checked_utc": "2026-12-06T15:10:05Z",
+   "last_checked_sep_deg": 0.4,
    "passes_found": 4,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-04T05:45:30Z", 5.0, true],
     ["2026-11-13T22:16:42Z", 4.41, true],
     ["2026-11-19T01:12:14Z", 4.15, true],
-    ["2026-11-22T19:10:01Z", 5.96, true]
+    ["2026-11-22T19:10:01Z", 5.96, true],
+    ["2026-12-04T20:05:30Z", 3.6, false],
+    ["2026-12-06T15:10:05Z", 0.4, false]
    ]
   },
   "DIGUI-120": {
    "status": "no_transmission",
-   "status_basis": "site census stop: chord no_power 11-12T22:24Z 0.7deg; chord no_power 11-18T01:20Z 0.8deg; chord no_power 11-25T22:47Z 3.8deg; chord no_power 11-27T17:51Z 0.6deg; chord no_power 12-04T15:51Z 2.2deg (2026-12-09T16:52:20Z)",
    "catnum": 67060,
    "g2_phase": 905,
    "theta_us": 7.7886,
@@ -2628,17 +2680,20 @@
    "ref_input": 116,
    "drift_ns_s": 2.55,
    "last_observed_utc": "2026-11-19T20:24:53Z",
-   "last_checked_utc": "2026-11-19T20:24:53Z",
-   "last_checked_sep_deg": 3.19,
+   "last_checked_utc": "2026-12-09T18:47:10Z",
+   "last_checked_sep_deg": 1.9,
    "passes_found": 3,
-   "passes_silent": 3,
+   "passes_silent": 6,
    "passes": [
     ["2026-11-03T05:53:34Z", 0.94, true],
     ["2026-11-05T00:59:14Z", 9.55, true],
     ["2026-11-10T03:53:36Z", 3.72, false],
     ["2026-11-11T03:20:12Z", 2.79, false],
     ["2026-11-12T22:24:48Z", 0.46, false],
-    ["2026-11-19T20:24:53Z", 3.19, true]
+    ["2026-11-19T20:24:53Z", 3.19, true],
+    ["2026-12-04T15:51:40Z", 2.2, false],
+    ["2026-12-05T15:18:15Z", 4.3, false],
+    ["2026-12-09T18:47:10Z", 1.9, false]
    ]
   },
   "DIGUI-121": {
@@ -2656,20 +2711,20 @@
    "ref_input": 116,
    "drift_ns_s": 3.46,
    "last_observed_utc": "2026-11-19T00:59:30Z",
-   "last_checked_utc": "2026-11-19T00:59:30Z",
-   "last_checked_sep_deg": 1.66,
+   "last_checked_utc": "2026-12-05T15:30:45Z",
+   "last_checked_sep_deg": 1.1,
    "passes_found": 3,
-   "passes_silent": 1,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-04T05:32:43Z", 0.15, true],
     ["2026-11-11T03:32:47Z", 2.62, false],
     ["2026-11-13T22:03:58Z", 0.68, true],
-    ["2026-11-19T00:59:30Z", 1.66, true]
+    ["2026-11-19T00:59:30Z", 1.66, true],
+    ["2026-12-05T15:30:45Z", 1.1, false]
    ]
   },
   "DIGUI-122": {
    "status": "no_transmission",
-   "status_basis": "site census stop: chord no_power 11-17T01:41Z 1.7deg; chord no_power 11-18T01:08Z 4.9deg; chord no_power 12-01T21:08Z 0.9deg; chord no_power 12-08T19:09Z 3.5deg (2026-12-09T16:41:50Z)",
    "catnum": 67062,
    "g2_phase": 1157,
    "theta_us": 4.471,
@@ -2683,15 +2738,17 @@
    "ref_input": 116,
    "drift_ns_s": -0.85,
    "last_observed_utc": "2026-11-19T20:12:57Z",
-   "last_checked_utc": "2026-11-19T20:12:57Z",
-   "last_checked_sep_deg": 1.71,
+   "last_checked_utc": "2026-12-09T18:35:40Z",
+   "last_checked_sep_deg": 3.0,
    "passes_found": 4,
-   "passes_silent": 0,
+   "passes_silent": 2,
    "passes": [
     ["2026-11-03T05:41:16Z", 4.09, true],
     ["2026-11-09T04:14:51Z", 5.23, true],
     ["2026-11-12T22:12:06Z", 4.57, true],
-    ["2026-11-19T20:12:57Z", 1.71, true]
+    ["2026-11-19T20:12:57Z", 1.71, true],
+    ["2026-12-08T19:09:00Z", 3.5, false],
+    ["2026-12-09T18:35:40Z", 3.0, false]
    ]
   },
   "DIGUI-123": {
@@ -2709,15 +2766,17 @@
    "ref_input": 116,
    "drift_ns_s": -2.5,
    "last_observed_utc": "2026-11-23T00:01:51Z",
-   "last_checked_utc": "2026-11-23T00:01:51Z",
-   "last_checked_sep_deg": 5.41,
+   "last_checked_utc": "2026-12-08T18:55:10Z",
+   "last_checked_sep_deg": 2.4,
    "passes_found": 2,
-   "passes_silent": 2,
+   "passes_silent": 4,
    "passes": [
     ["2026-11-04T01:06:19Z", 0.34, true],
     ["2026-11-09T04:01:47Z", 0.25, false],
     ["2026-11-10T23:06:22Z", 3.01, false],
-    ["2026-11-23T00:01:51Z", 5.41, true]
+    ["2026-11-23T00:01:51Z", 5.41, true],
+    ["2026-12-03T15:59:45Z", 1.7, false],
+    ["2026-12-08T18:55:10Z", 2.4, false]
    ]
   },
   "DIGUI-124": {
@@ -2768,11 +2827,14 @@
    "last_checked_utc": "2026-12-09T14:07:40Z",
    "last_checked_sep_deg": 2.9,
    "passes_found": 3,
-   "passes_silent": 1,
+   "passes_silent": 4,
    "passes": [
     ["2026-11-03T01:14:11Z", 3.6, true],
     ["2026-11-07T04:43:04Z", 2.48, true],
     ["2026-11-22T00:09:49Z", 1.85, true],
+    ["2026-12-01T16:41:00Z", 0.9, false],
+    ["2026-12-06T19:36:30Z", 0.7, false],
+    ["2026-12-08T14:41:05Z", 3.7, false],
     ["2026-12-09T14:07:40Z", 2.9, false]
    ]
   },
@@ -2791,14 +2853,18 @@
    "ref_input": 116,
    "drift_ns_s": 4.11,
    "last_observed_utc": "2026-11-21T00:30:42Z",
-   "last_checked_utc": "2026-11-21T00:30:42Z",
-   "last_checked_sep_deg": 2.81,
+   "last_checked_utc": "2026-12-08T14:28:35Z",
+   "last_checked_sep_deg": 1.5,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 4,
    "passes": [
     ["2026-11-06T05:04:02Z", 3.82, true],
     ["2026-11-07T04:30:37Z", 2.7, true],
-    ["2026-11-21T00:30:42Z", 2.81, true]
+    ["2026-11-21T00:30:42Z", 2.81, true],
+    ["2026-11-30T17:01:55Z", 2.3, false],
+    ["2026-12-01T16:28:30Z", 4.3, false],
+    ["2026-12-07T15:02:00Z", 4.9, false],
+    ["2026-12-08T14:28:35Z", 1.5, false]
    ]
   },
   "DIGUI-127": {
@@ -2816,15 +2882,18 @@
    "ref_input": 116,
    "drift_ns_s": 2.05,
    "last_observed_utc": "2026-11-23T18:49:25Z",
-   "last_checked_utc": "2026-11-23T18:49:25Z",
-   "last_checked_sep_deg": 5.93,
+   "last_checked_utc": "2026-12-07T14:49:30Z",
+   "last_checked_sep_deg": 0.4,
    "passes_found": 4,
-   "passes_silent": 0,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-05T05:24:49Z", 5.01, true],
     ["2026-11-13T02:51:29Z", 1.24, true],
     ["2026-11-20T00:51:34Z", 4.03, true],
-    ["2026-11-23T18:49:25Z", 5.93, true]
+    ["2026-11-23T18:49:25Z", 5.93, true],
+    ["2026-11-30T16:49:25Z", 3.1, false],
+    ["2026-12-04T20:18:20Z", 3.0, false],
+    ["2026-12-07T14:49:30Z", 0.4, false]
    ]
   },
   "DIGUI-128": {
@@ -3324,13 +3393,21 @@
    "catnum": 67523,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-19T22:41:42Z",
-   "last_checked_sep_deg": 1.96,
+   "last_checked_utc": "2026-12-06T13:13:05Z",
+   "last_checked_sep_deg": 0.6,
    "passes_found": 0,
-   "passes_silent": 2,
+   "passes_silent": 10,
    "passes": [
     ["2026-11-05T03:14:57Z", 0.99, false],
-    ["2026-11-19T22:41:42Z", 1.96, false]
+    ["2026-11-13T00:41:35Z", 4.7, false],
+    ["2026-11-18T23:15:05Z", 4.6, false],
+    ["2026-11-19T22:41:42Z", 1.96, false],
+    ["2026-11-21T17:46:20Z", 1.4, false],
+    ["2026-11-26T20:41:45Z", 1.1, false],
+    ["2026-11-28T15:46:25Z", 4.1, false],
+    ["2026-11-29T15:13:00Z", 2.5, false],
+    ["2026-12-04T18:08:30Z", 3.0, false],
+    ["2026-12-06T13:13:05Z", 0.6, false]
    ]
   },
   "DIGUI-148": {
@@ -3508,7 +3585,6 @@
   },
   "DIGUI-155": {
    "status": "no_transmission",
-   "status_basis": "site census stop: site C 12-09T16:57Z el83 exp52.4/thr41.0 cov770s; site C 12-09T18:51Z el86 exp52.9/thr39.7 cov810s; site C 12-09T20:45Z el61 exp53.0/thr41.9 cov680s (2026-12-09T20:55:45Z)",
    "catnum": 68129,
    "g2_phase": 596,
    "theta_us": 4.7007,
@@ -3521,21 +3597,23 @@
    "ref_input": 116,
    "drift_ns_s": 1.3,
    "last_observed_utc": "2026-11-20T02:21:28Z",
-   "last_checked_utc": "2026-11-20T02:21:28Z",
-   "last_checked_sep_deg": 9.59,
+   "last_checked_utc": "2026-12-09T20:55:55Z",
+   "last_checked_sep_deg": 5.0,
    "passes_found": 5,
-   "passes_silent": 0,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-03T08:02:14Z", 4.07, true],
     ["2026-11-07T02:00:03Z", 5.72, true],
     ["2026-11-11T05:28:56Z", 0.34, true],
     ["2026-11-19T02:55:38Z", 3.39, true],
-    ["2026-11-20T02:21:28Z", 9.59, true]
+    ["2026-11-20T02:21:28Z", 9.59, true],
+    ["2026-12-02T22:55:50Z", 2.2, false],
+    ["2026-12-05T17:27:05Z", 1.3, false],
+    ["2026-12-09T20:55:55Z", 5.0, false]
    ]
   },
   "DIGUI-156": {
    "status": "no_transmission",
-   "status_basis": "site census stop: site C 12-09T16:45Z el79 exp51.8/thr40.7 cov760s; site C 12-09T18:39Z el85 exp52.9/thr40.7 cov710s; site C 12-09T20:33Z el65 exp53.0/thr41.5 cov740s (2026-12-09T20:43:25Z)",
    "catnum": 68130,
    "g2_phase": 1458,
    "theta_us": 3.3066,
@@ -3548,14 +3626,18 @@
    "ref_input": 116,
    "drift_ns_s": 1.49,
    "last_observed_utc": "2026-11-19T22:21:42Z",
-   "last_checked_utc": "2026-11-19T22:21:42Z",
-   "last_checked_sep_deg": 1.4,
+   "last_checked_utc": "2026-12-09T20:44:00Z",
+   "last_checked_sep_deg": 0.5,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 4,
    "passes": [
     ["2026-11-03T07:50:19Z", 0.92, true],
     ["2026-11-10T05:50:23Z", 1.87, true],
-    ["2026-11-19T22:21:42Z", 1.4, true]
+    ["2026-11-19T22:21:42Z", 1.4, true],
+    ["2026-12-01T23:17:20Z", 3.7, false],
+    ["2026-12-02T22:43:55Z", 2.8, false],
+    ["2026-12-04T17:48:30Z", 0.6, false],
+    ["2026-12-09T20:44:00Z", 0.5, false]
    ]
   },
   "DIGUI-157": {
@@ -3573,14 +3655,18 @@
    "ref_input": 116,
    "drift_ns_s": 1.63,
    "last_observed_utc": "2026-11-19T22:08:37Z",
-   "last_checked_utc": "2026-11-19T22:08:37Z",
-   "last_checked_sep_deg": 3.96,
+   "last_checked_utc": "2026-12-04T17:35:20Z",
+   "last_checked_sep_deg": 5.0,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 4,
    "passes": [
     ["2026-11-04T03:15:25Z", 3.55, true],
     ["2026-11-09T06:10:47Z", 3.1, true],
-    ["2026-11-19T22:08:37Z", 3.96, true]
+    ["2026-11-19T22:08:37Z", 3.96, true],
+    ["2026-11-30T23:37:35Z", 4.9, false],
+    ["2026-12-01T23:04:10Z", 1.7, false],
+    ["2026-12-03T18:08:45Z", 1.6, false],
+    ["2026-12-04T17:35:20Z", 5.0, false]
    ]
   },
   "DIGUI-158": {
@@ -3598,14 +3684,17 @@
    "ref_input": 116,
    "drift_ns_s": 4.88,
    "last_observed_utc": "2026-11-23T01:58:07Z",
-   "last_checked_utc": "2026-11-23T01:58:07Z",
-   "last_checked_sep_deg": 3.3,
+   "last_checked_utc": "2026-12-03T17:55:55Z",
+   "last_checked_sep_deg": 3.9,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-03T03:35:52Z", 4.57, true],
     ["2026-11-09T05:57:53Z", 2.42, true],
-    ["2026-11-23T01:58:07Z", 3.3, true]
+    ["2026-11-23T01:58:07Z", 3.3, true],
+    ["2026-11-30T23:24:45Z", 0.7, false],
+    ["2026-12-02T18:29:20Z", 2.6, false],
+    ["2026-12-03T17:55:55Z", 3.9, false]
    ]
   },
   "DIGUI-159": {
@@ -3626,12 +3715,14 @@
    "last_checked_utc": "2026-12-09T16:17:10Z",
    "last_checked_sep_deg": 0.6,
    "passes_found": 4,
-   "passes_silent": 1,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-03T03:23:35Z", 0.38, true],
     ["2026-11-07T06:52:29Z", 5.67, true],
     ["2026-11-11T00:50:15Z", 4.15, true],
     ["2026-11-22T02:19:16Z", 4.79, true],
+    ["2026-12-01T18:50:30Z", 4.1, false],
+    ["2026-12-06T21:45:55Z", 3.7, false],
     ["2026-12-09T16:17:10Z", 0.6, false]
    ]
   },
@@ -3652,15 +3743,19 @@
    "drift_ns_s": 0.01,
    "note": "partial copy, 48/64 channels",
    "last_observed_utc": "2026-11-21T02:26:46Z",
-   "last_checked_utc": "2026-11-21T02:26:46Z",
-   "last_checked_sep_deg": 1.2,
+   "last_checked_utc": "2026-12-08T16:24:50Z",
+   "last_checked_sep_deg": 4.0,
    "passes_found": 4,
-   "passes_silent": 0,
+   "passes_silent": 4,
    "passes": [
     ["2026-11-06T07:00:05Z", 1.24, true],
     ["2026-11-07T06:26:42Z", 5.2, true],
     ["2026-11-13T05:00:09Z", 4.01, true],
-    ["2026-11-21T02:26:46Z", 1.2, true]
+    ["2026-11-21T02:26:46Z", 1.2, true],
+    ["2026-11-30T18:58:05Z", 0.8, false],
+    ["2026-12-05T21:53:35Z", 0.9, false],
+    ["2026-12-07T16:58:15Z", 2.6, false],
+    ["2026-12-08T16:24:50Z", 4.0, false]
    ]
   },
   "DIGUI-161": {
@@ -3678,13 +3773,18 @@
    "ref_input": 116,
    "drift_ns_s": 3.0,
    "last_observed_utc": "2026-11-21T02:39:33Z",
-   "last_checked_utc": "2026-11-21T02:39:33Z",
-   "last_checked_sep_deg": 5.58,
+   "last_checked_utc": "2026-12-08T16:37:40Z",
+   "last_checked_sep_deg": 1.5,
    "passes_found": 2,
-   "passes_silent": 0,
+   "passes_silent": 5,
    "passes": [
     ["2026-11-07T06:39:24Z", 0.09, true],
-    ["2026-11-21T02:39:33Z", 5.58, true]
+    ["2026-11-21T02:39:33Z", 5.58, true],
+    ["2026-11-30T19:10:55Z", 5.0, false],
+    ["2026-12-01T18:37:30Z", 1.5, false],
+    ["2026-12-05T22:06:25Z", 4.5, false],
+    ["2026-12-06T21:33:00Z", 2.1, false],
+    ["2026-12-08T16:37:40Z", 1.5, false]
    ]
   },
   "DIGUI-162": {
@@ -3702,14 +3802,15 @@
    "ref_input": 116,
    "drift_ns_s": 2.05,
    "last_observed_utc": "2026-11-20T02:48:20Z",
-   "last_checked_utc": "2026-11-20T02:48:20Z",
-   "last_checked_sep_deg": 1.86,
+   "last_checked_utc": "2026-12-07T16:46:15Z",
+   "last_checked_sep_deg": 2.4,
    "passes_found": 3,
-   "passes_silent": 0,
+   "passes_silent": 1,
    "passes": [
     ["2026-11-05T07:21:36Z", 2.86, true],
     ["2026-11-13T04:48:16Z", 0.91, true],
-    ["2026-11-20T02:48:20Z", 1.86, true]
+    ["2026-11-20T02:48:20Z", 1.86, true],
+    ["2026-12-07T16:46:15Z", 2.4, false]
    ]
   },
   "DIGUI-163": {
@@ -3728,16 +3829,17 @@
    "ref_input": 116,
    "drift_ns_s": -0.06,
    "last_observed_utc": "2026-11-21T02:01:33Z",
-   "last_checked_utc": "2026-11-21T02:01:33Z",
-   "last_checked_sep_deg": 9.86,
+   "last_checked_utc": "2026-12-06T17:06:25Z",
+   "last_checked_sep_deg": 1.5,
    "passes_found": 5,
-   "passes_silent": 0,
+   "passes_silent": 1,
    "passes": [
     ["2026-11-04T07:41:40Z", 3.84, true],
     ["2026-11-08T01:39:25Z", 5.93, true],
     ["2026-11-13T04:35:51Z", 6.37, true],
     ["2026-11-19T03:08:25Z", 2.84, true],
-    ["2026-11-21T02:01:33Z", 9.86, true]
+    ["2026-11-21T02:01:33Z", 9.86, true],
+    ["2026-12-06T17:06:25Z", 1.5, false]
    ]
   },
   "DIGUI-164": {
@@ -4526,12 +4628,19 @@
    "catnum": 100716,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T16:40:31Z",
-   "last_checked_sep_deg": 2.76,
+   "last_checked_utc": "2026-12-08T06:35:10Z",
+   "last_checked_sep_deg": 2.6,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 8,
    "passes": [
-    ["2026-11-20T16:40:31Z", 2.76, false]
+    ["2026-11-20T16:40:31Z", 2.76, false],
+    ["2026-11-22T11:41:30Z", 4.7, false],
+    ["2026-11-23T11:08:25Z", 1.6, false],
+    ["2026-11-27T14:37:20Z", 4.5, false],
+    ["2026-11-28T14:03:55Z", 2.1, false],
+    ["2026-11-30T09:08:30Z", 1.2, false],
+    ["2026-12-05T12:04:00Z", 0.8, false],
+    ["2026-12-08T06:35:10Z", 2.6, false]
    ]
   },
   "DIGUI-199": {
@@ -4539,12 +4648,18 @@
    "catnum": 100717,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T16:29:35Z",
-   "last_checked_sep_deg": 2.0,
+   "last_checked_utc": "2026-12-07T06:55:55Z",
+   "last_checked_sep_deg": 1.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 7,
    "passes": [
-    ["2026-11-20T16:29:35Z", 2.0, false]
+    ["2026-11-20T16:29:35Z", 2.0, false],
+    ["2026-11-22T11:28:45Z", 0.9, false],
+    ["2026-11-27T14:24:35Z", 0.9, false],
+    ["2026-11-29T09:29:10Z", 2.5, false],
+    ["2026-11-30T08:55:50Z", 4.2, false],
+    ["2026-12-04T12:24:40Z", 2.0, false],
+    ["2026-12-07T06:55:55Z", 1.5, false]
    ]
   },
   "DIGUI-200": {
@@ -4552,12 +4667,17 @@
    "catnum": 100718,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-19T16:55:51Z",
-   "last_checked_sep_deg": 1.62,
+   "last_checked_utc": "2026-12-06T07:16:35Z",
+   "last_checked_sep_deg": 0.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 6,
    "passes": [
-    ["2026-11-19T16:55:51Z", 1.62, false]
+    ["2026-11-19T16:55:51Z", 1.62, false],
+    ["2026-11-21T11:49:45Z", 0.9, false],
+    ["2026-11-28T09:49:55Z", 3.6, false],
+    ["2026-11-29T09:16:30Z", 2.9, false],
+    ["2026-12-03T12:45:25Z", 3.1, false],
+    ["2026-12-06T07:16:35Z", 0.5, false]
    ]
   },
   "DIGUI-201": {
@@ -4565,13 +4685,21 @@
    "catnum": 100719,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T12:13:04Z",
-   "last_checked_sep_deg": 3.37,
+   "last_checked_utc": "2026-12-10T10:32:50Z",
+   "last_checked_sep_deg": 0.9,
    "passes_found": 0,
-   "passes_silent": 2,
+   "passes_silent": 10,
    "passes": [
     ["2026-11-19T16:43:36Z", 3.23, false],
-    ["2026-11-20T12:13:04Z", 3.37, false]
+    ["2026-11-20T12:13:04Z", 3.37, false],
+    ["2026-11-21T11:47:25Z", 0.6, false],
+    ["2026-11-22T11:25:55Z", 1.0, false],
+    ["2026-11-25T15:06:05Z", 1.7, false],
+    ["2026-11-27T10:10:40Z", 4.9, false],
+    ["2026-11-28T09:37:20Z", 1.7, false],
+    ["2026-12-02T13:06:10Z", 4.4, false],
+    ["2026-12-05T07:37:25Z", 1.3, false],
+    ["2026-12-10T10:32:50Z", 0.9, false]
    ]
   },
   "DIGUI-202": {
@@ -4579,13 +4707,17 @@
    "catnum": 100720,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T12:00:33Z",
-   "last_checked_sep_deg": 1.71,
+   "last_checked_utc": "2026-12-09T10:53:35Z",
+   "last_checked_sep_deg": 2.1,
    "passes_found": 0,
-   "passes_silent": 2,
+   "passes_silent": 6,
    "passes": [
     ["2026-11-12T18:57:55Z", 1.29, false],
-    ["2026-11-20T12:00:33Z", 1.71, false]
+    ["2026-11-20T12:00:33Z", 1.71, false],
+    ["2026-11-27T09:58:05Z", 0.3, false],
+    ["2026-12-02T12:53:35Z", 0.9, false],
+    ["2026-12-05T07:24:45Z", 4.1, false],
+    ["2026-12-09T10:53:35Z", 2.1, false]
    ]
   },
   "DIGUI-203": {
@@ -4593,13 +4725,18 @@
    "catnum": 100721,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-19T12:19:29Z",
-   "last_checked_sep_deg": 1.78,
+   "last_checked_utc": "2026-12-08T11:14:20Z",
+   "last_checked_sep_deg": 3.2,
    "passes_found": 0,
-   "passes_silent": 2,
+   "passes_silent": 7,
    "passes": [
     ["2026-11-12T18:51:46Z", 1.83, false],
-    ["2026-11-19T12:19:29Z", 1.78, false]
+    ["2026-11-19T12:19:29Z", 1.78, false],
+    ["2026-11-23T15:47:35Z", 4.2, false],
+    ["2026-11-26T10:18:45Z", 0.9, false],
+    ["2026-12-01T13:14:15Z", 0.4, false],
+    ["2026-12-03T08:18:50Z", 3.7, false],
+    ["2026-12-08T11:14:20Z", 3.2, false]
    ]
   },
   "DIGUI-205": {
@@ -4834,12 +4971,15 @@
    "catnum": 100974,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T18:41:30Z",
-   "last_checked_sep_deg": 3.44,
+   "last_checked_utc": "2026-12-08T08:31:20Z",
+   "last_checked_sep_deg": 3.8,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 4,
    "passes": [
-    ["2026-11-20T18:41:30Z", 3.44, false]
+    ["2026-11-20T18:41:30Z", 3.44, false],
+    ["2026-11-30T15:35:30Z", 2.0, false],
+    ["2026-12-05T14:03:05Z", 1.2, false],
+    ["2026-12-08T08:31:20Z", 3.8, false]
    ]
   },
   "DIGUI-216": {
@@ -4847,12 +4987,15 @@
    "catnum": 100975,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T18:36:28Z",
-   "last_checked_sep_deg": 0.94,
+   "last_checked_utc": "2026-11-30T15:27:35Z",
+   "last_checked_sep_deg": 1.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 4,
    "passes": [
-    ["2026-11-20T18:36:28Z", 0.94, false]
+    ["2026-11-20T18:36:28Z", 0.94, false],
+    ["2026-11-21T13:49:15Z", 2.5, false],
+    ["2026-11-23T17:33:35Z", 2.1, false],
+    ["2026-11-30T15:27:35Z", 1.5, false]
    ]
   },
   "DIGUI-217": {
@@ -4860,12 +5003,16 @@
    "catnum": 100976,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T18:26:47Z",
-   "last_checked_sep_deg": 3.37,
+   "last_checked_utc": "2026-12-04T14:19:05Z",
+   "last_checked_sep_deg": 0.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 5,
    "passes": [
-    ["2026-11-20T18:26:47Z", 3.37, false]
+    ["2026-11-20T18:26:47Z", 3.37, false],
+    ["2026-11-26T16:33:30Z", 4.0, false],
+    ["2026-11-27T11:56:55Z", 2.5, false],
+    ["2026-12-01T10:46:05Z", 0.7, false],
+    ["2026-12-04T14:19:05Z", 0.5, false]
    ]
   },
   "DIGUI-219": {
@@ -4873,12 +5020,17 @@
    "catnum": 100978,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-12T21:09:53Z",
-   "last_checked_sep_deg": 3.65,
+   "last_checked_utc": "2026-12-09T12:50:15Z",
+   "last_checked_sep_deg": 1.0,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 6,
    "passes": [
-    ["2026-11-12T21:09:53Z", 3.65, false]
+    ["2026-11-12T21:09:53Z", 3.65, false],
+    ["2026-11-23T13:16:55Z", 0.8, false],
+    ["2026-11-26T12:31:35Z", 4.9, false],
+    ["2026-11-30T11:04:20Z", 1.1, false],
+    ["2026-12-05T09:31:00Z", 1.0, false],
+    ["2026-12-09T12:50:15Z", 1.0, false]
    ]
   },
   "DIGUI-220": {
@@ -4900,14 +5052,21 @@
    "catnum": 100980,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T14:05:05Z",
-   "last_checked_sep_deg": 3.11,
+   "last_checked_utc": "2026-12-10T08:02:45Z",
+   "last_checked_sep_deg": 0.3,
    "passes_found": 0,
-   "passes_silent": 3,
+   "passes_silent": 10,
    "passes": [
     ["2026-11-12T21:00:59Z", 0.2, false],
     ["2026-11-19T18:45:55Z", 2.02, false],
-    ["2026-11-20T14:05:05Z", 3.11, false]
+    ["2026-11-20T14:05:05Z", 3.11, false],
+    ["2026-11-26T12:12:00Z", 3.3, false],
+    ["2026-11-28T16:04:50Z", 0.5, false],
+    ["2026-11-29T11:30:55Z", 2.9, false],
+    ["2026-12-02T14:59:20Z", 2.1, false],
+    ["2026-12-04T09:43:10Z", 3.9, false],
+    ["2026-12-07T13:27:40Z", 2.2, false],
+    ["2026-12-10T08:02:45Z", 0.3, false]
    ]
   },
   "DIGUI-223": {
@@ -5084,12 +5243,18 @@
    "catnum": 101320,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 0.82,
+   "last_checked_utc": "2026-12-09T18:40:35Z",
+   "last_checked_sep_deg": 0.9,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 7,
    "passes": [
-    ["2026-11-13T03:26:35Z", 0.82, false]
+    ["2026-11-13T03:26:35Z", 0.82, false],
+    ["2026-11-25T03:50:35Z", 3.8, false],
+    ["2026-11-28T02:50:10Z", 2.8, false],
+    ["2026-11-29T21:56:05Z", 0.6, false],
+    ["2026-12-01T01:54:30Z", 3.5, false],
+    ["2026-12-06T00:14:05Z", 1.1, false],
+    ["2026-12-09T18:40:35Z", 0.9, false]
    ]
   },
   "DIGUI-233": {
@@ -5097,12 +5262,17 @@
    "catnum": 101321,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 0.75,
+   "last_checked_utc": "2026-12-06T00:06:35Z",
+   "last_checked_sep_deg": 2.2,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 6,
    "passes": [
-    ["2026-11-13T03:26:35Z", 0.75, false]
+    ["2026-11-13T03:26:35Z", 0.75, false],
+    ["2026-11-25T03:46:00Z", 1.9, false],
+    ["2026-11-26T22:54:25Z", 0.9, false],
+    ["2026-11-28T02:43:55Z", 0.2, false],
+    ["2026-12-01T01:47:40Z", 0.5, false],
+    ["2026-12-06T00:06:35Z", 2.2, false]
    ]
   },
   "DIGUI-234": {
@@ -5110,12 +5280,16 @@
    "catnum": 101322,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 1.23,
+   "last_checked_utc": "2026-12-04T00:55:15Z",
+   "last_checked_sep_deg": 3.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 5,
    "passes": [
-    ["2026-11-13T03:26:35Z", 1.23, false]
+    ["2026-11-13T03:26:35Z", 1.23, false],
+    ["2026-11-25T03:42:35Z", 0.6, false],
+    ["2026-11-28T02:39:25Z", 2.0, false],
+    ["2026-12-01T01:42:35Z", 1.8, false],
+    ["2026-12-04T00:55:15Z", 3.5, false]
    ]
   },
   "DIGUI-235": {
@@ -5123,12 +5297,14 @@
    "catnum": 101323,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 0.81,
+   "last_checked_utc": "2026-12-04T00:44:35Z",
+   "last_checked_sep_deg": 1.6,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 3,
    "passes": [
-    ["2026-11-13T03:26:35Z", 0.81, false]
+    ["2026-11-13T03:26:35Z", 0.81, false],
+    ["2026-11-26T22:41:50Z", 4.9, false],
+    ["2026-12-04T00:44:35Z", 1.6, false]
    ]
   },
   "DIGUI-236": {
@@ -5136,12 +5312,16 @@
    "catnum": 101324,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 0.58,
+   "last_checked_utc": "2026-12-02T20:52:35Z",
+   "last_checked_sep_deg": 1.1,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 5,
    "passes": [
-    ["2026-11-13T03:26:35Z", 0.58, false]
+    ["2026-11-13T03:26:35Z", 0.58, false],
+    ["2026-11-26T22:45:25Z", 3.2, false],
+    ["2026-11-28T02:34:25Z", 4.2, false],
+    ["2026-12-01T01:37:00Z", 4.3, false],
+    ["2026-12-02T20:52:35Z", 1.1, false]
    ]
   },
   "DIGUI-237": {
@@ -5149,12 +5329,13 @@
    "catnum": 101325,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 0.99,
+   "last_checked_utc": "2026-12-05T20:01:20Z",
+   "last_checked_sep_deg": 2.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 2,
    "passes": [
-    ["2026-11-13T03:26:35Z", 0.99, false]
+    ["2026-11-13T03:26:35Z", 0.99, false],
+    ["2026-12-05T20:01:20Z", 2.5, false]
    ]
   },
   "DIGUI-238": {
@@ -5162,12 +5343,13 @@
    "catnum": 101326,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 0.89,
+   "last_checked_utc": "2026-11-30T21:37:55Z",
+   "last_checked_sep_deg": 1.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 2,
    "passes": [
-    ["2026-11-13T03:26:35Z", 0.89, false]
+    ["2026-11-13T03:26:35Z", 0.89, false],
+    ["2026-11-30T21:37:55Z", 1.5, false]
    ]
   },
   "DIGUI-239": {
@@ -5175,12 +5357,15 @@
    "catnum": 101327,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 1.36,
+   "last_checked_utc": "2026-12-05T19:50:25Z",
+   "last_checked_sep_deg": 2.6,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 4,
    "passes": [
-    ["2026-11-13T03:26:35Z", 1.36, false]
+    ["2026-11-13T03:26:35Z", 1.36, false],
+    ["2026-11-29T02:30:35Z", 3.4, false],
+    ["2026-11-30T21:31:25Z", 1.6, false],
+    ["2026-12-05T19:50:25Z", 2.6, false]
    ]
   },
   "DIGUI-240": {
@@ -5188,12 +5373,15 @@
    "catnum": 101328,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T03:26:35Z",
-   "last_checked_sep_deg": 1.56,
+   "last_checked_utc": "2026-12-02T01:34:45Z",
+   "last_checked_sep_deg": 3.9,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 4,
    "passes": [
-    ["2026-11-13T03:26:35Z", 1.56, false]
+    ["2026-11-13T03:26:35Z", 1.56, false],
+    ["2026-11-22T04:40:35Z", 0.5, false],
+    ["2026-11-29T21:57:45Z", 2.3, false],
+    ["2026-12-02T01:34:45Z", 3.9, false]
    ]
   },
   "JISHU-SHIYAN-4A": {
@@ -5201,12 +5389,19 @@
    "catnum": 58691,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-20T16:29:35Z",
-   "last_checked_sep_deg": 1.37,
+   "last_checked_utc": "2026-12-06T11:33:45Z",
+   "last_checked_sep_deg": 0.7,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 8,
    "passes": [
-    ["2026-11-20T16:29:35Z", 1.37, false]
+    ["2026-11-12T18:59:35Z", 2.2, false],
+    ["2026-11-19T21:04:10Z", 2.3, false],
+    ["2026-11-20T16:29:35Z", 1.37, false],
+    ["2026-11-27T18:35:30Z", 3.1, false],
+    ["2026-11-28T14:02:20Z", 0.7, false],
+    ["2026-12-01T17:21:10Z", 3.5, false],
+    ["2026-12-05T16:06:55Z", 3.9, false],
+    ["2026-12-06T11:33:45Z", 0.7, false]
    ]
   },
   "JISHU-SHIYAN-7D": {
@@ -5214,12 +5409,18 @@
    "catnum": 65620,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-11-13T00:16:32Z",
-   "last_checked_sep_deg": 0.44,
+   "last_checked_utc": "2026-12-07T12:17:15Z",
+   "last_checked_sep_deg": 1.5,
    "passes_found": 0,
-   "passes_silent": 1,
+   "passes_silent": 7,
    "passes": [
-    ["2026-11-13T00:16:32Z", 0.44, false]
+    ["2026-11-13T00:16:32Z", 0.44, false],
+    ["2026-11-25T16:00:35Z", 2.7, false],
+    ["2026-11-28T19:19:20Z", 1.5, false],
+    ["2026-11-29T14:46:05Z", 2.3, false],
+    ["2026-12-03T13:31:40Z", 1.8, false],
+    ["2026-12-06T16:50:25Z", 2.3, false],
+    ["2026-12-07T12:17:15Z", 1.5, false]
    ]
   },
   "JISHU-SHIYAN-8A": {
