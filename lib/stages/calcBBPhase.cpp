@@ -54,7 +54,8 @@
  * weighted by 1/|g|^2; the beamformer's J is bb_voltage_scale times that, at every frequency and
  * polarization and whatever the bad feeds: S = bb_voltage_scale 2^24 127.5 min|g| / Σ |A|^2,
  * with the smallest |g| of the good inputs. The noise of a beam then follows the gains and the
- * number of good inputs.
+ * number of good inputs. Where the gains put S outside [1, 2^31), S is 0 and the beam is off at
+ * that frequency and polarization.
  *
  * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
  * frame. For each gains frame, a log line gives the first FPGA sample it applies to.
@@ -247,6 +248,8 @@ public:
 
         int gains_frame_id = 0;
         bool have_gains = false;
+        // Scales of the last phase matrix that the gains put out of range
+        int num_S_out_of_range = 0;
 
         // Check buffer sizes
         assert(std::ptrdiff_t(bb_beam_positions_buffer->frame_size)
@@ -386,6 +389,7 @@ public:
                 const std::ptrdiff_t S_str_polr = S_str_beam * bb_num_beams;
                 const std::ptrdiff_t S_str_freq = S_str_polr * num_polarizations;
                 std::vector<std::complex<float>> weights(num_dishes);
+                int out_of_range = 0;
                 for (int freq = 0; freq < num_frequencies; ++freq) {
                     const float two_pi_f = 2 * float(M_PI) * frequencies.at(freq);
                     for (int polr = 0; polr < num_polarizations; ++polr) {
@@ -445,20 +449,30 @@ public:
                                 S_frame[S_idx] = 0;
                                 continue;
                             }
-                            const double S =
+                            double S =
                                 bb_voltage_scale > 0
                                     ? bb_voltage_scale * std::exp2(24) * bb_amplitude * min_abs_g
                                           / double(sum_abs2_A)
                                     : bb_gain * std::exp2(24) / std::sqrt(double(sum_abs2_A));
-                            if (!(S >= 1 && S < 0x7fffffff))
-                                FATAL_ERROR("bb_gain {:g} or bb_voltage_scale {:g} gives the "
-                                            "scale {:g} for frequency {:d}, polarization {:d}, "
-                                            "beam {:d}; it must be in [1, 2^31)",
-                                            bb_gain, bb_voltage_scale, S, freq, polr, beam);
+                            if (!(S >= 1 && S < 0x7fffffff)) {
+                                if (bb_gain > 0)
+                                    FATAL_ERROR("bb_gain is {:g}, which gives the scale {:g} for "
+                                                "frequency {:d}, polarization {:d}, beam {:d}; it "
+                                                "must be in [1, 2^31)",
+                                                bb_gain, S, freq, polr, beam);
+                                ++out_of_range;
+                                S = 0;
+                            }
                             S_frame[S_idx] = std::int32_t(std::lrint(S));
                         }
                     }
                 }
+                if (out_of_range != num_S_out_of_range)
+                    WARN("With bb_voltage_scale {:g} the gains put {:d} of {:d} scales outside "
+                         "[1, 2^31); those beams are off",
+                         bb_voltage_scale, out_of_range,
+                         num_frequencies * num_polarizations * bb_num_beams);
+                num_S_out_of_range = out_of_range;
             }
 
             // Mark buffers as full

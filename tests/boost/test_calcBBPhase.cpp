@@ -370,6 +370,18 @@ BOOST_AUTO_TEST_CASE(test_voltage_scale) {
     h.check_phase(2, 2, -1, false);
 }
 
+BOOST_AUTO_TEST_CASE(test_voltage_scale_out_of_range) {
+    // Gains that put the scale out of its range turn the beams off
+    harness h(true, {}, true, 1, 1e12);
+    h.put_position(0);
+    h.put_gains(0, 0);
+    h.put_mask(0, -1);
+    const std::int32_t* S = (const std::int32_t*)h.scale->wait_for_full_frame("test", 0);
+    BOOST_REQUIRE(S != nullptr);
+    for (int i = 0; i < num_frequencies * num_polarizations * num_beams; ++i)
+        BOOST_CHECK_EQUAL(S[i], 0);
+}
+
 BOOST_AUTO_TEST_CASE(test_scale_not_positive) {
     BOOST_CHECK_THROW(harness(false, {}, false, 1, -8.0), FatalError);
 }
