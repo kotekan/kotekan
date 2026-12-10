@@ -854,7 +854,8 @@
    ]
   },
   "DIGUI-45": {
-   "status": "no_transmission",
+   "status": "transmitting",
+   "status_basis": "site census start: site A 12-10T02:58Z el11 cn0 39.1 238s (2026-12-10T03:05:01Z)",
    "catnum": 65048,
    "g2_phase": 1828,
    "orbit": "tle",
@@ -5374,6 +5375,9 @@
   ],
   "DIGUI-231": [
    ["2026-12-10T03:02:15Z", true, "site census: a census track of an object not in the library"]
+  ],
+  "DIGUI-45": [
+   ["2026-12-10T03:05:01Z", true, "site census start: site A 12-10T02:58Z el11 cn0 39.1 238s"]
   ]
  },
  "rejected": {
