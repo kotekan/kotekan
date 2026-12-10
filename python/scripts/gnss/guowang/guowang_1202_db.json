@@ -4885,6 +4885,25 @@
     ["2026-11-20T14:05:05Z", 3.11, false]
    ]
   },
+  "DIGUI-223": {
+   "status": "transmitting",
+   "catnum": 101185,
+   "g2_phase": 268,
+   "orbit": "tle",
+   "measured_utc": "2026-12-10T02:49:31Z",
+   "source": "site census: 599 s track of PRN 269 at the TLE Doppler (median residual 0.4 Hz)",
+   "sep_deg": 78.3,
+   "ref_input": 116,
+   "note": "site census new_code",
+   "last_observed_utc": "2026-12-10T02:49:31Z",
+   "last_checked_utc": "2026-12-10T02:49:31Z",
+   "last_checked_sep_deg": 78.3,
+   "passes_found": 1,
+   "passes_silent": 0,
+   "passes": [
+    ["2026-12-10T02:49:31Z", 78.3, true]
+   ]
+  },
   "DIGUI-224": {
    "status": "transmitting",
    "status_basis": "site census start: site A 12-10T02:32Z el23 cn0 45.9 679s (2026-12-10T02:36:00Z)",
@@ -5324,6 +5343,9 @@
   ],
   "DIGUI-224": [
    ["2026-12-10T02:36:00Z", true, "site census start: site A 12-10T02:32Z el23 cn0 45.9 679s"]
+  ],
+  "DIGUI-223": [
+   ["2026-12-10T02:49:31Z", true, "site census: a census track of an object not in the library"]
   ]
  },
  "rejected": {
