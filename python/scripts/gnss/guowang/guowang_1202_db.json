@@ -2698,7 +2698,6 @@
   },
   "DIGUI-121": {
    "status": "no_transmission",
-   "status_basis": "site census stop: site C 12-09T16:55Z el87 exp52.3/thr41.0 cov710s; site C 12-09T18:49Z el59 exp52.6/thr39.7 cov720s; site C 12-09T20:42Z el21 exp47.4/thr41.5 cov410s (2026-12-09T20:51:25Z)",
    "catnum": 67061,
    "g2_phase": 1292,
    "theta_us": 7.2726,
@@ -2711,16 +2710,17 @@
    "ref_input": 116,
    "drift_ns_s": 3.46,
    "last_observed_utc": "2026-11-19T00:59:30Z",
-   "last_checked_utc": "2026-12-05T15:30:45Z",
-   "last_checked_sep_deg": 1.1,
+   "last_checked_utc": "2026-12-10T18:26:15Z",
+   "last_checked_sep_deg": 0.6,
    "passes_found": 3,
-   "passes_silent": 2,
+   "passes_silent": 3,
    "passes": [
     ["2026-11-04T05:32:43Z", 0.15, true],
     ["2026-11-11T03:32:47Z", 2.62, false],
     ["2026-11-13T22:03:58Z", 0.68, true],
     ["2026-11-19T00:59:30Z", 1.66, true],
-    ["2026-12-05T15:30:45Z", 1.1, false]
+    ["2026-12-05T15:30:45Z", 1.1, false],
+    ["2026-12-10T18:26:15Z", 0.6, false]
    ]
   },
   "DIGUI-122": {
@@ -5387,15 +5387,16 @@
    "catnum": 101328,
    "g2_phase": null,
    "last_observed_utc": null,
-   "last_checked_utc": "2026-12-02T01:34:45Z",
-   "last_checked_sep_deg": 3.9,
+   "last_checked_utc": "2026-12-10T18:18:10Z",
+   "last_checked_sep_deg": 1.1,
    "passes_found": 0,
-   "passes_silent": 4,
+   "passes_silent": 5,
    "passes": [
     ["2026-11-13T03:26:35Z", 1.56, false],
     ["2026-11-22T04:40:35Z", 0.5, false],
     ["2026-11-29T21:57:45Z", 2.3, false],
-    ["2026-12-02T01:34:45Z", 3.9, false]
+    ["2026-12-02T01:34:45Z", 3.9, false],
+    ["2026-12-10T18:18:10Z", 1.1, false]
    ]
   },
   "JISHU-SHIYAN-4A": {
