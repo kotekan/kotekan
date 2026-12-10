@@ -23,6 +23,7 @@
     overlapping emits holds whole frames; CNAV merges an emit into the island it overlaps, so
     its decode window spans enough symbols, and its cache cap trims the oldest island it keeps
     rather than dropping it whole.
+  * GLONASS L3OC keeps decoding after its symbol history restarts on a new grid.
 """
 import contextlib
 import io
@@ -42,6 +43,7 @@ import bcnav3_predictor  # noqa: E402
 import bds_d1_predictor  # noqa: E402
 import cnav2_predictor  # noqa: E402
 import cnav_predictor  # noqa: E402
+import glonass_l3oc_predictor  # noqa: E402
 import sbas_l5_predictor  # noqa: E402
 import fnav_predictor  # noqa: E402
 import inav_predictor  # noqa: E402
@@ -110,6 +112,34 @@ class TestOffGridEmits(unittest.TestCase):
         self.assertEqual(len(st.hist), n, "nor merge its symbols")
         self._emit(h, 100.401 + 0.2 * (h.grid_debounce - 1))
         self.assertEqual(st.restarts, restarts + 1, "a lasting shift restarts on the new grid")
+
+    def test_l3oc_decodes_after_grid_restart(self):
+        """After a restart the history's slots count from the new grid's origin, below the
+        old grid's: L3OC's decode throttle must not wait for them to catch up."""
+        pred = glonass_l3oc_predictor.GloL3ocPredictor()
+        rng = np.random.RandomState(3)
+        calls = []
+
+        def emit(t0):
+            sg = rng.choice([-1, 1], 1500)
+            obs = {"utc_ref": t0, "rec_dt": 0.001, "phase": 0, "br": 5}
+            obs["bits"] = [[i, int(v)] for i, v in enumerate(sg)]
+            pred.ingest(4, obs)
+
+        def decode_strings(hist):
+            calls.append(len(hist))
+            return []
+
+        with mock.patch.object(
+            glonass_l3oc_predictor, "decode_strings", decode_strings
+        ):
+            for k in range(20):
+                emit(100.0 + 5.0 * k)
+            n = len(calls)
+            for k in range(pred.grid_debounce + 3):  # 2 ms, 0.4 symbol off the grid
+                emit(200.002 + 5.0 * k)
+        self.assertEqual(pred._p[4].restarts, 2)
+        self.assertGreater(len(calls), n, "no decode after the grid restart")
 
 
 class TestPerPrnGate(unittest.TestCase):

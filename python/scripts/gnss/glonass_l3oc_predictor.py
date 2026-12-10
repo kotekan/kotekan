@@ -156,7 +156,6 @@ class _PrnState(HistoryState):
         self.strings = {}  # OMV -> (type, bits, t_decoded, string start on the host clock)
         self.n_str = 0  # distinct CRC-valid strings
         self.n_unhealthy = 0
-        self.last_len = 0  # history length at the last decode
         self.eph = None
 
 
@@ -177,10 +176,11 @@ class GloL3ocPredictor(SymbolHistory):
             st.sym_s = sym_s
 
     def _decode(self, prn, st):
+        # scan restarts with the history, whose slots count from a new grid's origin
         end = st.s0 + len(st.hist)
-        if end - st.last_len < DECODE_EVERY and st.last_len > 0:
+        if end - st.scan < DECODE_EVERY:
             return
-        st.last_len = end
+        st.scan = end
         now = time.time()
         for i, w in decode_strings(st.hist):
             h = header(w)
