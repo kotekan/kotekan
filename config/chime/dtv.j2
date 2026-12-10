@@ -85,5 +85,8 @@
             frames_per_file: 16384
             # The small json metadata of every frame, instead of the full chordMetadata.
             record_per_frame_metadata: true
+            # bitshuffle+zstd makes these small per-frame chunks larger (3.6 kB against 1.7 kB
+            # per frame for 16 frequencies) and is slow on the CHIME upgrade nodes.
+            use_compression: false
 {% endfor %}
 {% endif %}
