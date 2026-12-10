@@ -16,7 +16,6 @@
 #include "fmt.hpp" // for compile_string_to_view
 
 #include <array>          // for array
-#include <complex>        // for complex
 #include <cstddef>        // for ptrdiff_t
 #include <cstdint>        // for int8_t, uint16_t, uint64_t, uintptr_t
 #include <driver_types.h> // for cudaEvent_t
@@ -42,16 +41,17 @@ using kotekan::div_noremainder;
  * component keeps both effects below 1% up to 30 times the noise power. The number of clipped
  * samples is not reported.
  *
- * The beams are read from the baseband beamformer's per-frame output, and one frame of the PL mask
- * ring buffer is claimed with each frame of beams; the two must start at the same FPGA sample.
+ * The beams are read from the baseband beamformer's per-frame output, which must be int8 (the
+ * chord and pathfinder setups). One frame of the PL mask ring buffer is claimed with each frame
+ * of beams; the two must start at the same FPGA sample.
  *
  * @par GPU Memory
  * @gpu_mem Input baseband beams
  *   @gpu_mem_buffer    @c array
  *   @gpu_mem_quantity  @c J
- *   @gpu_mem_type      @c cint8
- *   @gpu_mem_dim_name  [@c Thi][@c B][@c F][@c P][@c T]
- *   @gpu_mem_shape     [1][@c bb_num_beams][@c num_frequencies][2][@c num_times]
+ *   @gpu_mem_type      @c int8
+ *   @gpu_mem_dim_name  [@c Thi][@c B][@c F][@c P][@c T][@c C]
+ *   @gpu_mem_shape     [1][@c bb_num_beams][@c num_frequencies][2][@c num_times][2]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Input baseband beamformer PL mask
  *   @gpu_mem_buffer    @c ring
@@ -102,7 +102,7 @@ private:
     const int bb_num_beams;
 
     // Buffers
-    NDArrayBuffer<std::complex<std::int8_t>, 5> bb_beams;
+    NDArrayBuffer<std::int8_t, 6> bb_beams;
     NDArrayRingBuffer<kotekan::uint1x8_t, 4> bb_pl_mask;
     NDArrayBuffer<std::uint16_t, 3> bb_power;
 };
@@ -124,9 +124,9 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
     bb_num_beams(config.get<int>(unique_name, "bb_num_beams")),
     // Buffers
     bb_beams(config.get<std::string>(unique_name, "bb_beams_name"), "J",
-             std::array<std::ptrdiff_t, 5>{1, bb_num_beams, num_frequencies, 2, num_times},
-             std::array<std::string, 5>{"Thi", "B", "F", "P", "T"},
-             std::array<std::ptrdiff_t, 5>{num_times, 1, 1, 1, 1}, *this),
+             std::array<std::ptrdiff_t, 6>{1, bb_num_beams, num_frequencies, 2, num_times, 2},
+             std::array<std::string, 6>{"Thi", "B", "F", "P", "T", "C"},
+             std::array<std::ptrdiff_t, 6>{num_times, 1, 1, 1, 1, 1}, *this),
     bb_pl_mask(config.get<std::string>(unique_name, "bb_pl_mask_name"), "bb_pl_mask",
                std::array<std::ptrdiff_t, 4>{buffer_depth * div_noremainder(num_times, 64),
                                              num_frequencies, 2, 64 / 8},
@@ -201,7 +201,7 @@ cudaEvent_t cudaBasebandBeamPower::execute(cudaPipelineState& /*pipestate*/,
 
     const std::ptrdiff_t ringbuf_size = bb_pl_mask.get_ndarray().extent(0);
     launch_bb_power(reinterpret_cast<std::uint16_t*>(bb_power.get_ndarray().data()),
-                    reinterpret_cast<const std::int8_t*>(bb_beams.get_ndarray().data()),
+                    bb_beams.get_ndarray().data(),
                     reinterpret_cast<const std::uint64_t*>(bb_pl_mask.get_ndarray().data()),
                     bb_num_beams, num_frequencies, num_times, num_times_per_output, ringbuf_size,
                     bb_pl_mask.get_read_valid().begin() % ringbuf_size,

@@ -127,8 +127,9 @@ else
     @assert false
 end
 
-# The beams are int8 for CHORD and the pathfinder. The other setups keep CHIME's baseband format:
-# int4, offset encoded, with the real and imaginary parts swapped.
+# The beams are int8 for CHORD and the pathfinder, with a complex axis as the phases have. The other
+# setups keep CHIME's baseband format: int4, offset encoded, with the real and imaginary parts
+# swapped.
 const J_bits = setup ∈ (:chord, :pathfinder, :smallfinder) ? 8 : 4
 const J_max = J_bits == 8 ? 127 : 7
 const J_memory_type = J_bits == 8 ? Int8x4 : Int4x8
@@ -1350,9 +1351,11 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                     ),
                     Dict(
                         "name" => "J",
-                        "type" => J_bits == 8 ? "cint8" : "int4x2_swapped_withoffset",
+                        "type" => J_bits == 8 ? "int8" : "int4x2_swapped_withoffset",
                         "kotekan_name" => "bb_beams_name",
                         "axes" => [
+                            (J_bits == 8 ?
+                             [Dict("label" => "C", "length" => C, "dimscaling" => 1)] : [])...,
                             Dict("label" => "T", "length" => Tout, "dimscaling" => 1),
                             Dict("label" => "P", "length" => P, "dimscaling" => 1),
                             Dict("label" => "F", "length" => F, "dimscaling" => 1),
@@ -1456,7 +1459,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                 Sval = S_memory[(freq * P + polr) * B + beam + 1]
                 Jval = scale(Aval * Eval, Sval)
                 # Let some values saturate to test clamping
-                Jmax = iter % 8 == 0 ? typemax(Int) : 7
+                Jmax = iter % 8 == 0 ? typemax(Int) : J_max
                 0 < max(abs(Jval.re), abs(Jval.im)) ≤ Jmax && break
             end
             println("    freq=$freq polr=$polr time=$time dish=$dish beam=$beam Eval=$Eval Aval=$Aval Sval=$Sval Jval=$Jval")

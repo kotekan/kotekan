@@ -77,12 +77,12 @@ host_bb_scale_ringbuffer:
 host_bb_beams_buffer:
     kotekan_buffer: ndarray
     num_frames: buffer_depth
-    # frame_size: num_times * num_polarizations * num_frequencies * bb_num_beams
-    value_type: cint8
-    extents: [1, bb_num_beams, num_frequencies, num_polarizations, num_times]
+    # frame_size: 2 * num_times * num_polarizations * num_frequencies * bb_num_beams
+    value_type: int8
+    extents: [1, bb_num_beams, num_frequencies, num_polarizations, num_times, 2]
     quantity_name: "J"
-    dimnames: ["Thi", "B", "F", "P", "T"]
-    dimscalings: [num_times, 1, 1, 1, 1]
+    dimnames: ["Thi", "B", "F", "P", "T", "C"]
+    dimscalings: [num_times, 1, 1, 1, 1, 1]
     metadata_pool: main_pool
 
 host_bb_pl_mask_ringbuffer:

@@ -191,7 +191,7 @@ REGISTER_KOTEKAN_STAGE(testBasebandBeamPower);
  * frames, if they held a lost sample and a power that is neither 0 nor saturated.
  *
  * @par Buffers
- * @buffer bb_beams    The beams, [Thi=1][B][F][P][T], cint8
+ * @buffer bb_beams    The beams, [Thi=1][B][F][P][T][C], int8
  * @buffer bb_pl_mask  The PL mask of the beams, [Thi64][F][P][Tlo64], uint1; `num_times` samples
  *                     per frame
  * @buffer bb_power    The power, [Tbp][B][F], uint16

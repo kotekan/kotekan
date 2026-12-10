@@ -18,7 +18,7 @@
 _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES2_S5_S5_:
 
 .text._Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES2_S5_S5_:
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1086
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1087
         IMAD.MOV.U32 R1, RZ, RZ, c[0x0][0x28] ;
 ; Location ./int.jl:519
         IMAD.MOV.U32 R2, RZ, RZ, c[0x0][0x2c] ;
@@ -65,12 +65,12 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R29, SR_TID.Y ;
         IMAD.MOV.U32 R31, RZ, RZ, 0x4 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         IMAD.MOV.U32 R0, RZ, RZ, c[0x0][0x170] ;
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         S2R R2, SR_CTAID.X ;
         S2R R16, SR_TID.X ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         ISETP.GT.U32.AND P0, PT, R0, 0x7fff, PT ;
 ; Location ./int.jl:87
         IMAD R3, R2, 0x4, R29 ;
@@ -79,7 +79,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         IMAD.MOV.U32 R3, RZ, RZ, 0x1 ;
         IMAD.WIDE.U32 R24, R24, R31, c[0x0][0x1f8] ;
         STG.E [R24.64], R3 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
     @P0 BRA `(.L_x_4) ;
         IMAD.MOV.U32 R3, RZ, RZ, c[0x0][0x174] ;
         ISETP.GT.AND P0, PT, R3.reuse, 0xffff, PT ;
@@ -88,7 +88,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         ISETP.LT.OR P0, PT, R3, c[0x0][0x170], P0 ;
 ; Location ./promotion.jl:637
         LOP3.LUT P1, RZ, R0, 0x7f, RZ, 0xc0, !PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
    @!P1 BRA !P0, `(.L_x_5) ;
 
 .L_x_4:
@@ -127,7 +127,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         LDG.E R18, [R18.64] ;
 ; Location ./int.jl:520
         LOP3.LUT R0, R17, R18, RZ, 0xfc, !PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         ISETP.GT.AND P0, PT, R0, -0x1, PT ;
     @P0 BRA `(.L_x_7) ;
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
@@ -149,7 +149,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         BPT.TRAP 0x1 ;
 
 .L_x_7:
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         LOP3.LUT P0, RZ, R16, RZ, R29, 0xfa, !PT ;
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         IMAD.WIDE.U32 R8, R2, R31, c[0x0][0x218] ;
@@ -199,15 +199,15 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         PRMT R10, R0, 0x7351, R5 ;
         PRMT R9, R3, 0x6240, R6 ;
         PRMT R11, R3, 0x7351, R6 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R0, R7, R12, !P0 ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         BRA.DIV ~URZ, `(.L_x_9) ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R6, R10, R13, !P0 ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         SHFL.BFLY PT, R3, R0, 0x4, 0x1f ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R15, R9, R8, !P0 ;
         SEL R19, R11, R14, !P0 ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
@@ -219,7 +219,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 ; Location ./int.jl:520
         IMAD.MOV.U32 R0, RZ, RZ, c[0x0][0x174] ;
         ISETP.GT.AND P1, PT, R0, c[0x0][0x170], PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
    @!P1 BRA `(.L_x_10) ;
         SEL R4, R13, R6, !P0 ;
         IMAD.SHL.U32 R47, R29, 0x10, RZ ;
@@ -354,7 +354,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 ; Location ./promotion.jl:637
         UIADD3 UR4, UR4, 0x220, URZ ;
         UISETP.NE.AND UP0, UPT, UR4, 0x880, UPT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         PLOP3.LUT P1, PT, PT, PT, UP0, 0x80, 0x0 ;
 ; Location ./int.jl:353
         LOP3.LUT R13, R12, 0xf0f0f0f, RZ, 0xc0, !PT ;
@@ -445,7 +445,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 ; Location ./promotion.jl:637
         IADD3 R46, R46, 0x480, RZ ;
         IADD3 R48, R48, 0x480, RZ ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
     @P1 BRA `(.L_x_11) ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/synchronization.jl:17
         BAR.SYNC.DEFER_BLOCKING 0x0 ;
@@ -855,7 +855,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 ; Location ./intfuncs.jl:1340
         ISETP.GT.U32.AND P2, PT, R50, -0x7f, PT ;
         ISETP.GT.U32.AND P6, PT, R51, -0x7f, PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R12, R22, R59, !P4 ;
 ; Location ./intfuncs.jl:1340
         ISETP.GT.AND.EX P2, PT, R52, -0x1, PT, P2 ;
@@ -876,11 +876,11 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         I2IP.S16.S32.SAT R20, R57, R20, RZ ;
         I2IP.S16.S32.SAT R21, R56, R21, RZ ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R13, R59, R12, !P4 ;
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         PRMT R20, R20, 0x6240, R21 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R58, R12, R22, !P4 ;
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         PRMT R21, R23.reuse, 0x5410, R20.reuse ;
@@ -891,7 +891,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         PRMT R12, R13.reuse, 0x5410, R58.reuse ;
         PRMT R13, R13, 0x7632, R58 ;
         LOP3.LUT P5, RZ, R16, 0x2, RZ, 0xc0, !PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R59, R22, R21, !P4 ;
         SEL R58, R13, R12, !P5 ;
 ; Location ./int.jl:301
@@ -904,7 +904,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         LOP3.LUT R20, R20, 0xffe, RZ, 0xc0, !PT ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         SHFL.BFLY PT, R58, R58, 0x2, 0x1f ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R21, R21, R60, !P4 ;
         SEL R60, R60, R22, !P4 ;
         SEL R12, R12, R58, !P5 ;
@@ -915,7 +915,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
 ; Location ./int.jl:87
         LOP3.LUT R22, R43, R20, RZ, 0xfc, !PT ;
         IMAD.IADD R20, R42, 0x1, R20 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R60, R59, R58, !P5 ;
 ; Location /home/jmertens/.julia/packages/LLVM/eBGq5/src/interop/base.jl:39
         LEA R22, P4, R22, c[0x0][0x1d8], 0x2 ;
@@ -932,7 +932,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         SEL R12, R55, RZ, P3 ;
 ; Location ./promotion.jl:637
         ISETP.NE.AND P3, PT, R34, 0x80, PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R14, R58, R60, !P5 ;
         SEL R15, R60, R59, !P5 ;
 ; Location ./intfuncs.jl:1340
@@ -946,14 +946,14 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         ISETP.NE.U32.AND P2, PT, R56, R51, PT ;
         ISETP.NE.OR.EX P1, PT, R13, R52, P1, P0 ;
         ISETP.NE.OR.EX P0, PT, R12, R53, P1, P2 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
    @!P3 CALL.REL.NOINC `(.L_x_12) ;
         BRA `(.L_x_13) ;
 
 .L_x_12:
 ; Location ./promotion.jl:637
         ISETP.NE.AND P1, PT, R28, 0x7f80, PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
    @!P1 BRA `(.L_x_14) ;
 ; Location ./range.jl:921
         IADD3 R28, R28, 0x80, RZ ;
@@ -961,7 +961,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         IADD3 R12, R28, c[0x0][0x170], RZ ;
 ; Location ./int.jl:520
         ISETP.GE.AND P1, PT, R12, c[0x0][0x174], PT ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
     @P1 CALL.REL.NOINC `(.L_x_14) ;
         BRA `(.L_x_15) ;
 
@@ -978,7 +978,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         S2R R3, SR_TID.Y ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/synchronization.jl:46
         BAR.RED.OR.DEFER_BLOCKING 0x0, P0 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         LOP3.LUT R4, R0, RZ, R3.reuse, 0xfa, !PT ;
 ; Location ./int.jl:87
         IMAD R3, R2, 0x4, R3 ;
@@ -993,7 +993,7 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
    @!P0 IMAD.MOV.U32 R7, RZ, RZ, 0x1 ;
    @!P0 STG.E [R2.64], R7 ;
         STG.E [R4.64], RZ ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1091
         EXIT ;
 
 .L_x_9:
@@ -1004,19 +1004,19 @@ _Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EE
         IMAD.MOV.U32 R25, RZ, RZ, -0x1 ;
         CALL.REL.NOINC `($__internal_0_$__cuda_sm70_shflsync_bfly) ;
         IMAD.MOV.U32 R3, RZ, RZ, R19 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R0, R10, R13, !P0 ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         MOV R4, 0x2850 ;
         CALL.REL.NOINC `($__internal_0_$__cuda_sm70_shflsync_bfly) ;
         IMAD.MOV.U32 R6, RZ, RZ, R19 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R0, R9, R8, !P0 ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         MOV R4, 0x2890 ;
         CALL.REL.NOINC `($__internal_0_$__cuda_sm70_shflsync_bfly) ;
         IMAD.MOV.U32 R15, RZ, RZ, R19 ;
-; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1089
+; Location /tmp/jmertens-bb-int8/julia/kernels/bb.jl:1090
         SEL R0, R11, R14, !P0 ;
 ; Location /home/jmertens/.julia/packages/CUDA/bjncr/src/device/intrinsics/warp.jl:29
         MOV R4, 0x28d0 ;

@@ -47,8 +47,7 @@
  * largest weight has |A| = 127.5, and bad feeds do not count. The scale S then makes the noise of
  * each beam the same, whatever the gains and bad feeds: S = bb_gain 2^24 / sqrt(Σ |A|^2), from
  * the quantized phases of that beam, frequency and polarization. With inputs of equal noise
- * sigma, a beam has noise bb_gain sigma before quantization to int4. S is 0 for a beam that is
- * off.
+ * sigma, a beam has noise bb_gain sigma before quantization. S is 0 for a beam that is off.
  *
  * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
  * frame. For each gains frame, a log line gives the first FPGA sample it applies to.
@@ -62,7 +61,7 @@
  *
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
  * @conf bb_gain             Double. The noise of a beam in units of the noise of an input,
- *                           before quantization to int4.
+ *                           before quantization.
  * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
  *                           given, they are the `coarse_freq` of the first beam position frame
  *                           (setBBBeams copies them from its metadata source).

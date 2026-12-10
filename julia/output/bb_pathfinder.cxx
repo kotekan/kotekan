@@ -235,8 +235,9 @@ private:
     //
     // J: bb_beams_name
     static constexpr const char* J_quantity = "J";
-    static constexpr kotekan::DataType J_type = kotekan::cint8;
+    static constexpr kotekan::DataType J_type = kotekan::int8;
     enum J_indices {
+        J_index_C,
         J_index_T,
         J_index_P,
         J_index_F,
@@ -245,13 +246,13 @@ private:
         J_rank,
     };
     static constexpr std::array<const char*, J_rank> J_labels = {
-        "T", "P", "F", "B", "Thi",
+        "C", "T", "P", "F", "B", "Thi",
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_lengths = {
-        8192, 2, 384, 16, 1,
+        2, 8192, 2, 384, 16, 1,
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_dimscalings = {
-        1, 1, 1, 1, 8192,
+        1, 1, 1, 1, 1, 8192,
     };
     static constexpr auto J_calc_stride = [](int dim) {
         std::ptrdiff_t str = 1;
@@ -260,8 +261,9 @@ private:
         return str;
     };
     static constexpr std::array<std::ptrdiff_t, J_rank + 1> J_strides = {
-        J_calc_stride(J_index_T), J_calc_stride(J_index_P),   J_calc_stride(J_index_F),
-        J_calc_stride(J_index_B), J_calc_stride(J_index_Thi), J_calc_stride(J_rank),
+        J_calc_stride(J_index_C), J_calc_stride(J_index_T), J_calc_stride(J_index_P),
+        J_calc_stride(J_index_F), J_calc_stride(J_index_B), J_calc_stride(J_index_Thi),
+        J_calc_stride(J_rank),
     };
     static constexpr std::ptrdiff_t J_length = J_strides[J_rank];
     static constexpr std::ptrdiff_t J_length_in_bytes = type_total_bytes(J_type) * J_length;
