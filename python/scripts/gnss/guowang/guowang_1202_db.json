@@ -4912,7 +4912,8 @@
    ]
   },
   "DIGUI-226": {
-   "status": "no_transmission",
+   "status": "transmitting",
+   "status_basis": "site census start: site A 12-10T02:07Z el30 cn0 44.5 373s (2026-12-10T02:16:45Z)",
    "catnum": 101188,
    "g2_phase": 302,
    "orbit": "tle",
@@ -5300,6 +5301,9 @@
   ],
   "DIGUI-122": [
    ["2026-12-09T16:41:50Z", false, "site census stop: chord no_power 11-17T01:41Z 1.7deg; chord no_power 11-18T01:08Z 4.9deg; chord no_power 12-01T21:08Z 0.9deg; chord no_power 12-08T19:09Z 3.5deg"]
+  ],
+  "DIGUI-226": [
+   ["2026-12-10T02:16:45Z", true, "site census start: site A 12-10T02:07Z el30 cn0 44.5 373s"]
   ]
  },
  "rejected": {
