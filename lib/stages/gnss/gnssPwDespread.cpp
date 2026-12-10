@@ -14,7 +14,7 @@ constexpr double TWO_PI = 6.283185307179586;
 // The mix table's amplitude: its products with int8 input stay far inside int32.
 constexpr double MIX_SCALE = 2048.0;
 // Samples per block of running sum, sized to stay in cache.
-constexpr size_t BLOCK = 65536;
+constexpr size_t BLOCK = 16384;
 // The loop's largest step, chips.
 constexpr double MAX_STEP = 0.25;
 // 32.32 fixed point.
@@ -22,6 +22,26 @@ constexpr double FIX = 4294967296.0;
 // Taps a search may have, and chips a dump may have.
 constexpr size_t MAX_TAPS = 64;
 constexpr int MAX_DUMP_CHIPS = 63;
+
+// Dumps between exact refreshes of a satellite's carrier wipe and code rate.
+constexpr int REFRESH = 256;
+
+// A code's chips packed 64 a word, continued past the period by one word.
+std::vector<uint64_t> pack(const std::vector<uint8_t>& chips) {
+    const size_t n = chips.size(), words = n / 64 + 2;
+    std::vector<uint64_t> w(words, 0);
+    for (size_t k = 0; k < 64 * words; ++k)
+        if (chips[k % n])
+            w[k / 64] |= (uint64_t)1 << (k % 64);
+    return w;
+}
+
+// The 64 chips of packed code @p w from chip @p i on.
+inline uint64_t window(const std::vector<uint64_t>& w, int64_t i) {
+    const size_t q = (size_t)(i >> 6);
+    const int r = (int)(i & 63);
+    return r ? (w[q] >> r) | (w[q + 1] << (64 - r)) : w[q];
+}
 
 int64_t floor_div(int64_t a, int64_t b) {
     int64_t q = a / b;
@@ -46,6 +66,8 @@ PwDespread::PwDespread(double sample_rate, double lo_hz, double carrier_hz, cons
         || _p.max_searching < 1 || 2 * (size_t)(_p.search_chips / _p.search_step) + 2 > MAX_TAPS)
         throw std::invalid_argument("PwDespread: bad search, loop or axis settings");
     _week_dumps = gps_p::WEEK_CHIPS / _p.dump_chips;
+    _x1 = pack(_tables.x1);
+    _x2 = pack(_tables.x2);
 
     const int64_t fs = std::llround(sample_rate), off = std::llround(carrier_hz - lo_hz);
     if (std::fabs(sample_rate - (double)fs) > 1e-3
@@ -74,6 +96,7 @@ PwDespread::PwDespread(double sample_rate, double lo_hz, double carrier_hz, cons
                         + 1.0;
     _lookbehind = (size_t)std::ceil(back / _chip_per_sample / 0.99) + 8;
     _sum.assign(2 * (_lookbehind + BLOCK + 1), 0);
+    _mixed.assign(2 * BLOCK, 0);
 }
 
 double PwDespread::doppler_at(const Sat& s, double dt) const {
@@ -103,6 +126,7 @@ void PwDespread::seed(Sat& s, int64_t x) {
     const double ai = std::floor(adv);
     s.pos_int = x + (int64_t)ai;
     s.pos_frac = adv - ai;
+    s.refresh = 0;
     const int64_t w = floor_div(j, _week_dumps);
     s.week = m.week + (int)w;
     s.j = j - w * _week_dumps;
@@ -132,6 +156,7 @@ void PwDespread::set_models(const std::vector<PwModel>& models) {
         auto it = _sats.find(m.prn);
         Sat s = it == _sats.end() ? Sat() : std::move(it->second);
         s.model = m;
+        s.refresh = 0;
         next[m.prn] = std::move(s);
     }
     _sats.swap(next);
@@ -143,6 +168,7 @@ void PwDespread::shift(Sat& s, double chips) {
     const double f = s.pos_frac - chips / rate, fi = std::floor(f);
     s.pos_int += (int64_t)fi;
     s.pos_frac = f - fi;
+    s.refresh = 0;
 }
 
 void PwDespread::end_window(Sat& s) {
@@ -268,11 +294,19 @@ bool PwDespread::run_window(Sat& s, std::vector<PwRecord>& out) {
     const int prompt = s.state == State::TRACK ? 0 : -1;
     const int64_t lo_ok = std::max(_base, _valid_from);
     uint32_t mask[MAX_DUMP_CHIPS];
-    int64_t idx[MAX_DUMP_CHIPS + 1];
     while (s.n_dumps < s.window_dumps) {
-        const double dn = (double)(s.pos_int - s.model.sample) + s.pos_frac;
-        const double step =
-            1.0 / (_chip_per_sample + _chip_per_cycle * doppler_at(s, dn / _fs) / _fs);
+        if (s.refresh <= 0) {
+            // The wipe at this dump's middle and its turn per dump, and the code rate: exact
+            // here and held for REFRESH dumps, over which the Doppler moves by microhertz.
+            const double dn = (double)(s.pos_int - s.model.sample) + s.pos_frac;
+            s.step = 1.0 / (_chip_per_sample + _chip_per_cycle * doppler_at(s, dn / _fs) / _fs);
+            const double mid = (dn + 0.5 * N * s.step) / _fs;
+            const double c = carrier_at(s, mid);
+            s.rot = std::polar(1.0, -TWO_PI * (c - std::floor(c)));
+            s.rot_step = std::polar(1.0, -TWO_PI * N * s.step / _fs * doppler_at(s, mid));
+            s.refresh = REFRESH;
+        }
+        const double step = s.step;
         const int64_t lo = s.pos_int + (int64_t)std::ceil(s.pos_frac - o_max * step);
         const int64_t hi = s.pos_int + (int64_t)std::ceil(s.pos_frac + (N - o_min) * step);
         if (hi > _end)
@@ -287,18 +321,26 @@ bool PwDespread::run_window(Sat& s, std::vector<PwRecord>& out) {
             // This dump's P chips as sign masks. X2's index is negative only in the week's
             // first PRN chips, where X2 holds its last chip.
             const int64_t k0 = s.j * N;
-            int64_t i1 = k0 % gps_p::X1_CHIPS;
-            int64_t i2 = k0 - s.model.prn;
-            if (i2 >= 0)
-                i2 %= gps_p::X2_CHIPS;
-            for (int c = 0; c < N; ++c) {
-                const uint8_t x2 = i2 < 0 ? _tables.x2.back() : _tables.x2[(size_t)i2];
-                mask[c] = (_tables.x1[(size_t)i1] ^ x2) ? 0xFFFFFFFFu : 0u;
-                if (++i1 == gps_p::X1_CHIPS)
-                    i1 = 0;
-                if (++i2 == gps_p::X2_CHIPS)
-                    i2 = 0;
+            if (s.code_j != s.j) {
+                s.i1 = k0 % gps_p::X1_CHIPS;
+                s.i2 = k0 - s.model.prn;
+                if (s.i2 >= 0)
+                    s.i2 %= gps_p::X2_CHIPS;
             }
+            if (s.i2 >= 0) {
+                const uint64_t bits = window(_x1, s.i1) ^ window(_x2, s.i2);
+                for (int c = 0; c < N; ++c)
+                    mask[c] = 0u - (uint32_t)(bits >> c & 1);
+            } else {
+                for (int c = 0; c < N; ++c)
+                    mask[c] = _tables.chip(s.model.prn, k0 + c) ? 0xFFFFFFFFu : 0u;
+            }
+            // The next dump's code indices.
+            s.code_j = s.j + 1;
+            if ((s.i1 += N) >= gps_p::X1_CHIPS)
+                s.i1 -= gps_p::X1_CHIPS;
+            if ((s.i2 += N) >= gps_p::X2_CHIPS)
+                s.i2 -= gps_p::X2_CHIPS;
             // Chip c of tap t starts at the first sample at or after pos + (c - tap) * step:
             // in 32.32 fixed point from the dump's start.
             const int64_t at = s.pos_int - _base;
@@ -309,12 +351,12 @@ bool PwDespread::run_window(Sat& s, std::vector<PwRecord>& out) {
                     break;
                 int64_t x =
                     std::llround((s.pos_frac - s.taps[t] * step) * FIX) + ((int64_t)1 << 32) - 1;
-                for (int c = 0; c <= N; ++c, x += dfix)
-                    idx[c] = at + (x >> 32);
+                const uint32_t* sum = _sum.data() + 2 * at;
                 uint32_t re = 0, im = 0;
-                uint32_t pr = _sum[2 * idx[0]], pi = _sum[2 * idx[0] + 1];
+                uint32_t pr = sum[2 * (x >> 32)], pi = sum[2 * (x >> 32) + 1];
                 for (int c = 0; c < N; ++c) {
-                    const uint32_t nr = _sum[2 * idx[c + 1]], ni = _sum[2 * idx[c + 1] + 1];
+                    x += dfix;
+                    const uint32_t nr = sum[2 * (x >> 32)], ni = sum[2 * (x >> 32) + 1];
                     re += ((nr - pr) ^ mask[c]) - mask[c];
                     im += ((ni - pi) ^ mask[c]) - mask[c];
                     pr = nr;
@@ -324,16 +366,16 @@ bool PwDespread::run_window(Sat& s, std::vector<PwRecord>& out) {
                 s.power[t] += zr * zr + zi * zi;
                 ++s.count[t];
                 if ((int)t == prompt) {
-                    const double ph = -TWO_PI * carrier_at(s, (dn + 0.5 * N * step) / _fs);
-                    const double cs = std::cos(ph), sn = std::sin(ph);
-                    finish_dump(
-                        s,
-                        std::complex<float>((float)(zr * cs - zi * sn), (float)(zr * sn + zi * cs)),
-                        hi, out);
+                    const std::complex<double> z = std::complex<double>(zr, zi) * s.rot;
+                    finish_dump(s, std::complex<float>((float)z.real(), (float)z.imag()), hi, out);
                 }
             }
             ++s.n_dumps;
         }
+        s.rot *= s.rot_step;
+        if (skip > 1)
+            s.refresh = 0;
+        --s.refresh;
         const double f = s.pos_frac + (double)(skip * N) * step, fi = std::floor(f);
         s.pos_int += (int64_t)fi;
         s.pos_frac = f - fi;
@@ -357,15 +399,31 @@ void PwDespread::process(const int8_t* iq, size_t n, int64_t seq, std::vector<Pw
     for (size_t off = 0; off < n; off += BLOCK) {
         const size_t m = std::min(BLOCK, n - off);
         const int8_t* x = iq + 2 * off;
+        // The mix, in runs over which the table is contiguous (so that it vectorizes), then
+        // the running sum.
+        int32_t* y = _mixed.data();
         int64_t mi = (seq + (int64_t)off) % _mix_den;
+        for (size_t t = 0; t < m;) {
+            const size_t run = std::min(m - t, (size_t)(_mix_den - mi));
+            const int8_t* xp = x + 2 * t;
+            const int16_t* cp = _mix.data() + 2 * mi;
+            int32_t* yp = y + 2 * t;
+            for (size_t u = 0; u < run; ++u) {
+                const int32_t xr = xp[2 * u], xi = xp[2 * u + 1];
+                const int32_t cr = cp[2 * u], ci = cp[2 * u + 1];
+                yp[2 * u] = xr * cr - xi * ci;
+                yp[2 * u + 1] = xr * ci + xi * cr;
+            }
+            t += run;
+            mi = 0;
+        }
         uint32_t* s = _sum.data() + 2 * _lookbehind;
+        uint32_t ar = s[0], ai = s[1];
         for (size_t t = 0; t < m; ++t) {
-            const int32_t xr = x[2 * t], xi = x[2 * t + 1];
-            const int32_t cr = _mix[2 * mi], ci = _mix[2 * mi + 1];
-            s[2 * t + 2] = s[2 * t] + (uint32_t)(xr * cr - xi * ci);
-            s[2 * t + 3] = s[2 * t + 1] + (uint32_t)(xr * ci + xi * cr);
-            if (++mi == _mix_den)
-                mi = 0;
+            ar += (uint32_t)y[2 * t];
+            ai += (uint32_t)y[2 * t + 1];
+            s[2 * t + 2] = ar;
+            s[2 * t + 3] = ai;
         }
         _end = seq + (int64_t)(off + m);
 

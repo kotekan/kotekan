@@ -141,6 +141,14 @@ private:
         std::vector<double> taps, power; ///< taps[0] is the prompt in tracking
         std::vector<int64_t> count;      ///< dumps in each tap's power
         int stride = 1;                  ///< taps past the first run every stride dumps
+        // The carrier wipe and code rate, refreshed every REFRESH dumps: the next dump's wipe,
+        // its turn per dump, and the samples per chip.
+        std::complex<double> rot, rot_step;
+        double step = 0.0;
+        int refresh = 0;
+        // The X1 and X2 indices of dump code_j's first chip (X2's negative in the week's first
+        // PRN chips).
+        int64_t code_j = -1, i1 = 0, i2 = 0;
         int64_t n_dumps = 0, window_dumps = 0;
         int n_low = 0;
         double excess = 0.0;
@@ -172,6 +180,9 @@ private:
     double _fs, _chip_per_sample, _chip_per_cycle;
     PwParams _p;
     const gps_p::Tables& _tables;
+    // X1 and X2 packed 64 chips a word, chip k at bit k % 64 of word k / 64, and continued a
+    // word past their period, so that any 64-chip window of the periodic code is two words.
+    std::vector<uint64_t> _x1, _x2;
     int64_t _week_dumps;
     // The mix to the L2 carrier: sample n is multiplied by _mix[n mod _mix_den].
     int64_t _mix_den;
@@ -180,6 +191,7 @@ private:
     // Running sums: _sum[2 i], _sum[2 i + 1] is the mixed input summed over samples before
     // _base + i, valid from sample _valid_from.
     std::vector<uint32_t> _sum;
+    std::vector<int32_t> _mixed; ///< a block of mixed input
     int64_t _base = 0, _end = 0, _valid_from = 0;
     bool _have = false;
     std::map<int, Sat> _sats;
