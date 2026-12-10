@@ -23,6 +23,10 @@ It writes only the mask and ``dtv_stat``, with ``hdf5FileWrite`` and
 ``record_per_frame_metadata``, so each frame stores its json metadata rather than
 the full ``chordMetadata``. A restart keeps the earlier files: each run writes
 into its own ``acq_`` directory under ``dtv_output_dir``.
+For a build without HDF5, ``dtv_write_raw`` writes only ``dtv_stat``, with
+``rawFileWrite``. Each raw frame then carries the full ``chordMetadata`` (149 kB),
+about 13 GB per hour per GPU, and the files number on from the last one after a
+restart.
 
 ``DtvRfiMask`` accepts 8192- and 16384-sample blocks, and its RFImask has the
 shape ``[num_times/1024, F, 128]``. Both the visibility and count consumers

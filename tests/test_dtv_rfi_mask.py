@@ -681,6 +681,14 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
         for name in ("mask", "stat"):
             writer = domain["write_dtv"][name]
             assert writer["acq_dir"] is True and writer["record_per_frame_metadata"] is True
+    # without HDF5 only the statistic is written, as raw frames
+    raw = yaml.safe_load(
+        template.render(dtv_enabled=True, dtv_write_enabled=True, dtv_write_raw=True)
+    )
+    for numa in (0, 1):
+        writers = raw[f"numa_{numa}"]["write_dtv"]
+        assert list(writers) == ["stat"]
+        assert writers["stat"]["kotekan_stage"] == "rawFileWrite"
 
 
 @pytest.mark.parametrize("reject_finite", [False, True])

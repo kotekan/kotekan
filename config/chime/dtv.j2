@@ -9,6 +9,8 @@
   [n_peak, d_rho] to HDF5 under dtv_output_dir, with the metadata of every frame.
   Without it they have no consumer and each frame is dropped. The words are fixed
   (PilotProxy bind-fixed-words), so no product is recorded for calibration.
+  dtv_write_raw (default false) writes only dtv_stat, with rawFileWrite, for a build
+  without HDF5.
 -#}
 {% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") %}
 {% set dtv_output_dir = dtv_output_dir|default("/scratch/dtv") %}
@@ -72,7 +74,22 @@
           gpu_mem: dtv_stat_buffer
           out_buf: host_dtv_stat
 
-{% if dtv_write_enabled|default(false) %}
+{% if dtv_write_enabled|default(false) and dtv_write_raw|default(false) %}
+    # Every raw frame carries the full chordMetadata (149 kB), so dtv_mask, which is all
+    # zero since the detector decides nothing, is not written.
+    write_dtv:
+        stat:
+            kotekan_stage: rawFileWrite
+            in_buf: host_dtv_stat_buffer{{ numa_sfx }}
+            base_dir: {{ dtv_output_dir }}
+            # A restart numbers on from the last file instead of overwriting the previous run.
+            create_base_dir: true
+            continue_numbering: true
+            file_name: dtv_stat{{ numa_sfx }}
+            file_ext: raw
+            num_frames_per_file: 1024
+            allow_ndarray: true
+{% elif dtv_write_enabled|default(false) %}
     write_dtv:
 {% for product in ["mask", "stat"] %}
         {{ product }}:
