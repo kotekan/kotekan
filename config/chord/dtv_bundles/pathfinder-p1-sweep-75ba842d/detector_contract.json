@@ -1,0 +1,32 @@
+{
+  "detector_window_samples": 64,
+  "input_coordinate_system": "post_nyquist_zone_normalized",
+  "input_format": "complex_int4_packed_int8",
+  "input_preprocessing": {
+    "time_reverse_detector_windows_before_kernel": true
+  },
+  "num_weight_terms": 3,
+  "power_accumulator": "uint64",
+  "power_accumulator_bits": 64,
+  "reference_offset_bins": 2,
+  "reference_placement_summary": {
+    "channels_with_adaptive_reference": [],
+    "channels_with_dc_shifted_reference": [],
+    "channels_with_edge_wrapped_reference": [],
+    "channels_with_forbidden_tone_in_skipped_guard": [],
+    "forbidden_tone_policy": {
+      "forbidden_tone": "physical_data_dc"
+    },
+    "num_channels_with_adaptive_reference": 0,
+    "num_dc_shifted_references": 0,
+    "num_edge_wrapped_references": 0,
+    "num_forbidden_tone_in_skipped_guard": 0,
+    "reference_offset_bins": 2,
+    "reference_placement_status": "nominal",
+    "skipped_guard_bins": 1
+  },
+  "sample_bits_per_component": 4,
+  "schema_version": "pilotproxy_detector_contract_v3",
+  "skipped_guard_bins": 1,
+  "weight_coordinate_system": "post_nyquist_zone_normalization"
+}
