@@ -14,6 +14,7 @@
 #include <cstdint> // for int64_t, int8_t, int16_t, uint32_t
 #include <deque>   // for deque
 #include <map>     // for map
+#include <utility> // for pair
 #include <vector>  // for vector
 
 namespace gnss {
@@ -60,14 +61,14 @@ struct PwParams {
     double search_chips = 2.0;
     double search_step = 0.5;
     double ref_chips = 12.0;
-    double search_s = 2.0;
-    double detect_sigma = 6.0;
+    double search_s = 6.0;
+    double detect_sigma = 4.0;
     double dll_spacing = 0.5;
     double dll_s = 2.0;
     double dll_gain = 0.25;
     int tap_stride = 4;
     double lose_sigma = 3.0;
-    int lose_windows = 5;
+    int lose_windows = 30;
     double axis_s = 1.0;
     int max_searching = 2;
     double retry_s = 10.0;
@@ -83,6 +84,7 @@ struct PwStatus {
     double cn0_dbhz = 0.0;     ///< from excess; 0 before the first window
     double axis_cycles = 0.0;
     double carrier_corr_hz = 0.0; ///< the carrier loop's correction to the model
+    bool holding = false;         ///< tracking, with the loop holding: too weak to steer
     long long records = 0, searches = 0, losses = 0, broken = 0;
 };
 
@@ -103,11 +105,12 @@ struct PwStatus {
  * search. A peak over detect_sigma starts tracking there: an early/late loop on the dump
  * power at +-dll_spacing, run every dll_s with the code rate from the carrier model (so the
  * loop only follows the ionosphere's code-carrier divergence). Each record_dumps dumps that
- * start on a record boundary and see no gap make a record. lose_windows windows in a row
- * under lose_sigma, or a tracked phase more than search_chips + 2 chips off the model, send it
- * back to searching. A carrier loop measures the carrier the model leaves in the dumps (sum(z^2)
- * from one record to the next) and folds it into the wipe, so that the axis, estimated over
- * axis_s, holds still.
+ * start on a record boundary and see no gap make a record. A window under lose_sigma holds the
+ * loop (the code keeps the carrier-aided rate), so a weak satellite still sends its dumps; the
+ * last lose_windows windows together under lose_sigma, or a tracked phase more than
+ * search_chips + 2 chips off the model, send it back to searching. A carrier loop measures the
+ * carrier the model leaves in the dumps (sum(z^2) from one record to the next) and folds it into
+ * the wipe, so that the axis, estimated over axis_s, holds still.
  *
  * Not safe for concurrent use.
  */
@@ -163,7 +166,8 @@ private:
         int fll_n = 0;
         int64_t prev_j0 = -1;
         int64_t n_dumps = 0, window_dumps = 0;
-        int n_low = 0;
+        std::deque<std::pair<double, double>> recent; ///< (excess, sigma) of the last windows
+        bool holding = false; ///< the last window was under lose_sigma: the loop held
         int misses = 0;       ///< searches in a row that found nothing
         int64_t retry_at = 0; ///< input sample before which it does not search again
         double excess = 0.0;

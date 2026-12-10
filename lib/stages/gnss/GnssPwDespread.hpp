@@ -60,15 +60,18 @@
  * @conf search_chips   Double (default 2). The search's reach either side of the model, chips.
  * @conf search_step    Double (default 0.5). The search's step, chips.
  * @conf ref_chips      Double (default 12). The noise tap's offset, chips: off the correlation.
- * @conf search_s       Double (default 2). Seconds of dumps per search.
- * @conf detect_sigma   Double (default 6). A search's detection threshold.
+ * @conf search_s       Double (default 6). Seconds of dumps per search.
+ * @conf detect_sigma   Double (default 4). A search's detection threshold: with search_s 6,
+ *                      ~30.5 dB-Hz despread. A noise detection only sends noise dumps, which
+ *                      the node's coherence test drops, until the loss test ends it.
  * @conf dll_spacing    Double (default 0.5). The loop's early and late taps, chips.
  * @conf dll_s          Double (default 2). Seconds per loop step.
  * @conf dll_gain       Double (default 0.25). The loop's gain per step.
  * @conf tap_stride     Int (default 4). Tracking runs the early, late and noise taps every
  *                      tap_stride dumps.
- * @conf lose_sigma     Double (default 3). A loop step under this many sigma counts as low.
- * @conf lose_windows   Int (default 5). Low steps in a row that end tracking.
+ * @conf lose_sigma     Double (default 3). A loop window under this many sigma holds the loop.
+ * @conf lose_windows   Int (default 30). Tracking ends when these last windows together are
+ *                      under lose_sigma (60 s at dll_s 2).
  * @conf axis_s         Double (default 1). Seconds of dumps in each record's axis.
  * @conf max_searching  Int (default 2). Satellites searching at once.
  * @conf retry_s        Double (default 10). A satellite whose search found nothing searches

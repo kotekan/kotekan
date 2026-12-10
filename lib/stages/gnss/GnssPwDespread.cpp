@@ -257,6 +257,7 @@ void GnssPwDespread::get_status_callback(kotekan::connectionInstance& conn) {
                             {"cn0_dbhz", s.cn0_dbhz},
                             {"axis_cycles", s.axis_cycles},
                             {"carrier_corr_hz", s.carrier_corr_hz},
+                            {"holding", s.holding},
                             {"records", s.records},
                             {"searches", s.searches},
                             {"losses", s.losses},
