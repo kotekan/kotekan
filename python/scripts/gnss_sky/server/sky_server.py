@@ -2159,6 +2159,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "site": app["site"],
                     "name": app["name"],
                     "nav": app["nav"],
+                    "bar_key": app["bar_key"],
                     "chains": rx.config(),
                 }
             )
@@ -2232,6 +2233,13 @@ def main():
     )
     ap.add_argument("--broker", help="broker publisher, e.g. http://localhost:12060")
     ap.add_argument("--decode-health-dir")
+    ap.add_argument(
+        "--bar-key",
+        choices=("auto", "on", "off"),
+        default="auto",
+        help="the constellations panel's pilot/data key: auto shows it when a --data-source is "
+        "given (a receiver that despreads data components beside its pilots)",
+    )
     ap.add_argument(
         "--nav-lights",
         choices=("auto", "on", "off"),
@@ -2348,6 +2356,8 @@ def main():
             and bool(args.decode_health_dir)
             and os.path.isdir(args.decode_health_dir)
         ),
+        "bar_key": args.bar_key == "on"
+        or (args.bar_key == "auto" and bool(args.data_source)),
         "rx": rx,
         "elements": elements,
         "brdc": brdc,
