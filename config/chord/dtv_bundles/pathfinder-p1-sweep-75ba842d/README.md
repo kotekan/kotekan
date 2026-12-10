@@ -2,7 +2,7 @@
 
 Pathfinder `fine_decision_v3` bundle for channels 18, 24 and 29 and the channel-37 control, for the gate test with local decisions (test plan P1b). Channels 18, 24 and 29 carry `mask_qualification` (reviewer Dylan Gormley, test report `p1_report.json`, sha256 `d77946b3…7089ef`), so `/dtv_mask_enabled` can be switched on. The control carries none, as in `pathfinder-run1-day1-ef14658c`.
 
-Made with PilotProxy 306873e (core 6.0.0): the export command of `pathfinder-sweep-ce9872e3`, then the words and `summed_inputs` written into `pilot_profiles.json` by a short script (`bind_p1b.py`, in the record below) that calls PilotProxy's `_write_sha256sums` and `validate_runtime_weight_bundle`, since no PilotProxy command binds a Pathfinder word. `pilot-proxy validate-runtime-weight-bundle` passes. The weights, manifest and contract are byte-identical to `pathfinder-sweep-ce9872e3`.
+Made with PilotProxy 306873e (core 6.0.0): the export command of `pathfinder-sweep-ce9872e3`, then the words and `summed_inputs` written into `pilot_profiles.json`. `pilot-proxy pathfinder-words` and `pilot-proxy bind-pathfinder-words` (PilotProxy 2148c70) reproduce the words and this bundle byte for byte from the record below; see `docs/RUNNING_THE_DETECTOR.md` in PilotProxy. `pilot-proxy validate-runtime-weight-bundle` passes. The weights, manifest and contract are byte-identical to `pathfinder-sweep-ce9872e3`.
 
 ## Words
 
