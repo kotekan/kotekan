@@ -102,6 +102,13 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
     // Fine-lag decimation (1 = every sample). The fine-lag lobe is fft_len / (comb span in
     // bins) samples wide, so a per-sample axis oversamples it; see AcquisitionSurface.
     _acquire_fine_step = std::max(1, config.get_default<int>(unique_name, "acquire_fine_step", 1));
+    _acquire_code_drift = config.get_default<bool>(unique_name, "acquire_code_drift", false);
+    if (_acquire_code_drift && config.get_default<bool>(unique_name, "use_cuda_acquire", false)) {
+        FATAL_ERROR("GnssChannelizedSearch[{:s}]: acquire_code_drift is CPU-only; unset "
+                    "use_cuda_acquire",
+                    unique_name);
+        return;
+    }
     _nh_hint_span = std::max(0, config.get_default<int>(unique_name, "nh_hint_span", 1));
     _hint_ttl_s = config.get_default<double>(unique_name, "hint_ttl_s", 8.0);
     _pass_interval_hops = std::llround(
@@ -685,13 +692,22 @@ void GnssChannelizedSearch::search_snapshot() {
                 if (dch.empty())
                     dch.assign(_n_chan, std::vector<cf>(hpr));
                 surf.assign(surf.size(), 0.0); // reuse the allocation, drop the previous alignment
+                std::vector<int> q_shift;
                 for (int w = 0; w < nwin; ++w) {
                     for (int lc = 0; lc < _n_chan; ++lc)
                         for (int m = 0; m < hpr; ++m)
                             dch[lc][m] = _snapshot[((size_t)(w * hpr + m)) * _n_chan + lc];
+                    if (_acquire_code_drift) {
+                        // Code Doppler r = sign * dop / f_c moves the delay r * hpr hops a window.
+                        q_shift.resize(grid.size());
+                        for (size_t d = 0; d < grid.size(); ++d)
+                            q_shift[d] = gnss::code_drift_q_shift(
+                                w, (double)hpr * _replica->code_doppler_sign * grid[d]
+                                       / _replica->carrier_hz());
+                    }
                     dims = gnss::channelized_accumulate(
                         dch, _repl_scratch, cov_local, grid, _sample_rate, _n_chan, surf, _acq_ws,
-                        cov_global, _fft_len, _acquire_threads, _acquire_fine_step);
+                        cov_global, _fft_len, _acquire_threads, _acquire_fine_step, q_shift);
                 }
                 _last_surface_cells = dims.size();
                 ai =

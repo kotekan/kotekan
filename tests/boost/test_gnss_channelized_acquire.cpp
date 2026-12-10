@@ -1028,3 +1028,30 @@ BOOST_AUTO_TEST_CASE(e5a_overlay_sync_finds_the_cs100_period) {
         BOOST_CHECK_EQUAL(z.nh, -1);
     }
 }
+
+// A code Doppler moves the peak by a fraction of a hop each window, so a long incoherent
+// integration smears it over many rows. With code_drift_q_shift every window lands on the first
+// window's row: the delay is window 0's and the peak holds the energy of all of them.
+BOOST_AUTO_TEST_CASE(code_drift_shift_keeps_the_peak_in_one_row) {
+    const auto proto = dsp::pfb_prototype(N, P, dsp::Window::Hamming);
+    const long tau0 = 50;     // samples
+    const double drift = 1.0; // hops per window (N samples), exaggerated to test the sign
+    constexpr int K = 8;
+    auto repl0 = stft(gen(5, 0.0, 0.0, cf(1.0f, 0.0f)), proto);
+    const auto cov = energy_covering(repl0);
+    const std::vector<double> grid = {0.0};
+    gnss::AcquireWorkspace ws;
+    std::vector<double> plain, shifted;
+    gnss::AcquisitionSurface dims{};
+    for (int k = 0; k < K; ++k) {
+        const double cp = (tau0 + k * drift * N) * CHIP_RATE / FS;
+        const auto data = stft(gen(5, cp, 0.0, cf(1.0f, 0.0f)), proto);
+        gnss::channelized_accumulate(data, repl0, cov, grid, FS, N, plain, ws);
+        dims = gnss::channelized_accumulate(data, repl0, cov, grid, FS, N, shifted, ws, {}, 0, 1, 1,
+                                            {gnss::code_drift_q_shift(k, drift)});
+    }
+    const auto rp = gnss::channelized_peak(plain, dims, grid, FS, CHIP_RATE, CODE_LEN);
+    const auto rs = gnss::channelized_peak(shifted, dims, grid, FS, CHIP_RATE, CODE_LEN);
+    BOOST_CHECK_LE(std::abs(rs.peak_tau_samples - tau0), (long)SP);
+    BOOST_CHECK_GT(rs.snr, 4.0 * rp.snr);
+}

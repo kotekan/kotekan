@@ -220,9 +220,12 @@ private:
     /// Per slot, the PRN's secondary code for nh_sync (gnss::prn_secondary); empty when off.
     std::vector<std::vector<int8_t>> _sync_sec;
     std::mutex _hint_mtx;
-    int _acquire_threads = 1;     ///< threads for channelized_accumulate and refine_peak
-    double _pace_ms = 0.0;        ///< pause after each GPU acquire slice (config pace_ms)
-    int _acquire_fine_step = 1;   ///< fine-lag decimation of the surface (see AcquisitionSurface)
+    int _acquire_threads = 1;   ///< threads for channelized_accumulate and refine_peak
+    double _pace_ms = 0.0;      ///< pause after each GPU acquire slice (config pace_ms)
+    int _acquire_fine_step = 1; ///< fine-lag decimation of the surface (see AcquisitionSurface)
+    /// Shift each window's surface by its code-Doppler drift before summing (CPU acquire only),
+    /// so acquire_windows can span more than the ~1 chip a fast LEO's code moves in ~20 ms.
+    bool _acquire_code_drift = false;
     long _last_surface_cells = 0; ///< cells in the last surface (for the noise-ceiling log)
     long _empty_hint_passes = 0;  ///< passes with no fresh hint at all (rate-limited WARN)
     int _last_cov_n = -1;         ///< last logged covering set (log once per set, not snapshot)

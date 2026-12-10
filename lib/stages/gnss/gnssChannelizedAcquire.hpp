@@ -149,6 +149,10 @@ constexpr int FINE_LAG_SIGN_PFB = -1;
  *                    2N real samples per hop, so pass 2*num_chan there.
  * @param n_threads   Threads for both halves.
  * @param fine_step   Fine-lag decimation (see AcquisitionSurface::s_step).
+ * @param q_shift     Optional coarse-lag offset per Doppler trial (one entry each), hops: row q
+ *                    of this window is added at row (q + q_shift[d]) mod Mp. A window later in
+ *                    a snapshot passes the code-Doppler drift since the first window, so the
+ *                    peak stays in one bin over a long integration. Empty adds rows in place.
  */
 AcquisitionSurface
 channelized_accumulate(const std::vector<std::vector<std::complex<float>>>& data_ch,
@@ -156,7 +160,13 @@ channelized_accumulate(const std::vector<std::vector<std::complex<float>>>& data
                        const std::vector<int>& covering, const std::vector<double>& doppler_grid,
                        double sample_rate, int num_chan, std::vector<double>& surf,
                        AcquireWorkspace& ws, const std::vector<int>& chan_freq = {},
-                       int samples_per_hop = 0, int n_threads = 1, int fine_step = 1);
+                       int samples_per_hop = 0, int n_threads = 1, int fine_step = 1,
+                       const std::vector<int>& q_shift = {});
+
+/// The @c q_shift entry (see @ref channelized_accumulate) that puts window @p w of a snapshot
+/// back on the first window's coarse lag when the data's code delay grows by @p drift_hops each
+/// window. A code Doppler of r (fraction of the chip rate) gives drift_hops = r * Mp per window.
+int code_drift_q_shift(int w, double drift_hops);
 
 /// Coarse correlation for one channel, the per-channel half of @ref channelized_accumulate:
 /// P[d][q] = IFFT{ FFT(wiped_d(data)) * conj(FFT(repl0)) } / Mp for each Doppler d, with the
@@ -181,11 +191,13 @@ void channel_correlate_into(const std::vector<std::complex<float>>& data,
 /// @ref channelized_accumulate. Given per-channel correlations @c P [n_covering][n_dop][Mp]
 /// and the covering channels' frequency indices @c chan_freq, adds the |D(q,s)|^2 surface into
 /// @c surf (pass the same surf across snapshots to integrate) and returns its dimensions.
-/// @c fine_step decimates the fine-lag axis (see AcquisitionSurface::s_step).
+/// @c fine_step decimates the fine-lag axis (see AcquisitionSurface::s_step); @c q_shift is as
+/// in @ref channelized_accumulate.
 AcquisitionSurface
 aggregate_accumulate(const std::vector<std::vector<std::vector<std::complex<float>>>>& P,
                      const std::vector<int>& chan_freq, int samples_per_hop,
-                     std::vector<double>& surf, int n_threads = 1, int fine_step = 1);
+                     std::vector<double>& surf, int n_threads = 1, int fine_step = 1,
+                     const std::vector<int>& q_shift = {});
 
 /// Surface dimensions for a covering set, without computing a surface. @ref aggregate_accumulate
 /// takes its layout (the s_stored rule) from here, so a caller that never builds a host surface
