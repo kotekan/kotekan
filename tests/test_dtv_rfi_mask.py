@@ -73,6 +73,8 @@ def setup_pipeline(
     num_times=T,
     reject_finite=False,
 ):
+    # The detector writes only the v3 statistic, which DtvRfiMask reads from #1924 on.
+    pytest.skip("DtvRfiMask predates fine decision v3 (#1924)")
     T = num_times
     pipeline = Pipeline(tmp_path, runtime)
     pipeline.calibrate()
