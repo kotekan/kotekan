@@ -15,7 +15,7 @@ and the receiver constant are the file feed's (its --state, read, never written)
 One JSON object per satellite per second, as a UDP datagram to --udp HOST:PORT and as a line of --log
 when given. With --terms-out the same, as table terms (gw_pass_feed's site-gw-live/1 term form) for
 CHORD's gw_nav_table --site-stream, rewritten every second: a term per satellite held now, gated on the
---horizon-s error, and a "prior" term per satellite from its last pass on the same elements, whose
+--horizon-s error, and a "last_pass" term per satellite from its last pass on the same elements, whose
 sigma gw_nav_table grows from SIGMA0_US at SIGMA_RATE_US_H (pass-to-pass clock wander, 12-10).
 
     gw_clock_stream.py --state /home/kvand/gnss/standalone/run/gw/gw_site_live_state.json \\
@@ -142,7 +142,7 @@ class Stream(F.Feed):
                 continue
             gated = m["sig_h_us"] <= GATE_US and m["clk_err_us"] <= CLK_ERR_MAX_US
             c = dict(m["corr"], clk_ref_gpst=round(gps(m["t_row_unix"]), 3), n_rows=m["n_rows"])
-            terms.append(dict(catnum=m["catnum"], prn=m["prn"], name=m["name"], prior=False, ended=False, gated=gated,
+            terms.append(dict(catnum=m["catnum"], prn=m["prn"], name=m["name"], ended=False, gated=gated,
                               tle_epoch_gpst=m["tle_epoch_gpst"], first_lock_gpst=m["first_lock_gpst"],
                               fit_to_gpst=round(gps(m["t_row_unix"]), 3), sig_pred_us=m["sig_h_us"],
                               clk_sigma_s=round(min(SIGMA_MAX_US, max(SIGMA_MIN_US, 3 * m["sig_h_us"])) * 1e-6, 10),
@@ -159,7 +159,7 @@ class Stream(F.Feed):
             theta = th + q["clk_off_us"] - ref
             corr = dict(along_dt_s=q["dt_s"], dR_m=0.0, dN_m=0.0, clk_s=round(-theta * 1e-6, 12), clk_rate=0.0,
                         clk_ref_gpst=round(gps(q["t_end"]), 3), src="site-prior")
-            terms.append(dict(catnum=cat, name=q.get("name"), prior=True, ended=True, gated=True,
+            terms.append(dict(catnum=cat, name=q.get("name"), last_pass=True, ended=True, gated=True,
                               tle_epoch_gpst=round(gps(G.tle_epoch_unix(sats[cat])), 3),
                               first_lock_gpst=round(gps(q["t_end"]) + 300.0, 3),
                               fit_to_gpst=round(gps(now + PRIOR_AHEAD_S), 3),
