@@ -121,6 +121,27 @@ class TestSign(unittest.TestCase):
         m = {"prn": 21, "t_host": T0 + (5100 - 600 + 1) * 0.02}  # one symbol late, 2 subframes early
         self.assertEqual(na.mark_sign(m, "BDS_B3I_D1", buf, 5000, T0, 0.02), (5100, -1, 600))
 
+    def test_glonass_l2of_time_mark(self):
+        # GLONASS L2OF at 10 ms: 2 s strings of 85 data bits (two equal symbols each) then the
+        # 30-chip time mark times the tracker code's meander. A string start is an even GPST
+        # second; the time mark after its data gives the sign, a mark a string early carried on.
+        sow = 411652
+        t_gpst = WK * 604800 + sow
+        mark = {"signal": "GLO_L2OF", "prn": 24, "tow": sow, "t_host": utc_of_gpst(t_gpst + 0.07)}
+        self.assertEqual(na.sv_index(mark, "R", 0.01), round(t_gpst / 0.01))
+        tm = 1 - 2 * np.array([int(c) for c in "111110001101110101000010010110"])
+        held = tm * np.array([1, -1] * 15)
+        buf = np.repeat(self.rng.choice([-1, 1], 750), 2).astype(np.int8)  # 15 s of data bits
+        for k in range(150 + 170, 1500 - 30, 200):  # strings start at stream 5150, 5350, ...
+            buf[k : k + 30] = held
+        buf = -buf
+        m = {"prn": 24, "t_host": T0 + (4950 + 1) * 0.01}  # one symbol late, before the window
+        self.assertEqual(na.mark_sign(m, "GLO_L2OF", buf, 5000, T0, 0.01), (5150, -1, 200))
+        m["t_host"] = T0 + 5350 * 0.01
+        self.assertEqual(na.mark_sign(m, "GLO_L2OF", buf, 5000, T0, 0.01), (5350, -1, 0))
+        m["t_host"] += 0.02  # two symbols late: beyond the slack
+        self.assertIsNone(na.mark_sign(m, "GLO_L2OF", buf, 5000, T0, 0.01))
+
     def test_old_mark_carried_by_whole_frames(self):
         # A B-CNAV3 mark 5 frames before the window: its frame start carried 5000 symbols into
         # it, the satellite-time index with it.

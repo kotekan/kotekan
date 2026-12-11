@@ -9,8 +9,9 @@ receive-time grid (symbol k starts at t0 + k * sym_dt). The decoders' time marks
 (nav_decode --timemarks-file) give the receive time of a message's first symbol and the time
 count it carries, so a mark falls on one symbol of a stream and gives that symbol's satellite
 time. There the stream holds the message's sync pattern (F/NAV), its preamble (B-CNAV2), its
-preamble and PRN (B-CNAV3) or, for CNAV, which has none, the message re-encoded; the correlation
-gives the stream's sign and confirms the alignment. B-CNAV3's marks come from the combiner's
+preamble and PRN (B-CNAV3), the time mark that ends the string (GLONASS L2OF's 10 ms symbols, read
+against the tracker code's meander) or, for CNAV, which has none, the message re-encoded; the
+correlation gives the stream's sign and confirms the alignment. B-CNAV3's marks come from the combiner's
 emits rather than the stream's own grid, so its frame start is looked for within SLACK symbols. Every --every-s this posts each stream's anchor {sig, prn, stream_id,
 k, sv, sign} to the feed's set_anchors, where it turns the stream's symbols into satellite-time
 indices with their true signs; every later mark is checked against it, and one that disagrees
@@ -61,6 +62,7 @@ import bds_d1_predictor  # noqa: E402
 import beidou_bcnav3  # noqa: E402
 import galileo_fnav  # noqa: E402
 import galileo_inav  # noqa: E402
+import glonass_nav_predictor  # noqa: E402
 import gnss_brdc_supply  # noqa: E402
 import gnss_ephemeris as ge  # noqa: E402
 import gnss_fix  # noqa: E402
@@ -75,12 +77,19 @@ SOURCES = {
     "b2ad_symbols": ("C", 6, 0.005, "timemarks_bcnav2.json", "BDS_B2A_BCNAV2"),
     "b2bi_symbols": ("C", 2, 0.001, "timemarks_bcnav3.json", "BDS_B2B_BCNAV3"),
     "b3id_symbols": ("C", 7, 0.02, "timemarks_d1.json", "BDS_B3I_D1"),
+    "glo_symbols": ("R", 8, 0.01, "timemarks_glo.json", "GLO_L2OF"),
 }
 # symbols either side of a mark searched for its message start, for marks not on the stream's grid
-SLACK = {"BDS_B2B_BCNAV3": 3, "BDS_B3I_D1": 1}
+SLACK = {"BDS_B2B_BCNAV3": 3, "BDS_B3I_D1": 1, "GLO_L2OF": 1}
 # symbols from one sync pattern to the next: a mark older than the status window is carried
 # forward by whole frames (pages) into it, its satellite-time index with it
-PERIOD = {"GAL_E5AI_FNAV": 500, "BDS_B2A_BCNAV2": 600, "BDS_B2B_BCNAV3": 1000, "BDS_B3I_D1": 300}
+PERIOD = {
+    "GAL_E5AI_FNAV": 500,
+    "BDS_B2A_BCNAV2": 600,
+    "BDS_B2B_BCNAV3": 1000,
+    "BDS_B3I_D1": 300,
+    "GLO_L2OF": 200,
+}
 # symbol stage -> (sys, NSYM sig code, symbol period s) for streams anchored from geometry
 GEO_SOURCES = {"l2p_symbols": ("R", 10, 0.004)}
 # symbol stage -> (frame length in symbols, the sync's expected satellite-time index mod it)
@@ -130,9 +139,10 @@ def sv_index(mark, sysc, t_sym):
 
 def expected(mark, signal):
     """(offset, +-1 symbols): what the stream holds from a mark's message start: the sync
-    pattern (F/NAV), the preamble (B-CNAV2, B-CNAV3, D1), or the CNAV message re-encoded from its 7th bit (the
-    encoder's first six outputs hang on the message before), on air without the G2 inversion.
-    None for a CNAV mark without its bits."""
+    pattern (F/NAV), the preamble (B-CNAV2, B-CNAV3, D1), the string's time mark after its 85 data bits
+    (GLONASS L2OF: each 10 ms chip times the tracker code's meander, +1 then -1 in a bit period), or
+    the CNAV message re-encoded from its 7th bit (the encoder's first six outputs hang on the
+    message before), on air without the G2 inversion. None for a CNAV mark without its bits."""
     if signal == "GAL_E5AI_FNAV":
         return 0, 1 - 2 * np.array(galileo_fnav.SYNC)
     if signal == "BDS_B2A_BCNAV2":
@@ -141,6 +151,9 @@ def expected(mark, signal):
         return 0, 1 - 2 * beidou_bcnav3.preamble_for(int(mark["prn"])).astype(int)
     if signal == "BDS_B3I_D1":
         return 0, 1 - 2 * np.array(bds_d1_predictor.PREAMBLE)
+    if signal == "GLO_L2OF":
+        tm = 1 - 2 * np.array([int(c) for c in glonass_nav_predictor.TIME_MARK])
+        return 2 * glonass_nav_predictor.DATA_BITS, tm * np.resize([1, -1], len(tm))
     if "bits" not in mark:
         return None
     v = int(mark["bits"], 16)
