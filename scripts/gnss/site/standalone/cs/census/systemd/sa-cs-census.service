@@ -1,0 +1,25 @@
+[Unit]
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+Description=CentiSpace census: every pass of every CentiSpace object over the site antenna judged tracked, dark, low, no_code or no_data from the cs_1176 observables; per-object state and events (cs_census.py)
+
+[Service]
+Environment=HOME=/home/kvand/gnss/standalone/home
+Environment=PATH=/home/kvand/gnss/standalone/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=GNSS_SITE_YAML=/home/kvand/gnss/standalone/run/broker/chains_l5.yaml
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+StandardOutput=append:/home/kvand/gnss/standalone/run/runs/live/sa-cs-census.log
+StandardError=inherit
+Type=oneshot
+# Off cx40's kotekan/broker cores; reads only the site's obs, cs/ snapshots, config and the feed log.
+Nice=19
+IOSchedulingClass=idle
+CPUAffinity=0-7
+MemoryMax=1G
+TimeoutStartSec=300
+WorkingDirectory=/home/kvand/gnss/standalone-wt/scripts/gnss/site/standalone/cs/census
+# Writes run/cs/census (census.json, events.jsonl, state.json); other receivers' detections go in its inbox/.
+# -B: no bytecode beside the imported census_inputs and rxsite.
+ExecStart=/home/kvand/gnss/standalone/venv/bin/python3 -I -B cs_census.py --out-dir /home/kvand/gnss/standalone/run/cs/census

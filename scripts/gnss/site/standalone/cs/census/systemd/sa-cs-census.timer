@@ -1,0 +1,11 @@
+[Unit]
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+Description=Run the CentiSpace census every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
