@@ -568,7 +568,7 @@ else()
                 -Wl,--no-whole-archive)
 endif()
 target_include_directories(test_basebandDumpBeamformer PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
-                                                        ${KOTEKAN_SOURCE_DIR}/lib/utils)
+                                                               ${KOTEKAN_SOURCE_DIR}/lib/utils)
 
 # test_bufferRecv - tests for bufferRecv stage
 add_executable(test_bufferRecv test_bufferRecv.cpp)
