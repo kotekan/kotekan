@@ -141,6 +141,53 @@ def read_json(path):
         return None
 
 
+# The level a cell must clear to hold signal: above CHORD's C/N0 estimator floor (-35 to -39 dB
+# against the 25-35 deg median) and below the weakest real level (about -23 dB); it must hold
+# for HORIZON_HOLD cells (1.5 deg).
+HORIZON_FLOOR_DB = -25.0
+HORIZON_HOLD = 3
+# A set mask this far below the level's edge is lock held into the noise.
+HORIZON_SLACK_DEG = 2.0
+
+
+def level_edge(el_deg, db):
+    """The lowest elevation (a cell's lower edge) from which the level holds above
+    HORIZON_FLOOR_DB for HORIZON_HOLD cells, or None."""
+    for j in range(len(el_deg) - HORIZON_HOLD + 1):
+        cells = db[j : j + HORIZON_HOLD]
+        if all(v is not None and v > HORIZON_FLOOR_DB for v in cells):
+            return el_deg[j] - 0.5 * (el_deg[1] - el_deg[0])
+    return None
+
+
+def horizon(path, own):
+    """The measured horizon (horizon_profile.py's file): per source, the elevation where
+    setting satellites lose lock per 10-deg azimuth bin and the received level against
+    elevation (dB against the source's 25-35 deg median). `own` names this receiver's source;
+    None when there is no file.
+
+    Where the set mask lies more than HORIZON_SLACK_DEG below the level's edge, or is null,
+    the level's edge is the mask: there prompt lock outlived the signal (CHORD's north, behind
+    its dishes, where lock held to 1-3 deg with the level on its floor up to 6-9 deg)."""
+    doc = read_json(path) if path else None
+    if not doc:
+        return None
+    sources = {}
+    for k, v in doc["sources"].items():
+        mask = list(v["mask_el_deg"])
+        for i, db in enumerate(v["rel_db"]):
+            e = level_edge(doc["el_deg"], db)
+            if e is not None and (mask[i] is None or mask[i] < e - HORIZON_SLACK_DEG):
+                mask[i] = e
+        sources[k] = {"mask_el_deg": mask, "rel_db": v["rel_db"]}
+    return {
+        "az_deg": doc["az_deg"],
+        "el_deg": doc["el_deg"],
+        "own": own if own in doc["sources"] else None,
+        "sources": sources,
+    }
+
+
 def gw_records(doc):
     """A GuoWang table's pass records. A corrected table (schema chord-gnss-gw-ephem/1) keeps
     them under "records_corr", its "records" holding one sentinel entry for older readers.
@@ -2215,6 +2262,8 @@ class Handler(SimpleHTTPRequestHandler):
             )
         if u.path == "/api/elements":
             return self.send_json(app["elements"].get())
+        if u.path == "/api/horizon":
+            return self.send_json(horizon(app["horizon"], app["horizon_own"]))
         if u.path == "/api/gw_passes":
             return self.send_json(app["elements"].gw_passes())
         if u.path == "/api/state":
@@ -2376,6 +2425,16 @@ def main():
         default=os.path.expanduser("~/.cache/kotekan_gps/BRDC*_MN.rnx.gz"),
         help="cached broadcast ephemeris files (read only)",
     )
+    ap.add_argument(
+        "--horizon",
+        help="the measured horizon (fixtures/horizon/horizon_YYYYMMDD.json): "
+        "its set masks and the received level near them, drawn on the sky",
+    )
+    ap.add_argument(
+        "--horizon-own",
+        help="this receiver's source in --horizon (site, chord): "
+        "its mask shades the ground",
+    )
     args = ap.parse_args()
 
     sys.path.insert(0, os.path.join(args.kotekan_scripts, "gnss"))
@@ -2408,6 +2467,8 @@ def main():
     srv.app = {
         "site": None if lat is None else {"lat": lat, "lon": lon, "alt": alt},
         "name": args.name,
+        "horizon": args.horizon,
+        "horizon_own": args.horizon_own,
         "nav": args.nav_lights == "on"
         or (
             args.nav_lights == "auto"

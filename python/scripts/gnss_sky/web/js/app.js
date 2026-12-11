@@ -20,10 +20,11 @@ const app = {
     showTracks: true, relaySeen: null, relayAt: {}, selected: null,
     // Layers menu: what the sky draws besides the satellites (tracks is showTracks)
     // show: which satellites the sky draws by lock (live only): "all", "locked" or "unlocked"
-    layers: {nav: true, ephq: false, packet: true, relays: false, odd: true, show: "all"},
+    layers: {nav: true, ephq: false, packet: true, relays: false, odd: true, horizon: true, show: "all"},
     selectedLive: null, hovered: null,
     upCount: {}, gwName: {}, gwMatch: {}, gwPasses: {}, geo: {}, demo: null, rxSite: null,
     lastCoarse: 0, lastCoarseT: 0,
+    horizon: null,  // the measured horizon (api/horizon), or null
 };
 
 try {
@@ -84,6 +85,7 @@ const LAYERS = [
     ["packet", "Relay packet", "with a GuoWang satellite selected, a dashed ring on each satellite in its newest relay packet"],
     ["relays", "Relay arrivals", "a badge pops on a satellite each time any GuoWang satellite relays its orbit and clock (a selected one's always do)"],
     ["odd", "Exceptions", "a ✱ badge on satellites that are exceptions in their constellation: test satellites, spares, ones outside the service"],
+    ["horizon", "Horizon", "the measured horizon, where satellites set behind the hills: this antenna's solid, with the ground and the weakened sky just above it shaded; the other antenna's dashed (receiver site only)"],
 ];
 // Which satellites the sky draws, by the receiver's lock (live only; the selected one always).
 const SHOW = [
@@ -96,7 +98,8 @@ function layersMenu() {
     if (!m.hidden) { m.hidden = true; return; }
     $("site-menu").hidden = true;
     // Without data decoding (cfg.nav false) the Nav decoding ring never fires.
-    const layers = LAYERS.filter(([k]) => k !== "nav" || app.cfg.nav !== false);
+    // Without a measured horizon (server --horizon) the Horizon layer draws nothing.
+    const layers = LAYERS.filter(([k]) => (k !== "nav" || app.cfg.nav !== false) && (k !== "horizon" || app.horizon));
     m.innerHTML = SHOW.map(([k, name, tip]) =>
         `<button data-show="${k}" class="${app.layers.show === k ? "on" : ""}"><span class="chk"></span>${name}<small>${tip}</small></button>`
     ).join("") + `<div class="sep"></div>` + layers.map(([k, name, tip]) => {
@@ -450,7 +453,8 @@ function frame() {
         });
     }
     sky.mirror = app.mirror;
-    sky.draw({sats: items, t, arcs: app.arcs, live: app.live, showTracks: app.showTracks});
+    sky.draw({sats: items, t, arcs: app.arcs, live: app.live, showTracks: app.showTracks,
+              horizon: app.layers.horizon && !app.demo ? app.horizon : null});
     if (frameN++ % 2 === 0) tickClock(t);
     UI.tickCard(app);
     requestAnimationFrame(frame);
@@ -646,6 +650,7 @@ async function main() {
     if (cfg.name) $("rxname").textContent = cfg.name;
     document.title = cfg.name ? `GNSS Sky · ${cfg.name}` : "GNSS Sky";
     await loadElements();
+    getJSON("api/horizon").then(h => { app.horizon = h; }).catch(() => {});
     connect();
     fetchArcs();
     fetchGwPasses();
