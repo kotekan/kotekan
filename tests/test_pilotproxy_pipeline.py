@@ -134,8 +134,7 @@ def test_truncated_frames_or_missing_timing_are_rejected(tmp_path, data):
 
 @pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
 @pytest.mark.parametrize(
-    "fault",
-    [None, "mask", "powers", "timing", "missing", "uncalibrated", "no_receiver"],
+    "fault", [None, "mask", "stat", "timing", "missing", "uncalibrated", "no_receiver"],
 )
 def test_verifier_cli_checks_capture_products(
     tmp_path, monkeypatch, capsys, channel_key, fault
@@ -145,8 +144,9 @@ def test_verifier_cli_checks_capture_products(
     reference = Mock(
         return_value=(
             np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
-            np.zeros((verifier.NUM_FREQ, 3), dtype=np.uint64),
+            np.zeros((verifier.NUM_FREQ, 2), dtype=np.uint64),
             np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
+            np.zeros((verifier.NUM_FREQ, 3, 256), dtype=np.uint64),
         )
     )
     if fault == "uncalibrated":
@@ -177,20 +177,20 @@ def test_verifier_cli_checks_capture_products(
         raw_frame(payload=bytes([0x88]) * voltage_size)
     )
     masks = bytearray(verifier.NUM_FREQ)
-    powers = bytearray(verifier.NUM_FREQ * 3 * 8)
+    stats = bytearray(verifier.NUM_FREQ * 2 * 8)
     if fault == "mask":
         masks[0] = 1
-    if fault == "powers":
-        powers[0] = 1
+    if fault == "stat":
+        stats[0] = 1
     (tmp_path / "dtv_mask_0.raw").write_bytes(
         raw_frame(downsampling=4 * verifier.BLOCK_SAMPLES, payload=masks)
     )
     if fault != "missing":
-        (tmp_path / "dtv_powers_0.raw").write_bytes(
+        (tmp_path / "dtv_stat_0.raw").write_bytes(
             raw_frame(
                 sequence=0 if fault == "timing" else 557056,
                 downsampling=4 * verifier.BLOCK_SAMPLES,
-                payload=powers,
+                payload=stats,
             )
         )
     monkeypatch.setattr(

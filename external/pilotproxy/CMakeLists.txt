@@ -21,17 +21,14 @@ set(PILOTPROXY_C_FUNCTIONS
     PilotProxy_Supports_FinePowers
     PilotProxy_Compute_FusedFine_U64
     PilotProxy_Supports_FusedFine
-    PilotProxy_Compute_FusedFineMask_U64
-    PilotProxy_Supports_FusedFineMask
-    PilotProxy_Compute_FusedFineMaskWithSupport_U64
-    PilotProxy_Supports_FusedFineMaskWithSupport
+    PilotProxy_Compute_FineStatV3_U64
+    PilotProxy_Supports_FineStatV3
     PilotProxy_GetFineSpecs
     pilotproxy_ref_sign_extend_i4
     pilotproxy_ref_unpack_complex_i4
     pilotproxy_ref_complex_mul_conj
     pilotproxy_ref_row_sums_i32
-    pilotproxy_ref_fine_powers_u64
-    pilotproxy_ref_powers_from_fine_u64)
+    pilotproxy_ref_fine_powers_u64)
 foreach(window 64 128)
     set(_target pilotproxy_k${window})
     list(TRANSFORM PILOTPROXY_C_FUNCTIONS REPLACE "^(.+)$" "\\1=${_target}_\\1" OUTPUT_VARIABLE
