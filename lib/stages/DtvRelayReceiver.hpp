@@ -250,7 +250,8 @@ private:
  *       (default 239.77.0.0).
  * @conf relay_interface         String. Local address of the relay interface; 0.0.0.0
  *       (the default) lets the kernel choose.
- * @conf spare_frames            Int. Slots the correlator needs free (default 1).
+ * @conf spare_frames            Int. Slots the correlator needs free (default 1, at most the
+ *       corr_buf frames less 3).
  * @conf timeout_frames          Float. Frame periods before an undecided frame is masked
  *       (default 2; 0 is off).
  * @conf link_down_frames        Int. K, writes with no packet before link-down (default 3).

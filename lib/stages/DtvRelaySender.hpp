@@ -88,7 +88,7 @@ private:
     int port, ttl;
     bool multicast;
     std::string group_base, interface;
-    std::map<int, std::vector<std::string>> fanout;
+    std::map<int, std::vector<sockaddr_in>> fanout;
 
     // set at the first frame
     std::vector<int> coarse_freq;

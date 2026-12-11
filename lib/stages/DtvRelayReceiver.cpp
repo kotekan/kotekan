@@ -47,11 +47,13 @@ uint8_t code_of(uint8_t decision) {
 
 void check_params(const Params& p) {
     std::string broken;
-    const std::pair<const char*, bool> rules[] = {{"1 <= spare < C", 1 <= p.spare && p.spare < p.c},
-                                                  {"timeout >= 0", p.timeout >= 0},
-                                                  {"K >= 2", p.k >= 2},
-                                                  {"F >= 0", p.ahead >= 0},
-                                                  {"alarm > 0", p.alarm > 0}};
+    // C - spare - 1 >= 2, so a frame can wait past its own write
+    const std::pair<const char*, bool> rules[] = {
+        {"1 <= spare <= C - 3", 1 <= p.spare && p.spare <= p.c - 3},
+        {"timeout >= 0", p.timeout >= 0},
+        {"K >= 2", p.k >= 2},
+        {"F >= 0", p.ahead >= 0},
+        {"alarm > 0", p.alarm > 0}};
     for (const auto& [rule, ok] : rules)
         if (!ok)
             broken += (broken.empty() ? "" : "; ") + std::string(rule);
@@ -723,7 +725,7 @@ void DtvRelayReceiver::network_loop() {
             continue;
         for (const auto& fd : fds) {
             ssize_t n;
-            while ((n = recv(fd.fd, raw, sizeof(raw), 0)) >= 0) {
+            while (!network_stop && (n = recv(fd.fd, raw, sizeof(raw), 0)) >= 0) {
                 const auto reason = receiver->packet(raw, n, monotonic_seconds());
                 if (!reason.empty())
                     refused_metric.labels({reason}).inc();

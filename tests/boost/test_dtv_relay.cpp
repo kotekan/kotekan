@@ -562,10 +562,14 @@ BOOST_AUTO_TEST_CASE(parameters_are_checked) {
         return false;
     };
     Params p;
+    BOOST_CHECK_NO_THROW(check_params(p));
     p.spare = 0;
     BOOST_CHECK(broken(p, "spare"));
-    p.spare = 4;
-    BOOST_CHECK(broken(p, "spare"));
+    p.spare = 2; // C = 4 would force every frame out at its own write
+    BOOST_CHECK(broken(p, "spare <= C - 3"));
+    p.spare = 1;
+    p.c = 3;
+    BOOST_CHECK(broken(p, "spare <= C - 3"));
     p = Params();
     p.k = 1;
     BOOST_CHECK(broken(p, "K >= 2"));
@@ -1381,6 +1385,21 @@ BOOST_AUTO_TEST_CASE(stages_stop_unless_the_bundle_hashes_to_relay_bundle_hash) 
     clean_up_stopped("relay");
     BOOST_CHECK_THROW(SenderPipeline({2531}, wrong), FatalError);
     clean_up_stopped("sender");
+}
+
+BOOST_AUTO_TEST_CASE(sender_stops_on_a_bad_fanout) {
+    for (const char* fanout :
+         {R"({"29": ["127.0.0.1:65536"]})", R"({"29": ["127.0.0.1:0"]})",
+          R"({"29": ["127.0.0.1:x"]})", R"({"x": ["127.0.0.1"]})", R"({"29": ["host"]})"}) {
+        BOOST_TEST_CONTEXT(fanout) {
+            BOOST_CHECK_THROW(
+                SenderPipeline({2869}, {{"relay_port", 11060},
+                                        {"relay_multicast", false},
+                                        {"relay_fanout", nlohmann::json::parse(fanout)}}),
+                FatalError);
+            clean_up_stopped("sender");
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(sender_to_receiver_round_trip) {

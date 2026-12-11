@@ -28,6 +28,20 @@ const char* decision_name(uint8_t d) {
     return d == dtv_relay::KEEP ? "keep" : d == dtv_relay::FLAG ? "flag" : "no_decision";
 }
 
+/// host or host:port; the port defaults to port. Throws std::invalid_argument.
+sockaddr_in destination(const std::string& host, int port) {
+    const auto colon = host.find(':');
+    if (colon != std::string::npos)
+        port = std::stoi(host.substr(colon + 1));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (port < 1 || port > 65535
+        || inet_pton(AF_INET, host.substr(0, colon).c_str(), &addr.sin_addr) != 1)
+        throw std::invalid_argument(host + " is not an IPv4 address with a port in 1 to 65535");
+    return addr;
+}
+
 const char* error_reason(int err) {
     if (err == EAGAIN || err == EWOULDBLOCK)
         return "would_block";
@@ -71,6 +85,11 @@ DtvRelaySender::DtvRelaySender(Config& config, const std::string& unique_name,
     std::ifstream stream(path);
     if (!stream)
         FATAL_ERROR("DtvRelaySender cannot open {:s}", path);
+    port = config.get<int>(unique_name, "relay_port");
+    ttl = config.get_default<int>(unique_name, "relay_ttl", 1);
+    multicast = config.get_default<bool>(unique_name, "relay_multicast", true);
+    group_base = config.get_default<std::string>(unique_name, "relay_group_base", "239.77.0.0");
+    interface = config.get_default<std::string>(unique_name, "relay_interface", "0.0.0.0");
     uint64_t installed = 0;
     try {
         roles = dtv_relay::bundle_roles(
@@ -80,6 +99,13 @@ DtvRelaySender::DtvRelaySender(Config& config, const std::string& unique_name,
             std::stoull(config.get<std::string>(unique_name, "relay_bundle_hash"), nullptr, 16);
         installed = dtv_relay::bundle_hash(
             path, std::filesystem::path(path).replace_filename("weights.bin").string());
+        if (multicast) // checks relay_port and relay_group_base before open_relay uses them
+            destination(dtv_relay::group(dtv_relay::FIRST_CHANNEL, group_base), port);
+        const auto lists = config.get_default<nlohmann::json>(unique_name, "relay_fanout",
+                                                              nlohmann::json::object());
+        for (const auto& [c, hosts] : lists.items())
+            for (const auto& host : hosts.get<std::vector<std::string>>())
+                fanout[std::stoi(c)].push_back(destination(host, port));
     } catch (const std::exception& e) {
         FATAL_ERROR("DtvRelaySender: {:s}", e.what());
     }
@@ -87,17 +113,6 @@ DtvRelaySender::DtvRelaySender(Config& config, const std::string& unique_name,
         FATAL_ERROR("DtvRelaySender: the bundle of {:s} hashes to {:016x}, not relay_bundle_hash "
                     "{:016x}",
                     path, installed, bundle_hash);
-
-    port = config.get<int>(unique_name, "relay_port");
-    ttl = config.get_default<int>(unique_name, "relay_ttl", 1);
-    multicast = config.get_default<bool>(unique_name, "relay_multicast", true);
-    group_base = config.get_default<std::string>(unique_name, "relay_group_base", "239.77.0.0");
-    interface = config.get_default<std::string>(unique_name, "relay_interface", "0.0.0.0");
-    if (config.exists(unique_name, "relay_fanout")) {
-        const auto lists = config.get<nlohmann::json>(unique_name, "relay_fanout");
-        for (const auto& [c, hosts] : lists.items())
-            fanout[std::stoi(c)] = hosts.get<std::vector<std::string>>();
-    }
 }
 
 DtvRelaySender::~DtvRelaySender() {
@@ -112,23 +127,12 @@ void DtvRelaySender::open_relay(const std::vector<int>& freq) {
     if (inet_pton(AF_INET, interface.c_str(), &local) != 1)
         FATAL_ERROR("DtvRelaySender relay_interface {:s} is not an IPv4 address", interface);
     for (const auto& [c, i] : bound) {
-        std::vector<std::string> hosts;
         if (multicast)
-            hosts.push_back(dtv_relay::group(c, group_base));
+            dest[c] = {destination(dtv_relay::group(c, group_base), port)};
         else if (fanout.count(c))
-            hosts = fanout.at(c);
+            dest[c] = fanout.at(c);
         else
             WARN("DtvRelaySender: channel {:d} has no relay_fanout entry and is not sent", c);
-        for (const auto& host : hosts) {
-            sockaddr_in addr{};
-            addr.sin_family = AF_INET;
-            const auto colon = host.find(':');
-            addr.sin_port =
-                htons(colon == std::string::npos ? port : std::stoi(host.substr(colon + 1)));
-            if (inet_pton(AF_INET, host.substr(0, colon).c_str(), &addr.sin_addr) != 1)
-                FATAL_ERROR("DtvRelaySender: {:s} of channel {:d} is not an IPv4 address", host, c);
-            dest[c].push_back(addr);
-        }
     }
     if (!bound.empty()) {
         sock = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
