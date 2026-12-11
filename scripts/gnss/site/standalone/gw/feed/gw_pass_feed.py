@@ -206,7 +206,11 @@ class Feed:
             old, _ = _elements_at(q["omm_fetch_unix"], self.a.omm_dir)
             if cat in old:
                 shift = G.along_shift_s(old[cat], sat, float(np.median(P["g"])))
-        return (q["clk_off_us"], float(np.hypot(G.CLK_PRIOR_US, G.CLK_PRIOR_US_H * age_h)),
+        # clk_off is against the theta_lib it was fitted with (0 before the library had one)
+        clk = q["clk_off_us"] + q.get("th_lib", P["th_lib"]) - P["th_lib"]
+        med = float(np.median(P["y"]))
+        clk = float(G.wrap_us(clk - med, G.FRAME_US)) + med
+        return (clk, float(np.hypot(G.CLK_PRIOR_US, G.CLK_PRIOR_US_H * age_h)),
                 q["dt_s"] + G.DT_DRIFT_S_H * age_h + shift, float(np.hypot(G.DT_PRIOR_S, G.DT_PRIOR_S_H * age_h)))
 
     def rd_ahead(self, P, now):
@@ -267,7 +271,7 @@ class Feed:
             cut = np.where(np.diff(R["t"][ok]) > G.PASS_GAP_S)[0] + 1
             gidx = np.split(ok, cut)[-1]
             for name, entry, sat, omm, idx in G.satellite_passes(R, gidx, lib[code], R["t"]):
-                if len(idx) < 20 or "theta_us" not in entry or R["t"][idx[-1]] < now - RECENT_S:
+                if len(idx) < 20 or R["t"][idx[-1]] < now - RECENT_S:
                     continue
                 P = G.make_pass(R, ck, idx, entry, sat)
                 if len(P["t"]) < 20:
@@ -289,7 +293,8 @@ class Feed:
                     src = f if not prior else f_full
                     self.state["prior"][str(cat)] = dict(
                         clk_off_us=src["clk_off_us"], dt_s=src["dt_s"], t_ref=float(np.median(P["t"])),
-                        t_end=float(P["t"][-1]), omm=omm, omm_fetch_unix=omm_fetch_unix(omm), name=name)
+                        t_end=float(P["t"][-1]), omm=omm, omm_fetch_unix=omm_fetch_unix(omm), name=name,
+                        th_lib=P["th_lib"])
                 terms.append(self.term(code, name, cat, sat, P, f, sig, prior, ended, now))
         ref = self.rx_const(now)
         out = dict(schema="site-gw-live/1", rx_const_us=ref, rx_const_n=self.state.get("rx_const_n"),

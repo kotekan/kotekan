@@ -81,6 +81,9 @@ FRAME0_S = 1795132800  # gps_time frame0 (integer seconds)
 GPS_EPOCH, GPS_UTC = 315964800, 18
 BDT_GPST = -14.0
 CHIP, CARR, LEN = 2046000.0, 1202025000.0, 2046
+# The tracker holds GW_1202 as one 2 ms frame, the 2046-chip code then a zeroed data half
+# (gnssSignal.hpp), so its code phase resolves the frame half that the code alone cannot.
+FRAME_LEN, FRAME_US = 4092, 2000.0
 CLK_BIN_S = 30.0
 PASS_GAP_S = 600.0
 FLOOR = 0.085  # us: cs_pass_feed's floor, refitted below from the arcs
@@ -214,18 +217,22 @@ def clock_at(segs, t):
 
 
 def arrivals(R, clk_ns):
-    """(t_arr_gpst_s, t_arr_ms_ns, qb_us) per row: the GPST arrival of chip 0 (s, float, for the
-    geometry) and the same modulo 1 ms in ns, formed without the float64 spacing of ~1.5e18 ns:
-    frame0 is a whole second, and a hop is 3125/6 ns exactly."""
+    """(t_arr_gpst_s, t_arr_ms_ns, qb_us, t_arr_frame_ns) per row: the GPST arrival of chip 0 (s,
+    float, for the geometry), the same modulo 1 ms and modulo the 2 ms frame in ns, formed without
+    the float64 spacing of ~1.5e18 ns: frame0 is a whole second, and a hop is 3125/6 ns exactly.
+    The frame's whole ms needs the receiver clock's, which rx_clock takes from L2C."""
     hop = R["rec_hop"]
-    ph = np.array([phys_chips(c, d, int(h), HPS, CHIP, CARR, LEN) for c, d, h in zip(R["cp_rec_chips"], R["dop_rec_hz"], hop)])
+    ph2 = np.array([phys_chips(c, d, int(h), HPS, CHIP, CARR, FRAME_LEN)
+                    for c, d, h in zip(R["cp_rec_chips"], R["dop_rec_hz"], hop)])
+    ph = ph2 % LEN
     rx_ms_ns = (hop * 3125 % 6000000).astype(float) / 6.0  # (rec_hop * 3125/6 ns) mod 1 ms, exact to 1/6 ns
     t_ms_ns = rx_ms_ns - clk_ns - ph / CHIP * 1e9  # mod 1 ms taken later
+    t_fr_ns = (hop * 3125 % 12000000).astype(float) / 6.0 - clk_ns - ph2 / CHIP * 1e9  # mod 2 ms later
     t_gpst = (FRAME0_S - GPS_EPOCH + GPS_UTC) + hop * (HOP / FS) - clk_ns * 1e-9 - ph / CHIP
     ulp = np.spacing(np.abs(R["dop_rec_hz"]).astype(np.float32)).astype(float)
     qb = hop / float(HPS) * ulp / 2 / CARR * 1e6
     qb[exact_rows(np.asarray(R["t"], float))] = 0.0
-    return t_gpst, t_ms_ns, qb
+    return t_gpst, t_ms_ns, qb, t_fr_ns
 
 
 def exact_rows(t_unix, path=RECORD_PRECISION):
@@ -643,17 +650,25 @@ EL_MIN = 10.0
 PREFIX_S = (60, 90, 120, 150, 180, 240, 300, 420, 600)
 
 
+def entry_theta(entry):
+    """The library theta (us), or 0 for a satellite without one: the fit is only referenced to
+    it (every term is theta_lib + clk_off), and theta modulo the 2 ms frame needs no branch."""
+    th = entry.get("theta_us")
+    return 0.0 if th is None else float(th)
+
+
 def make_pass(R, ck, idx, entry, sat):
-    """The pass's rows with clock, theta and TLE geometry: dict(t, g, tms, y, sig, qb, L, t_ref, el)."""
+    """The pass's rows with clock, theta and TLE geometry: dict(t, g, tms, y, sig, qb, L, t_ref, el).
+    theta is modulo the 2 ms frame, so y = theta - theta_lib carries no 1 ms branch from theta_lib."""
     sub = {k: v[idx] for k, v in R.items()}
-    tg, tms, qb = arrivals(sub, ck[idx])
+    tg, tms, qb, tfr = arrivals(sub, ck[idx])
     grid = Grid(sat, tg[0] - 120, tg[-1] + 120)
     L = look(grid.state, tg)
-    th = ((tms - (L["rho"] + L["tropo"]) / C * 1e9) % 1e6) / 1e3
-    th_lib = float(entry["theta_us"])
-    y = wrap_us(th - th_lib)
+    th = ((tfr - (L["rho"] + L["tropo"]) / C * 1e9) % (FRAME_US * 1e3)) / 1e3
+    th_lib = entry_theta(entry)
+    y = wrap_us(th - th_lib, FRAME_US)
     med = np.median(y)
-    y = wrap_us(y - med) + med
+    y = wrap_us(y - med, FRAME_US) + med
     t_unix = tg - GPS_UTC + GPS_EPOCH
     keep = L["el"] >= EL_MIN
     P = dict(t=t_unix[keep], g=tg[keep], tms=tms[keep], y=y[keep], qb=qb[keep], th_lib=th_lib,
@@ -687,7 +702,7 @@ def arc_truth(P, arcs):
     a_arc = -(clk * 1e6 + CLOCK_OFFSET_US) + (rho + tro) / C * 1e6  # arrival mod 1 ms the table's arc predicts
     mma = wrap_us(P["tms"][m] / 1e3 - a_arc)
     y_arc = wrap_us(-(clk * 1e6 + CLOCK_OFFSET_US) - P["th_lib"] + (rho - P["L"]["rho"][m]) / C * 1e6)
-    med = np.median(y_arc)
+    med = np.median(P["y"][m])  # the arc's clock is modulo 1 ms: put it on y's branch
     y_arc = wrap_us(y_arc - med) + med
     p_t, v_t = P["L"]["p"][m], P["L"]["v"][m]
     vin = v_t + np.cross([0.0, 0.0, W_E], p_t)
@@ -852,7 +867,7 @@ def run(a):
             if len(gidx) < 30:
                 continue
             for name, entry, sat, omm, idx in satellite_passes(R, gidx, lib[prn], R["t"]):
-                if len(idx) < 30 or "theta_us" not in entry:
+                if len(idx) < 30:
                     continue
                 P = make_pass(R, ck, idx, entry, sat)
                 if len(P["t"]) < 30:

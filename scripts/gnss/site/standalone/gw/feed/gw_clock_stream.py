@@ -118,7 +118,7 @@ class Stream(F.Feed):
             cut = np.where(np.diff(R["t"][ok]) > G.PASS_GAP_S)[0] + 1
             gidx = np.split(ok, cut)[-1]
             for name, entry, sat, omm, idx in G.satellite_passes(R, gidx, lib[code], R["t"]):
-                if len(idx) < MIN_ROWS or "theta_us" not in entry or R["t"][idx[-1]] < now - ACTIVE_S:
+                if len(idx) < MIN_ROWS or R["t"][idx[-1]] < now - ACTIVE_S:
                     continue
                 P = G.make_pass(R, ck, idx, entry, sat)
                 if len(P["t"]) < MIN_ROWS:
@@ -157,7 +157,7 @@ class Stream(F.Feed):
         theta_lib = {n: e.get("theta_us") for es in lib.values() for n, e in es}
         for cat, q in (self.state.get("prior") or {}).items():
             cat = int(cat)
-            th = theta_lib.get(q.get("name"))
+            th = q.get("th_lib", theta_lib.get(q.get("name")))  # the theta_lib clk_off was fitted against
             if cat in held or ref is None or th is None or q.get("omm") != omm or cat not in sats:
                 continue  # held now, no theta, or fitted on other elements: dt means nothing here
             age_h = (now - q["t_end"]) / 3600.0

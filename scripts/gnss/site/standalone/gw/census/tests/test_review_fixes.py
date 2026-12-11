@@ -260,6 +260,41 @@ class ThetaTest(unittest.TestCase):
         self.assertEqual(kinds(c), ["theta_convention"])
 
 
+class FirstThetaTest(unittest.TestCase):
+    """The pass feed's priors carry the theta_lib they were fitted against (0 without one)."""
+
+    def census(self):
+        c = T.census(tempfile.mkdtemp())
+        c.lib["DIGUI-224"] = {"status": "transmitting", "catnum": 101186, "g2_phase": 599}
+        c.events, c.props = [], []
+        return c
+
+    def test_first_theta_proposed_once(self):
+        c = self.census()
+        q = dict(t_end=P("2026-12-09T10:00:00"), clk_off_us=905.94, th_lib=0.0, name="DIGUI-224")
+        for _ in range(2):
+            c.fold_priors(P("2026-12-09T13:00:00"), {101186: q}, 0.0557)
+        self.assertEqual([(p["kind"], p["sat"], p["theta_us"]) for p in c.props], [("theta", "DIGUI-224", 905.884)])
+        self.assertEqual(kinds(c), ["first_theta"])
+        self.assertNotIn("101186", c.st["priors"])  # nothing to compare a site theta with yet
+
+    def test_prior_shifted_onto_the_library_theta(self):
+        c = self.census()
+        c.lib["DIGUI-224"]["theta_us"] = 906.0
+        q = dict(t_end=P("2026-12-09T10:00:00"), clk_off_us=905.94, th_lib=0.0, name="DIGUI-224")
+        c.fold_priors(P("2026-12-09T13:00:00"), {101186: q}, 0.0557)
+        self.assertEqual(c.props, [])
+        t_end, clk, rx = c.st["priors"]["101186"][0]
+        self.assertAlmostEqual(clk, -0.06, places=6)
+
+    def test_prior_without_th_lib_kept_as_before(self):
+        c = self.census()
+        q = dict(t_end=P("2026-12-09T10:00:00"), clk_off_us=2.5, name="DIGUI-224")
+        c.fold_priors(P("2026-12-09T13:00:00"), {101186: q}, 0.0557)
+        self.assertEqual(c.st["priors"]["101186"], [[q["t_end"], 2.5, 0.0557]])
+        self.assertEqual(c.props, [])
+
+
 class ImpliedAndLedgerTest(unittest.TestCase):
     def test_plan_not_repeated_at_later_runs(self):
         c = T.census(tempfile.mkdtemp())

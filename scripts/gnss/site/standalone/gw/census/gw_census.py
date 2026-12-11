@@ -331,13 +331,42 @@ class Census:
         seen = {(c, round(t)) for c, t, _p in self.st["issues"]}
         self.st["issues"] = [x for x in self.st["issues"] if x[1] >= cut] + [
             [c, t, p] for c, t, p in issues if (c, round(t)) not in seen and t <= now]
+        self.fold_priors(now, priors, rx_const)
+
+    def fold_priors(self, now, priors, rx_const):
+        """Keep the pass feed's full-pass priors, each as [t_end, clk_off against the library's
+        theta, rx_const]. A prior carries the theta_lib it was fitted against (th_lib; 0 for a
+        satellite without one): against a library theta it is shifted onto it, and for a coded
+        satellite without one it gives the first theta, proposed once."""
         for cat, q in priors.items():
             if q.get("t_end", 1e18) > now or rx_const is None:
                 continue
+            clk = q["clk_off_us"]
+            if "th_lib" in q:
+                e = self.lib.get(q.get("name")) or {}
+                if e.get("theta_us") is None:
+                    if e.get("g2_phase") is not None:
+                        self.first_theta(now, q["name"], int(cat), q["th_lib"] + clk - rx_const, q["t_end"])
+                    continue
+                clk = float((clk + q["th_lib"] - e["theta_us"] + 1000.0) % 2000.0 - 1000.0)
             lst = self.st["priors"].setdefault(str(cat), [])
             if not any(abs(x[0] - q["t_end"]) < 1 for x in lst):
-                lst.append([q["t_end"], q["clk_off_us"], rx_const])
+                lst.append([q["t_end"], clk, rx_const])
                 del lst[:-6]
+
+    def first_theta(self, now, n, cat, th, t_end):
+        """A theta proposal for a coded satellite the library has no theta for, from one full-pass
+        fit (theta modulo the 2 ms frame, rx_const out): it replaces theta_unknown_us, and the fold
+        applies it as the entry's first."""
+        if proposal_id("theta", n, "first") in self.st["proposed"]:
+            return
+        th = round(float((th + 1000.0) % 2000.0 - 1000.0), 3)
+        self.propose(now, "theta", n, cat, "first", dict(
+            theta_us=th, measured_utc=iso(t_end), orbit="tle",
+            source="site census: full-pass fit to %s (gw_pass_feed prior, rx_const out)" % short(t_end),
+            note="first theta: the library had none"),
+            ["site theta %.3f us, pass to %s" % (th, short(t_end))], "site census first theta")
+        self.event(now, "first_theta", n, theta_us=th, utc=iso(t_end))
 
     def owner_grid(self, prn, t, geo, tabled, cat_of):
         """Per grid sample: the satellite holding prn in the table ('' if none). Where no table
