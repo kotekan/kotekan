@@ -8,6 +8,7 @@
 #define BUFFER_GAINS_HPP
 
 #include "Config.hpp"            // for Config
+#include "FrameDesc.hpp"         // for FrameDesc
 #include "Stage.hpp"             // for Stage
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
@@ -18,6 +19,7 @@
 #include <atomic>             // for atomic
 #include <complex>            // for complex
 #include <condition_variable> // for condition_variable
+#include <memory>             // for shared_ptr
 #include <mutex>              // for mutex
 #include <optional>           // for optional
 #include <stddef.h>           // for size_t
@@ -42,7 +44,7 @@
  * and ignored):
  * - `update_id`: String, named in log messages.
  * - `freq_id`: Array of Int, the frequency id of each row of `gain`. Must include every
- *   frequency of this instance, in any order; other frequencies are ignored.
+ *   frequency id of this stage, in any order; other frequency ids are ignored.
  * - `gain`: Object `{"shape": [num_freq, num_elements], "dtype": "complex64",
  *   "encoding": "base64", "data": String}`: the gains, row-major, as base64 of the
  *   little-endian complex64 array. Elements are in the frame's [P][D] order, the order of the
@@ -52,12 +54,13 @@
  * The block's initial values arrive through the same path at startup, so a block whose `gain`
  * is `{}` gives @c default_gains until the first POST, and one carrying gains starts from
  * them. A POSTed update that is malformed, has the wrong number of elements, holds a value
- * that is not finite, or lacks one of this instance's frequencies is logged, counted and
+ * that is not finite, or lacks one of this stage's frequency ids is logged, counted and
  * ignored, so the previous gains stay in force; a bad initial block stops kotekan.
  *
- * This instance's frequencies are the `coarse_freq` of the first frame of @c metadata_source,
- * as for bufferBadInputs; the frames carry them as `coarse_freq`. Until that frame has arrived,
- * updates are queued, a newer one replacing an older one not yet written.
+ * The frequency ids of this stage are the `coarse_freq` of the first frame of
+ * @c metadata_source, as for bufferBadInputs; the frames of @c out_buf carry them as
+ * `coarse_freq`. Until that frame has arrived, updates are queued, a newer one replacing an
+ * older one not yet written.
  *
  * @par Buffers
  * @buffer metadata_source  Any buffer with chordMetadata; only its first frame is read.
@@ -66,7 +69,7 @@
  *     @buffer_format NDArray float32 [num_local_freq, num_polarizations, num_dishes, 2]
  *     @buffer_metadata chordMetadata (quantity "gain", coarse_freq)
  *
- * @conf num_local_freq      Int. Number of frequencies of this instance.
+ * @conf num_local_freq      Int. Number of frequency ids of this stage.
  * @conf num_polarizations   Int.
  * @conf num_dishes          Int.
  * @conf default_gains       Array of two Floats, default [1, 0]. The (real, imag) gain of every
@@ -75,8 +78,8 @@
  *
  * @par Metrics
  * @metric kotekan_buffergains_update_count  Frames produced, i.e. updates applied.
- * @metric kotekan_buffergains_invalid_update_count  POSTed updates ignored as malformed or not
- *     covering this instance.
+ * @metric kotekan_buffergains_invalid_update_count  POSTed updates ignored as malformed or
+ *     without gains for every frequency id of this stage.
  *
  * @author James Mertens
  */
@@ -116,7 +119,8 @@ private:
     size_t num_elements;
     std::complex<float> default_gain;
 
-    /// This instance's frequencies; empty until read from metadata_source.
+    /// The frequency ids of this stage; empty until main_thread() reads them from
+    /// metadata_source.
     std::vector<int> coarse_freq;
     /// The newest update not yet written.
     std::optional<gainUpdate> pending;
@@ -131,6 +135,10 @@ private:
     kotekan::prometheus::Counter& updates_counter;
     kotekan::prometheus::Counter& invalid_updates_counter;
 };
+
+/// The frame layout of a gains buffer, as bufferGains writes it: float32 "gain" [F][P][D][C].
+std::shared_ptr<const kotekan::FrameDesc> gains_frame_desc(int num_freq, int num_polarizations,
+                                                           int num_dishes);
 
 /**
  * @class gainsReader
@@ -154,9 +162,6 @@ public:
      */
     int update(const std::vector<int>& coarse_freq, std::vector<std::complex<float>>& gains);
 
-    Buffer* buffer() const {
-        return buf;
-    }
     /// The frame the current gains came from; valid once update() has taken one.
     int frame_id() const {
         return last_frame_id;
