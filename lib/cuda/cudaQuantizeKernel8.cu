@@ -57,22 +57,6 @@ __device__ static inline half2x4 load_half2x4(const __half* __restrict__ const p
     return reinterpret_cast<const half2x4&>(data);
 }
 
-// Calculate the maximum but do not ignore not-a-numbers
-__device__ __host__ static inline float sane_fmax(const float x, const float y) {
-    using std::fmax, std::isnan;
-    if (isnan(x) || isnan(y))
-        return 0.0f / 0.0f;
-    return fmax(x, y);
-}
-
-// Calculate the minimum but do not ignore not-a-numbers
-__device__ __host__ static inline float sane_fmin(const float x, const float y) {
-    using std::fmin, std::isnan;
-    if (isnan(x) || isnan(y))
-        return 0.0f / 0.0f;
-    return fmin(x, y);
-}
-
 // Round to nearest integer, avoiding all the implementation-defined cases
 static int sane_lrint(const float x) {
     using std::isnan, std::lrint;
@@ -98,10 +82,11 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
                          const std::uint8_t* __restrict__ const pl_mask, const int pl_mask_stride,
                          __half* __restrict__ const outputf,
                          std::uint8_t* __restrict__ const outputi) {
-    using std::isfinite, std::isnan, std::max, std::min;
+    using std::isfinite, std::max, std::min;
 
     // Find the minimum and maximum of all valid input values, skipping samples that the packet
-    // loss mask marks as invalid. Calculate everything as `float` for convenience.
+    // loss mask marks as invalid and samples that are not finite. Calculate everything as `float`
+    // for convenience.
     float minval = +1.0f / 0.0f, maxval = -1.0f / 0.0f;
     for (int freq = 0; freq < out_nfreqs_chunk; ++freq) {
         for (int time = 0; time < out_ntimes_chunk; ++time) {
@@ -109,8 +94,10 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
                 continue;
             const int in_ind = time + in_ntimes * freq;
             const float x = __half2float(input[in_ind]);
-            minval = sane_fmin(minval, x);
-            maxval = sane_fmax(maxval, x);
+            if (!isfinite(x))
+                continue;
+            minval = min(minval, x);
+            maxval = max(maxval, x);
         }
     }
     // Calculate offset and scale.
@@ -236,7 +223,8 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
     const int in_freq_chunk = threadIdx.x / 2;       // 0..15
 
     // The packet loss mask is the same for all beams. Load this thread's 8 values once; masked
-    // samples are skipped when finding the minimum and maximum, and are encoded as 0.
+    // and non-finite samples are skipped when finding the minimum and maximum, and are encoded as
+    // 0.
     bool valid[8];
     for (int i = 0; i < 8; ++i)
         valid[i] = pl_mask[time(in_time_chunk + i, time_outer) * pl_mask_stride
@@ -272,30 +260,40 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
         const float x6 = __half2float(__low2half(x67));
         const float x7 = __half2float(__high2half(x67));
 
-        const float m0 = valid[0] ? x0 : +inf, M0 = valid[0] ? x0 : -inf;
-        const float m1 = valid[1] ? x1 : +inf, M1 = valid[1] ? x1 : -inf;
-        const float m2 = valid[2] ? x2 : +inf, M2 = valid[2] ? x2 : -inf;
-        const float m3 = valid[3] ? x3 : +inf, M3 = valid[3] ? x3 : -inf;
-        const float m4 = valid[4] ? x4 : +inf, M4 = valid[4] ? x4 : -inf;
-        const float m5 = valid[5] ? x5 : +inf, M5 = valid[5] ? x5 : -inf;
-        const float m6 = valid[6] ? x6 : +inf, M6 = valid[6] ? x6 : -inf;
-        const float m7 = valid[7] ? x7 : +inf, M7 = valid[7] ? x7 : -inf;
+        // Skip masked and non-finite values
+        const bool u0 = valid[0] && isfinite(x0);
+        const bool u1 = valid[1] && isfinite(x1);
+        const bool u2 = valid[2] && isfinite(x2);
+        const bool u3 = valid[3] && isfinite(x3);
+        const bool u4 = valid[4] && isfinite(x4);
+        const bool u5 = valid[5] && isfinite(x5);
+        const bool u6 = valid[6] && isfinite(x6);
+        const bool u7 = valid[7] && isfinite(x7);
 
-        float minval = sane_fmin(sane_fmin(sane_fmin(m0, m1), sane_fmin(m2, m3)),
-                                 sane_fmin(sane_fmin(m4, m5), sane_fmin(m6, m7)));
-        float maxval = sane_fmax(sane_fmax(sane_fmax(M0, M1), sane_fmax(M2, M3)),
-                                 sane_fmax(sane_fmax(M4, M5), sane_fmax(M6, M7)));
+        const float m0 = u0 ? x0 : +inf, M0 = u0 ? x0 : -inf;
+        const float m1 = u1 ? x1 : +inf, M1 = u1 ? x1 : -inf;
+        const float m2 = u2 ? x2 : +inf, M2 = u2 ? x2 : -inf;
+        const float m3 = u3 ? x3 : +inf, M3 = u3 ? x3 : -inf;
+        const float m4 = u4 ? x4 : +inf, M4 = u4 ? x4 : -inf;
+        const float m5 = u5 ? x5 : +inf, M5 = u5 ? x5 : -inf;
+        const float m6 = u6 ? x6 : +inf, M6 = u6 ? x6 : -inf;
+        const float m7 = u7 ? x7 : +inf, M7 = u7 ? x7 : -inf;
 
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x01));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x01));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x02));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x02));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x04));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x04));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x08));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x08));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x10));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x10));
+        float minval =
+            fminf(fminf(fminf(m0, m1), fminf(m2, m3)), fminf(fminf(m4, m5), fminf(m6, m7)));
+        float maxval =
+            fmaxf(fmaxf(fmaxf(M0, M1), fmaxf(M2, M3)), fmaxf(fmaxf(M4, M5), fmaxf(M6, M7)));
+
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x01));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x01));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x02));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x02));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x04));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x04));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x08));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x08));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x10));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x10));
 
         constexpr int outi_min = 1;
         constexpr int outi_max = 254;
