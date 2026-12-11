@@ -4,7 +4,6 @@
 // command in a pipeline.
 
 #include "Config.hpp"                // for Config
-#include "DataType.hpp"              // for int4x2_swapped_withoffset_t
 #include "Stage.hpp"                 // for Stage
 #include "StageFactory.hpp"          // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"                // for Buffer
@@ -17,7 +16,7 @@
 #include "kotekanLogging.hpp"        // for FATAL_ERROR, INFO
 
 #include <cstddef>    // for ptrdiff_t
-#include <cstdint>    // for uint8_t, uint16_t, uint64_t
+#include <cstdint>    // for int8_t, int16_t, uint8_t, uint64_t
 #include <functional> // for function
 #include <memory>     // for shared_ptr
 #include <random>     // for mt19937_64, uniform_int_distribution
@@ -38,38 +37,38 @@ public:
     virtual ~testBasebandBeamPower() {}
 
     // Run GPU and CPU on the same input and compare; returns the CPU output
-    std::vector<std::uint16_t>
-    compare(const std::vector<std::uint8_t>& J, const std::vector<std::uint64_t>& mask,
+    std::vector<std::int16_t>
+    compare(const std::vector<std::int8_t>& J, const std::vector<std::uint64_t>& mask,
             const std::ptrdiff_t num_beams, const std::ptrdiff_t num_frequencies,
             const std::ptrdiff_t num_times, const std::ptrdiff_t num_times_per_output,
             const std::ptrdiff_t ringbuf_size, const std::ptrdiff_t ringbuf_pos) {
         const std::ptrdiff_t out_count =
-            num_times / num_times_per_output * num_beams * num_frequencies;
+            num_times / num_times_per_output * num_beams * num_frequencies * bb_power_num_products;
 
-        std::uint8_t* d_J = nullptr;
+        std::int8_t* d_J = nullptr;
         std::uint64_t* d_mask = nullptr;
-        std::uint16_t* d_out = nullptr;
+        std::int16_t* d_out = nullptr;
         CHECK_CUDA_ERROR(cudaMalloc(&d_J, J.size()));
         CHECK_CUDA_ERROR(cudaMalloc(&d_mask, mask.size() * sizeof(std::uint64_t)));
-        CHECK_CUDA_ERROR(cudaMalloc(&d_out, out_count * sizeof(std::uint16_t)));
+        CHECK_CUDA_ERROR(cudaMalloc(&d_out, out_count * sizeof(std::int16_t)));
         CHECK_CUDA_ERROR(cudaMemcpy(d_J, J.data(), J.size(), cudaMemcpyHostToDevice));
         CHECK_CUDA_ERROR(cudaMemcpy(d_mask, mask.data(), mask.size() * sizeof(std::uint64_t),
                                     cudaMemcpyHostToDevice));
-        CHECK_CUDA_ERROR(cudaMemset(d_out, 0xff, out_count * sizeof(std::uint16_t)));
+        CHECK_CUDA_ERROR(cudaMemset(d_out, 0xff, out_count * sizeof(std::int16_t)));
 
         launch_bb_power(d_out, d_J, d_mask, num_beams, num_frequencies, num_times,
                         num_times_per_output, ringbuf_size, ringbuf_pos, /*stream=*/0);
         CHECK_CUDA_ERROR(cudaGetLastError());
         CHECK_CUDA_ERROR(cudaDeviceSynchronize());
 
-        std::vector<std::uint16_t> out_gpu(out_count);
-        CHECK_CUDA_ERROR(cudaMemcpy(out_gpu.data(), d_out, out_count * sizeof(std::uint16_t),
+        std::vector<std::int16_t> out_gpu(out_count);
+        CHECK_CUDA_ERROR(cudaMemcpy(out_gpu.data(), d_out, out_count * sizeof(std::int16_t),
                                     cudaMemcpyDeviceToHost));
         CHECK_CUDA_ERROR(cudaFree(d_J));
         CHECK_CUDA_ERROR(cudaFree(d_mask));
         CHECK_CUDA_ERROR(cudaFree(d_out));
 
-        std::vector<std::uint16_t> out_cpu(out_count);
+        std::vector<std::int16_t> out_cpu(out_count);
         cpu_bb_power(out_cpu.data(), J.data(), mask.data(), num_beams, num_frequencies, num_times,
                      num_times_per_output, ringbuf_size, ringbuf_pos);
 
@@ -98,9 +97,9 @@ public:
         for (const auto& c : cases) {
             const ptrdiff_t num_beams = c[0], num_frequencies = c[1], num_times = c[2],
                             num_times_per_output = c[3], ringbuf_size = c[4], ringbuf_pos = c[5];
-            std::vector<std::uint8_t> J(num_beams * num_frequencies * 2 * num_times);
+            std::vector<std::int8_t> J(2 * num_beams * num_frequencies * 2 * num_times);
             for (auto& x : J)
-                x = std::uint8_t(byte(rng));
+                x = std::int8_t(std::uint8_t(byte(rng)));
             std::vector<std::uint64_t> mask(ringbuf_size * num_frequencies * 2);
             // All valid, about half valid, none valid
             for (const int density : {2, 1, 0}) {
@@ -115,57 +114,60 @@ public:
             }
         }
 
-        // Values by hand: one beam, one frequency, 128 samples per polarization, two bins.
-        // Samples 0, 1 and -8 - 8i (power 128).
-        using sample = kotekan::int4x2_swapped_withoffset_t;
-        const std::uint8_t zero = sample(0, 0).val, one = sample(1, 0).val,
-                           most = sample(-8, -8).val;
+        // Values by hand: one beam, one frequency, 64 samples per bin
+        const auto set = [](std::vector<std::int8_t>& J, const ptrdiff_t i, const int re,
+                            const int im) {
+            J[2 * i] = std::int8_t(re);
+            J[2 * i + 1] = std::int8_t(im);
+        };
+        const auto expect = [this](const char* const what, const std::vector<std::int16_t>& out,
+                                   const std::vector<int>& want) {
+            for (std::size_t i = 0; i < want.size(); ++i)
+                if (out[i] != want[i])
+                    FATAL_ERROR("{:s}: value {:d} is {:d}, expected {:d}", what, i, out[i],
+                                want[i]);
+        };
         {
-            const ptrdiff_t num_times = 128;
-            std::vector<std::uint8_t> J(2 * num_times, zero);
-            for (ptrdiff_t t = 0; t < 64; ++t)
-                J[t] = one; // X, first bin: power 1 per sample
-            for (ptrdiff_t t = 64; t < 128; ++t)
-                J[num_times + t] = most; // Y, second bin: power 128 per sample
-            std::vector<std::uint64_t> mask(2 * 2, ~std::uint64_t(0));
-            // First bin: X and Y valid, mean 1/2 per polarization sample, times 2 and 256: 256
-            // Second bin: only Y valid, mean 128, times 512: saturates
-            mask[1 * 2 + 0] = 0;
-            const std::vector<std::uint16_t> out = compare(J, mask, 1, 1, num_times, 64, 2, 0);
-            if (out[0] != 256 || out[1] != 65535)
-                FATAL_ERROR("By hand: expected 256 and 65535, got {} and {}", out[0], out[1]);
-            // No valid sample in a bin gives 0
-            mask.assign(mask.size(), 0);
-            const std::vector<std::uint16_t> none = compare(J, mask, 1, 1, num_times, 64, 2, 0);
-            if (none[0] != 0 || none[1] != 0)
-                FATAL_ERROR("No valid samples: expected 0 and 0, got {} and {}", none[0], none[1]);
-        }
-        // Partly valid bins, by hand: three bins, where the first `count` samples of a
-        // polarization are valid and have power `power`, and every other sample has power 128.
-        {
+            // Three bins. First: X = 3 + 4i, Y = 1 - 2i, so X conj(Y) = -5 + 10i. Second: the
+            // largest values, where the last 32 samples of Y are lost and hold other values.
+            // Third: X lost in the first half and Y in the second.
             const ptrdiff_t num_times = 192;
-            const std::uint8_t thirteen = sample(3, 2).val;
-            // {bin, polarization, count, sample}
-            const struct {
-                ptrdiff_t bin, polr;
-                int count;
-                std::uint8_t value;
-            } valid[] = {
-                {0, 0, 3, one},  {0, 1, 4, zero},      // 512 * 3 / 7 = 219.4
-                {1, 0, 5, one},  {1, 1, 2, zero},      // 512 * 5 / 7 = 365.7
-                {2, 0, 48, one}, {2, 1, 16, thirteen}, // 512 * (48 + 16 * 13) / 64 = 2048
-            };
-            std::vector<std::uint8_t> J(2 * num_times, most);
-            std::vector<std::uint64_t> mask(3 * 2);
-            for (const auto& v : valid) {
-                mask[v.bin * 2 + v.polr] = (std::uint64_t(1) << v.count) - 1;
-                for (int t = 0; t < v.count; ++t)
-                    J[v.polr * num_times + v.bin * 64 + t] = v.value;
+            std::vector<std::int8_t> J(2 * 2 * num_times, 0);
+            std::vector<std::uint64_t> mask(3 * 2, ~std::uint64_t(0));
+            for (ptrdiff_t t = 0; t < 64; ++t) {
+                set(J, t, 3, 4);
+                set(J, num_times + t, 1, -2);
+                set(J, 64 + t, -127, 127);
+                set(J, num_times + 64 + t, t < 32 ? 127 : 5, t < 32 ? 127 : 5);
+                set(J, 128 + t, 10, 0);
+                set(J, num_times + 128 + t, 10, 0);
             }
-            const std::vector<std::uint16_t> out = compare(J, mask, 1, 1, num_times, 64, 3, 0);
-            if (out[0] != 219 || out[1] != 366 || out[2] != 2048)
-                FATAL_ERROR("Partly valid bins: expected 219, 366 and 2048, got {}, {} and {}",
-                            out[0], out[1], out[2]);
+            mask[1 * 2 + 1] = 0xffffffffULL;
+            mask[2 * 2 + 0] = ~std::uint64_t(0) << 32;
+            mask[2 * 2 + 1] = 0xffffffffULL;
+            const std::vector<std::int16_t> out = compare(J, mask, 1, 1, num_times, 64, 3, 0);
+            expect("By hand", out, {25, 5, -5, 10, 32258, 32258, 0, 32258, 0, 0, 0, 0});
+        }
+        {
+            // Rounding to nearest, half away from zero, and saturation: one valid sample in
+            // two, X = 1 + 2i and Y = -2 + 1i; then the masked value -128 - 128i in X and Y
+            const ptrdiff_t num_times = 64;
+            std::vector<std::int8_t> J(2 * 2 * num_times, 0);
+            for (ptrdiff_t t = 0; t < 64; ++t) {
+                set(J, t, t % 4 == 0 ? 1 : 0, t % 4 == 0 ? 2 : 0);
+                set(J, num_times + t, t % 4 == 0 ? -2 : 0, t % 4 == 0 ? 1 : 0);
+            }
+            std::vector<std::uint64_t> mask(2, 0x5555555555555555ULL);
+            // Sums over 32 samples: 16 * 5, 16 * 5, 0, -16 * 5: means 2.5, 2.5, 0, -2.5
+            expect("Rounding", compare(J, mask, 1, 1, num_times, 64, 1, 0), {3, 3, 0, -3});
+            for (ptrdiff_t t = 0; t < 64; ++t)
+                set(J, num_times + t, t % 4 == 0 ? 2 : 0, t % 4 == 0 ? -1 : 0);
+            expect("Rounding, other sign", compare(J, mask, 1, 1, num_times, 64, 1, 0),
+                   {3, 3, 0, 3});
+            for (ptrdiff_t t = 0; t < 2 * num_times; ++t)
+                set(J, t, -128, -128);
+            expect("Saturation", compare(J, mask, 1, 1, num_times, 64, 1, 0),
+                   {32767, 32767, 32767, 0});
         }
 
         INFO("testBasebandBeamPower: all GPU-vs-CPU cases matched.");
@@ -180,15 +182,15 @@ REGISTER_KOTEKAN_STAGE(testBasebandBeamPower);
  * @brief Compare the output of cudaBasebandBeamPower in a pipeline with the CPU reference.
  *
  * Frame `k` of the beams, of their PL mask and of the power must begin at the same FPGA sample.
- * The power must be what `cpu_bb_power` makes of the beams and the mask, and have the time axis
+ * The products must be what `cpu_bb_power` makes of the beams and the mask, and have the time axis
  * and the frequencies that its metadata claims. The test passes after `num_frames_to_test`
- * frames, if they held a lost sample and a power that is neither 0 nor saturated.
+ * frames, if they held a lost sample and a value that is neither 0 nor saturated.
  *
  * @par Buffers
- * @buffer bb_beams    The beams, [Thi=1][B][F][P][T], int4+4
+ * @buffer bb_beams    The beams, [Thi=1][B][F][P][T][C], int8
  * @buffer bb_pl_mask  The PL mask of the beams, [Thi64][F][P][Tlo64], uint1; `num_times` samples
  *                     per frame
- * @buffer bb_power    The power, [Tbp][B][F], uint16
+ * @buffer bb_power    The products, [Tbp][B][F][PP], int16
  *
  * @conf num_times             Int. Time samples per frame.
  * @conf num_times_per_output  Int. Time samples per output bin.
@@ -218,10 +220,11 @@ public:
         beams_buffer(get_buffer("bb_beams")), mask_buffer(get_buffer("bb_pl_mask")),
         power_buffer(get_buffer("bb_power")) {
         const std::ptrdiff_t num_outputs = num_times / num_times_per_output;
-        if (std::ptrdiff_t(beams_buffer->frame_size) != num_beams * num_frequencies * 2 * num_times
+        if (std::ptrdiff_t(beams_buffer->frame_size)
+                != num_beams * num_frequencies * 2 * num_times * 2
             || std::ptrdiff_t(mask_buffer->frame_size) != num_times / 64 * num_frequencies * 2 * 8
             || std::ptrdiff_t(power_buffer->frame_size)
-                   != num_outputs * num_beams * num_frequencies * 2)
+                   != num_outputs * num_beams * num_frequencies * bb_power_num_products * 2)
             FATAL_ERROR("The frame sizes of the buffers are not those of the configured shape");
         beams_buffer->register_consumer(unique_name);
         mask_buffer->register_consumer(unique_name);
@@ -233,17 +236,19 @@ public:
     void main_thread() override {
         const std::ptrdiff_t num_rows = num_times / 64;
         const std::ptrdiff_t num_outputs = num_times / num_times_per_output;
-        std::vector<std::uint16_t> want(num_outputs * num_beams * num_frequencies);
+        std::vector<std::int16_t> want(num_outputs * num_beams * num_frequencies
+                                       * bb_power_num_products);
         bool any_lost = false, any_power = false;
 
         for (int frame = 0; frame < num_frames_to_test; ++frame) {
             const int beams_id = frame % beams_buffer->num_frames;
             const int mask_id = frame % mask_buffer->num_frames;
             const int power_id = frame % power_buffer->num_frames;
-            const std::uint8_t* const J = beams_buffer->wait_for_full_frame(unique_name, beams_id);
+            const std::int8_t* const J = reinterpret_cast<const std::int8_t*>(
+                beams_buffer->wait_for_full_frame(unique_name, beams_id));
             const std::uint64_t* const mask = reinterpret_cast<const std::uint64_t*>(
                 mask_buffer->wait_for_full_frame(unique_name, mask_id));
-            const std::uint16_t* const power = reinterpret_cast<const std::uint16_t*>(
+            const std::int16_t* const power = reinterpret_cast<const std::int16_t*>(
                 power_buffer->wait_for_full_frame(unique_name, power_id));
             if (!J || !mask || !power)
                 return;
@@ -273,7 +278,7 @@ public:
                 if (power[i] != want[i])
                     FATAL_ERROR("Frame {}, index {}: the power is {}, expected {}", frame, i,
                                 power[i], want[i]);
-                any_power = any_power || (power[i] != 0 && power[i] != 65535);
+                any_power = any_power || (power[i] != 0 && power[i] != 32767 && power[i] != -32768);
             }
             for (std::ptrdiff_t i = 0; i < num_rows * num_frequencies * 2; ++i)
                 any_lost = any_lost || mask[i] != ~std::uint64_t(0);

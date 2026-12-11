@@ -386,7 +386,7 @@ write_data:
         kotekan_stage: hdf5FileWrite
         in_buf: host_bb_scale_buffer
         file_name: bb_scale
-        create_single_file: false  # not time-major
+        create_single_file: true
     write_bb_beams:
         kotekan_stage: hdf5FileWrite
         in_buf: host_bb_beams_buffer
@@ -433,12 +433,14 @@ write_data:
         kotekan_stage: hdf5FileWrite
         in_buf: host_frb_pl_mask_buffer
         file_name: frb_pl_mask
-#TODO     write_frb3_beams:
-#TODO         kotekan_stage: hdf5FileWrite
-#TODO         in_buf: host_frb3_beams_buffer
-#TODO         file_name: frb3_beams
-#TODO     write_frb3_beams_offsetscale:
-#TODO         kotekan_stage: hdf5FileWrite
-#TODO         in_buf: host_frb3_beams_offsetscale_buffer
-#TODO         file_name: frb3_beams_offsetscale
-#TODO         max_frames: 4
+    write_frb3_beams:
+        kotekan_stage: hdf5FileWrite
+        in_buf: host_frb3_beams_buffer
+        file_name: frb3_beams
+        create_single_file: false  # dim 0 has extent 1; single file needs a gap-free stream
+    write_frb3_beams_offsetscale:
+        kotekan_stage: hdf5FileWrite
+        in_buf: host_frb3_beams_offsetscale_buffer
+        file_name: frb3_beams_offsetscale
+        max_frames: 4
+        create_single_file: false  # dim 0 has extent 1; single file needs a gap-free stream

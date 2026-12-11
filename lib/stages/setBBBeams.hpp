@@ -38,13 +38,18 @@
  *              telescope zenith. `x_min`, etc are interpreted as angles in degrees.
  *
  * Tracking beams are set by the `tracking_beams` config parameter, a list of `TrackingBBBeam`
- * objects, each with the RA & DEC of the target location in CIRS. With
+ * objects, each with the RA & DEC of the target location in CIRS. An entry with `az_deg` and
+ * `el_deg` in place of `ra_cirs_deg` and `dec_cirs_deg` is a fixed pointing: the azimuth from
+ * geodetic North through East and the elevation above the geodetic horizon, in degrees. Such a
+ * beam scans with the Earth's rotation as a fixed beam does, and an update can change it into a
+ * beam on a target and back. With
  * `updatable_config/tracking_beams`, they come instead from that updatable config block, whose
  * `tracking_beams` entry is the same list: a POST to it re-points the tracking beams from the next
  * output frame. The number of tracking beams is that of the initial block and does not change.
- * An update with another number, a missing field or a position that is not finite is rejected,
- * which stops kotekan, as it does for every updatable config block. `out_pointing_buf` records
- * which beam pointed where from which FPGA sample.
+ * An update with another number, a missing field, both kinds of position in one entry, or a
+ * position that is not finite or has |Dec| > 90 or an elevation outside (0, 90] is rejected, which
+ * stops kotekan, as it does for every updatable config block. `out_pointing_buf` records which beam
+ * pointed where from which FPGA sample.
  *
  * A tracking beam is on if it has `active: true` (the default) and its target is above the
  * horizon of the GRID frame. A beam that is off has the position (NaN, NaN). calcBBPhase turns
@@ -52,7 +57,8 @@
  *
  * The output beam position buffer contains the nx and ny components of each beam pointing
  * vector in the GRID frame (ie. direction cosines relative to the telescope). Tracking beams will
- * have time dependent beam positions.
+ * have time dependent beam positions. The position of a tracking beam is that at the centre of
+ * the frame.
  *
  * Beam IDs are u64 values used to identify beams in post.
  *
@@ -70,7 +76,7 @@
  * @buffer out_pos_buf      Output beam positions in the GRID frame.
  *      @buffer_format      NDArray float32 [num_beams, 2]
  *      @buffer_metadata    chordMetadata
- * @buffer out_id_buf       Output beam IDs in the GRID frame.
+ * @buffer out_id_buf       Output beam IDs.
  *      @buffer_format      NDArray uint64 [num_beams]
  *      @buffer_metadata    chordMetadata
  * @buffer out_pointing_buf Optional. The record of which beam pointed where, and when. A
@@ -79,11 +85,12 @@
  *                          the `fpga_seq_num` of that output frame. With
  *                          `pointing_record_period`, the record in force is also repeated.
  *                          Each beam has three values. The first two are the CIRS RA and Dec of
- *                          a tracking beam in degrees, also while the beam is off. They are NaN
- *                          for a fixed beam. The third is 1 if the beam is on and 0 if it is
- *                          off. If the buffer has no empty frame, the record waits for one and
- *                          the positions are not delayed. A record that still waits when the
- *                          pointings change again is not written; a warning names it.
+ *                          a tracking beam in degrees, also while the beam is off, or the
+ *                          azimuth and elevation of a tracking beam with a fixed pointing. They
+ *                          are NaN for a fixed beam. The third is 0 if the beam is off, 1 if it
+ *                          is on, and 2 if it is on with a fixed pointing. If the buffer has no
+ * empty frame, the record waits for one and the positions are not delayed. A record that still
+ * waits when the pointings change again is not written; a warning names it.
  *      @buffer_format      NDArray float32 [num_beams, 3]
  *      @buffer_metadata    chordMetadata
  *
@@ -91,7 +98,7 @@
  * @conf num_beams          uint32. Total number of beams to produce (fixed + tracking). Must be
  *                          consistent with fixed + tracking.
  * @conf time_downsampling_fpga   uint64. Number of fpga sequence number ticks between output
- * frames.
+ *                          frames.
  * @conf fixed_beams        List of FixedBBBeam.  For `fixed_mode` = "manual". Beams to produce.
  * @conf num_x              uint32. For `fixed_mode` = "grid" or "grid_degrees". Number of beams in
  *                          grid X direction (~East/West)

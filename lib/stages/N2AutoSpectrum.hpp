@@ -37,6 +37,10 @@
  * ``/buffer/<name>/frame`` peek endpoint (``peek_hold: true``), so it may
  * have no downstream consumer.
  *
+ * A compact DishInputs input fills the columns of the telescope's connected
+ * elements, in the fiducial order, of a ``num_elements`` wide output; the
+ * Missing elements' columns stay NaN.
+ *
  * @par Buffers
  * @buffer in_buf The accumulated visibilities, one frame per (bin, frequency).
  *     @buffer_format N2Buffer (any layout containing all autocorrelations)
@@ -46,6 +50,7 @@
  *     @buffer_metadata chordMetadata
  *
  * @conf num_local_freq   Int. Number of frequency rows in the output.
+ * @conf num_elements     Int. Output columns; read only for a DishInputs input.
  * @conf freq_id_base     Int, default 0. freq_id mapped to output row 0.
  * @conf num_pending_bins Int, default 2. Accumulation bins held open at once.
  *                        Each extra bin tolerates one more bin of arrival skew
@@ -81,10 +86,11 @@ private:
     /// Number of accumulation bins held open at once
     const uint32_t _num_pending_bins;
 
-    /// Number of elements in the input buffer
+    /// Number of output columns: the full element axis
     uint32_t _num_elements;
 
-    /// For each element, the index of its autocorrelation in the input products
+    /// For each output column, the index of its autocorrelation in the input products,
+    /// or UINT32_MAX for a column no input element fills
     std::vector<uint32_t> auto_prod_index;
 };
 

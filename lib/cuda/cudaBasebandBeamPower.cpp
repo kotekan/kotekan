@@ -1,7 +1,7 @@
 #include "cudaBasebandBeamPower.hpp" // for launch_bb_power
 
 #include "Config.hpp"              // for Config
-#include "DataType.hpp"            // for uint1x8_t, int4x2_swapped_withoffset, GetType_t
+#include "DataType.hpp"            // for uint1x8_t
 #include "NDArray.hpp"             // for NDArray
 #include "NDArrayBuffer.hpp"       // for NDArrayBuffer
 #include "NDArrayRingBuffer.hpp"   // for NDArrayRingBuffer, read_descriptor_t
@@ -17,7 +17,7 @@
 
 #include <array>          // for array
 #include <cstddef>        // for ptrdiff_t
-#include <cstdint>        // for uint8_t, uint16_t, uint64_t, uintptr_t
+#include <cstdint>        // for int8_t, int16_t, uint64_t, uintptr_t
 #include <driver_types.h> // for cudaEvent_t
 #include <memory>         // for shared_ptr
 #include <string>         // for string
@@ -27,29 +27,30 @@ using kotekan::div_noremainder;
 
 /**
  * @class cudaBasebandBeamPower
- * @brief cudaCommand for the power of the baseband beams, averaged in time.
+ * @brief cudaCommand for the polarization products of the baseband beams, averaged in time.
  *
- * For each beam, frequency and output time bin: 512 times the mean of |J|^2 over the bin's
- * samples of both polarizations that the baseband beamformer PL mask marks valid, as uint16. If
- * X and Y have the same valid samples, that is 256 times the mean of |J_X|^2 + |J_Y|^2. If they
- * do not, the polarization with more valid samples has more weight. The value is 0 for a bin
- * without a valid sample, as it is for a beam that is off. Values above 65535 (a mean |J|^2 of
- * 128 or more) saturate there.
+ * For each beam, frequency and output time bin, the means of |J_X|^2, |J_Y|^2, Re(J_X conj(J_Y))
+ * and Im(J_X conj(J_Y)), in this order along the last axis, as int16. The means are over the
+ * bin's samples that the baseband beamformer PL mask marks valid in both polarizations. The
+ * values are 0 for a bin without a valid sample, as they are for a beam that is off. The
+ * beamformer limits each component to ±127, so the values are within ±32258.
  *
- * The power is that of the beamformer's int4 output. It is too low where the beam voltage
- * reaches the int4 range, so `bb_gain` must leave room for the brightest source. The number of
- * clipped samples is not reported.
+ * The products are those of the beamformer's int8 output: they are rounded to integers, and
+ * wrong where the beam voltage reaches ±127. A calcBBPhase scale that gives the beams a noise of
+ * about 8 per component keeps both effects below 1% up to 30 times the noise power. The number
+ * of clipped samples is not reported.
  *
- * The beams are read from the baseband beamformer's per-frame output, and one frame of the PL mask
- * ring buffer is claimed with each frame of beams; the two must start at the same FPGA sample.
+ * The beams are read from the baseband beamformer's per-frame output, which must be int8 (the
+ * chord and pathfinder setups). One frame of the PL mask ring buffer is claimed with each frame
+ * of beams; the two must start at the same FPGA sample.
  *
  * @par GPU Memory
  * @gpu_mem Input baseband beams
  *   @gpu_mem_buffer    @c array
  *   @gpu_mem_quantity  @c J
- *   @gpu_mem_type      @c int4x2_swapped_withoffset
- *   @gpu_mem_dim_name  [@c Thi][@c B][@c F][@c P][@c T]
- *   @gpu_mem_shape     [1][@c bb_num_beams][@c num_frequencies][2][@c num_times]
+ *   @gpu_mem_type      @c int8
+ *   @gpu_mem_dim_name  [@c Thi][@c B][@c F][@c P][@c T][@c C]
+ *   @gpu_mem_shape     [1][@c bb_num_beams][@c num_frequencies][2][@c num_times][2]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Input baseband beamformer PL mask
  *   @gpu_mem_buffer    @c ring
@@ -58,12 +59,13 @@ using kotekan::div_noremainder;
  *   @gpu_mem_dim_name  [@c Thi64][@c F][@c P][@c Tlo64]
  *   @gpu_mem_shape     [@c buffer_depth * num_times / 64][@c num_frequencies][2][@c 64 / 8]
  *   @gpu_mem_metadata  @c chordMetadata
- * @gpu_mem Output power
+ * @gpu_mem Output products
  *   @gpu_mem_buffer    @c array
  *   @gpu_mem_quantity  @c bb_power
- *   @gpu_mem_type      @c uint16
- *   @gpu_mem_dim_name  [@c Tbp][@c B][@c F]
- *   @gpu_mem_shape     [@c num_times / num_times_per_output][@c bb_num_beams][@c num_frequencies]
+ *   @gpu_mem_type      @c int16
+ *   @gpu_mem_dim_name  [@c Tbp][@c B][@c F][@c PP]
+ *   @gpu_mem_shape     [@c num_times / num_times_per_output][@c bb_num_beams][@c
+ * num_frequencies][4]
  *   @gpu_mem_metadata  @c chordMetadata
  * @conf  buffer_depth          Int.     The number of GPU frames used for pipelining commands.
  * @conf  num_times             Int.     Number of time samples per frame.
@@ -73,7 +75,7 @@ using kotekan::div_noremainder;
  * @conf  bb_num_beams          Int.     Number of beams.
  * @conf  bb_beams_name         String.  Base name for the input beams.
  * @conf  bb_pl_mask_name       String.  Base name for the input PL mask.
- * @conf  bb_power_name         String.  Base name for the output power.
+ * @conf  bb_power_name         String.  Base name for the output products.
  */
 class cudaBasebandBeamPower : public cudaCommand {
 public:
@@ -100,9 +102,9 @@ private:
     const int bb_num_beams;
 
     // Buffers
-    NDArrayBuffer<kotekan::GetType_t<kotekan::int4x2_swapped_withoffset>, 5> bb_beams;
+    NDArrayBuffer<std::int8_t, 6> bb_beams;
     NDArrayRingBuffer<kotekan::uint1x8_t, 4> bb_pl_mask;
-    NDArrayBuffer<std::uint16_t, 3> bb_power;
+    NDArrayBuffer<std::int16_t, 4> bb_power;
 };
 
 REGISTER_CUDA_COMMAND(cudaBasebandBeamPower);
@@ -122,19 +124,19 @@ cudaBasebandBeamPower::cudaBasebandBeamPower(kotekan::Config& config,
     bb_num_beams(config.get<int>(unique_name, "bb_num_beams")),
     // Buffers
     bb_beams(config.get<std::string>(unique_name, "bb_beams_name"), "J",
-             std::array<std::ptrdiff_t, 5>{1, bb_num_beams, num_frequencies, 2, num_times},
-             std::array<std::string, 5>{"Thi", "B", "F", "P", "T"},
-             std::array<std::ptrdiff_t, 5>{num_times, 1, 1, 1, 1}, *this),
+             std::array<std::ptrdiff_t, 6>{1, bb_num_beams, num_frequencies, 2, num_times, 2},
+             std::array<std::string, 6>{"Thi", "B", "F", "P", "T", "C"},
+             std::array<std::ptrdiff_t, 6>{num_times, 1, 1, 1, 1, 1}, *this),
     bb_pl_mask(config.get<std::string>(unique_name, "bb_pl_mask_name"), "bb_pl_mask",
                std::array<std::ptrdiff_t, 4>{buffer_depth * div_noremainder(num_times, 64),
                                              num_frequencies, 2, 64 / 8},
                std::array<std::string, 4>{"Thi64", "F", "P", "Tlo64"},
                std::array<std::ptrdiff_t, 4>{64, 1, 1, 8}, *this),
     bb_power(config.get<std::string>(unique_name, "bb_power_name"), "bb_power",
-             std::array<std::ptrdiff_t, 3>{div_noremainder(num_times, num_times_per_output),
-                                           bb_num_beams, num_frequencies},
-             std::array<std::string, 3>{"Tbp", "B", "F"},
-             std::array<std::ptrdiff_t, 3>{num_times_per_output, 1, 1}, *this)
+             std::array<std::ptrdiff_t, 4>{div_noremainder(num_times, num_times_per_output),
+                                           bb_num_beams, num_frequencies, bb_power_num_products},
+             std::array<std::string, 4>{"Tbp", "B", "F", "PP"},
+             std::array<std::ptrdiff_t, 4>{num_times_per_output, 1, 1, 1}, *this)
 //
 {
     bb_beams.register_consumer();
@@ -198,8 +200,7 @@ cudaEvent_t cudaBasebandBeamPower::execute(cudaPipelineState& /*pipestate*/,
         FATAL_ERROR("The beams in GPU memory are not 16-byte aligned");
 
     const std::ptrdiff_t ringbuf_size = bb_pl_mask.get_ndarray().extent(0);
-    launch_bb_power(reinterpret_cast<std::uint16_t*>(bb_power.get_ndarray().data()),
-                    reinterpret_cast<const std::uint8_t*>(bb_beams.get_ndarray().data()),
+    launch_bb_power(bb_power.get_ndarray().data(), bb_beams.get_ndarray().data(),
                     reinterpret_cast<const std::uint64_t*>(bb_pl_mask.get_ndarray().data()),
                     bb_num_beams, num_frequencies, num_times, num_times_per_output, ringbuf_size,
                     bb_pl_mask.get_read_valid().begin() % ringbuf_size,

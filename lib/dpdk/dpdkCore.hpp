@@ -8,18 +8,6 @@
 #ifndef DPDK_BASE_HPP
 #define DPDK_BASE_HPP
 
-// DPDK!
-// The DPDK headers are C; keep them inside the extern "C" block and pin them so
-// IWYU never relocates a C++ header (e.g. <atomic>, fmt) in here, which would
-// break with "templates must have C++ linkage".
-extern "C" {
-// IWYU pragma: begin_keep
-#include <cinttypes>       // for uint32_t, int32_t, uint8_t
-#include <rte_ethdev.h>    // for rte_eth_conf
-#include <rte_ring_core.h> // for rte_ring
-// IWYU pragma: end_keep
-}
-
 #include "Config.hpp"            // for Config
 #include "Stage.hpp"             // for Stage
 #include "bufferContainer.hpp"   // for bufferContainer
@@ -28,10 +16,13 @@ extern "C" {
 
 #include "fmt.hpp" // for format
 
-#include <atomic> // for atomic
-#include <memory> // for unique_ptr
-#include <string> // for string, allocator, basic_string
-#include <vector> // for vector
+#include <atomic>          // for atomic
+#include <cinttypes>       // for uint32_t, int32_t, uint8_t
+#include <memory>          // for unique_ptr
+#include <rte_ethdev.h>    // for rte_eth_conf
+#include <rte_ring_core.h> // for rte_ring
+#include <string>          // for string, allocator, basic_string
+#include <vector>          // for vector
 
 #ifdef DPDK_EXTRA_STATS
 /**
@@ -195,6 +186,14 @@ protected:
  * @conf   lcore_start_delay Int. Default 40   Seconds to wait after port start before the
  *                                             lcore RX loop begins. Required on E810 NICs
  *                                             to allow ports to become ready.
+ * @conf   pause_frames     Bool. Default false. Enable Ethernet pause frames (IEEE 802.3x link
+ *                                             flow control) on every port, so a port asks its
+ *                                             link partner to stop sending while its receive
+ *                                             packet buffer is nearly full. The link partner
+ *                                             must have flow control enabled too. Startup
+ *                                             fails if the NIC driver cannot set it; the ice
+ *                                             driver (E810) needs DPDK 26.11 or later. Every
+ *                                             port in @c lcore_port_map must have a handler.
  *
  * @par Metrics
  * NIC hardware counters, each with a @c port label. The counters after
@@ -234,6 +233,12 @@ protected:
  *         MAC local faults: the NIC lost the incoming signal
  * @metric kotekan_dpdk_nic_mac_remote_errors_total
  *         MAC remote faults: the link partner lost the signal from the NIC
+ * @metric kotekan_dpdk_nic_tx_xoff_packets_total
+ *         Pause frames sent, each asking the link partner to stop sending. The NIC repeats
+ *         them for as long as its receive packet buffer stays nearly full (see
+ *         @c pause_frames).
+ * @metric kotekan_dpdk_nic_tx_xon_packets_total
+ *         Pause frames sent with a pause time of zero, each letting the link partner resume
  *
  * @par Rx loop metrics
  * Timing of the rx poll loop, with a @c port label, to tell an lcore that paused from one
@@ -304,6 +309,14 @@ private:
      * @return  0 if it worked, and an error value if it failed.
      */
     int32_t port_init(uint8_t port, uint32_t lcore_id);
+
+    /**
+     * @brief Stops every port in the lcore port mapping.
+     *
+     * A started port that no lcore polls fills its rx ring, and with @c pause_frames it then
+     * pauses its link partner. The lcores must have ended.
+     */
+    void stop_ports();
 
     /**
      * @brief Creates the handers for the ports
@@ -415,6 +428,9 @@ private:
 
     /// Seconds to wait after port start before the lcore RX loop begins
     uint32_t lcore_start_delay;
+
+    /// Enable Ethernet pause frames (link flow control) on every port
+    bool pause_frames;
 
     /// One of these exists per system port
     dpdkRXhandler** handlers;

@@ -561,7 +561,8 @@ basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data) {
     if (out_remaining > 0) {
         DEBUG("Clearing out the remaining {} samples of the frame: {}/{} ({} bytes)", out_remaining,
               out_frame_id, out_start, (out_remaining * _num_elements));
-        memset(out_frame + (out_start * _num_elements), 0, out_remaining * _num_elements);
+        // 0x88 is 0 + 0i in the offset-encoded 4+4 bit samples
+        memset(out_frame + (out_start * _num_elements), 0x88, out_remaining * _num_elements);
         out_buf->mark_frame_full(unique_name, out_frame_id++);
         frame_sent_counter.inc();
     }

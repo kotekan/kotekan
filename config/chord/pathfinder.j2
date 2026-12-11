@@ -271,7 +271,7 @@ host_voltage_buffer_{{ n.id }}:
 # Baseband dump frames from basebandReadout, waiting to be sent to the baseband receiver:
 # int4x2_swapped_withoffset [1, baseband_samples_per_frame, 2, num_elements/2] {F, T, P, D},
 # one frequency per frame, named in the frame's BasebandMetadata. The last frame of a
-# frequency is zero padded past the metadata's valid_to.
+# frequency is padded with 0x88 (0 + 0i) past the metadata's valid_to.
 {% for n in numa_halves %}
 baseband_output_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
@@ -631,6 +631,9 @@ dpdk:
     # The number of stream IDs expected per worker
     num_expected_stream_ids: 4
     lcore_start_delay: 10
+    # The NICs pause the switch rather than overflow their receive packet buffers. Needs flow
+    # control enabled on the switch ports, and DPDK 26.11 or later for the E810 (ice driver).
+    pause_frames: true
     # List of PCIe addresses to block from DPDK use
     pcie_block_list:
         - "0000:37:00.0"
@@ -1298,16 +1301,6 @@ buffer_send_n2_subset{{ n.sfx }}:
     buf: n2_eigen_buffer{{ n.sfx }}
     server_ip: 10.222.0.51
     server_port: 11025
-    reconnect_time: 10
-    drop_frames: true
-
-buffer_send_n2_full{{ n.sfx }}:
-    kotekan_stage: bufferSend
-    cpu_affinity: {{ n.other_cpus }}
-    use_frame_desc: true
-    buf: n2_buffer{{ n.sfx }}
-    server_ip: 10.222.0.51
-    server_port: 11027
     reconnect_time: 10
     drop_frames: true
 {% endfor %}

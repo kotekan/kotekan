@@ -46,9 +46,10 @@
     targets are off until
     /updatable_config/bb_tracking_beams switches them on; choco's tracking job sets both
     endpoints from its list of targets, so bb_targets is normally empty.
-    bb_num_times_per_output (default 256, 1.31 ms): FPGA samples per power sample. A multiple
-    of 64 that divides 8192. At 256 the array sends 182 MB/s (16 beams, 7424 channels, uint16)
-    and recv1 writes 15.7 TB a day. -#}
+    bb_num_times_per_output (default 256, 1.31 ms): FPGA samples per sample of the four
+    polarization products. A multiple of 64 that divides 8192. At 256 the array sends 728 MB/s
+    (16 beams, 7424 channels, 4 int16), 91 MB/s a node, and recv1 writes 63 TB a day while
+    writing is on. That does not fit a 1 GbE link from a node to recv1 next to the N2. -#}
 {% set bb_enabled = bb_enabled|default(false) -%}
 {#- The beams the pathfinder beamformer kernel is built for (B in julia/kernels/bb.jl); the
     kernel refuses another count when it starts. -#}

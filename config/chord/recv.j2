@@ -79,17 +79,6 @@ n2_recv_subset_buffer:
     num_frames: {{ subset_recv_depth }} * {{ num_recv_frames }}
     metadata_pool: n2_pool
 
-# Receive full N2 Buffer
-
-n2_recv_full_buffer:
-    kotekan_buffer: N2
-    peek_hold: true
-    num_elements: 128
-    num_ev: 0
-    n2_layout: "FullUpperTri"
-    num_frames: buffer_depth * {{ num_recv_frames }}
-    metadata_pool: n2_pool
-
 # Autocorrelation power gathered across frequency, one frame per accumulation
 # bin. Produced by N2AutoSpectrum: float32 "autospectrum"
 # [num_sent_freq, num_elements] {F, E}, row 0 at first_freq_id; rows stay NaN
@@ -147,14 +136,8 @@ buffer_recv_subset_subset:
     buf: n2_recv_subset_buffer
     listen_port: 11025
 
-buffer_recv_full_n2:
-    kotekan_stage: bufferRecv
-    use_frame_desc: true
-    buf: n2_recv_full_buffer
-    listen_port: 11027
-
 # hdf5N2Write records the mask frames in the vis files (each file's /bad_feed_mask group holds
-# every stream's masks over its time span), so both writers consume this buffer.
+# every stream's masks over its time span).
 buffer_recv_bad_feed_mask:
     kotekan_stage: bufferRecv
     use_frame_desc: true
@@ -172,11 +155,12 @@ buffer_recv_dtv:
 {% endfor %}
 {% endif %}
 
-# Live autocorrelation power vs frequency from the full N2 stream, for the
-# peek endpoint. num_pending_bins is left at its default (2).
+# Live autocorrelation power vs frequency from the subset N2 stream, for the
+# peek endpoint. Its columns are the subset's compact elements, which are all
+# 128 while no dish is Missing. num_pending_bins is left at its default (2).
 auto_spectrum:
     kotekan_stage: N2AutoSpectrum
-    in_buf: n2_recv_full_buffer
+    in_buf: n2_recv_subset_buffer
     out_buf: auto_spectrum_buffer
     num_local_freq: {{ num_sent_freq }}
     freq_id_base: {{ first_freq_id }}
@@ -209,24 +193,6 @@ hdf5_N2_write_subset:
     late_frame_grace_seconds: 30
 
 
-# Full visibilities (all elements)
-# hdf5_N2_write_full:
-#     kotekan_stage: hdf5N2Write
-#     cpu_affinity: [12]
-#     in_buf: n2_recv_full_buffer
-#     in_bad_feed_mask_buf: bad_feed_mask_buffer
-#     input_order: CHORDBeamformer
-#     base_dir: /mnt/cs00/data/kotekan_vis_files/full/
-#     baseband_gain_host_info: /fpga_controller
-#     use_bitshuffle: true
-#     compression: "lz4"
-#     compression_level: 3
-#     # Chunking: ensure positive chunk sizes
-#     blocksize_f: 32
-#     late_frame_grace_seconds: 30
-#     num_file_t: 20
-
-
 # DTV products, 448 frames per file: 28 frames of ~43 s from each of the 16 halves, about 20
 # minutes. Every half sends every product, whether or not it binds a channel, so that holds
 # for each of them. The frames are in arrival order; frame_metadata/COARSE_FREQ and
@@ -249,11 +215,11 @@ write_dtv:
 {% endif %}
 
 {% if bb_enabled %}
-# Baseband beam power from the X-engine halves (bb.j2): frames of
-# 8192 / bb_num_times_per_output time samples, 16 beams and a half's num_local_freq
-# frequencies, 24 per second from each of 16 halves, written as they come with each frame's
+# Baseband beam polarization products from the X-engine halves (bb.j2): frames of
+# 8192 / bb_num_times_per_output time samples, 16 beams, a half's num_local_freq
+# frequencies and 4 products (|J_X|^2, |J_Y|^2, Re and Im of J_X conj(J_Y)), 24 per second from each of 16 halves, written as they come with each frame's
 # metadata (FPGA_SEQ_NUM and the frequencies identify the half). The shape and the port must
-# match bb.j2. At bb_num_times_per_output 256 this is 182 MB/s, 15.7 TB a day.
+# match bb.j2. At bb_num_times_per_output 256 this is 728 MB/s, 63 TB a day.
 bb_power_pool:
     kotekan_metadata_pool: chordMetadata
     num_metadata_objects: 2200
@@ -261,11 +227,11 @@ bb_power_pool:
 bb_power_buffer:
     kotekan_buffer: ndarray
     num_frames: 2048
-    value_type: uint16
-    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ bb_num_beams }}, {{ num_local_freq }}]
+    value_type: int16
+    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ bb_num_beams }}, {{ num_local_freq }}, 4]
     quantity_name: "bb_power"
-    dimnames: ["Tbp", "B", "F"]
-    dimscalings: [{{ bb_num_times_per_output }}, 1, 1]
+    dimnames: ["Tbp", "B", "F", "PP"]
+    dimscalings: [{{ bb_num_times_per_output }}, 1, 1, 1]
     metadata_pool: bb_power_pool
 
 buffer_recv_bb_power:
@@ -283,13 +249,14 @@ write_bb_power:
     acq_dir: true
     file_name: bb_power
     prefix_hostname: false
-    # 16 halves send 382 frames a second: 4096 frames are 10.7 s, 1.9 GB at 256.
+    # 16 halves send 382 frames a second: 4096 frames are 10.7 s, 7.8 GB at 256.
     frames_per_file: 4096
     record_per_frame_metadata: true
 
 # Where the beams pointed: one record from each half at start, after each change and every
 # 10 min. A record is [16, 3]: CIRS RA and Dec in degrees, and 1 if the beam is on, 0 if it is
-# switched off or its target is below the horizon; it has the FPGA_SEQ_NUM it applies from.
+# switched off or its target is below the horizon; for a beam with a fixed pointing, azimuth,
+# elevation and 2; it has the FPGA_SEQ_NUM it applies from.
 # One file per 16 records, i.e. per record of the array.
 bb_pointing_buffer:
     kotekan_buffer: ndarray

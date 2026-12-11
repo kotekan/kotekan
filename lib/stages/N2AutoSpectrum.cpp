@@ -1,12 +1,16 @@
 #include "N2AutoSpectrum.hpp"
 
+#include "CHORDTelescope.hpp"  // for CHORDTelescope
 #include "Config.hpp"          // for Config
 #include "DataType.hpp"        // for float32
 #include "FrameDesc.hpp"       // for FrameDesc
+#include "N2FrameDesc.hpp"     // for N2FrameDesc
 #include "N2FrameView.hpp"     // for N2FrameView
+#include "N2Layout.hpp"        // for N2Layout
 #include "N2Util.hpp"          // for frameID, prod_ctype
 #include "NDArray.hpp"         // for GenericNDArray
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
+#include "Telescope.hpp"       // for Telescope
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
 #include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata
@@ -19,6 +23,7 @@
 #include <cstddef>    // for size_t, ptrdiff_t
 #include <functional> // for bind, function
 #include <limits>     // for numeric_limits
+#include <vector>     // for vector
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -67,21 +72,46 @@ N2AutoSpectrum::N2AutoSpectrum(Config& config, const std::string& unique_name,
                     out_buf->num_frames);
 
     in_desc = in_buf->require_frame_desc<kotekan::N2FrameDesc>();
-    _num_elements = in_desc->get_num_elements();
+    const uint32_t in_num_elements = in_desc->get_num_elements();
+
+    // Output column of each input element. A compact DishInputs frame holds the telescope's
+    // connected elements; they go to their columns of the full axis, and the Missing
+    // elements' columns stay NaN.
+    std::vector<uint64_t> element_column;
+    if (in_desc->get_n2_layout() == N2Layout::DishInputs) {
+        const CHORDTelescope* const tel =
+            dynamic_cast<const CHORDTelescope*>(&Telescope::instance());
+        if (tel == nullptr)
+            FATAL_ERROR("N2AutoSpectrum: n2_layout DishInputs requires a CHORDTelescope");
+        element_column = tel->get_connected_elements(tel->fiducial_element_order());
+        if (element_column.size() != in_num_elements)
+            FATAL_ERROR("N2AutoSpectrum: DishInputs input has {:d} elements but the telescope "
+                        "has {:d} connected",
+                        in_num_elements, element_column.size());
+        _num_elements = config.get<uint32_t>(unique_name, "num_elements");
+    } else {
+        for (uint32_t i = 0; i < in_num_elements; ++i)
+            element_column.push_back(i);
+        _num_elements = in_num_elements;
+    }
+    for (const uint64_t col : element_column)
+        if (col >= _num_elements)
+            FATAL_ERROR("N2AutoSpectrum: element column {:d} outside num_elements {:d}", col,
+                        _num_elements);
 
     out_buf->require_frame_desc(kotekan::GenericNDArray::describe(
         kotekan::float32, "autospectrum", {_num_local_freq, (std::ptrdiff_t)_num_elements},
         {"F", "E"}, {1, 1}));
 
-    // Locate each element's autocorrelation in the input product list
+    // Locate each input element's autocorrelation in the input product list
     const auto& prods = in_desc->get_product_list();
-    auto_prod_index.resize(_num_elements, UINT32_MAX);
+    auto_prod_index.assign(_num_elements, UINT32_MAX);
     for (size_t k = 0; k < prods.size(); ++k) {
         if (prods[k].input_a == prods[k].input_b)
-            auto_prod_index[prods[k].input_a] = k;
+            auto_prod_index[element_column[prods[k].input_a]] = k;
     }
-    for (uint32_t e = 0; e < _num_elements; ++e) {
-        if (auto_prod_index[e] == UINT32_MAX)
+    for (uint32_t e = 0; e < in_num_elements; ++e) {
+        if (auto_prod_index[element_column[e]] == UINT32_MAX)
             FATAL_ERROR("N2AutoSpectrum: in_buf ({:s}) has no autocorrelation for element {:d}",
                         in_buf->buffer_name, e);
     }
@@ -160,7 +190,8 @@ void N2AutoSpectrum::main_thread() {
         } else {
             float* out_row = slab->data + row * _num_elements;
             for (uint32_t e = 0; e < _num_elements; ++e)
-                out_row[e] = input_vis.vis[auto_prod_index[e]].real();
+                if (auto_prod_index[e] != UINT32_MAX)
+                    out_row[e] = input_vis.vis[auto_prod_index[e]].real();
         }
 
         in_buf->mark_frame_empty(unique_name, in_frame_id++);
