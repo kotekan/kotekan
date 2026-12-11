@@ -18,6 +18,7 @@
 #include <netinet/in.h>       // for sockaddr_in
 #include <stdint.h>           // for uint32_t
 #include <string>             // for string, basic_string
+#include <thread>             // for thread
 
 /**
  * @struct bufferFrameHeaderNoConfigTracker
@@ -66,6 +67,8 @@ static_assert(sizeof(bufferFrameHeader) == 12, "bufferFrameHeader should be 12 b
  * @conf server_port     Int, default 11024. The port number on the remote server.
  * @conf send_timeout    Int, default 20. The number of seconds
  *                         before @c send() times out and closes the connection.
+ * @conf connect_timeout Int, default 5. The number of seconds a connection attempt
+ *                         may take before it counts as failed. Must be at least 1.
  * @conf reconnect_time  Int, default 5.  The number of seconds between
  *                         connection attempts to the remote server.
  * @conf drop_frames     Bool, default true.  Whether to drop frames when buffer fills.
@@ -111,6 +114,9 @@ private:
 
     /// The number of seconds before send() times outs and returns and error.
     uint32_t send_timeout;
+
+    /// The number of seconds a connection attempt may take
+    uint32_t connect_timeout;
 
     /// The number of seconds between connection attempts
     uint32_t reconnect_time;
@@ -165,8 +171,16 @@ private:
     /// Closes the open connection and starts the process of trying to reconnect
     void close_connection();
 
+    /// On a stop, wakes and joins @p connect_thread, then closes its socket: until the thread
+    /// exits it may still write socket_fd.
+    void end_connect_thread(std::thread& connect_thread);
+
     /// Thread for connecting to the remote server
     void connect_to_server();
+
+    /// Connects socket_fd to the server within connect_timeout, or sooner on a stop. Returns
+    /// false with errno set on a failure.
+    bool connect_socket();
 };
 
 #endif
