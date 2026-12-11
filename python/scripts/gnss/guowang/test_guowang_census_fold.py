@@ -900,7 +900,8 @@ class Checks(FoldTest):
 
 class ReviewFixes(FoldTest):
     """The 12-09 review: a concurrent writer is never overwritten, learned gates wait and can be
-    withdrawn, a site theta on a code proposal is held, no entry under a placeholder name.
+    withdrawn, a site theta on a code proposal is held unless it is the entry's first, no entry
+    under a placeholder name.
     """
 
     def edit_between(self, also=None):
@@ -1025,16 +1026,47 @@ class ReviewFixes(FoldTest):
         r.run()
         self.assertEqual(r.load()["lat_gates"]["DIGUI-67"]["kind"], "declared")
 
-    def test_site_theta_on_a_code_is_held(self):
+    def test_site_theta_on_a_first_code_is_applied(self):
         r = self.repo
         r.propose(code("DIGUI-45", 1700, theta=6.73))
         r.run()
         e = r.load()["satellites"]["DIGUI-45"]
-        self.assertEqual(e["g2_phase"], 1700)
-        self.assertNotIn("theta_us", e)
+        self.assertEqual((e["g2_phase"], e["theta_us"]), (1700, 6.73))
         msg = r.git("log", "-1", "--format=%B")
-        self.assertIn("site theta is held", msg)
+        self.assertNotIn("No theta", msg)
         self.assertIn("not a CHORD pass", msg)
+
+    def test_site_theta_replacing_a_library_theta_is_held(self):
+        r = self.repo
+        r.propose(code("DIGUI-43", 1900, old_g2=1828, theta=6.73))
+        r.run()
+        e = r.load()["satellites"]["DIGUI-43"]
+        self.assertEqual(e["g2_phase"], 1900)
+        self.assertNotIn("theta_us", e)
+        self.assertIn("site theta is held", r.git("log", "-1", "--format=%B"))
+
+    def test_first_theta_is_applied_from_older_passes(self):
+        """A theta for an entry with none goes in without --apply-theta, even when measured
+        before the code reference, which keeps its measured_utc."""
+        r = self.repo
+        r.propose(code("DIGUI-45", 1700))
+        r.run()
+        r.propose(
+            prop(
+                "theta",
+                "DIGUI-45",
+                "2026-12-09T12:00:00Z",
+                theta_us=6.06,
+                measured_utc="2026-12-09T01:00:00Z",
+                source="site rows backfill",
+            )
+        )
+        r.run()
+        e = r.load()["satellites"]["DIGUI-45"]
+        self.assertEqual(
+            (e["theta_us"], e["measured_utc"], e["g2_phase"]),
+            (6.06, "2026-12-09T03:36:43Z", 1700),
+        )
 
     def test_no_entry_under_a_placeholder_name(self):
         r = self.repo

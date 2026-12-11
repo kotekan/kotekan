@@ -16,8 +16,9 @@ last_*, passes_found/silent):
   [utc, sep, found]; at most 12 per satellite (the newest, the newest found and the code
   reference's pass kept), the trimmed ones counted in pass_totals[sat] = [found, silent,
   oldest_kept_utc]. A crossing that would change the status by itself is held.
-- g2_phase and the code fields of a new or changed code (a site theta_us held unless --apply-theta);
-  theta_us of a confirmed theta jump (held unless --apply-theta); a new entry (never under a
+- g2_phase and the code fields of a new or changed code, with the site theta_us when the entry had
+  none (a site theta replacing a library one is held unless --apply-theta); theta_us of a confirmed
+  theta jump (held unless --apply-theta) or a first theta (applied); a new entry (never under a
   catalogue placeholder name); lat_gates[sat] (top level): declared gates, and learned ones that
   stood 7 days in the census; a learned gate the census withdraws is removed (gate_withdrawn), a
   declared one only by hand; once, a census paragraph in about.
@@ -870,12 +871,14 @@ class Fold:
             cand, "%s %s -> %s (site census)" % (n, e["status"], new), body, [p["id"]]
         )
 
-    def code_fields(self, p, utc_key):
+    def code_fields(self, p, utc_key, first_theta):
+        """@p first_theta: the entry had no theta, so the site's is applied without --apply-theta
+        (it replaces theta_unknown_us, not a library value)."""
         f = dict(g2_phase=int(p["g2_phase"]), measured_utc=norm_utc(p[utc_key]))
-        if isinstance(p.get("theta_us"), (int, float)) and self.a.apply_theta:
-            f["theta_us"] = round(
-                float(p["theta_us"]), 4
-            )  # a site theta: held as theta proposals are
+        if isinstance(p.get("theta_us"), (int, float)) and (
+            self.a.apply_theta or first_theta
+        ):
+            f["theta_us"] = round(float(p["theta_us"]), 4)
         if p.get("orbit"):
             f["orbit"] = p["orbit"]
         f["source"] = p.get("source") or p.get("basis") or "site census"
@@ -937,9 +940,10 @@ class Fold:
             )
         cand = copy.deepcopy(self.db)
         ce = cand["satellites"][n]
+        first = not isinstance(ce.get("theta_us"), (int, float))
         for k in gdb.CODE_FIELDS:
             ce.pop(k, None)
-        ce.update(self.code_fields(p, "measured_utc"))
+        ce.update(self.code_fields(p, "measured_utc", first))
         self.chord_slot(n, g2)
         what = (
             "code G2' %d (PRN %d" % (g2, g2 + 1)
@@ -984,7 +988,7 @@ class Fold:
         cand["verdicts"][n].sort()
         e = dict(catnum=int(p["catnum"]), passes=[])
         if g2 is not None:
-            e.update(self.code_fields(p, "utc"))
+            e.update(self.code_fields(p, "utc", True))
             self.chord_slot(n, int(g2))
         else:
             e["g2_phase"] = None
@@ -1033,11 +1037,18 @@ class Fold:
             and abs(e["theta_us"] - th) < 1e-3
         ):
             return self.done(p, "already: theta %.4f" % th)
-        if e.get("measured_utc") and e["measured_utc"] > norm_utc(p["measured_utc"]):
+        # A first theta replaces theta_unknown_us, not a library value: applied whenever it was
+        # measured, keeping the code reference's (newer) measured_utc.
+        first = not isinstance(e.get("theta_us"), (int, float))
+        if (
+            not first
+            and e.get("measured_utc")
+            and e["measured_utc"] > norm_utc(p["measured_utc"])
+        ):
             return self.done(
                 p, "reject: the library's reference (%s) is newer" % e["measured_utc"]
             )
-        if not self.a.apply_theta:
+        if not self.a.apply_theta and not first:
             return self.hold(
                 p,
                 "theta waits for --apply-theta (site theta convention to be confirmed)",
@@ -1050,7 +1061,7 @@ class Fold:
             ce.pop(k, None)
         ce.update(
             theta_us=th,
-            measured_utc=norm_utc(p["measured_utc"]),
+            measured_utc=max(norm_utc(p["measured_utc"]), e.get("measured_utc") or ""),
             source=p.get("source") or "site census",
         )
         if p.get("orbit"):
