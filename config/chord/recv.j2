@@ -215,23 +215,27 @@ write_dtv:
 {% endif %}
 
 {% if bb_enabled %}
-# Baseband beam polarization products from the X-engine halves (bb.j2): frames of
-# 8192 / bb_num_times_per_output time samples, 16 beams, a half's num_local_freq
-# frequencies and 4 products (|J_X|^2, |J_Y|^2, Re and Im of J_X conj(J_Y)), 24 per second from each of 16 halves, written as they come with each frame's
-# metadata (FPGA_SEQ_NUM and the frequencies identify the half). The shape and the port must
-# match bb.j2. At bb_num_times_per_output 256 this is 728 MB/s, 63 TB a day.
+# Baseband beam polarization products from the X-engine halves (bb.j2): frames of one beam,
+# 8192 / bb_num_times_per_output time samples, a half's num_local_freq frequencies and 4
+# products (the sums over time of |J_X|^2, |J_Y|^2, Re and Im of J_X conj(J_Y)), written as
+# they come with each frame's metadata: BEAM_ID, TIME_DOWNSAMPLING_FPGA (the FPGA samples of
+# one time sample, which differs between beams; the scaling of the time axis in the array
+# description does not follow it), FPGA_SEQ_NUM and the frequencies, which identify the half.
+# The shape and the port must match bb.j2. A beam written at every 1.31 ms bin is 24 frames a
+# second from each of 16 halves, 91 MB/s; one sample per 42 ms frame is 2.8 MB/s.
 bb_power_pool:
     kotekan_metadata_pool: chordMetadata
-    num_metadata_objects: 2200
+    num_metadata_objects: 8400
 
 bb_power_buffer:
     kotekan_buffer: ndarray
-    num_frames: 2048
-    value_type: int16
-    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ bb_num_beams }}, {{ num_local_freq }}, 4]
-    quantity_name: "bb_power"
-    dimnames: ["Tbp", "B", "F", "PP"]
-    dimscalings: [{{ bb_num_times_per_output }}, 1, 1, 1]
+    # 1.9 GB: 21 s of one beam at every bin, 1.3 s of all 16
+    num_frames: 8192
+    value_type: int32
+    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ num_local_freq }}, 4]
+    quantity_name: "bb_beam_power"
+    dimnames: ["Tbp", "F", "PP"]
+    dimscalings: [{{ bb_num_times_per_output }}, 1, 1]
     metadata_pool: bb_power_pool
 
 buffer_recv_bb_power:
@@ -249,7 +253,7 @@ write_bb_power:
     acq_dir: true
     file_name: bb_power
     prefix_hostname: false
-    # 16 halves send 382 frames a second: 4096 frames are 10.7 s, 7.8 GB at 256.
+    # 0.97 GB before compression: 10.7 s of one beam at every bin
     frames_per_file: 4096
     record_per_frame_metadata: true
 

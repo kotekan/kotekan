@@ -21,6 +21,7 @@ Base: `develop` at `bd8612a78`.
 | #2018 | `jbm/bb-stokes` | `a17478c95` | 2026-12-11 | 2026-12-11 | cudaBasebandBeamPower: four polarization products in place of the summed power |
 | #2019 | `jbm/bb-fixed-pointing` | `638ea8f5d` | 2026-12-11 | 2026-12-11 | setBBBeams: a tracking beam can have a fixed pointing (`az_deg`, `el_deg`); choco's tracking job sends them |
 | #2022 | `jbm/bb-beam-dump` | `7d7b462d8` | 2026-12-11 | 2026-12-11 | basebandDumpBeamformer: a dump request with `beamformed` gives the beams, formed on the CPU with the phases of the time; not in the site config yet |
+| none yet | `jbm/bb-beam-output` | `037f5100f` | 2026-12-11 | 2026-12-11 | sumBBBeamPower: one frame per beam with its own cadence, truncation and write switch (`/updatable_config/bb_beam_outputs`), on top of #2018; `beam_id` in chordMetadata |
 | #1984 | `jbm/eigen-baseline-mask` | `c31210990` | 2026-12-03 | 2026-12-11 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
@@ -30,6 +31,6 @@ The PR branches carry the site config they need, so config/chord in `chord` is `
 | Commit | Files | Change |
 |---|---|---|
 | `12f44fcb5` | `CHORD_BRANCH.md`, `AGENTS.md` | This file and the chord workflow notes |
-| `f74eefb93`, the merge of #1970 and the merge of `develop` `728e22560` | `config/chord/{bb,telescope,pathfinder,recv}.j2` | Baseband tracking beams (`bb_enabled`, off by default); site config, not in a PR because it uses #1849's gains buffer. Since the merge of `728e22560`, `bb.j2` has #2010's scale ring buffer; since the merge of #2013, `bb_voltage_scale` 0.33 in place of `bb_gain`; since the merge of #2018, the power buffers are int16 with the `PP` axis |
+| `f74eefb93`, the merge of #1970 and the merge of `develop` `728e22560` | `config/chord/{bb,telescope,pathfinder,recv}.j2` | Baseband tracking beams (`bb_enabled`, off by default); site config, not in a PR because it uses #1849's gains buffer. Since the merge of `728e22560`, `bb.j2` has #2010's scale ring buffer; since the merge of #2013, `bb_voltage_scale` 0.33 in place of `bb_gain`; since the merge of #2018, the power buffers are int16 with the `PP` axis; since the merge of `jbm/bb-beam-output`, `sumBBBeamPower` in place of the `/bb_write_enabled` switch, and recv1 takes int32 frames of one beam |
 | `7ea202789` | `config/chord/{pathfinder,recv}.j2` | N2AutoSpectrum reads the subset N2; the X-engines no longer send the full N2 |
 | `838828e36` | `lib/stages/N2AutoSpectrum.{cpp,hpp}`, `tests/boost/test_N2AutoSpectrum.cpp` | N2AutoSpectrum leaves the Missing elements' columns NaN for a DishInputs input; chord-only by choice, no PR to `develop` |
