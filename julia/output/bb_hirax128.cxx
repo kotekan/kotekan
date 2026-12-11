@@ -199,19 +199,23 @@ private:
         S_index_B,
         S_index_P,
         S_index_F,
+        S_index_Tbb,
         S_rank,
     };
     static constexpr std::array<const char*, S_rank> S_labels = {
         "B",
         "P",
         "F",
+        "Tbb",
     };
     static constexpr std::array<std::ptrdiff_t, S_rank> S_lengths = {
         16,
         2,
         128,
+        4,
     };
     static constexpr std::array<std::ptrdiff_t, S_rank> S_dimscalings = {
+        1,
         1,
         1,
         1,
@@ -223,10 +227,8 @@ private:
         return str;
     };
     static constexpr std::array<std::ptrdiff_t, S_rank + 1> S_strides = {
-        S_calc_stride(S_index_B),
-        S_calc_stride(S_index_P),
-        S_calc_stride(S_index_F),
-        S_calc_stride(S_rank),
+        S_calc_stride(S_index_B),   S_calc_stride(S_index_P), S_calc_stride(S_index_F),
+        S_calc_stride(S_index_Tbb), S_calc_stride(S_rank),
     };
     static constexpr std::ptrdiff_t S_length = S_strides[S_rank];
     static constexpr std::ptrdiff_t S_length_in_bytes = type_total_bytes(S_type) * S_length;
@@ -346,11 +348,12 @@ private:
 
     // Lifetimes of slowly varying inputs, in FPGA samples
     const std::ptrdiff_t A_lifetime_in_samples;
+    const std::ptrdiff_t S_lifetime_in_samples;
 
     // Buffers
     NDArrayRingBuffer<kotekan::GetType_t<A_type>, A_rank> A_buffer;
     NDArrayRingBuffer<kotekan::GetType_t<E_type>, E_rank> E_buffer;
-    NDArrayBuffer<kotekan::GetType_t<S_type>, S_rank> S_buffer;
+    NDArrayRingBuffer<kotekan::GetType_t<S_type>, S_rank> S_buffer;
     NDArrayBuffer<kotekan::GetType_t<J_type>, J_rank> J_buffer;
     NDArrayBuffer<kotekan::GetType_t<info_type>, info_rank> info_buffer;
     std::vector<kotekan::GetType_t<info_type>> host_info_buffer;
@@ -380,13 +383,14 @@ cudaBasebandBeamformer_hirax128::cudaBasebandBeamformer_hirax128(Config& config,
     info_name(unique_name + "/gpu_mem_info"), log_name(unique_name + "/gpu_mem_log"),
 
     A_lifetime_in_samples(config.get<std::int64_t>(unique_name, "bb_phase_lifetime_in_samples")),
+    S_lifetime_in_samples(config.get<std::int64_t>(unique_name, "bb_phase_lifetime_in_samples")),
 
     A_buffer(A_name, A_quantity, reverse(A_lengths), reverse(A_labels),
              with_leading_dimscaling(reverse(A_dimscalings), A_lifetime_in_samples), *this),
     E_buffer(E_name, E_quantity, reverse(E_lengths), reverse(E_labels), reverse(E_dimscalings),
              *this),
-    S_buffer(S_name, S_quantity, reverse(S_lengths), reverse(S_labels), reverse(S_dimscalings),
-             *this, buffer_type_t::do_once),
+    S_buffer(S_name, S_quantity, reverse(S_lengths), reverse(S_labels),
+             with_leading_dimscaling(reverse(S_dimscalings), S_lifetime_in_samples), *this),
     J_buffer(J_name, J_quantity, reverse(J_lengths), reverse(J_labels), reverse(J_dimscalings),
              *this),
     info_buffer(info_name, info_quantity, reverse(info_lengths), reverse(info_labels),
@@ -422,6 +426,13 @@ cudaBasebandBeamformer_hirax128::cudaBasebandBeamformer_hirax128(Config& config,
             FATAL_ERROR("bb_phase_lifetime_in_samples {:d} must be a positive multiple of the "
                         "processing cadence of {:d} time samples",
                         A_lifetime_in_samples, T_read_max);
+    }
+    {
+        const std::ptrdiff_t T_read_max = E_buffer.get_ndarray().extent(0) / 4;
+        if (S_lifetime_in_samples <= 0 || S_lifetime_in_samples % T_read_max != 0)
+            FATAL_ERROR("bb_phase_lifetime_in_samples {:d} must be a positive multiple of the "
+                        "processing cadence of {:d} time samples",
+                        S_lifetime_in_samples, T_read_max);
     }
 
     set_command_type(gpuCommandType::KERNEL);
@@ -496,6 +507,33 @@ int cudaBasebandBeamformer_hirax128::wait_on_precondition() {
               gpu_frame_id, element, last_use ? " (last use)" : "");
         assert(A_buffer.get_read_valid().begin() == element);
     }
+    {
+        const std::ptrdiff_t T_begin = E_buffer.get_read_valid().begin();
+        const std::ptrdiff_t T_end = E_buffer.get_read_valid().end();
+        const std::ptrdiff_t element = kotekan::div(T_begin, S_lifetime_in_samples);
+        const std::ptrdiff_t lifetime_end = (element + 1) * S_lifetime_in_samples;
+        // The constructor checks the cadences against each other; a short read (a starved
+        // voltage ring buffer) can still push a window across a boundary.
+        if (T_end > lifetime_end)
+            FATAL_ERROR("voltage samples [{:d},{:d}) straddle the end {:d} of S "
+                        "element {:d}; bb_phase_lifetime_in_samples {:d} and the voltage stream "
+                        "are not aligned",
+                        T_begin, T_end, lifetime_end, element, S_lifetime_in_samples);
+        const bool last_use = T_end == lifetime_end;
+        DEBUG("Waiting for S input ringbuffer data for frame {:d}...", gpu_frame_id);
+        const int errcode =
+            S_buffer.wait_and_claim_readable([&](const std::ptrdiff_t available_elements) {
+                if (available_elements < 1)
+                    return read_descriptor_t{.claimed = 0, .read = 0};
+                return read_descriptor_t{.claimed = last_use ? 1 : 0, .read = 1};
+            });
+        if (errcode < 0)
+            return errcode;
+        DEBUG("Done waiting for S input ringbuffer data for frame {:d}; "
+              "using element {:d}{:s}",
+              gpu_frame_id, element, last_use ? " (last use)" : "");
+        assert(S_buffer.get_read_valid().begin() == element);
+    }
 
     return 0;
 }
@@ -541,6 +579,13 @@ cudaBasebandBeamformer_hirax128::execute(cudaPipelineState& /*pipestate*/,
         A_arg = array_desc(A_buffer.get_ndarray().data()
                                + A_buffer.get_ndarray().stride(0) * (element % ring_length),
                            A_length_in_bytes / ring_length);
+    }
+    {
+        const std::ptrdiff_t ring_length = S_buffer.get_ndarray().extent(0);
+        const std::ptrdiff_t element = S_buffer.get_read_valid().begin();
+        S_arg = array_desc(S_buffer.get_ndarray().data()
+                               + S_buffer.get_ndarray().stride(0) * (element % ring_length),
+                           S_length_in_bytes / ring_length);
     }
 
     // Ringbuffer size
@@ -589,6 +634,14 @@ cudaBasebandBeamformer_hirax128::execute(cudaPipelineState& /*pipestate*/,
                 "voltage buffer E begins at {:d}; kernel BasebandBeamformer_hirax128 requires "
                 "them to be aligned",
                 A_buffer.get_metadata()->get_fpga_seq_num(), E_meta->get_fpga_seq_num());
+        // A misaligned slowly varying input would be applied to the wrong samples,
+        // silently corrupting the output, so check this on every frame.
+        if (S_buffer.get_metadata()->get_fpga_seq_num() != E_meta->get_fpga_seq_num())
+            FATAL_ERROR(
+                "Buffer S begins at FPGA sequence number {:d}, but the "
+                "voltage buffer E begins at {:d}; kernel BasebandBeamformer_hirax128 requires "
+                "them to be aligned",
+                S_buffer.get_metadata()->get_fpga_seq_num(), E_meta->get_fpga_seq_num());
     }
 
     // Copy inputs to device memory
@@ -682,6 +735,7 @@ void cudaBasebandBeamformer_hirax128::finalize_frame() {
     // Advance the input ring buffers
     E_buffer.finish_read();
     A_buffer.finish_read();
+    S_buffer.finish_read();
 
     cudaCommand::finalize_frame();
 }

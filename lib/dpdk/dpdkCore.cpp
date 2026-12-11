@@ -58,8 +58,9 @@ static bool __eal_initalized = false;
 
 // NIC extended stats exported as kotekan_dpdk_nic_<name>_total, by their Intel driver names.
 static const vector<string> nic_xstat_names = {
-    "rx_crc_errors",    "rx_oversize_errors", "rx_undersized_errors", "rx_fragmented_errors",
-    "rx_jabber_errors", "mac_local_errors",   "mac_remote_errors"};
+    "rx_crc_errors",        "rx_oversize_errors", "rx_undersized_errors",
+    "rx_fragmented_errors", "rx_jabber_errors",   "mac_local_errors",
+    "mac_remote_errors",    "tx_xoff_packets",    "tx_xon_packets"};
 
 // The driver stat that counts packets discarded in the NIC receive packet buffer. On ice and
 // i40e it is the part of imissed that is not an rx ring overflow.
@@ -131,6 +132,7 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
     num_mem_channels = config.get_default<uint32_t>(unique_name, "num_mem_channels", 4);
     init_mem_alloc = config.get_default<std::string>(unique_name, "init_mem_alloc", "256");
     lcore_start_delay = config.get_default<uint32_t>(unique_name, "lcore_start_delay", 40);
+    pause_frames = config.get_default<bool>(unique_name, "pause_frames", false);
 
     // Setup the lcore mappings
     // Basically this is mapping the DPDK EAL framework way of assigning threads
@@ -184,6 +186,8 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
     port_conf.rxmode.mtu = max_rx_pkt_len;
     port_conf.rxmode.offloads =
         RTE_ETH_RX_OFFLOAD_KEEP_CRC | RTE_ETH_RX_OFFLOAD_IPV4_CKSUM | RTE_ETH_RX_OFFLOAD_UDP_CKSUM;
+    // The ice driver only arms link flow control from the link status change interrupt.
+    port_conf.intr_conf.lsc = pause_frames;
 
 
     // Change hardcoded 2048 to support jumbo frames if configured
@@ -287,6 +291,19 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
         mbuf_pools.push_back(pool);
     }
 
+    // An lcore that finds a port without a handler polls none of its ports. With pause frames
+    // those ports would then pause their link partners for as long as kotekan runs.
+    if (pause_frames) {
+        for (uint32_t port : unique_ports) {
+            if (port < num_system_ports && handlers[port] == nullptr) {
+                throw std::runtime_error(fmt::format(
+                    fmt("DPDK port {:d} is in lcore_port_map but has no handler; pause_frames "
+                        "needs a handler on every port that is started"),
+                    port));
+            }
+        }
+    }
+
     // Init ports referenced in the lcore port mapping
     int i = 0; // Index into lcore_cpu_map
     for (vector<int> ports : lcore_port_map) {
@@ -294,6 +311,7 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
             // TODO This will fail in a strange way if a port is listed more than once in the
             // config. We should have a check that each port assignment is unique.
             if (port_init(port, lcore_cpu_map.at(i)) != 0) {
+                stop_ports();
                 throw std::runtime_error(fmt::format(fmt("DPDK Cannot init port: {:d}"), port));
             }
         }
@@ -620,8 +638,8 @@ void dpdkCore::update_port_stats() {
 }
 
 dpdkCore::~dpdkCore() {
-    // TODO Make sure DPDK is stopped
-    // Requires an experimental feature not yet the version of DPDK used by kotekan
+    // The lcores have ended: kotekan joins main_thread() before it destroys the stage.
+    stop_ports();
 
     for (auto& pool : mbuf_pools) {
         rte_mempool_free(pool);
@@ -633,6 +651,16 @@ dpdkCore::~dpdkCore() {
             delete handlers[i];
     }
     free(handlers);
+}
+
+void dpdkCore::stop_ports() {
+    for (const vector<uint32_t>& ports : lcore_port_list) {
+        for (uint32_t port : ports) {
+            const int retval = rte_eth_dev_stop(port);
+            if (retval != 0)
+                WARN("Failed to stop port {:d}: {:s}", port, rte_strerror(-retval));
+        }
+    }
 }
 
 int32_t dpdkCore::port_init(uint8_t port, uint32_t lcore_id) {
@@ -667,6 +695,24 @@ int32_t dpdkCore::port_init(uint8_t port, uint32_t lcore_id) {
             rte_eth_tx_queue_setup(port, q, tx_ring_size, rte_eth_dev_socket_id(port), nullptr);
         if (retval < 0) {
             ERROR("Failed to setupt TX queue for port {:d}, error: {:d}", port, retval);
+            return retval;
+        }
+    }
+
+    if (pause_frames) {
+        // Only the mode changes: the watermarks and pause time stay as the driver has them.
+        // Both directions are requested because a link partner that advertises symmetric
+        // pause agrees to nothing less, and these ports transmit nothing that could be paused.
+        struct rte_eth_fc_conf fc_conf = {};
+        retval = rte_eth_dev_flow_ctrl_get(port, &fc_conf);
+        if (retval == 0) {
+            fc_conf.mode = RTE_ETH_FC_FULL;
+            retval = rte_eth_dev_flow_ctrl_set(port, &fc_conf);
+        }
+        if (retval != 0) {
+            ERROR("Failed to enable pause frames on port {:d}: {:s}. The NIC driver must support "
+                  "link flow control (the ice driver does from DPDK 26.11).",
+                  port, rte_strerror(-retval));
             return retval;
         }
     }
@@ -793,6 +839,19 @@ int dpdkCore::lcore_rx(void* args) {
     INFO_NON_OO("DPDK Sleeping for {} seconds before starting network handlers",
                 core->lcore_start_delay);
     sleep(core->lcore_start_delay);
+
+    // Discard what the ports took in before this lcore polled them. Those packets are as old
+    // as the start delay plus the stage constructors that ran after the port start, and the
+    // handlers take their start time from the first packets they see.
+    const uint64_t discard_end = rte_rdtsc() + rte_get_tsc_hz() / 10;
+    while (rte_rdtsc() < discard_end) {
+        for (uint32_t port : ports) {
+            const uint16_t num_rx = rte_eth_rx_burst(port, 0, mbufs, burst_size);
+            for (uint16_t j = 0; j < num_rx; ++j)
+                rte_pktmbuf_free(mbufs[j]);
+        }
+    }
+
     const uint32_t num_local_ports = ports.size();
 
     // Enforce that all handlers on this lcore are either all distributors or all
