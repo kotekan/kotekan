@@ -387,6 +387,15 @@ SVN_LACKS = {
 }
 
 
+# Per-slot exceptions the other way, keyed by GLONASS slot (the PRN): signals seen on sky from a
+# slot whose registry block says it cannot carry them.
+SLOT_CARRIES = {
+    # R13: the registry lists a plain GLO-M, but on 12-11 L3OC data and pilot and L2OC-p on code
+    # 13 were found at DRAO and on the gx10, at 0 Hz against R13's BRDC Doppler and its range rate.
+    13: ("L3OC", "L2OC"),
+}
+
+
 def svn_lacks(signal, svn):
     """True if SVN_LACKS says satellite `svn` does not broadcast `signal`."""
     s = (signal or "").upper()
@@ -427,7 +436,8 @@ def signal_incapable_prns(signal):
     return {
         p
         for p, (svn, b) in _prn_svn_blocks(sysc).items()
-        if not _block_carries(signal, b) or svn_lacks(signal, svn)
+        if (not _block_carries(signal, b) or svn_lacks(signal, svn))
+        and not (sysc == "R" and any(fam in s for fam in SLOT_CARRIES.get(p, ())))
     }
 
 
