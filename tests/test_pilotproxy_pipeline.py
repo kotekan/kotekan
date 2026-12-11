@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
+import subprocess
 import sys
 from unittest.mock import Mock
 
@@ -371,3 +372,53 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
         return found
 
     assert stream_keys(on) == stream_keys(off) == []
+
+
+# A first relay run: channel 29's keep bit from its pilot node to one other node by
+# unicast, for one sister bin of 29 there.
+RELAY_UNICAST = {
+    "dtv_gate": True,
+    "dtv_relay": True,
+    "dtv_relay_bundle_hash": "84303834080af931",
+    "dtv_relay_multicast": False,
+    "dtv_relay_fanout": {"29": ["10.10.0.2"]},
+    "dtv_relay_sister_freq_ids": [2870],
+}
+
+
+def test_pathfinder_relay_unicast():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
+    template = env.get_template("pathfinder.j2")
+    # without the two keys the relay is multicast
+    multicast = dict(RELAY_UNICAST)
+    del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
+    multicast = yaml.safe_load(template.render(**multicast))
+    for half in multicast["send_dtv_relay"].values():
+        assert "relay_multicast" not in half and "relay_fanout" not in half
+    assert "relay_multicast" not in multicast["receive_dtv_relay"]["half_0"]
+
+    config = yaml.safe_load(template.render(**RELAY_UNICAST))
+    for n in ("half_0", "half_1"):
+        sender = config["send_dtv_relay"][n]
+        assert sender["relay_multicast"] is False
+        assert sender["relay_fanout"] == {"29": ["10.10.0.2"]}
+        receiver = config["receive_dtv_relay"][n]
+        assert receiver["relay_multicast"] is False
+        assert receiver["relay_sister_freq_ids"] == [2870]
+        assert "relay_fanout" not in receiver
+
+
+def test_pathfinder_relay_unicast_check_config():
+    pytest.importorskip("jinja2")
+    from kotekan import runner
+
+    binary = runner.KotekanRunner.kotekan_binary()
+    if not binary or not Path(binary).exists():
+        pytest.skip("no kotekan binary")
+    template = ROOT / "config/chord/pathfinder.j2"
+    command = [binary, "--check-config", "-c", str(template)]
+    command += ["-e", json.dumps(RELAY_UNICAST)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -11,6 +11,9 @@
 # so the detector kernels run on stream 3 and the detector products are copied
 # out on stream 4. The detector therefore queues behind neither of them.
 # dtv_mask_control masks the control, channel 37, like a pilot (default: never masked).
+{#- dtv_gate (default false, needs dtv_apply_mask) writes the decision to host_dtv_gate_buffer
+    for N2Accumulate (in_dtv_gate_buf), which skips the rejected frames, in place of
+    dtv_RFImask; n2k then reads rfi_RFImask. #}
 
 
 ################################################################################
@@ -92,6 +95,7 @@ run_dtv_detector:
 # This mask is opt-in. When it is enabled, both the correlation and the
 # valid-sample counts must use it.
 {% if dtv_apply_mask|default(false) %}
+{%- if not dtv_gate|default(false) %}
 host_dtv_RFImask_buffer:
     kotekan_buffer: ndarray
     num_frames: 4 * buffer_depth # as deep as host_rfi_RFImask_buffer, which it replaces
@@ -106,6 +110,7 @@ host_dtv_RFImask_ringbuffer:
     kotekan_buffer: ring
     ring_buffer_size: buffer_depth * num_frequencies * num_times / 8
     metadata_pool: main_pool
+{%- endif %}
 
 run_combine_dtv_mask:
     kotekan_stage: DtvRfiMask
@@ -119,14 +124,31 @@ run_combine_dtv_mask:
     mask_control: {{ dtv_mask_control|default(false)|lower }}
     permanent_mask_freq_ids: {{ dtv_permanent_mask_freq_ids|default([]) }}
     require_fine_freq_ids: {{ dtv_require_fine_freq_ids|default([]) }}
+{%- if dtv_gate|default(false) %}
+    out_dtv_gate_buf: host_dtv_gate_buffer
+{%- else %}
     out_buf: host_dtv_RFImask_buffer
+{%- endif %}
     enabled_updatable_config: /dtv_mask_enabled
+{%- if dtv_gate|default(false) %}
+
+host_dtv_gate_buffer:
+    kotekan_buffer: ndarray
+    num_frames: 4 * buffer_depth # as deep as host_n2k_correlation_buffer
+    value_type: uint8
+    extents: [n2k_num_subintegrations, num_frequencies]
+    quantity_name: "dtv_gate"
+    dimnames: ["Tc", "F"]
+    dimscalings: [n2k_sub_integration_ntime, 1]
+    metadata_pool: main_pool
+{%- endif %}
 
 # DtvRfiMask and N2Accumulate both follow this switch; see config/chord/dtv.j2 for posting it.
 dtv_mask_enabled:
     kotekan_update_endpoint: json
     enabled: true
     valid_at_time_ns: 0
+{%- if not dtv_gate|default(false) %}
 
 run_send_dtv_RFImask:
     gpu_0:
@@ -143,4 +165,5 @@ run_send_dtv_RFImask:
           in_buf: host_dtv_RFImask_buffer
           signal_buf: host_dtv_RFImask_ringbuffer
           gpu_mem_output: dtv_RFImask_buffer
+{%- endif %}
 {% endif %}

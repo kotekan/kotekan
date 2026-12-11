@@ -116,6 +116,9 @@ add_library(
     N2FrameToVisFrame.cpp
     RfiMaskSum.cpp
     DtvRfiMask.cpp
+    DtvRelayMessages.cpp
+    DtvRelayReceiver.cpp
+    DtvRelaySender.cpp
     NDArrayTimeConcat.cpp
     RfiFrameMask.cpp
     RfiSKMetrics.cpp
@@ -206,6 +209,11 @@ target_link_libraries(
     PRIVATE ${LIBEVENT_PTHREAD})
 
 target_link_libraries(kotekan_stages PRIVATE kotekan_libs libexternal pilotproxy_decision)
+
+# DtvRelaySender and DtvRelayReceiver hash their bundle with OpenSSL's SHA-256 (found in lib/core).
+if(OPENSSL_CRYPTO_LIBRARY)
+    target_link_libraries(kotekan_stages PRIVATE ${OPENSSL_CRYPTO_LIBRARY})
+endif()
 
 # -lrt is needed for shm_open in VisSharedMemWriter on linux but not Clang
 if(NOT ${CMAKE_SYSTEM_NAME} MATCHES "Darwin" AND NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")

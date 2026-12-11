@@ -7,7 +7,25 @@
   (telescope.j2, which recv.j2 reads too). The words are fixed in the bundle, so no
   product is recorded for calibration. The bundle must be fine_decision_v3; DtvRfiMask
   decides from the statistic.
-  dtv_mask_control masks the control, channel 37, like a pilot (default: never masked).
+  dtv_mask_control masks the control, channel 37, like a pilot (default: never masked), and
+  with dtv_relay relays and gates it like any other channel (relay_mask_control).
+  dtv_gate (default false): DtvRfiMask writes its decision to host_dtv_gate_buffer, which
+  N2Accumulate reads (in_dtv_gate_buf) to skip the rejected frames, in place of the merged
+  mask; n2k then reads the SK mask (pathfinder.j2).
+  dtv_relay (default false, with dtv_gate) puts DtvRelayReceiver between DtvRfiMask and
+  N2Accumulate in each half: every bin of a relayed channel is kept only when the channel's
+  keep bit arrived from its pilot node. DtvRelaySender sends the keep bits of the half's own
+  pilots. It needs dtv_relay_bundle_hash (in the bundle directory:
+  cat pilot_profiles.json weights.bin | sha256sum | cut -c1-16), and takes
+  dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
+  dtv_relay_mode: shadow runs the receiver's rules without applying them, and
+  dtv_relay_record_dir records what it releases (DtvRelayReceiver).
+  dtv_relay_sister_freq_ids limits the relay to the listed bins; every other bin keeps
+  the local gate.
+  dtv_relay_multicast: false sends by unicast to dtv_relay_fanout,
+  {"<channel>": ["host" or "host:port", ...]}, and the receiver binds dtv_relay_interface.
+  A unicast port is bound once, so dtv_relay_sister_freq_ids must then keep a node's
+  relayed bins in one half.
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
   Profiles bind by receiver_channel_id against each NUMA half's coarse_freq.
@@ -139,7 +157,7 @@ send_dtv:
 {% endfor %}
 {% endfor %}
 
-# Merged mask in SK format, plus its GPU ring.
+{% if not dtv_gate|default(false) %}# Merged mask in SK format, plus its GPU ring.
 {% for n in numa_halves %}
 host_dtv_RFImask_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
@@ -163,6 +181,28 @@ host_dtv_RFImask_ringbuffer{{ n.sfx }}:
 {%- endif %}
 
 {% endfor %}
+{%- else %}
+# One gate frame per correlation frame, 1 to keep a frequency and 0 to skip it. As deep as the
+# correlation buffer.
+{% set dtv_relay_on = dtv_relay|default(false) -%}
+{% for n in numa_halves %}
+{% for gate_buffer in (["host_dtv_local_gate_buffer"] if dtv_relay_on else []) + ["host_dtv_gate_buffer"] -%}
+{{ gate_buffer }}{{ n.sfx }}:
+    kotekan_buffer: ndarray
+    num_frames: host_side_buffer_depth
+    value_type: uint8
+    extents: [samples_per_data_set / sub_integration_ntime, num_local_freq]
+    quantity_name: "dtv_gate"
+    dimnames: ["Tc", "F"]
+    dimscalings: [sub_integration_ntime, 1]
+    metadata_pool: main_pool
+{%- if n.id %}
+    numa_node: {{ n.id }}
+{%- endif %}
+
+{% endfor %}
+{%- endfor %}
+{%- endif %}
 merge_dtv_mask:
 {% for n in numa_halves %}
     half_{{ n.id }}:
@@ -174,11 +214,77 @@ merge_dtv_mask:
         fine_support_buf: host_dtv_fine_support_buffer{{ n.sfx }}
         stat_buf: host_dtv_stat_buffer{{ n.sfx }}
         mask_control: {{ dtv_mask_control|default(false)|lower }}
+{%- if dtv_gate|default(false) %}
+        out_dtv_gate_buf: {{ "host_dtv_local_gate_buffer" if dtv_relay_on else "host_dtv_gate_buffer" }}{{ n.sfx }}
+{%- else %}
         out_buf: host_dtv_RFImask_buffer{{ n.sfx }}
+{%- endif %}
         # switching the mask on is refused unless every bound channel is qualified
         pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
         enabled_updatable_config: /dtv_mask_enabled
 {% endfor %}
+{%- if dtv_gate|default(false) and dtv_relay_on %}
+
+# The relayed keep bits of the sister frequencies, from the pilot nodes
+receive_dtv_relay:
+{% for n in numa_halves %}
+    half_{{ n.id }}:
+        kotekan_stage: DtvRelayReceiver
+        cpu_affinity: {{ n.other_cpus }}
+        in_dtv_gate_buf: host_dtv_local_gate_buffer{{ n.sfx }}
+        out_dtv_gate_buf: host_dtv_gate_buffer{{ n.sfx }}
+        corr_buf: host_correlation_buffer{{ n.sfx }}
+        stat_buf: host_dtv_stat_buffer{{ n.sfx }}
+        relay_instrument: pathfinder
+        pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
+        relay_bundle_hash: "{{ dtv_relay_bundle_hash }}"
+        relay_permanent_freq_ids: {{ dtv_relay_permanent_freq_ids|default([]) }}
+        relay_port: {{ dtv_relay_port|default(11060) }}
+        relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
+{%- if dtv_mask_control|default(false) %}
+        relay_mask_control: true
+{%- endif %}
+        enabled_updatable_config: /dtv_mask_enabled
+{%- if dtv_relay_mode is defined %}
+        relay_mode: {{ dtv_relay_mode }}
+{%- endif %}
+{%- if dtv_relay_record_dir is defined %}
+        record_dir: {{ dtv_relay_record_dir }}
+{%- endif %}
+{%- if dtv_relay_sister_freq_ids is defined %}
+        relay_sister_freq_ids: {{ dtv_relay_sister_freq_ids }}
+{%- endif %}
+{%- if dtv_relay_multicast is defined %}
+        relay_multicast: {{ dtv_relay_multicast|lower }}
+{%- endif %}
+{% endfor %}
+
+# The keep bits of the pilots on this node, to the nodes that hold their sister bins. A half
+# without a relayed pilot sends nothing.
+send_dtv_relay:
+{% for n in numa_halves %}
+    half_{{ n.id }}:
+        kotekan_stage: DtvRelaySender
+        cpu_affinity: {{ n.other_cpus }}
+        stat_buf: host_dtv_stat_buffer{{ n.sfx }}
+        relay_instrument: pathfinder
+        pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
+        relay_bundle_hash: "{{ dtv_relay_bundle_hash }}"
+        relay_permanent_freq_ids: {{ dtv_relay_permanent_freq_ids|default([]) }}
+        relay_port: {{ dtv_relay_port|default(11060) }}
+        relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
+{%- if dtv_mask_control|default(false) %}
+        relay_mask_control: true
+{%- endif %}
+{%- if dtv_relay_multicast is defined %}
+        relay_multicast: {{ dtv_relay_multicast|lower }}
+{%- endif %}
+{%- if dtv_relay_fanout is defined %}
+        relay_fanout: {{ dtv_relay_fanout|tojson }}
+{%- endif %}
+{% endfor %}
+{%- endif %}
+{%- if not dtv_gate|default(false) %}
 
 run_send_dtv_RFImask:
 {% for n in numa_halves %}
@@ -199,3 +305,4 @@ run_send_dtv_RFImask:
           signal_buf: host_dtv_RFImask_ringbuffer
           gpu_mem_output: dtv_RFImask_buffer
 {% endfor %}
+{%- endif %}

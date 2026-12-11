@@ -75,7 +75,8 @@ carries one. A row with ``d_rho = 0`` has no decision and is masked, and a row
 of ``[0, 2^64 - 1]`` was not evaluated and is kept. ``cfar_multiplier_q16`` is
 the fixed word that PilotProxy's ``bind-fixed-words`` binds from the N2
 power-spectrum tolerance. Another backend sets its own word from the residual
-it tolerates. ``dtv_mask_control`` masks the control in ``DtvRfiMask``.
+it tolerates. ``dtv_mask_control`` masks the control in ``DtvRfiMask`` and, with
+``dtv_relay``, on its sister bins too.
 
 
 Runtime bundle
@@ -228,6 +229,145 @@ both to off. The ``DtvRfiMask`` log line ``DTV mask on``
 or ``off`` confirms a mask change.
 
 
+DTV gate
+========
+
+With ``dtv_gate: true`` (default false), ``DtvRfiMask`` writes its decision to
+a gate buffer, ``dtv_gate`` (``uint8[Tc, F]``, one row per correlation frame),
+in place of ``dtv_RFImask``. n2k and ``RfiMaskSum`` then read the SK mask
+``rfi_RFImask``, so no block is masked twice. ``N2Accumulate`` reads the gate
+as ``in_dtv_gate_buf``, one gate frame for each correlation frame, with the
+same ``fpga_seq_num``, ``coarse_freq`` and time-downsampling checks as its
+other inputs. A gate byte of 1 keeps the frequency and 0 skips it. A pair of
+frames with either byte 0 adds nothing to the visibilities, the variance or
+the valid count, as with the RFI frame mask. Its received ticks are left out of
+``n_rfi_only_fpga_ticks`` and are reported only in the metrics
+``kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv`` and
+``kotekan_N2accumulate_skipped_frames{reason="dtv"}``; the N2 metadata has no
+DTV field. A pair that the RFI frame mask also skips is counted as RFI. Without
+``in_dtv_gate_buf``, ``N2Accumulate`` reads no gate.
+
+A bound pilot frequency gets the ``pilotproxy_v3_keep`` decision, and every
+other frequency gets 1. With ``/dtv_mask_enabled`` off, every byte is 1, and a
+switch applies from the same frame as described above. An untested row of a
+frequency that must be tested is skipped, counted in
+``kotekan_dtvrfimask_untested_frames_total``, and does not stop the run. A node
+with no ``dtv_buf`` or ``stat_buf`` (a regular node) writes 1 everywhere,
+clocked by the SK mask.
+
+The gate buffer is as deep as the correlation buffer, 4 frames on CHIME. The
+gauge ``kotekan_N2accumulate_dtv_gate_full_frames`` shows the gate frames
+waiting, and ``kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total``
+counts the frames for which ``N2Accumulate`` found the correlation buffer full
+while it waited for the gate; a rising count means the gate holds back the GPU.
+
+The flag is set in ``config/chord/dtv.j2`` with ``config/chord/pathfinder.j2``,
+in ``config/fengine/include/dtv_chord.j2`` (with ``dtv_apply_mask``), and in
+``config/chime/dtv.j2`` with ``chime_upgrade_2numa.j2``. On CHIME, the gate
+runs with or without ``dtv_enabled``, and adds the
+``/updatable_config/dtv_mask_enabled`` switch.
+
+
+DTV relay receiver
+==================
+
+With ``dtv_relay: true`` (default false, with ``dtv_gate``; on CHIME also
+``dtv_enabled``), ``DtvRfiMask`` writes the local gate to
+``host_dtv_local_gate_buffer`` and ``DtvRelayReceiver`` writes the gate that
+``N2Accumulate`` reads. The receiver takes the keep bit of each relayed channel
+from its pilot node: one 32-byte packet per frame and channel, carrying the
+decisions of frames ``s`` and ``s - N_f``, sent to one UDP multicast group per
+channel (``239.77.0.0`` plus the channel, port ``dtv_relay_port``, default
+11060), matched by FPGA sequence number. It joins at most 20 groups per socket.
+The relayed set, the bin membership and the permanent list ``P``
+(``dtv_relay_permanent_freq_ids``) follow the dtv-relay integration guide, and
+packets with another epoch or bundle hash (``dtv_relay_bundle_hash``) are refused.
+The receiver and the sender each hash their installed bundle, the first 8 bytes
+of SHA-256 over ``pilot_profiles.json`` then ``weights.bin``, and stop when it
+differs from ``dtv_relay_bundle_hash``. In the bundle directory,
+``cat pilot_profiles.json weights.bin | sha256sum | cut -c1-16`` prints it. The
+hash needs a build with OpenSSL (``-DUSE_OPENSSL=ON``); without it both stages
+stop at startup.
+The control, channel 37, is in the relayed set when it is masked:
+``dtv_mask_control`` sets ``relay_mask_control`` on the receiver and the sender
+as well as ``mask_control`` on ``DtvRfiMask``, and the control is then relayed
+and gated exactly like a calibrated channel, its sister bins included. Without it
+the control is not relayed, and its bins keep the local byte.
+
+Every bin of a relayed channel is kept only when the channel's keep bit arrived
+for the frame; the other bins keep the local byte. A channel whose pilot bin is
+on the node takes its decision from the detector's statistic of that bin
+(``stat_buf``), decided as the sender decides the packet. A frame
+waits until every relayed channel on the node is resolved:
+
+- a packet for frame ``f`` masks every waiting frame at or before ``f - 2``
+  (gap);
+- a frame still waiting 2 frame periods after its write is masked (timeout);
+- when all but two frames of the correlation buffer are full and waiting on the
+  receiver, the oldest waiting frame is masked (end of queue). The two are the
+  correlator's next write and the frame ``N2Accumulate`` holds for its pair, so
+  the correlator never waits on the receiver. With 4 frames, as on CHIME, a
+  frame waits one frame period, and the timeout acts only if the writes stop;
+- after 3 writes with no packet of a channel, frames masked by the timeout or
+  the end of the queue are counted as link-down, and an error is logged after
+  1 s; link-down masks nothing early;
+- a frame once masked stays masked, and the late decision is counted.
+
+``/dtv_mask_enabled`` switches the receiver with the gate: while off, a frame
+gets the local gate unchanged. The metrics are
+``kotekan_dtvrelayreceiver_released_total{channel, code}`` (code ``kept``,
+``dtv``, ``no_decision``, ``gap``, ``timeout``, ``queue_end``, ``link_down``,
+``epoch`` or ``off``), ``kotekan_dtvrelayreceiver_refused_packets_total{reason}``,
+``kotekan_dtvrelayreceiver_late_decisions_total``,
+``kotekan_dtvrelayreceiver_link_down{channel}``,
+``kotekan_dtvrelayreceiver_link_down_alarms_total{channel}`` and
+``kotekan_dtvrelayreceiver_waiting_frames``.
+
+``relay_mode: shadow`` (``dtv_relay_mode``) runs the rules and counts and records
+their codes, but every frame gets the local gate unchanged. With ``record_dir``
+(``dtv_relay_record_dir``) the receiver writes what it releases for the
+dtv-relay analysis (``analysis/records.py``): one ``.npz`` per
+``record_frames`` frames (default 8192), named
+``<record_name>_<seq of the first frame>.npz``, with ``name``, ``coarse_freq``,
+``seq``, ``codes`` (the per-bin code row), ``channels`` (the local relayed
+channels), ``t_write`` and ``t_arrival`` (monotonic seconds of the first packet
+carrying a decision for each frame and channel, NaN without one). A separate
+thread writes the files, and the last one at shutdown.
+
+``relay_sister_freq_ids`` (``dtv_relay_sister_freq_ids``) limits the relay to the
+listed bins, for example one sister bin for a first run. Every other bin keeps
+the local gate byte, as without the relay, and the receiver joins only the
+groups of channels with a listed bin. Unset, every bin of a relayed channel
+waits.
+
+
+DTV relay sender
+================
+
+``dtv_relay`` also runs ``DtvRelaySender`` on the detector's statistic
+(``host_dtv_stat_buffer``) of each half. For every frame it decides the
+``[n_peak, d_rho]`` row of each relayed pilot bound on the half at the channel's
+fixed word with ``pilotproxy_v3_keep``, as ``DtvRfiMask`` does: keep, flag, or no
+decision for an untested row or ``d_rho = 0``. It sends one packet per pilot
+channel to the channel's group, with the decision of the frame before, or none
+when that frame was not sent. A half without a relayed pilot sends nothing. The
+decisions do not depend on ``/dtv_mask_enabled``.
+
+The stage copies the pilot rows and releases the frame before it sends. The
+socket is non-blocking: a packet it cannot take at once is dropped and counted,
+and the receivers' gap rule covers it. Multicast loops back to the host, for the
+receiver of the other half. Without multicast (``relay_multicast: false``,
+``dtv_relay_multicast``) the stage sends each channel to its ``relay_fanout``
+list (``dtv_relay_fanout``) instead, and the receiver binds
+``dtv_relay_interface`` on ``dtv_relay_port``. A unicast port is bound once, and
+both halves of a node take the same port, so ``dtv_relay_sister_freq_ids`` must
+then keep a node's relayed bins in one half. The metrics are
+``kotekan_dtvrelaysender_decisions_total{channel, decision}``,
+``kotekan_dtvrelaysender_sent_packets_total{channel}`` and
+``kotekan_dtvrelaysender_send_errors_total{channel, reason}`` (reason
+``would_block``, ``no_buffers``, ``unreachable`` or ``other``).
+
+
 GPU streams
 ===========
 
@@ -302,4 +442,6 @@ Monitoring
   clears it. Only channel 37 can have this status. With ``DtvRfiMask``'s
   ``mask_control`` set (``dtv_mask_control`` in ``config/chord/dtv.j2`` and
   ``config/fengine/include/dtv_chord.j2``), the control is masked like a pilot,
-  so its false alarms show what the mask does to a channel without DTV.
+  so its false alarms show what the mask does to a channel without DTV. With
+  ``dtv_relay`` the same switch relays the control's keep bit to its sister bins
+  and gates them, as for any relayed channel (DTV relay receiver, above).
