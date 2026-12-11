@@ -16,7 +16,9 @@ Type=oneshot
 # Off cx40's kotekan/broker cores; reads only the site's obs, cs/ snapshots, config and the feed log.
 Nice=19
 IOSchedulingClass=idle
-CPUAffinity=0-7
+# cx40's housekeeping cores: 4-7 are isolated for the bladeRF input (4) and fengine (5), and
+# any task there, even at nice 19, drops samples (12-11 trigger tests).
+CPUAffinity=0-3
 MemoryMax=1G
 TimeoutStartSec=300
 WorkingDirectory=/home/kvand/gnss/standalone-wt/scripts/gnss/site/standalone/cs/census

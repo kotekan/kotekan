@@ -22,7 +22,9 @@ Type=oneshot
 # Off cx40's kotekan/broker cores; reads only the site's logs and snapshots.
 Nice=19
 IOSchedulingClass=idle
-CPUAffinity=0-7
+# cx40's housekeeping cores: 4-7 are isolated for the bladeRF input (4) and fengine (5), and
+# any task there, even at nice 19, drops samples (12-11 trigger tests).
+CPUAffinity=0-3
 MemoryMax=2G
 # Over the slot-rule subprocess's 240 s timeout (gw_census.py SLOT_RULE_TIMEOUT_S) plus a catch-up run.
 TimeoutStartSec=600
