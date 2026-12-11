@@ -78,16 +78,20 @@ Three pieces. All frames travel by bufferSend and bufferRecv; no REST in the pat
    every (chain, PRN, wanted channel):
    - candidates are that satellite's measured entries of the same chain on any GPU, in a
      report fresher than `source_max_age_s` and with coherence of at least `coh_min`;
-   - a candidate is dropped if it disagrees with the fleet's measurements on the channels
-     next to it: turned to its neighbour's channel by the geometric delay, overlap^2 under
-     `neighbour_min` (0.5) with the nearest below and with the nearest above within
-     `neighbour_mhz` (4). One with no neighbour stays;
+   - a candidate is dropped if it disagrees with the fleet's live measurements on the
+     channels next to it: turned to its neighbour's channel by the geometric delay, overlap^2
+     under `neighbour_min` (0.5) with the nearest live entry below and with the nearest live
+     entry above within `neighbour_mhz` (4). A held entry is no witness (a pass's leakage
+     held on two adjacent channels would vouch for itself). A live candidate with no live
+     neighbour stays; a held one needs a live neighbour that agrees;
    - if a candidate that passed is on the wanted channel itself, the GPU measures the
      satellite there and gets no lane;
    - otherwise the lane's sources come from the candidates within the chain's reach:
      `reach_mhz` (12), or what the chain's tables ask for (`chain_reach_mhz`: E5b's lanes go
-     30 MHz, L1 C/A's 369 MHz to L2). Below the channel and above it, the candidate that
-     misses least: its coherence's share plus `carry_loss_per_mhz` (0.02) times the distance.
+     30 MHz, L1 C/A's 369 MHz to L2). Below the channel and above it, a live candidate before
+     a held one (a held entry's coherence is the one it had when kept), and of those the one
+     that misses least: its coherence's share plus `carry_loss_per_mhz` (0.02) times the
+     distance.
      Both are sent when the lane between them (the receiver mixes them linearly in frequency)
      is expected to miss less than the better one alone, else that one;
    - `chain_siblings`: the candidates of a lane include the sibling chains' lanes of the same

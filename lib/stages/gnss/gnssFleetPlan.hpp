@@ -476,12 +476,12 @@ inline double neighbour_overlap(const PlanEntry& a, const PlanEntry& b, const El
 /// The plan for the GPU that sent @p want, from every GPU's newest report (@p want among them
 /// or not). Per (chain, PRN, wanted channel): the satellite's measured lanes of that chain and
 /// of its siblings on any GPU that are fresh and coherent and agree with a neighbouring
-/// channel's. Of those within reach, below the channel and above it, the one expected to miss
-/// least of the satellite there: what its coherence costs plus what the carry loses with
-/// distance. Both are named when the lane between them is expected to miss less than the
-/// better one alone. No lane where the GPU measures the satellite on the wanted channel itself
-/// (its board has that one), where no source is in reach, or where a chain it gives way to has
-/// the satellite's lane.
+/// channel's live lane. Of those within reach, below the channel and above it, a live one
+/// before a held one, and the one expected to miss least of the satellite there: what its
+/// coherence costs plus what the carry loses with distance. Both are named when the lane between
+/// them is expected to miss less than the better one alone. No lane where the GPU measures the
+/// satellite on the wanted channel itself (its board has that one), where no source is in reach, or
+/// where a chain it gives way to has the satellite's lane.
 inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport& want,
                        const ElemSteer& geo, const Params& par, double now_utc,
                        Stats* stats = nullptr) {
@@ -505,25 +505,27 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
         std::vector<Cand>& c = kv.second;
         std::sort(c.begin(), c.end(),
                   [](const Cand& a, const Cand& b) { return a.e->freq_id < b.e->freq_id; });
-        // The neighbour test: a lane that matches neither the nearest channel below nor the
-        // nearest above (within neighbour_mhz) is not a source. One with no neighbour stays.
+        // The neighbour test: a lane that matches neither the nearest live channel below nor the
+        // nearest live channel above (within neighbour_mhz) is not a source. A held lane is
+        // no witness: a pass's leakage held on two adjacent channels would vouch for itself.
+        // A live lane with no live neighbour stays; a held one needs a live neighbour.
         std::vector<char> ok(c.size(), 1);
         for (size_t i = 0; i < c.size(); ++i) {
             int n_seen = 0, n_agree = 0;
             for (int dir = -1; dir <= 1; dir += 2) {
                 for (long j = (long)i + dir; j >= 0 && j < (long)c.size(); j += dir) {
                     const int df = std::abs(c[(size_t)j].e->freq_id - c[i].e->freq_id);
-                    if (df == 0)
-                        continue;
                     if (df > near)
                         break;
+                    if (df == 0 || c[(size_t)j].e->held)
+                        continue;
                     ++n_seen;
                     if (neighbour_overlap(*c[i].e, *c[(size_t)j].e, geo, sh) >= par.neighbour_min)
                         ++n_agree;
                     break;
                 }
             }
-            if (n_seen > 0 && n_agree == 0)
+            if ((n_seen > 0 || c[i].e->held) && n_agree == 0)
                 ok[i] = 0;
         }
         for (size_t i = 0; i < c.size(); ++i) {
@@ -602,11 +604,14 @@ inline LanePlan choose(const std::vector<PlanReport>& reports, const PlanReport&
                     }
                     if (std::abs(df) > reach_w)
                         continue;
+                    // A held lane's coherence is the one it had when kept: a live source in
+                    // reach goes first whatever its expected loss.
                     const double miss = coherence_loss(par, c.e->coh) + carry_loss(par, df);
-                    if (df < 0 && (!lo || miss < miss_lo))
-                        lo = &c, miss_lo = miss;
-                    if (df > 0 && (!hi || miss < miss_hi))
-                        hi = &c, miss_hi = miss;
+                    const Cand*& side = df < 0 ? lo : hi;
+                    double& side_miss = df < 0 ? miss_lo : miss_hi;
+                    if (!side || (side->e->held && !c.e->held)
+                        || (side->e->held == c.e->held && miss < side_miss))
+                        side = &c, side_miss = miss;
                 }
             }
             if (stats) {

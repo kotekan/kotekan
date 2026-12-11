@@ -267,6 +267,49 @@ BOOST_AUTO_TEST_CASE(a_lane_with_no_neighbour_is_kept) {
     BOOST_TEST(l->src[0].remote == -1);
 }
 
+// A bright pass held on two adjacent channels at the lobe's edge (both pointing at the same
+// wrong source) does not vouch for itself: held lanes are no witnesses, and a held lane with no
+// live neighbour that agrees is no source.
+BOOST_AUTO_TEST_CASE(held_leakage_on_adjacent_channels_is_no_source) {
+    Sky sky;
+    PlanReport a = report("cx43", 0, 1000.0), b = report("cx51", 0, 1000.0);
+    PlanEntry h1 = sky.junk("gal_e5b", 10, 6129, 0.6);
+    PlanEntry h2 = h1;
+    h2.freq_id = 6131;
+    h1.held = h2.held = true;
+    a.entries = {h1, sky.lane("gal_e5a", 10, 6060, 0.8)};
+    b.entries = {h2};
+    a.wants = {{"gal_e5b", 6110}};
+    fp::Params par;
+    par.siblings["gal_e5b"] = {"gal_e5a"};
+    par.reach_mhz = 20.0;
+    fp::Stats st;
+    const LanePlan pl = fp::choose({a, b}, a, sky.geo, par, 1000.5, &st);
+    BOOST_TEST(st.rejected == 2);
+    const PlanLane* l = find(pl, 10, 6110);
+    BOOST_REQUIRE(l);
+    BOOST_TEST(l->n_src == 1);
+    BOOST_TEST(l->src[0].freq_id == 6060);
+}
+
+// A live source goes before a held one on its side, though the held one is nearer and its kept
+// coherence as high: the held lane agrees with the live one beside it, so it passes the
+// neighbour test, and loses on being held alone.
+BOOST_AUTO_TEST_CASE(a_live_source_before_a_held_one) {
+    Sky sky;
+    PlanReport a = report("cx43", 0, 1000.0), b = report("cx43", 1, 1000.0);
+    PlanEntry h = sky.lane("gal_e5b", 10, 6146, 0.9);
+    h.held = true;
+    b.entries = {h, sky.lane("gal_e5b", 10, 6154, 0.9)};
+    a.wants = {{"gal_e5b", 6140}};
+    fp::Stats st;
+    const PlanLane* l = find(fp::choose({a, b}, a, sky.geo, fp::Params(), 1000.5, &st), 10, 6140);
+    BOOST_TEST(st.rejected == 0);
+    BOOST_REQUIRE(l);
+    BOOST_TEST(l->n_src == 1);
+    BOOST_TEST(l->src[0].freq_id == 6154);
+}
+
 // L1 C/A's lanes reach L2 with a reach of their own, and only for a satellite with no L2C lane
 // there: PRN 5 has both, PRN 16 (a Block IIR) only L1 C/A's.
 BOOST_AUTO_TEST_CASE(a_far_chain_gives_way) {
