@@ -294,7 +294,7 @@ export class SkyView {
                     c.lineTo(bx + r * Math.cos(a), by + r * Math.sin(a));
                 }
             } else {
-                // thought silent: "no signal"
+                // silent during its last pass: "no signal"
                 c.strokeStyle = "rgba(235,150,150,0.7)";
                 c.arc(bx, by, r, 0, 2 * Math.PI);
                 c.moveTo(bx - r * 0.707, by + r * 0.707);

@@ -78,7 +78,7 @@ function ephqDot(app, sat) {
 function countTitle(x, tracked) {
     let t = `${x.up} above the horizon`;
     if (tracked) t += `: ${x.locked} locked, ${x.rows.length - x.locked} not locked (the rows)`;
-    if (x.silent.length) t += `, ${x.silent.length} held silent by the library (⊘)`;
+    if (x.silent.length) t += `, ${x.silent.length} silent during their last pass (⊘)`;
     if (x.unrecv.length) t += `, ${x.unrecv.length} with no signal this receiver tracks`;
     if (x.raising) t += `; and ${x.raising} more still raising their orbits, not counted`;
     return t;
@@ -137,7 +137,7 @@ export function renderSystems(app) {
                 const navEph = Object.values(s.nav).some(n => n.eph);
                 const tip = sys === "W" ? ` title="${sat.liveKey ? "code " + esc(sat.liveKey.slice(1)) : "no tracker: codes " + esc((sat.codes || []).join(", ") || "unknown")}"`
                     : sys === "X" ? ` title="${esc(sat.name)}: pilot code ${sat.codes[0]}, data code ${sat.codes[1]}"` : "";
-                const mark = (sat.silent ? ` <span title="thought silent">⊘</span>` : "") +
+                const mark = (sat.silent ? ` <span title="${esc(silentNote(sat))}">⊘</span>` : "") +
                     (sat.odd ? ` <span class="odd" title="${esc(sat.odd.title + " (" + sat.odd.tag + ")")}">✱</span>` : "");
                 return `<div class="row${app.selected === sat ? " sel" : ""}" data-key="${esc(sat.key)}">
                   <span class="key"${tip}>${esc(label)}${mark}</span>
@@ -154,7 +154,7 @@ export function renderSystems(app) {
             }).join("") + `</div>`;
             const names = list => list.map(e => esc(e.s.label || e.s.key)).join(", ");
             if (x.silent.length)
-                html += `<div class="note">⊘ thought silent: ${names(x.silent)}</div>`;
+                html += `<div class="note">⊘ silent during their last pass: ${names(x.silent)}</div>`;
             if (x.unrecv.length)
                 html += `<div class="note">no signal this receiver tracks: ${names(x.unrecv)}</div>`;
         } else if (!off && !app.demo) {
@@ -246,10 +246,10 @@ export function renderCard(app) {
 
     let status = "Below horizon", cls = "muted";
     if (pos && pos.el > 0) { status = "Above horizon"; cls = ""; }
+    const locked = !!live && Object.values(live.sig).some(g => g.present);
     if (live) {
-        const pres = Object.values(live.sig).some(g => g.present);
-        status = pres ? "Locked" : "Acquiring";
-        cls = pres ? "good" : "warn";
+        status = locked ? "Locked" : "Acquiring";
+        cls = locked ? "good" : "warn";
     }
     const title = sat.sys === "W" ? sat.name.replace(/^HULIANWANG\s+/, "") : sat.sys === "X" ? sat.label : sat.key;
     const codeNote = liveKey ? ` · code ${liveKey.slice(1)}`
@@ -269,8 +269,8 @@ export function renderCard(app) {
         <div><label>Range</label><span>${pos && pos.range ? fmt(pos.range) + " km" : "–"}</span></div>
         <div><label>Range rate</label><span>${rr != null ? fmt(rr * 1000) + " m/s" : "–"}</span></div>
       </div>` + (sat.raising ? `<p class="note">${raisingNote(sat)}</p>`
-        : sat.silent && !(live && Object.values(live.sig).some(g => g.present))
-        ? `<p class="note">${silentNote(sat)}</p>` : "") +
+        : sat.silent && !locked ? `<p class="note">${silentNote(sat)}</p>`
+        : sat.lastPass && !locked ? `<p class="note">${heardNote(sat)}</p>` : "") +
         (sat.odd ? `<p class="note odd">${oddNote(sat)}</p>` : "") +
         (sat.sys === "X" ? `<p class="note">${esc(CS_ABOUT)}</p>` : "");
 
@@ -478,7 +478,6 @@ export function tickCard(app) {
     }
 }
 
-// A satellite the GuoWang library holds silent: no 1202 MHz signal on its checked close passes.
 export function raisingNote(sat) {
     return `⌃ still raising its orbit (mean altitude ${sat.alt_km ?? "?"} km, off every shell the transmitting satellites hold): not a navigation source yet, so not counted as up`;
 }
@@ -489,10 +488,23 @@ export function oddNote(sat) {
     return `✱ <b>${esc(o.title)}</b> (${esc(o.tag)}): ${esc(o.note)}` + (o.chord ? ` CHORD: ${esc(o.chord)}.` : "");
 }
 
+// "MM-DD HH:MMZ" of an ISO UTC time.
+function passTime(t) {
+    return `${t.slice(5, 10)} ${t.slice(11, 16)}Z`;
+}
+
+// A GuoWang satellite silent on its last pass: the site census's newest judged pass (t), else the
+// library's last checked close pass.
 export function silentNote(sat) {
     const s = sat.silent || {};
-    return `⊘ thought silent: no 1202 MHz signal on ${s.passes ?? "its"} close pass${s.passes === 1 ? "" : "es"}` +
-        (s.checked ? ` to ${s.checked}` : "") + (sat.predicted ? "; its predicted code is searched" : "");
+    const when = s.t ? `last pass, ${passTime(s.t)}`
+        : `last checked pass${s.checked ? ", " + s.checked : ""} (library)`;
+    return `⊘ silent during ${when}` + (sat.predicted ? "; its predicted code is searched" : "");
+}
+
+// A GuoWang satellite the site census heard on its newest judged pass.
+export function heardNote(sat) {
+    return `heard during last pass, ${passTime(sat.lastPass.t)}`;
 }
 
 export function showTip(v, x, y, app) {
@@ -503,7 +515,8 @@ export function showTip(v, x, y, app) {
     tip.innerHTML = `<b style="color:${meta.color}">${esc(v.label)}</b> <span class="muted">${esc(v.sat.name || meta.name)}</span><br>
         az ${fmt(v.az, 1)}° · el ${fmt(v.el, 1)}°${l ? ` · ${l.present ? "locked" : "acquiring"}${l.cn0 != null ? ` · ${fmt(l.cn0, 1)} dB-Hz` : ""}` : ""}` +
         (v.sat.raising ? `<br><span class="muted">${raisingNote(v.sat)}</span>`
-         : v.sat.silent ? `<br><span class="muted">${silentNote(v.sat)}</span>` : "") +
+         : v.sat.silent ? `<br><span class="muted">${silentNote(v.sat)}</span>`
+         : v.sat.lastPass && !(l && l.present) ? `<br><span class="muted">${heardNote(v.sat)}</span>` : "") +
         (v.sat.odd ? `<br><span class="muted">✱ ${esc(v.sat.odd.title)} (${esc(v.sat.odd.tag)})</span>` : "");
     tip.hidden = false;
     const r = tip.getBoundingClientRect();

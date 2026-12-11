@@ -22,7 +22,7 @@ const app = {
     // show: which satellites the sky draws by lock (live only): "all", "locked" or "unlocked"
     layers: {nav: true, ephq: false, packet: true, relays: false, odd: true, show: "all"},
     selectedLive: null, hovered: null,
-    upCount: {}, gwName: {}, gwMatch: {}, geo: {}, demo: null, rxSite: null,
+    upCount: {}, gwName: {}, gwMatch: {}, gwPasses: {}, geo: {}, demo: null, rxSite: null,
     lastCoarse: 0, lastCoarseT: 0,
 };
 
@@ -167,7 +167,9 @@ async function loadElements() {
             : s.sys === "X" ? "CS" + String(s.catnum).slice(-2) : s.key;
         // off every operational shell (the server's on_station): still raising its orbit
         s.raising = s.on_station === false;
+        s.libSilent = s.silent || null;
     }
+    applyGwPasses();
     addFixed();
     app.byKey = Object.fromEntries(app.sats.map(s => [s.key, s]));
     if (sel) app.selected = app.byKey[sel] || null;
@@ -344,6 +346,21 @@ async function fetchArcs() {
     try { app.arcs = await getJSON("api/arcs"); } catch (e) { /* keep the last */ }
 }
 
+// A GuoWang satellite's newest pass the site census judged sets its silent mark: heard clears it,
+// a covered pass with no acquisition sets it. One the census has not judged keeps the library's.
+function applyGwPasses() {
+    for (const s of app.sats) {
+        if (s.sys !== "W" || s.fixed) continue;
+        s.lastPass = app.gwPasses[s.catnum] || null;
+        s.silent = s.lastPass ? (s.lastPass.heard ? null : {t: s.lastPass.t}) : s.libSilent;
+    }
+}
+
+async function fetchGwPasses() {
+    try { app.gwPasses = await getJSON("api/gw_passes"); } catch (e) { return; }
+    applyGwPasses();
+}
+
 // ---- frame loop -------------------------------------------------------------------------------
 
 function liveOf(sat) {
@@ -361,7 +378,7 @@ function liveOf(sat) {
 
 // Once a second of wall time (or after a jump): who is up, headings, and tracks. The panel's counts
 // are per catalogued satellite above the horizon, so up = locked + unlocked + silent: locked has a
-// present lock on any chain, silent is held silent by the library and not locked, and a satellite
+// present lock on any chain, silent was silent on its last pass and is not locked, and a satellite
 // still raising its orbit is counted apart (raising), in none of them.
 function coarse(t) {
     const up = {}, silent = {}, locked = {}, raising = {};
@@ -631,7 +648,9 @@ async function main() {
     await loadElements();
     connect();
     fetchArcs();
+    fetchGwPasses();
     setInterval(fetchArcs, 30000);
+    setInterval(fetchGwPasses, 60000);
     setInterval(fetchDetail, 5000);
     setInterval(fetchBits, 1000);
     setInterval(() => fetchPayload(app), 2000);

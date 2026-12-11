@@ -49,6 +49,7 @@ demo mode, at DRAO. GuoWang and the SBAS GEOs then need the receiver's files and
 |---|---|
 | `/api/config` | site, receiver name, signal chains |
 | `/api/elements` | TLEs (GPS, Galileo, BeiDou, GLONASS from Celestrak; GuoWang from its OMM file) |
+| `/api/gw_passes` | per GuoWang satellite, its newest pass the site census judged, heard or silent (`--gw-census`) |
 | `/api/stream` | server-sent events: the live state each second |
 | `/api/state` | the live state once |
 | `/api/arcs` | per satellite, the spans with lock over the last 4 h |

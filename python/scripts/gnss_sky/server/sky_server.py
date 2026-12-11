@@ -9,6 +9,7 @@ the receiver's state each second:
   /api/elements  TLEs for GPS, Galileo, BeiDou and GLONASS (Celestrak, PRNs mapped by
                  gps_beamtrack) and GuoWang (OMM elements); the SBAS GEOs come as fixed az/el
                  in the live state, from the broker's sky
+  /api/gw_passes per GuoWang satellite, its newest pass the site census judged: heard or silent
   /api/stream    server-sent events: the live state, once a second
   /api/state     the live state, once
   /api/arcs      per satellite, the spans the receiver held lock over the last hours
@@ -148,6 +149,32 @@ def gw_records(doc):
     return doc["records_corr"] if "records_corr" in doc else doc.get("records", [])
 
 
+def census_passes(doc):
+    """Each GuoWang satellite's newest pass the site census judged (census.json, gw_census.py):
+    {catnum: {"t": ISO UTC, "heard": bool}}. last.A is a confirmed track, an event text that
+    carries the pass start as MM-DDTHH:MMZ (the year is the census's own, or the one before if
+    that lies ahead of it); last.C is the end of a covered pass with no acquisition, in ISO.
+    """
+    gen = (doc or {}).get("generated_utc") or ""
+    out = {}
+    for s in (doc or {}).get("satellites", {}).values():
+        last = s.get("last") or {}
+        m = re.search(r"(\d\d)-(\d\d)T(\d\d):(\d\d)", last.get("A") or "")
+        heard = None
+        if m and len(gen) >= 4:
+            heard = "%s-%s-%sT%s:%s:00Z" % ((gen[:4],) + m.groups())
+            if heard > gen:
+                heard = "%d%s" % (int(gen[:4]) - 1, heard[4:])
+        silent = last.get("C")
+        if s.get("cat") is None or not (heard or silent):
+            continue
+        if silent and (heard is None or silent > heard):
+            out[int(s["cat"])] = {"t": silent, "heard": False}
+        else:
+            out[int(s["cat"])] = {"t": heard, "heard": True}
+    return out
+
+
 def read_site(path):
     """lat, lon, alt from the broker yaml's site block."""
     with open(path) as f:
@@ -202,7 +229,14 @@ class Elements:
     """The satellites' elements, reloaded every ELEMENTS_RELOAD_S."""
 
     def __init__(
-        self, gw_table, gw_db=None, cs_tle=None, cs_db=None, odd=None, cache_dir=None
+        self,
+        gw_table,
+        gw_db=None,
+        cs_tle=None,
+        cs_db=None,
+        odd=None,
+        cache_dir=None,
+        gw_census=None,
     ):
         self.gw_table = gw_table
         self.gw_db = gw_db
@@ -210,6 +244,8 @@ class Elements:
         self.cs_db = cs_db
         self.odd = odd
         self.cache_dir = cache_dir
+        self.gw_census = gw_census
+        self.census = (None, {})
         self.doc = None
         self.t = 0.0
         self.lock = threading.Lock()
@@ -220,6 +256,19 @@ class Elements:
                 self.doc = self.load()
                 self.t = time.time()
             return self.doc
+
+    def gw_passes(self):
+        """census_passes of --gw-census, read again when the file changes. The census judges
+        each pass after it ends, so this moves on every pass, not with the elements."""
+        try:
+            mt = os.path.getmtime(self.gw_census)
+        except (OSError, TypeError):
+            return {}
+        if self.census[0] != mt:
+            doc = read_json(self.gw_census)
+            if doc is not None:
+                self.census = (mt, census_passes(doc))
+        return self.census[1]
 
     def load(self):
         from gps_beamtrack import load_gps_satellites
@@ -275,7 +324,8 @@ class Elements:
         records assign it. The records alone cover only the passes in the table's window, so a
         satellite with none there when the elements were read would carry no code. A satellite
         the library holds silent (status no_transmission) carries "silent" (its silent close
-        passes and the last check's date); one whose code only the table's "implied" records
+        passes and the last check's date; the browser puts the census's newest judged pass,
+        gw_passes, over it); one whose code only the table's "implied" records
         give (gw_implied.json: predicted by the site's assignment rule) carries "predicted".
 
         Each also carries its mean altitude (alt_km, from the elements' mean motion) and
@@ -2165,6 +2215,8 @@ class Handler(SimpleHTTPRequestHandler):
             )
         if u.path == "/api/elements":
             return self.send_json(app["elements"].get())
+        if u.path == "/api/gw_passes":
+            return self.send_json(app["elements"].gw_passes())
         if u.path == "/api/state":
             return self.send_json(rx.state)
         if u.path == "/api/arcs":
@@ -2259,6 +2311,11 @@ def main():
         "--gw-db", help="GuoWang library (guowang_1202_db.json): each satellite's code"
     )
     ap.add_argument(
+        "--gw-census",
+        help="GuoWang site census (census.json): each satellite heard or silent on its "
+        "newest judged pass, over the library's status",
+    )
+    ap.add_argument(
         "--gw-relay",
         help="GNSS ephemerides relayed by GuoWang's high-rate channel (guowang_csk.py live)",
     )
@@ -2343,6 +2400,7 @@ def main():
         args.cs_db,
         args.oddballs,
         os.path.dirname(args.history_file) if args.history_file else None,
+        args.gw_census,
     )
     threading.Thread(target=elements.get, daemon=True).start()
     srv = ThreadingHTTPServer((args.bind, args.port), Handler)
