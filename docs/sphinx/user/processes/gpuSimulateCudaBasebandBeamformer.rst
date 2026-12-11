@@ -1,5 +1,0 @@
-*********************************
-gpuSimulateCudaBasebandBeamformer
-*********************************
-
-.. doxygenclass:: gpuSimulateCudaBasebandBeamformer

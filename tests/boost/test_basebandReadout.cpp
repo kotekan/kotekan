@@ -72,17 +72,18 @@ static void feed_frame(Buffer& in, int64_t frame_index) {
 
 // POST a dump of `length` samples arriving at seq `start` at the reference frequency, and
 // return the reply: the slice the API assigned to each frequency it queued the dump for.
-static json post_dump(uint64_t event_id, int64_t start, int64_t length, double dm,
-                      double dm_error) {
+static json post_dump(uint64_t event_id, int64_t start, int64_t length, double dm, double dm_error,
+                      bool beamformed = false) {
     const timespec ts = Telescope::instance().to_time(start);
-    const json request = {
-        {"event_id", event_id},
-        {"start_unix_seconds", ts.tv_sec},
-        {"start_unix_nano", ts.tv_nsec},
-        {"duration_nano", length * int64_t(Telescope::instance().seq_length_nsec())},
-        {"dm", dm},
-        {"dm_error", dm_error},
-        {"file_path", "dumps"}};
+    json request = {{"event_id", event_id},
+                    {"start_unix_seconds", ts.tv_sec},
+                    {"start_unix_nano", ts.tv_nsec},
+                    {"duration_nano", length * int64_t(Telescope::instance().seq_length_nsec())},
+                    {"dm", dm},
+                    {"dm_error", dm_error},
+                    {"file_path", "dumps"}};
+    if (beamformed)
+        request["beamformed"] = true;
     const auto reply = restClient::instance().make_request_blocking(
         "/baseband", request, "127.0.0.1", restServer::instance().port());
     BOOST_REQUIRE(reply.first);
@@ -91,12 +92,14 @@ static json post_dump(uint64_t event_id, int64_t start, int64_t length, double d
 
 // Request a dump as `post_dump` does, retrying until the stage has registered its
 // frequencies, and return the start and length the API assigned to each frequency.
-static std::map<int, std::pair<int64_t, int64_t>>
-request_dump(uint64_t event_id, int64_t start, int64_t length, double dm, double dm_error) {
-    json slices = post_dump(event_id, start, length, dm, dm_error);
+static std::map<int, std::pair<int64_t, int64_t>> request_dump(uint64_t event_id, int64_t start,
+                                                               int64_t length, double dm,
+                                                               double dm_error,
+                                                               bool beamformed = false) {
+    json slices = post_dump(event_id, start, length, dm, dm_error, beamformed);
     for (int i = 0; slices.empty() && i < 500; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        slices = post_dump(event_id, start, length, dm, dm_error);
+        slices = post_dump(event_id, start, length, dm, dm_error, beamformed);
     }
     BOOST_REQUIRE_EQUAL(slices.size(), freq_ids.size());
     std::map<int, std::pair<int64_t, int64_t>> dumps;
@@ -179,9 +182,11 @@ static void check_error(uint64_t event_id, const std::string& reason) {
 struct shutdown_buffers {
     Buffer& in;
     Buffer& out;
+    Buffer& beam;
     ~shutdown_buffers() {
         in.send_shutdown_signal();
         out.send_shutdown_signal();
+        beam.send_shutdown_signal();
     }
 };
 
@@ -200,6 +205,7 @@ BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
     cfg["baseband"] = {{"kotekan_stage", "basebandReadout"},
                        {"in_buf", "voltage"},
                        {"out_buf", "dump"},
+                       {"beam_buf", "beam_dump"},
                        {"num_local_freq", num_freq},
                        {"samples_per_data_set", samples_per_frame},
                        {"num_frames_buffer", 32},
@@ -219,15 +225,19 @@ BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
               "standard", 0, false, false, std::vector<int>{}, true);
     Buffer out(64, dump_frame_samples * num_elements, pools["baseband_pool"], "dump", "standard", 0,
                false, false, std::vector<int>{}, true);
+    Buffer beam(8, dump_frame_samples * num_elements, pools["baseband_pool"], "beam_dump",
+                "standard", 0, false, false, std::vector<int>{}, true);
     in.register_producer("test");
     out.register_consumer("test");
+    beam.register_consumer("test");
 
     bufferContainer bc;
     bc.add_buffer("voltage", &in);
     bc.add_buffer("dump", &out);
+    bc.add_buffer("beam_dump", &beam);
     basebandReadout stage(config, "/baseband", bc);
     stage.start();
-    shutdown_buffers shutdown{in, out};
+    shutdown_buffers shutdown{in, out, beam};
 
     // The stage registers its frequencies with the API on its first frame, so a request
     // before then queues nothing.
@@ -286,6 +296,13 @@ BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
     dumps = request_dump(3, start3, 1400, 0., 0.);
     for (int freq_idx : {3, 2, 1, 0})
         check_dump(out, out_frame_id, 3, freq_idx, start3 + 200, 1000);
+
+    // A request for beams goes to the other buffer
+    request_dump(7, start3, 100, 0., 0., true);
+    int beam_frame_id = 0;
+    for (int freq_idx : {3, 2, 1, 0})
+        check_dump(beam, beam_frame_id, 7, freq_idx, start3, 100);
+    BOOST_CHECK(out.is_frame_empty(out_frame_id));
 
     // A request further ahead of the newest frame than the ring is long (32 frames) ends in an
     // error, and the readout goes on to the requests after it.
