@@ -165,7 +165,11 @@ class Render:
             svc = "".join("Environment=%s\n" % e for e in ENV)
             # A site node's user journal may not be readable (cx40): a unit without its own log appends to one.
             if "StandardOutput=" not in txt:
-                svc += "StandardOutput=append:%s/runs/live/%s.log\nStandardError=inherit\n" % (RUN, rename(f)[:-len(".service")])
+                stem = rename(f)[:-len(".service")]
+                # NODE.yaml local_logs: real-time units log to local disk, never NFS (kotekan logs on the
+                # calling thread, bladeRFInput inside its read loop: an NFS stall stalled the RX, 12-10).
+                logdir = self.node["local_log_dir"] if stem in (self.node.get("local_logs") or []) else RUN + "/runs/live"
+                svc += "StandardOutput=append:%s/%s.log\nStandardError=inherit\n" % (logdir, stem)
             txt = txt.replace("[Service]\n", "[Service]\n" + svc, 1)
         return txt
 
@@ -183,13 +187,29 @@ class Render:
                 m.group(1), int(self.node["gain"]), m.group(2).strip().lstrip("# ")), txt, flags=re.M)
             if n != 1:
                 raise SystemExit("site_render: expected one gain line in bladerf_gnss.yaml, found %d" % n)
-        # The mirror goes to CHORD's relay; grid_offset_ns is only the start value, mirror_clock posts it.
-        txt, n = re.subn(r"^(\s+server_ip: )127\.0\.0\.1(\n\s+server_port: 12090)$",
-                         lambda m: m.group(1) + self.node["mirror_relay"] + m.group(2), txt, flags=re.M)
-        txt, k = re.subn(r"^(\s+grid_offset_ns: )\d+$", lambda m: m.group(1) + str(int(self.node["mirror_grid_offset_ns"])),
-                         txt, flags=re.M)
-        if n != 1 or k != 1:
-            raise SystemExit("site_render: expected one mirror send to :12090 and one grid_offset_ns, found %d and %d" % (n, k))
+        if not self.node.get("mirror", True):
+            # NODE.yaml mirror: false: no raw L2 mirror (its buffers and stages); P(Y) goes as WBIT records.
+            txt, n = re.subn(r"^# ---- Mirror channels about GPS L2 .*?(?=^# ---- Semi-codeless GPS P\(Y\))", "",
+                             txt, flags=re.M | re.S)
+            if n != 1 or re.search(r"kotekan_stage: GnssMirror|mirror_valve", txt):
+                raise SystemExit("site_render: expected one mirror section to drop, found %d" % n)
+        else:
+            # The mirror goes to CHORD's relay; grid_offset_ns is only the start value, mirror_clock posts it.
+            txt, n = re.subn(r"^(\s+server_ip: )127\.0\.0\.1(\n\s+server_port: 12090)$",
+                             lambda m: m.group(1) + self.node["mirror_relay"] + m.group(2), txt, flags=re.M)
+            txt, k = re.subn(r"^(\s+grid_offset_ns: )\d+$",
+                             lambda m: m.group(1) + str(int(self.node["mirror_grid_offset_ns"])), txt, flags=re.M)
+            if n != 1 or k != 1:
+                raise SystemExit("site_render: expected one mirror send to :12090 and one grid_offset_ns, found %d and %d"
+                                 % (n, k))
+        # NODE.yaml navsym_relay: the nav-symbol feed straight to CHORD's navrelay, not through a tunnel.
+        if self.node.get("navsym_relay"):
+            txt, n = re.subn(r"^(\s+server_ip: )127\.0\.0\.1(\n\s+server_port: 12080)$",
+                             lambda m: m.group(1) + self.node["navsym_relay"] + m.group(2), txt, flags=re.M)
+            txt, k = re.subn(r"through the tunnel \(gnss-chord-tunnel\.service\) at\n# 127\.0\.0\.1:12080\.",
+                             "at\n# %s:12080 (NODE.yaml navsym_relay)." % self.node["navsym_relay"], txt)
+            if n != 1 or k != 1:
+                raise SystemExit("site_render: expected one navsym send to :12080 and its comment, found %d and %d" % (n, k))
         # The semi-codeless P(Y) WBIT records go to the same relay (port 12094).
         txt, n = re.subn(r"^(\s+server_ip: )127\.0\.0\.1(\n\s+server_port: 12094)$",
                          lambda m: m.group(1) + self.node["mirror_relay"] + m.group(2), txt, flags=re.M)
@@ -204,6 +224,12 @@ class Render:
                              txt, flags=re.M)
             if (a, b, c) != (1, 1, 2):
                 raise SystemExit("site_render: mirror_freq_ids expected 1 min, 1 max, 2 frame sizes, found %d %d %d" % (a, b, c))
+        # NODE.yaml stage_config: keys added to a stage, by its kotekan_stage kind.
+        for kind, keys in (self.node.get("stage_config") or {}).items():
+            add = "".join("\\1%s: %s  # NODE.yaml stage_config\n" % (k, v) for k, v in keys.items())
+            txt, n = re.subn(r"^(\s+)(kotekan_stage: %s)\n" % re.escape(kind), r"\1\2\n" + add, txt, flags=re.M)
+            if n != 1:
+                raise SystemExit("site_render: expected one %s stage for stage_config, found %d" % (kind, n))
         # NODE.yaml stage_cores: a stage's own cpu_affinity, in the node's cores (not mapped).
         for kind, cores in (self.node.get("stage_cores") or {}).items():
             txt, n = re.subn(r"^(\s+)(kotekan_stage: %s)$" % re.escape(kind),
@@ -234,7 +260,10 @@ def main():
     node = yaml.safe_load(open(a.node_file))
     r = Render(node, a.preview_cores, a.force)
 
-    units = sorted(f for f in os.listdir(os.path.join(SRC, "systemd")) if f.endswith((".service", ".timer", ".target")))
+    units = sorted(f for f in os.listdir(os.path.join(SRC, "systemd")) if f.endswith((".service", ".timer", ".target"))
+                   and (node.get("mirror", True) or not f.startswith("gnss-mirror-"))
+                   and not (node.get("navsym_relay") and f == "gnss-chord-tunnel.service")
+                   and f not in (node.get("drop_units") or []))
     for f in units:
         txt = r.unit(f)
         r.check(rename(f), txt)
@@ -252,7 +281,9 @@ def main():
     r.write(os.path.join(RUN, "broker", "chains_l5.yaml"), txt, guarded=True)
     if node.get("site"):
         r.write(os.path.join(RUN, "site.env"), "GNSS_SITE=%s\n" % ",".join(str(v) for v in node["site"]), guarded=True)
-    r.write(os.path.join(RUN, "mirror.env"), "MIRROR_GRID_OFFSET_NS=%d\n" % int(node["mirror_grid_offset_ns"]), guarded=True)
+    if node.get("mirror", True):
+        r.write(os.path.join(RUN, "mirror.env"), "MIRROR_GRID_OFFSET_NS=%d\n" % int(node["mirror_grid_offset_ns"]),
+                guarded=True)
     print("site_render: %s: %d units, %d decoder settings, kotekan + broker configs; cores %s; site %s"
           % (node["node"], len(units), len(os.listdir(os.path.join(SRC, "nav_decode"))),
              "LEFT AT THE GX10'S (preview)" if a.preview_cores else "mapped", node.get("site") or "NOT SET"))

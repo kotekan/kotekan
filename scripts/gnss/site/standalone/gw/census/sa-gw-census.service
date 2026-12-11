@@ -30,4 +30,5 @@ WorkingDirectory=/home/kvand/gnss/standalone-wt/scripts/gnss/site/standalone/gw/
 # Writes /home/kvand/gnss/builds/gwcensus (site/, census.json, events.jsonl, proposals/, digest.log).
 # The implied list is written only with --apply-implied, added by a drop-in on KV's go.
 # -B: no bytecode written beside the imported feed code.
-ExecStart=/home/kvand/gnss/standalone/venv/bin/python3 -I -B gw_census.py
+# kotekan and the broker log to cx40's local disk (site_render local_logs, 12-10).
+ExecStart=/home/kvand/gnss/standalone/venv/bin/python3 -I -B gw_census.py --kotekan-log /var/tmp/kvand-sa/live/sa-kotekan.log --broker-log /var/tmp/kvand-sa/live/sa-broker.log

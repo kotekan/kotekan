@@ -48,25 +48,33 @@ cs_prior: /home/gnss_tunnel/oddsats/gx10_nav/gx10_cs_orbit.json
 gain: 47
 # gnss-sky's listen address. KV 12-09 ~01:45Z: visible from elsewhere on site (the gx10 bound it to localhost, off site).
 sky_bind: 0.0.0.0
-# CHORD's relay on the gnss VM (KV 12-09): L2 P(Y) mirror MIRR :12090 and MPHS :12091, semi-codeless WBIT :12094.
+# CHORD's relay on the gnss VM (KV 12-09): semi-codeless P(Y) WBIT :12094.
 mirror_relay: 10.222.0.56
-# CHORD's channel-sample grid, ns past an even GPS second, for the running F-engine start (thinking 12-09: frame0
-# 1796775648, (3890 + live tau 14729) mod 5120; the alternative 3379 is open until the canary's lag). It changes at
-# every F-engine start (builds/gw1202/frame0.json): re-render and restart sa-mirror-clock.
-mirror_grid_offset_ns: 3259
-# Stages pinned to their own idle isolated NUMA0 cores (node cores, not mapped). On the pool (8-15, 70-90% busy)
+# No raw L2 mirror (KV 12-10): CHORD's mirror row stayed dark (12-09 22:26Z) and P(Y) goes as WBIT records, so the
+# mirror stages, sa-mirror-clock and sa-mirror-phase are gone. To bring it back: mirror: true plus
+# mirror_grid_offset_ns (CHORD's channel-sample grid, ns past an even GPS second; it changes at every F-engine
+# start), stage_cores GnssMirrorBand [6] / GnssMirrorCheck [7] and mirror_freq_ids [6233, 6338].
+mirror: false
+# The nav-symbol feed (GnssNavSymbolSend) straight to CHORD's navrelay on the gnss VM (KV 12-10, coord: navrelay on
+# 0.0.0.0:12080 since 18:22Z), not through sa-chord-tunnel's ssh -L, which cannot reconnect since the Kerberos change.
+navsym_relay: 10.222.0.56
+# Bundle units not rendered here. gnss-viewer: the older viewer, retired (KV 12-10; sa-sky serves :8090).
+drop_units: [gnss-viewer.service]
+# Stages pinned to their own idle isolated cores (node cores, not mapped). On the pool (8-15, 70-90% busy)
 # GnssMirrorBand's single-threaded FFTW ran at 100% of a core and mirror_valve shed 24-28% of frames (12-09 19:20Z).
 stage_cores:
-    GnssMirrorBand: [6]
-    GnssMirrorCheck: [7]
     # semi-codeless P(Y) (gx10 12-09: ~1/3 of an X925 core with six satellites): an isolated NUMA1 core. Its
     # pw_valve stays on the pool (three Valves share the kind).
-    GnssPwDespread: [20]
-# The mirror band, freq_ids inclusive: GPS L2 P(Y)'s main lobe, which is all a CHORD mirror row takes (thinking 12-09:
-# the generator's --mirror-freq-ids default). Never narrower: the node drops a record missing any of its channels.
-# The full 6180-6390 cost GnssMirrorBand more than a cx40 core (mirror_valve shed 20-27%).
-mirror_freq_ids: [6233, 6338]
+    GnssPwDespread: [20, 21]  # threads: 2 (gx10 a992b87ff), one core each
 # Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
 # stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
 # sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births.
 navsym_hold_sats: C58
+# Real-time units log to cx40's local disk, not NFS (12-10 05:00Z: an NFS write stall in bladeRFInput's
+# read-loop warning stalled the RX ~1 s and kotekan exited). The census reads them there (it runs on cx40).
+local_log_dir: /var/tmp/kvand-sa/live
+local_logs: [sa-kotekan, sa-broker]
+# Per-stage keys. bladeRFInput's gap fill (default 1000 ms): a stall up to 3 s becomes zeros, not an exit.
+stage_config:
+    bladeRFInput:
+        max_gap_fill_ms: 3000
