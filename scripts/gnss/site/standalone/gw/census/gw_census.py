@@ -498,6 +498,7 @@ class Census:
         a, st = self.a, self.st
         self.events, self.props, self.ledger, self.evidence = [], [], [], []
         lib, renamed, theta_unknown = I.library(a.db)
+        self.lib = lib
         implied = I.implied_list(a.implied)
         slots = I.slots(a.slots)
         gates = (I.read_json(a.gates, {}) or {}).get("gates", {})
@@ -516,7 +517,7 @@ class Census:
         self.renames(now, names)
         cat_of = {n: c for c, n in names.items()}
         code, holders, tabled = codes(lib, implied, slots, list(cat_of))
-        self.lib, self.code, self.holders = lib, code, holders
+        self.code, self.holders = code, holders
         self.objects(now, sats, names, lib, slots, gates)
         self.update_eta(h, cfg["acquire_snr"])
         P = self.params(beam is not None, now)
