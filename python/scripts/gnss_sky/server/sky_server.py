@@ -168,7 +168,8 @@ def horizon(path, own):
 
     Where the set mask lies more than HORIZON_SLACK_DEG below the level's edge, or is null,
     the level's edge is the mask: there prompt lock outlived the signal (CHORD's north, behind
-    its dishes, where lock held to 1-3 deg with the level on its floor up to 6-9 deg)."""
+    its dishes, where lock held to 1-3 deg with the level on its floor up to 6-9 deg).
+    """
     doc = read_json(path) if path else None
     if not doc:
         return None
