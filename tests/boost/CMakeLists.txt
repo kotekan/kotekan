@@ -551,6 +551,11 @@ if(OPENSSL_CRYPTO_LIBRARY)
     target_link_libraries(test_dtv_relay PRIVATE ${OPENSSL_CRYPTO_LIBRARY})
 endif()
 
+add_executable(test_n2accumulate_gate test_n2accumulate_gate.cpp
+                                      ${KOTEKAN_SOURCE_DIR}/lib/stages/N2Accumulate.cpp)
+target_link_libraries(test_n2accumulate_gate PRIVATE kotekan_core kotekan_metadata kotekan_utils
+                                                     libexternal)
+
 add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)
 target_link_libraries(test_ProcessPacketMask PRIVATE kotekan_core kotekan_metadata kotekan_utils

@@ -157,13 +157,12 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * all good.
  *         @buffer_format   NDArray int8 [1, num_polarizations, num_dishes]
  *         @buffer_metadata chordMetadata
- * @buffer  in_dtv_gate_buf  Optional DTV gate from DtvRfiMask, 1 to keep and 0 to skip each
- * correlation sample of a frequency. Consumed 1:1 with the correlation frames and checked
- * against them like the RFI frame mask. A pair is skipped when either sample is 0: it adds
- * nothing to the visibilities, the variance or the valid count. Its received ticks are left out
- * of n_rfi_only_fpga_ticks and reported only in the metric
- * kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv. A pair the RFI frame mask also skips is
- * counted as RFI. Without this input every pair is kept.
+ * @buffer  in_dtv_gate_buf  Optional DTV gate, 1 to keep and 0 to skip each correlation
+ * sample of a frequency. Consumed 1:1 with the correlation frames and checked against them
+ * like the RFI frame mask. A pair is skipped when either sample is 0: it adds nothing to the
+ * visibilities, the variance or the valid count. Its received ticks are left out of
+ * n_rfi_only_fpga_ticks and reported only in the metrics below. A pair the RFI frame mask also
+ * skips is counted as RFI. Without this input every pair is kept.
  *         @buffer_format   NDArray uint8 [num_integrations, num_freq]
  *         @buffer_metadata chordMetadata
  * @buffer  out_buf         The accumulated and tagged data. The metadata carries k, in either
@@ -216,6 +215,19 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *                                          time; 0, or a time already passed, applies from
  *                                          the next whole 5 s at least 1 s ahead, as in
  *                                          DtvRfiMask.
+ *
+ * @par Metrics
+ * The DTV metrics and the dtv reason exist only with in_dtv_gate_buf.
+ * @metric  kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv
+ *      Fraction of each output frame's ticks received but skipped by the DTV gate, by freq_id.
+ * @metric  kotekan_N2accumulate_skipped_frames
+ *      Fraction of the sample pairs skipped in the last output frame, by freq_id and reason
+ *      (rfi, dtv).
+ * @metric  kotekan_N2accumulate_dtv_gate_full_frames
+ *      Full DTV gate frames when a correlation frame is taken.
+ * @metric  kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total
+ *      Correlation frames for which the correlation buffer was full after the wait for the
+ *      DTV gate; a rising count means the gate holds back the GPU.
  */
 class N2Accumulate : public kotekan::Stage {
 public:
