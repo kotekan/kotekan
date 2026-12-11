@@ -25,6 +25,9 @@ Then open `http://<host>:8090/`. The server needs kotekan's `python/scripts/gnss
 - `--obs-glob` fills the lock history from the observables logs at start (about 2 s for 4 h).
 - `--nav-progress-dir` reads nav_decode's `--progress-file` output: the card's decoded-message
   ticks.
+- `--horizon` draws the measured horizon (`fixtures/horizon/horizon_YYYYMMDD.json`, from
+  satellite sets): each antenna's set mask as a line, and `--horizon-own` (`site` or `chord`)
+  names this receiver's, whose ground and weakened band above it are shaded (Layers, Horizon).
 
 On the gx10 it runs as the user unit `gnss-sky.service` under `gnss.target` (Nice=10); its log
 is `bladerf/runs/live/gnss_sky.log`, and the lock history is kept in
@@ -49,6 +52,8 @@ demo mode, at DRAO. GuoWang and the SBAS GEOs then need the receiver's files and
 |---|---|
 | `/api/config` | site, receiver name, signal chains |
 | `/api/elements` | TLEs (GPS, Galileo, BeiDou, GLONASS from Celestrak; GuoWang from its OMM file) |
+| `/api/gw_passes` | per GuoWang satellite, its newest pass the site census judged, heard or silent (`--gw-census`) |
+| `/api/horizon` | the measured horizon: per antenna its set mask and received level against elevation by azimuth (`--horizon`) |
 | `/api/stream` | server-sent events: the live state each second |
 | `/api/state` | the live state once |
 | `/api/arcs` | per satellite, the spans with lock over the last 4 h |

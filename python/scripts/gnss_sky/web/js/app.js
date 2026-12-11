@@ -20,10 +20,11 @@ const app = {
     showTracks: true, relaySeen: null, relayAt: {}, selected: null,
     // Layers menu: what the sky draws besides the satellites (tracks is showTracks)
     // show: which satellites the sky draws by lock (live only): "all", "locked" or "unlocked"
-    layers: {nav: true, ephq: false, packet: true, relays: false, odd: true, show: "all"},
+    layers: {nav: true, ephq: false, packet: true, relays: false, odd: true, horizon: true, show: "all"},
     selectedLive: null, hovered: null,
-    upCount: {}, gwName: {}, gwMatch: {}, geo: {}, demo: null, rxSite: null,
+    upCount: {}, gwName: {}, gwMatch: {}, gwPasses: {}, geo: {}, demo: null, rxSite: null,
     lastCoarse: 0, lastCoarseT: 0,
+    horizon: null,  // the measured horizon (api/horizon), or null
 };
 
 try {
@@ -84,6 +85,7 @@ const LAYERS = [
     ["packet", "Relay packet", "with a GuoWang satellite selected, a dashed ring on each satellite in its newest relay packet"],
     ["relays", "Relay arrivals", "a badge pops on a satellite each time any GuoWang satellite relays its orbit and clock (a selected one's always do)"],
     ["odd", "Exceptions", "a ✱ badge on satellites that are exceptions in their constellation: test satellites, spares, ones outside the service"],
+    ["horizon", "Horizon", "the measured horizon, where satellites set behind the hills: this antenna's solid, with the ground and the weakened sky just above it shaded; the other antenna's dashed (receiver site only)"],
 ];
 // Which satellites the sky draws, by the receiver's lock (live only; the selected one always).
 const SHOW = [
@@ -96,7 +98,8 @@ function layersMenu() {
     if (!m.hidden) { m.hidden = true; return; }
     $("site-menu").hidden = true;
     // Without data decoding (cfg.nav false) the Nav decoding ring never fires.
-    const layers = LAYERS.filter(([k]) => k !== "nav" || app.cfg.nav !== false);
+    // Without a measured horizon (server --horizon) the Horizon layer draws nothing.
+    const layers = LAYERS.filter(([k]) => (k !== "nav" || app.cfg.nav !== false) && (k !== "horizon" || app.horizon));
     m.innerHTML = SHOW.map(([k, name, tip]) =>
         `<button data-show="${k}" class="${app.layers.show === k ? "on" : ""}"><span class="chk"></span>${name}<small>${tip}</small></button>`
     ).join("") + `<div class="sep"></div>` + layers.map(([k, name, tip]) => {
@@ -167,7 +170,9 @@ async function loadElements() {
             : s.sys === "X" ? "CS" + String(s.catnum).slice(-2) : s.key;
         // off every operational shell (the server's on_station): still raising its orbit
         s.raising = s.on_station === false;
+        s.libSilent = s.silent || null;
     }
+    applyGwPasses();
     addFixed();
     app.byKey = Object.fromEntries(app.sats.map(s => [s.key, s]));
     if (sel) app.selected = app.byKey[sel] || null;
@@ -344,6 +349,21 @@ async function fetchArcs() {
     try { app.arcs = await getJSON("api/arcs"); } catch (e) { /* keep the last */ }
 }
 
+// A GuoWang satellite's newest pass the site census judged sets its silent mark: heard clears it,
+// a covered pass with no acquisition sets it. One the census has not judged keeps the library's.
+function applyGwPasses() {
+    for (const s of app.sats) {
+        if (s.sys !== "W" || s.fixed) continue;
+        s.lastPass = app.gwPasses[s.catnum] || null;
+        s.silent = s.lastPass ? (s.lastPass.heard ? null : {t: s.lastPass.t}) : s.libSilent;
+    }
+}
+
+async function fetchGwPasses() {
+    try { app.gwPasses = await getJSON("api/gw_passes"); } catch (e) { return; }
+    applyGwPasses();
+}
+
 // ---- frame loop -------------------------------------------------------------------------------
 
 function liveOf(sat) {
@@ -361,7 +381,7 @@ function liveOf(sat) {
 
 // Once a second of wall time (or after a jump): who is up, headings, and tracks. The panel's counts
 // are per catalogued satellite above the horizon, so up = locked + unlocked + silent: locked has a
-// present lock on any chain, silent is held silent by the library and not locked, and a satellite
+// present lock on any chain, silent was silent on its last pass and is not locked, and a satellite
 // still raising its orbit is counted apart (raising), in none of them.
 function coarse(t) {
     const up = {}, silent = {}, locked = {}, raising = {};
@@ -433,7 +453,8 @@ function frame() {
         });
     }
     sky.mirror = app.mirror;
-    sky.draw({sats: items, t, arcs: app.arcs, live: app.live, showTracks: app.showTracks});
+    sky.draw({sats: items, t, arcs: app.arcs, live: app.live, showTracks: app.showTracks,
+              horizon: app.layers.horizon && !app.demo ? app.horizon : null});
     if (frameN++ % 2 === 0) tickClock(t);
     UI.tickCard(app);
     requestAnimationFrame(frame);
@@ -629,9 +650,12 @@ async function main() {
     if (cfg.name) $("rxname").textContent = cfg.name;
     document.title = cfg.name ? `GNSS Sky · ${cfg.name}` : "GNSS Sky";
     await loadElements();
+    getJSON("api/horizon").then(h => { app.horizon = h; }).catch(() => {});
     connect();
     fetchArcs();
+    fetchGwPasses();
     setInterval(fetchArcs, 30000);
+    setInterval(fetchGwPasses, 60000);
     setInterval(fetchDetail, 5000);
     setInterval(fetchBits, 1000);
     setInterval(() => fetchPayload(app), 2000);

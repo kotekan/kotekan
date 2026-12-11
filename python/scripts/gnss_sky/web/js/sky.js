@@ -12,6 +12,20 @@ function seededStars(n) {
 }
 const STARS = seededStars(260);
 
+// A horizon mask's line: [az, el] at each 10-deg bin centre with a value (the gaps are bridged),
+// each step cut into 2-deg pieces so the line follows the dome's curvature.
+function maskLine(azs, els) {
+    const pts = azs.map((az, i) => [az, els[i]]).filter(p => p[1] !== null && p[1] !== undefined);
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+        const [a0, e0] = pts[i], [a1raw, e1] = pts[(i + 1) % pts.length];
+        const a1 = a1raw <= a0 ? a1raw + 360 : a1raw;
+        const n = Math.max(1, Math.round((a1 - a0) / 2));
+        for (let k = 0; k < n; k++) out.push([a0 + (a1 - a0) * k / n, e0 + (e1 - e0) * k / n]);
+    }
+    return out;
+}
+
 function rgba(hex, a) {
     const v = parseInt(hex.slice(1), 16);
     return `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${a})`;
@@ -54,6 +68,7 @@ export class SkyView {
         const c = this.ctx, R = this.R, cx = this.cx, cy = this.cy;
         c.clearRect(0, 0, this.w, this.h);
         this.drawDome(c, cx, cy, R);
+        if (f.horizon) this.drawHorizon(c, f.horizon);
         if (f.showTracks) for (const v of f.sats) this.drawTrack(c, v, f);
         this.hits = [];
         this.labels = [];
@@ -172,6 +187,88 @@ export class SkyView {
             const [x, y] = this.project(180, el);
             c.fillText(el + "°", x + 12, y - 6);
         }
+    }
+
+    // The measured horizon (the server's --horizon): where setting satellites lose lock, per
+    // 10-deg azimuth bin. This receiver's own mask shades the ground below it, and the sky just
+    // above it by how far the signal there falls below its level at 25-35 deg; the other
+    // antenna's mask is a dashed line.
+    drawHorizon(c, h) {
+        const key = [this.w, this.h, this.R, this.cx, this.cy, this.mirror].join();
+        if (h !== this.hzDoc || key !== this.hzKey) {
+            this.hzDoc = h;
+            this.hzKey = key;
+            this.hzImg = this.renderGround(h);
+        }
+        if (this.hzImg) c.drawImage(this.hzImg, 0, 0, this.w, this.h);
+        const names = Object.keys(h.sources);
+        names.forEach((name, n) => {
+            const line = maskLine(h.az_deg, h.sources[name].mask_el_deg);
+            if (line.length < 3) return;
+            const own = name === h.own;
+            c.beginPath();
+            line.forEach(([az, el], i) => {
+                const [x, y] = this.project(az, el);
+                if (i) c.lineTo(x, y); else c.moveTo(x, y);
+            });
+            c.closePath();
+            c.strokeStyle = own ? "rgba(255,196,120,0.85)" : "rgba(150,205,255,0.6)";
+            c.lineWidth = own ? 1.6 : 1.2;
+            c.setLineDash(own ? [] : [5, 4]);
+            c.stroke();
+            c.setLineDash([]);
+            // the name over the line's highest point, the second line's 40 deg on
+            const top = line.reduce((a, b) => (b[1] > a[1] ? b : a));
+            const az = top[0] + 40 * n;
+            const el = line.reduce((a, b) => (Math.abs(b[0] - az % 360) < Math.abs(a[0] - az % 360) ? b : a))[1];
+            const [x, y] = this.project(az, el + 3);
+            c.font = "10px " + FONT;
+            c.textAlign = "center";
+            c.textBaseline = "middle";
+            c.fillStyle = own ? "rgba(255,206,140,0.85)" : "rgba(160,210,255,0.7)";
+            c.fillText(name === "chord" ? "CHORD horizon" : name + " horizon", x, y);
+        });
+    }
+
+    // The own mask's ground and the weakened band above it, drawn once per size.
+    renderGround(h) {
+        const src = h.sources[h.own];
+        if (!src) return null;
+        const dpr = window.devicePixelRatio || 1;
+        const img = document.createElement("canvas");
+        img.width = Math.round(this.w * dpr);
+        img.height = Math.round(this.h * dpr);
+        const g = img.getContext("2d");
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        // the ground: between the rim (el 0) and the mask
+        g.beginPath();
+        g.arc(this.cx, this.cy, this.R, 0, 2 * Math.PI);
+        maskLine(h.az_deg, src.mask_el_deg).forEach(([az, el], i) => {
+            const [x, y] = this.project(az, el);
+            if (i) g.lineTo(x, y); else g.moveTo(x, y);
+        });
+        g.closePath();
+        g.fillStyle = "rgba(34,24,12,0.6)";
+        g.fill("evenodd");
+        // above the mask: each 10 x 0.5 deg cell darkened by its level's shortfall
+        const dEl = h.el_deg[1] - h.el_deg[0];
+        h.az_deg.forEach((az, i) => {
+            const mask = src.mask_el_deg[i];
+            h.el_deg.forEach((el, j) => {
+                const db = src.rel_db[i][j];
+                if (db === null || mask === null || el < mask || el - mask > 15 || db > -1.5) return;
+                g.beginPath();
+                for (const [a, e] of [[az - 5, el - dEl / 2], [az, el - dEl / 2], [az + 5, el - dEl / 2],
+                                      [az + 5, el + dEl / 2], [az, el + dEl / 2], [az - 5, el + dEl / 2]]) {
+                    const [x, y] = this.project(a, e);
+                    g.lineTo(x, y);
+                }
+                g.closePath();
+                g.fillStyle = `rgba(34,24,12,${Math.min(0.5, -db / 30).toFixed(3)})`;
+                g.fill();
+            });
+        });
+        return img;
     }
 
     drawTrack(c, v, f) {
@@ -294,7 +391,7 @@ export class SkyView {
                     c.lineTo(bx + r * Math.cos(a), by + r * Math.sin(a));
                 }
             } else {
-                // thought silent: "no signal"
+                // silent during its last pass: "no signal"
                 c.strokeStyle = "rgba(235,150,150,0.7)";
                 c.arc(bx, by, r, 0, 2 * Math.PI);
                 c.moveTo(bx - r * 0.707, by + r * 0.707);
