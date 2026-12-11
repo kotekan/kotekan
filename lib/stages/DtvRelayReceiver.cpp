@@ -676,7 +676,8 @@ void DtvRelayReceiver::open_relay(const std::vector<int>& freq) {
         addr.sin_family = AF_INET;
         addr.sin_port = htons(port);
         addr.sin_addr.s_addr = multicast ? htonl(INADDR_ANY) : local.s_addr;
-        if (s < 0 || setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one))
+        // a unicast port is bound once: a second receiver on it would take part of the packets
+        if (s < 0 || (multicast && setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)))
             || setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf))
             || (multicast
                 && setsockopt(s, IPPROTO_IP, dtv_relay::MULTICAST_ALL, &zero, sizeof(zero)))

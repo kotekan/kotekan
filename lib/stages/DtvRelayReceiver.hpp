@@ -239,6 +239,7 @@ private:
  * @conf relay_port              Int. UDP port of the packets.
  * @conf relay_multicast         Bool. Join one group per channel (default true); false binds
  *       relay_interface:relay_port for a unicast fan-out list, when a channel waits on packets.
+ *       Only one receiver may bind a unicast port; a second one stops.
  * @conf relay_group_base        String. Group of channel c is this address plus c
  *       (default 239.77.0.0).
  * @conf relay_interface         String. Local address of the relay interface; 0.0.0.0

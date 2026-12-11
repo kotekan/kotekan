@@ -718,6 +718,7 @@ struct StagePipeline {
     const std::vector<int> freq;
     const int nf;
     const int port;
+    const std::string name;
     kotekan::Config config;
     std::shared_ptr<metadataPool> pool;
     std::vector<std::unique_ptr<Buffer>> owned;
@@ -729,8 +730,9 @@ struct StagePipeline {
 
     explicit StagePipeline(const nlohmann::json& settings = nlohmann::json::object(),
                            bool enabled = true, std::vector<int> freq_ = stage_freq,
-                           const nlohmann::json& b = bundle()) :
-        freq(freq_), nf(freq_.size()), port(20000 + getpid() % 20000),
+                           const nlohmann::json& b = bundle(),
+                           const std::string& name_ = "/relay") :
+        freq(freq_), nf(freq_.size()), port(20000 + getpid() % 20000), name(name_),
         pool(metadataPool::create(64, sizeof(chordMetadata), "pool", "chordMetadata")),
         path(write_bundle(b)) {
         chordMetadata metadata;
@@ -741,21 +743,21 @@ struct StagePipeline {
         out = owned[1].get();
         corr = owned[2].get();
         nlohmann::json cfg = base_config();
-        cfg["relay"] = {{"in_dtv_gate_buf", "in"},
-                        {"out_dtv_gate_buf", "out"},
-                        {"corr_buf", "corr"},
-                        {"relay_instrument", "pathfinder"},
-                        {"pilot_profiles_path", path},
-                        {"relay_bundle_hash", "0x123456789abcdef0"},
-                        {"relay_port", port},
-                        {"relay_multicast", false},
-                        {"relay_interface", "127.0.0.1"}};
+        cfg[name.substr(1)] = {{"in_dtv_gate_buf", "in"},
+                               {"out_dtv_gate_buf", "out"},
+                               {"corr_buf", "corr"},
+                               {"relay_instrument", "pathfinder"},
+                               {"pilot_profiles_path", path},
+                               {"relay_bundle_hash", "0x123456789abcdef0"},
+                               {"relay_port", port},
+                               {"relay_multicast", false},
+                               {"relay_interface", "127.0.0.1"}};
         if (!enabled) {
             cfg["dtv_mask_enabled"] = {
                 {"kotekan_update_endpoint", "json"}, {"enabled", false}, {"valid_at_time_ns", 0}};
-            cfg["relay"]["enabled_updatable_config"] = "/dtv_mask_enabled";
+            cfg[name.substr(1)]["enabled_updatable_config"] = "/dtv_mask_enabled";
         }
-        cfg["relay"].update(settings);
+        cfg[name.substr(1)].update(settings);
         config.update_config(cfg);
         epoch = Telescope::instance(config).to_time_ns(0);
         BOOST_REQUIRE(dynamic_cast<const CHIMETelescope*>(&Telescope::instance()));
@@ -771,7 +773,7 @@ struct StagePipeline {
         corr->register_producer("test");
         corr->register_consumer("n2a");
         auto makers = kotekan::StageFactoryRegistry::get_registered_stages();
-        stage.reset(makers.at("DtvRelayReceiver")->create(config, "/relay", buffers));
+        stage.reset(makers.at("DtvRelayReceiver")->create(config, name, buffers));
     }
 
     ~StagePipeline() {
@@ -779,7 +781,7 @@ struct StagePipeline {
             b->send_shutdown_signal();
         stage->stop();
         stage->join();
-        kotekan::prometheus::Metrics::instance().remove_stage_metrics("/relay");
+        kotekan::prometheus::Metrics::instance().remove_stage_metrics(name);
         std::remove(path.c_str());
     }
 
@@ -789,6 +791,16 @@ struct StagePipeline {
 
     /// Give the stage local gate frame i, and wait for it to be taken.
     void fill(int i, const std::vector<uint8_t>& keep) {
+        put(i, keep);
+        const int slot = i % 4;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!in->is_frame_empty(slot) && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        BOOST_REQUIRE(in->is_frame_empty(slot));
+    }
+
+    /// Give the stage local gate frame i.
+    void put(int i, const std::vector<uint8_t>& keep) {
         const int slot = i % 4;
         BOOST_REQUIRE(in->wait_for_empty_frame("test", slot));
         in->allocate_new_metadata_object(slot);
@@ -801,10 +813,6 @@ struct StagePipeline {
         for (int t = 0; t < rows; ++t)
             std::memcpy(in->frames[slot] + t * nf, keep.data(), nf);
         in->mark_frame_full("test", slot);
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!in->is_frame_empty(slot) && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        BOOST_REQUIRE(in->is_frame_empty(slot));
     }
 
     /// A packet to the stage's port: unicast on loopback, or to the channel's group.
@@ -960,6 +968,24 @@ BOOST_AUTO_TEST_CASE(stage_without_a_listed_bin_opens_no_socket) {
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     BOOST_CHECK_EQUAL(bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
     close(s);
+}
+
+BOOST_AUTO_TEST_CASE(second_unicast_receiver_on_a_port_stops) {
+    {
+        StagePipeline first;
+        first.stage->start();
+        first.fill(0, {1, 1, 1, 1});
+        StagePipeline second(nlohmann::json::object(), true, stage_freq, bundle(), "/relay2");
+        second.put(0, {1, 1, 1, 1});
+        BOOST_CHECK_THROW(second.stage->main_thread(), FatalError);
+    }
+    // multicast receivers share the port
+    StagePipeline a({{"relay_multicast", true}}, true, stage_freq, bundle(), "/relay2");
+    StagePipeline b({{"relay_multicast", true}}, true, stage_freq, bundle(), "/relay3");
+    a.stage->start();
+    b.stage->start();
+    a.fill(0, {1, 1, 1, 1});
+    b.fill(0, {1, 1, 1, 1});
 }
 
 BOOST_AUTO_TEST_CASE(stage_passes_the_local_gate_while_off) {
