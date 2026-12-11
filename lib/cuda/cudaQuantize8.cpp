@@ -40,8 +40,8 @@ using kotekan::mod;
  * @brief cudaCommand quantizing the FRB2 beams to 8 bits.
  *
  * The beams are quantized in chunks, each with its own offset and scale. Samples that the packet
- * loss mask `gpu_mem_pl_mask` marks as invalid are skipped when choosing the offset and scale,
- * and are encoded as 0, the code that also represents nan. The mask is the ring buffer written by
+ * loss mask `gpu_mem_pl_mask` marks as invalid, nan, and infinity are skipped when choosing the
+ * offset and scale, and are encoded as 0. The mask is the ring buffer written by
  * `cudaPLMaskFRB1`; each frame reads `num_times` of its samples, as `cudaFRBBeamReformer` reads the
  * FRB1 beams.
  *
