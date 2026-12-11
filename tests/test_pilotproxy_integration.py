@@ -360,17 +360,16 @@ def test_bad_feed_mask_zeroes_flagged_inputs(pipeline, lifetime_blocks):
 
 # One field for each integer type the loader reads
 @pytest.mark.parametrize(
-    "namespace,num_dishes,num_freq,pilot_start",
+    "namespace,num_dishes,num_freq",
     [
-        ("chord_freq_id", 64, 384, 0),
-        ("chord_freq_id", 512, 48, 0),
-        ("chime_freq_id", 1024, 16, 0),
-        ("chime_freq_id", 1024, 16, 15),
+        ("chord_freq_id", 64, 384),
+        ("chord_freq_id", 512, 48),
+        ("chime_freq_id", 1024, 16),
     ],
-    ids=["pathfinder-padded", "full-chord", "chime-pilots-14-28", "chime-pilots-29-36"],
+    ids=["pathfinder-padded", "full-chord", "chime-pilots"],
 )
 def test_production_geometry_soak(
-    pipeline, record_property, namespace, num_dishes, num_freq, pilot_start
+    pipeline, record_property, namespace, num_dishes, num_freq
 ):
     requested = os.environ.get("PILOTPROXY_SOAK_FRAMES")
     if requested is None:
@@ -386,9 +385,9 @@ def test_production_geometry_soak(
         row.get("receiver_channel_id", row.get("chord_channel_id"))
         for row in pipeline.bundle["profiles"]
     ]
-    # CHIME has 16 channels per GPU, so the pilots are covered in two batches with
-    # at least one unbound channel in each. CHORD fits all 23 in either geometry.
-    ids = pilot_ids[pilot_start : pilot_start + num_freq - 1]
+    # Bind up to num_freq - 1 pilots so at least one channel stays unbound. Every
+    # bundle's pilots fit: 6 in the 16 CHIME channels per GPU, 23 in either CHORD geometry.
+    ids = pilot_ids[: num_freq - 1]
     bound_profiles = len(ids)
     assert bound_profiles > 0
     unbound = range(1024) if namespace == "chime_freq_id" else range(1600, 2400)
