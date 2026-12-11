@@ -85,7 +85,12 @@ public:
                 case 9:
                     return time / 10000.0f; // small, and some 1/x are infinity
                 case 10:
-                    return 0.5f * x + 0.5f * x * x * x + (time % 23 == 0 ? 0.0f / 0.0f : 0.0f);
+                    // nan and +/-infinity among small values
+                    return 0.5f * x + 0.5f * x * x * x
+                           + (time % 23 == 0   ? 0.0f / 0.0f
+                              : time % 29 == 0 ? +1.0f / 0.0f
+                              : time % 31 == 0 ? -1.0f / 0.0f
+                                               : 0.0f);
             }
             std::abort();
         };
@@ -140,8 +145,7 @@ public:
                         //
                         // When comparing to the expected result, two things can go wrong:
                         // 1. The scale can be zero, or can be close to zero (`scale_may_collapse`)
-                        // 2. The input can contain large numbers, or infinities, or not-a-numbers
-                        //    (`may_overflow`)
+                        // 2. The input can contain large numbers (`may_overflow`)
                         //
                         // We need to handle both cases, and we need to be lenient when comparing
                         // when this happens. For example, there might be an overflow on the GPU,
@@ -150,16 +154,18 @@ public:
                         float sum = 0, sum2 = 0, minval = +FLT_MAX, maxval = -FLT_MAX;
                         bool may_overflow = false;
                         for (int time = 0; time < chunk_size; ++time) {
-                            if (!valid(freq, chunk * chunk_size + time))
+                            // Masked samples, nan, and infinity are skipped
+                            const float x = input.at(chunk * chunk_size + time
+                                                     + ntimes * (freq + nfreqs * beam));
+                            if (!valid(freq, chunk * chunk_size + time) || !isfinite(x))
                                 continue;
-                            const float x = f(beam, freq, time);
                             ++count;
                             sum += x;
                             sum2 += x * x;
-                            minval = isnan(minval) || isnan(x) ? 0.0f / 0.0f : fmin(minval, x);
-                            maxval = isnan(maxval) || isnan(x) ? 0.0f / 0.0f : fmax(maxval, x);
+                            minval = fmin(minval, x);
+                            maxval = fmax(maxval, x);
                             // Allow the respective float16 calculations to overflow
-                            may_overflow |= !isfinite(x) || fabs(x) >= 2048.0f;
+                            may_overflow |= fabs(x) >= 2048.0f;
                         }
                         may_overflow |= !isfinite(sum) || fabs(sum) >= 2048.0f || !isfinite(sum2)
                                         || fabs(sum2) >= 2048.0f;
@@ -184,23 +190,29 @@ public:
                             FATAL_ERROR("Found non-finite offset {}", offset);
                         if (!isfinite(scale))
                             FATAL_ERROR("Found non-finite scale {}", scale);
+                        // A nan or infinity must not affect the rest of its chunk
+                        if (expected_scale != 0.0f && scale == 0.0f && offset == 0.0f)
+                            FATAL_ERROR("Found offset and scale 0 for a chunk with valid finite "
+                                        "samples: beam {}, freq {}, chunk {}, want offset {}, "
+                                        "scale {}",
+                                        beam, freq, chunk, expected_offset, expected_scale);
 
-                        // A chunk whose valid values are all equal and finite has scale 0, and its
+                        // A chunk whose valid finite values are all equal has scale 0, and its
                         // offset is that value
                         int nvalid = 0;
                         bool is_constant = true;
                         float constant_value = 0.0f;
                         for (int time = 0; time < chunk_size; ++time) {
-                            if (!valid(freq, chunk * chunk_size + time))
-                                continue;
                             const float x = input.at(chunk * chunk_size + time
                                                      + ntimes * (freq + nfreqs * beam));
+                            if (!valid(freq, chunk * chunk_size + time) || !isfinite(x))
+                                continue;
                             if (nvalid++ == 0)
                                 constant_value = x;
                             else
                                 is_constant &= x == constant_value;
                         }
-                        is_constant &= nvalid > 0 && isfinite(constant_value);
+                        is_constant &= nvalid > 0;
                         if (is_constant && !(scale == 0.0f && offset == constant_value))
                             FATAL_ERROR(
                                 "Found constant chunk with offset {}, scale {}; want offset "
@@ -220,8 +232,10 @@ public:
                                         "scale_may_collapse={}",
                                         beam, expected_offset, offset, scale_may_collapse);
 
-                        // Check absolute error of scale
-                        bool scale_is_good = fabs(scale - expected_scale) <= epsilon;
+                        // Check error of scale, relative for large scales
+                        bool scale_is_good =
+                            fabs(scale - expected_scale)
+                            <= epsilon * fmax(1.0f, fmax(fabs(scale), fabs(expected_scale)));
                         // If the scale is close to zero then don't worry about the scale at all
                         if (scale_may_collapse)
                             scale_is_good = true;

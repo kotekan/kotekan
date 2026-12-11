@@ -191,7 +191,12 @@ public:
                 case 9:
                     return (time % 512) / 10000.0f; // small, and some 1/x are infinity
                 case 10:
-                    return 0.5f * x + 0.5f * x * x * x + (time % 23 == 0 ? 0.0f / 0.0f : 0.0f);
+                    // nan and +/-infinity among small values
+                    return 0.5f * x + 0.5f * x * x * x
+                           + (time % 23 == 0   ? 0.0f / 0.0f
+                              : time % 29 == 0 ? +1.0f / 0.0f
+                              : time % 31 == 0 ? -1.0f / 0.0f
+                                               : 0.0f);
             }
             std::abort();
         };
@@ -252,8 +257,7 @@ public:
                                 // When comparing to the expected result, two things can go wrong:
                                 // 1. The scale can be zero, or can be close to zero
                                 //    (`scale_may_collapse`)
-                                // 2. The input can contain large numbers, or infinities, or
-                                //    not-a-numbers (`may_overflow`)
+                                // 2. The input can contain large numbers (`may_overflow`)
                                 //
                                 // We need to handle both cases, and we need to be lenient when
                                 // comparing when this happens. For example, there might be an
@@ -271,16 +275,15 @@ public:
                                             + out_nfreqs_chunk
                                                   * (freq_packet + out_nfreqs_packet * freq_outer);
                                         const int time = time_chunk + out_ntimes_chunk * time_outer;
-                                        if (!valid(freq, time))
+                                        // Masked samples, nan, and infinity are skipped
+                                        const float x = inputat(beam, freq, time);
+                                        if (!valid(freq, time) || !isfinite(x))
                                             continue;
                                         ++count;
-                                        const float x = f(beam, freq, time);
-                                        minval = isnan(minval) || isnan(x) ? 0.0f / 0.0f
-                                                                           : fmin(minval, x);
-                                        maxval = isnan(maxval) || isnan(x) ? 0.0f / 0.0f
-                                                                           : fmax(maxval, x);
+                                        minval = fmin(minval, x);
+                                        maxval = fmax(maxval, x);
                                         // Allow the respective float16 calculations to overflow
-                                        may_overflow |= !isfinite(x) || fabs(x) >= 2048.0f;
+                                        may_overflow |= fabs(x) >= 2048.0f;
                                     }
                                 }
                                 may_overflow |= !isfinite(minval) || fabs(minval) >= 2048.0f
@@ -308,6 +311,11 @@ public:
                                                   freq_packet, 1);
                                 if (!isfinite(offset))
                                     FATAL_ERROR("Found non-finite offset {}", offset);
+                                // A nan or infinity must not affect the rest of its chunk
+                                if (expected_scale != 0.0f && scale == 0.0f && offset == 0.0f)
+                                    FATAL_ERROR("Found offset and scale 0 for a chunk with valid "
+                                                "finite samples: beam {}, want offset {}, scale {}",
+                                                beam, expected_offset, expected_scale);
 
                                 // Check relative error of offset
                                 bool offset_is_good = fabs(offset - expected_offset)
