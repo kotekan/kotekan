@@ -1000,6 +1000,11 @@ function make_bb_kernel()
             @assert emitter.environment[:J] == layout_J_registers
 
             # Scale and quantize: J = clamp(round(J S / 2^24), -J_max, +J_max)
+            #
+            # |J| <= 2 * 128 * 8 * D and 0 <= S < 2^31, so J S needs 64 bits, but J S / 2^24 fits in
+            # Int32. The rest could be Int32, and a signed `mul.wide.s32` or a shift by 32 (a single
+            # `IMAD.HI`) would save more; together up to 12 SASS instructions per value, but only a
+            # few percent of the run time on an A40.
             apply!(emitter, :J, [:J, :S], (J, S) -> quote
                 let
                     Jscaled = (Int64($J) * Int64($S) + $(Int64(1) << 23)) >> 24
