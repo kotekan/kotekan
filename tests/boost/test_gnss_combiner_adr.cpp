@@ -1,0 +1,117 @@
+#define BOOST_TEST_MODULE "test_gnss_combiner_adr"
+
+#include "Config.hpp"            // for Config
+#include "gnssCombinerChain.hpp" // for CombinerChain
+#include "gnssHostRows.hpp"      // for RestGet
+#include "gnssRecord.hpp"        // for record_stride, REC_*, RECORD_UTC_SLOT
+
+#include "json.hpp" // for json
+
+#include <boost/test/included/unit_test.hpp>
+#include <cmath>   // for sin, lround, abs
+#include <complex> // for complex, polar
+#include <cstring> // for memcpy
+#include <random>  // for mt19937, normal_distribution
+#include <string>  // for string, to_string
+#include <vector>  // for vector
+
+using json = nlohmann::json;
+using cd = std::complex<double>;
+
+namespace {
+
+constexpr double DT = 1e-3;   // record spacing (s)
+constexpr double T0 = 1.8e9;  // capture UTC of record 0
+constexpr double DCMD = 0.25; // commanded carrier-phase increment per record (cycles)
+
+// The prompt's phase at record k (cycles): a 2 Hz residual under a slow 0.3-cycle swing.
+double phase(int k) {
+    const double t = k * DT;
+    return 0.3 * std::sin(2.0 * M_PI * t / 3.0) + 2.0 * t;
+}
+
+struct Result {
+    double err_max = 0.0; // largest |adr_cycles - truth| once the arc has its first increment
+    int slips = 0;        // whole-cycle steps in that error
+    int emits = 0;        // emits checked
+};
+
+// One pilot PRN through a full-cycle combiner: unit prompt at phase(k) plus complex noise of
+// @p sigma per component. The ADR is the commanded sum less the prompt's phase change since the
+// arc's first record (record 1: record 0 has no predecessor).
+Result run(int sum_records, double sigma, int n) {
+    kotekan::Config config;
+    config.update_config(json{{"log_level", "warn"},
+                              {"c",
+                               {{"n_elements", 1},
+                                {"n_prn", 1},
+                                {"fft_len", 64},
+                                {"integration_length", 20},
+                                {"adr_full_cycle", true},
+                                {"adr_sum_records", sum_records}}}});
+    // Each chain registers its metrics under its name, which a later one must not reuse.
+    static int runs = 0;
+    gnss::CombinerChain chain(config, "/c", "c" + std::to_string(runs++));
+    // get_status, as the REST server calls it.
+    const gnss::RestGet status = chain.rest_verbs().at(0).get;
+    const int stride = gnss::record_stride(1);
+    std::vector<float> rec(stride), out(stride);
+    std::mt19937 rng(7);
+    std::normal_distribution<double> g;
+    Result r;
+    long prev_cycles = 0;
+    for (int k = 0; k < n; ++k) {
+        std::fill(rec.begin(), rec.end(), 0.0f);
+        const cd a = std::polar(1.0, 2.0 * M_PI * phase(k)) + sigma * cd(g(rng), g(rng));
+        rec[gnss::REC_PRN] = 5.0f;
+        rec[gnss::REC_P_RE] = (float)a.real();
+        rec[gnss::REC_P_IM] = (float)a.imag();
+        rec[gnss::REC_P_ENERGY] = 1.0f;
+        rec[gnss::REC_NCHAN] = 1.0f;
+        rec[gnss::REC_CPHASE] = (float)DCMD;
+        const double utc = T0 + k * DT;
+        std::memcpy(&rec[gnss::RECORD_UTC_SLOT], &utc, sizeof(utc));
+        if (!chain.ingest(rec.data(), k))
+            continue;
+        chain.emit(out.data());
+        const json row = status({}).at(0);
+        const int ke = (int)std::lround((row.at("utc").get<double>() - T0) / DT);
+        if (ke < 1 + 2 * sum_records)
+            continue; // the arc's first block has not closed
+        const double truth = DCMD * (ke - 1) - (phase(ke) - phase(1));
+        const double err = row.at("adr_cycles").get<double>() - truth;
+        const long cycles = std::lround(err);
+        if (r.emits > 0)
+            r.slips += (int)std::abs(cycles - prev_cycles);
+        prev_cycles = cycles;
+        r.err_max = std::max(r.err_max, std::abs(err));
+        r.emits++;
+    }
+    return r;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(per_record_adr_follows_the_phase) {
+    const Result r = run(1, 0.0, 4000);
+    BOOST_CHECK_GT(r.emits, 1000);
+    BOOST_CHECK_LT(r.err_max, 1e-4);
+}
+
+// The residual steps once per block, from the blocks' centres: it lags the emit by up to 1.5
+// blocks, under 0.03 cycles at this phase's ~2.6 Hz peak rate.
+BOOST_AUTO_TEST_CASE(block_adr_follows_the_phase) {
+    const Result r = run(4, 0.0, 4000);
+    BOOST_CHECK_GT(r.emits, 1000);
+    BOOST_CHECK_LT(r.err_max, 0.03);
+}
+
+// At a per-record SNR near 0 dB the per-record product winds around the origin and the ADR slips
+// whole cycles; a 4-record sum (+6 dB) holds.
+BOOST_AUTO_TEST_CASE(block_sum_holds_where_single_records_slip) {
+    const Result one = run(1, 0.5, 20000);
+    const Result four = run(4, 0.5, 20000);
+    BOOST_TEST_MESSAGE("slips: 1 record " << one.slips << ", 4 records " << four.slips);
+    BOOST_CHECK_GE(one.slips, 10);
+    BOOST_CHECK_EQUAL(four.slips, 0);
+}

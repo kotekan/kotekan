@@ -214,6 +214,13 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _bit_export_track = config.get_default<int>(cfg_path, "bit_export_track", 0);
     _reset_on_prn_change = config.get_default<bool>(cfg_path, "reset_on_prn_change", true);
     _adr_full_cycle = config.get_default<bool>(cfg_path, "adr_full_cycle", false);
+    _adr_sum_records = config.get_default<int>(cfg_path, "adr_sum_records", 1);
+    if (_adr_sum_records < 1 || (_adr_sum_records > 1 && !_adr_full_cycle)) {
+        FATAL_ERROR("GnssCoherentCombiner: adr_sum_records {:d} must be >= 1, and over 1 needs "
+                    "adr_full_cycle (a sum across a sign flip loses the phase)",
+                    _adr_sum_records);
+        return;
+    }
     if (_bit_export)
         _st_nav_obs.assign(_n_prn, {});
 
@@ -244,6 +251,11 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _adr_arc.assign(_n_prn, 0);
     _adr_n.assign(_n_prn, 0);
     _adr_ok.assign(_n_prn, 0);
+    _adr_blk.assign(_n_prn, {0.0, 0.0});
+    _adr_blk_prev.assign(_n_prn, {0.0, 0.0});
+    _adr_blk_n.assign(_n_prn, 0);
+    _adr_blk_cmd.assign(_n_prn, 0.0);
+    _adr_blk_trim.assign(_n_prn, 0.0);
     _st_utc.assign(_n_prn, 0.0);
     _st_adr.assign(_n_prn, 0.0);
     _st_trim.assign(_n_prn, 0.0);
@@ -479,24 +491,28 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     _adr_ok[p] = 0; // not despread this record (inactive PRN): no phase
                 } else if (_adr_ok[p]) {
                     // The commanded increment comes ready-made from the tracker (record slot
-                    // 15): bounded and float-exact, with nothing to unwrap.
+                    // 15): bounded and float-exact, with nothing to unwrap. The commanded-trim
+                    // increment (slot 19) follows the ADR's arc lifecycle, so downstream can
+                    // subtract trim_cycles from adr_cycles per arc.
                     const double dcmd = ref[gnss::REC_CPHASE];
-                    // dres is subtracted: arg(A) is the despread residual in the r2c-flipped
-                    // internal convention, like the NCO and the trim, while the commanded
-                    // phase is physical. With the wrong sign the ADR rate is off by twice
-                    // the satellite's mean carrier residual, which is invisible while the
-                    // carrier loop holds the residual near zero.
-                    // On a pilot whose replica carries the overlay, A keeps its sign and
-                    // the plain product (+-0.5 cycles per record) gives whole cycles.
-                    const double dres = _adr_full_cycle ? std::arg(prod1) / (2.0 * M_PI)
-                                                        : std::arg(prod) / (2.0 * M_PI * 2.0);
-                    _adr_cyc[p] += dcmd - dres;
-                    _res_cyc[p] += dres;
-                    // The commanded-trim increment (slot 19) follows the ADR's arc
-                    // lifecycle, so downstream can subtract trim_cycles from adr_cycles per
-                    // arc.
-                    _trim_cyc[p] += ref[gnss::REC_TRIM_INC];
-                    _adr_n[p] += 1;
+                    const double dtrim = ref[gnss::REC_TRIM_INC];
+                    if (_adr_sum_records > 1) {
+                        adr_block(p, A, dcmd, dtrim);
+                    } else {
+                        // dres is subtracted: arg(A) is the despread residual in the
+                        // r2c-flipped internal convention, like the NCO and the trim, while
+                        // the commanded phase is physical. With the wrong sign the ADR rate
+                        // is off by twice the satellite's mean carrier residual, which is
+                        // invisible while the carrier loop holds the residual near zero.
+                        // On a pilot whose replica carries the overlay, A keeps its sign and
+                        // the plain product (+-0.5 cycles per record) gives whole cycles.
+                        const double dres = _adr_full_cycle ? std::arg(prod1) / (2.0 * M_PI)
+                                                            : std::arg(prod) / (2.0 * M_PI * 2.0);
+                        _adr_cyc[p] += dcmd - dres;
+                        _res_cyc[p] += dres;
+                        _trim_cyc[p] += dtrim;
+                        _adr_n[p] += 1;
+                    }
                 } else {
                     // Arc start: the phase is ambiguous by an integer number of cycles,
                     // so every arc begins at zero and downstream levels each arc on its
@@ -508,6 +524,11 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     _adr_t0[p] = utc_p;
                     _adr_n[p] = 0;
                     _adr_ok[p] = 1;
+                    // adr_sum_records: this record opens the arc's first block.
+                    _adr_blk[p] = A;
+                    _adr_blk_n[p] = 1;
+                    _adr_blk_prev[p] = {0.0, 0.0};
+                    _adr_blk_cmd[p] = _adr_blk_trim[p] = 0.0;
                 }
             } else if (car_prev_utc[p] > 0.0 || dt_c <= 0.0) {
                 // A gap (dropped record, PRN dropped or re-seeded, records out of order)
@@ -1176,9 +1197,9 @@ void CombinerChain::emit(float* out) {
             // ADR snapshot: the phase is a double (REST only); the record carries the arc id.
             const double utc_e = *reinterpret_cast<const double*>(rec + RECORD_UTC_SLOT);
             _st_utc[p] = utc_e;
-            _st_adr[p] = _adr_ok[p] ? _adr_cyc[p] : 0.0;
+            _st_adr[p] = _adr_ok[p] ? _adr_cyc[p] + _adr_blk_cmd[p] : 0.0;
             _st_res[p] = _adr_ok[p] ? _res_cyc[p] : 0.0;
-            _st_trim[p] = _adr_ok[p] ? _trim_cyc[p] : 0.0;
+            _st_trim[p] = _adr_ok[p] ? _trim_cyc[p] + _adr_blk_trim[p] : 0.0;
             _st_adr_arc[p] = _adr_arc[p];
             _st_adr_n[p] = _adr_ok[p] ? _adr_n[p] : 0;
             _st_adr_lock[p] = (_adr_ok[p] && _adr_t0[p] > 0.0) ? (utc_e - _adr_t0[p]) : 0.0;
@@ -1207,6 +1228,29 @@ void CombinerChain::push_recex(int p, long long hop, double re, double im, doubl
     r.push_back({(double)hop, re, im, energy});
     if ((int)r.size() > _rec_export)
         r.erase(r.begin(), r.begin() + ((int)r.size() - _rec_export));
+}
+
+// The commanded increments reach adr_cycles at every record (the snapshot adds the ones since the
+// last block), so the ADR stays on the emit's time. The measured residual steps once per block,
+// from the phase of the block's sum against the previous block's, and so lags by up to 1.5 blocks:
+// 0.012 cycles at a 2 Hz residual and 4-record blocks of 1 ms records.
+void CombinerChain::adr_block(int p, std::complex<double> a, double dcmd, double dtrim) {
+    _adr_blk[p] += a;
+    _adr_blk_cmd[p] += dcmd;
+    _adr_blk_trim[p] += dtrim;
+    if (++_adr_blk_n[p] < _adr_sum_records)
+        return;
+    double dres = 0.0;
+    if (std::norm(_adr_blk_prev[p]) > 0.0)
+        dres = std::arg(_adr_blk[p] * std::conj(_adr_blk_prev[p])) / (2.0 * M_PI);
+    _adr_cyc[p] += _adr_blk_cmd[p] - dres;
+    _res_cyc[p] += dres;
+    _trim_cyc[p] += _adr_blk_trim[p];
+    _adr_n[p] += _adr_blk_n[p];
+    _adr_blk_prev[p] = _adr_blk[p];
+    _adr_blk[p] = {0.0, 0.0};
+    _adr_blk_n[p] = 0;
+    _adr_blk_cmd[p] = _adr_blk_trim[p] = 0.0;
 }
 
 nlohmann::json CombinerChain::get_records() {
@@ -1316,6 +1360,7 @@ nlohmann::json CombinerChain::get_status() {
                          {"adr_cycles", _st_adr[p]},
                          // Whole-cycle ADR (adr_full_cycle); else ambiguous by half cycles.
                          {"adr_full_cycle", _adr_full_cycle},
+                         {"adr_sum_records", _adr_sum_records},
                          // The residual half of the ADR alone (sum of measured dres, same arc).
                          // Its change over adr_records across a poll span is a mHz-class
                          // carrier-rate measurement with no commanded integral in it; the

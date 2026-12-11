@@ -99,6 +99,9 @@
  *                           consecutive-record product instead of its square, so the ADR has
  *                           whole-cycle ambiguity. Only for a pilot whose replica carries its
  *                           overlay: a nav-bit or overlay sign flip would slip it by half a cycle.
+ * @conf adr_sum_records     Int (default 1). Records summed before each ADR phase product, which
+ *                           raises its SNR by this factor and divides the +-0.5 cycle range per
+ *                           step by it. Over 1 needs adr_full_cycle.
  * @conf reset_on_prn_change Bool (default true). When a slot's records carry a new PRN (a live
  *                           swap), its state restarts cold, as GnssGpuRecordAssemble's does.
  * @conf chain               String, set by each row of @c chains. The row's broker chain (e.g.

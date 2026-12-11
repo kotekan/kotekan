@@ -205,6 +205,7 @@ private:
     int _emit_every;           ///< records between emits (output cadence)
     int _navwipe_bit_records;  ///< records per nav bit (0 = no wipe)
     bool _adr_full_cycle;      ///< ADR from the plain record product (pilots), not its square
+    int _adr_sum_records;      ///< records summed before each ADR phase product
     /// Shared secondary overlay wiped ahead of the nav-bit wipe; empty if unused.
     std::vector<int8_t> _secondary;
     /// F-engine FFT length (samples per hop), used only to turn GnssChanMetadata::sample_seq, an
@@ -280,6 +281,9 @@ private:
     /// Append one record to the export ring, trimming to _rec_export. Independent of the
     /// deep-window buffers, which are trimmed by _integration_length.
     void push_recex(int p, long long hop, double re, double im, double energy);
+    /// Fold one record into PRN @p p's ADR block (adr_sum_records > 1): @p a its prompt, @p dcmd
+    /// and @p dtrim its commanded and trim increments.
+    void adr_block(int p, std::complex<double> a, double dcmd, double dtrim);
     std::vector<float> _st_head_frac; ///< boundary fraction f = <head energy>/<prompt energy>
     std::vector<float> _st_s4;        ///< amplitude scintillation index, thermal floor removed
     std::vector<float> _st_s4_raw;    ///< ... before the debias (diagnostic)
@@ -313,6 +317,11 @@ private:
     std::vector<int> _adr_arc;    ///< arc id: ++ on every continuity break (slip counter)
     std::vector<int> _adr_n;      ///< records accumulated in this arc
     std::vector<uint8_t> _adr_ok; ///< phase continuity currently held
+    /// adr_sum_records > 1: the block being summed, its record count, the last complete block
+    /// (zero before the arc's first), and the commanded and trim increments since that block.
+    std::vector<std::complex<double>> _adr_blk, _adr_blk_prev;
+    std::vector<int> _adr_blk_n;
+    std::vector<double> _adr_blk_cmd, _adr_blk_trim;
     /// Capture UTC of the emit these snapshots belong to, the epoch every observable is tagged
     /// with. The wall clock at poll time is not it: pipeline latency and emit jitter would enter
     /// any phase difference as f*dt_jitter (~6 Hz on a 2 kHz Doppler at 0.1 s of jitter).
