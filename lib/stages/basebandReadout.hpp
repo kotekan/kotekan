@@ -50,6 +50,11 @@ constexpr size_t TARGET_CHUNK_SIZE = 1024 * 1024;
  *                        dump is padded with 0x88 (0 + 0i) past the metadata's
  *                        ``valid_to``.
  *         @buffer_metadata BasebandMetadata
+ * @buffer beam_buf Optional. Takes the frames of a request with ``beamformed`` set, in place
+ *                  of ``out_buf`` and in the same format, for basebandDumpBeamformer. Without
+ *                  it such a request ends with an error.
+ *         @buffer_format as ``out_buf``, with frames of the same size
+ *         @buffer_metadata BasebandMetadata
  *
  * @conf  num_elements          Int. The number of elements (i.e. inputs) in the
  *                              correlator data.
@@ -102,6 +107,10 @@ private:
     Buffer* out_buf;
     frameID out_frame_id;
 
+    /// Frames of the dumps to form beams from; null when this kotekan forms none
+    Buffer* beam_buf;
+    frameID beam_frame_id;
+
     std::mutex manager_lock;
 
     /**
@@ -149,12 +158,15 @@ private:
      * buffer.
      *
      * @param data struct pointing to data to copy out of the ring buffer.
+     * @param out_buf the buffer to copy into: `out_buf` or `beam_buf`
+     * @param out_frame_id the next frame of that buffer
      *
      * @return `kotekan::basebandDumpData::Status::Ok` if the data was successfully copied, or one
      * of the other enum values if there was an error: `ReserveFailed` if the output buffer
      * filled up before all of it was copied
      */
-    kotekan::basebandDumpData::Status extract_data(kotekan::basebandDumpData data);
+    kotekan::basebandDumpData::Status extract_data(kotekan::basebandDumpData data, Buffer* out_buf,
+                                                   frameID& out_frame_id);
 
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& readout_counter;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& readout_sent_frame_counter;

@@ -21,6 +21,7 @@ Base: `develop` at `41eb1bca1`.
 | #2013 | `jbm/bb-int8` | `ec19abea1` | 2026-12-11 | 2026-12-11 | bb.jl: int8 baseband beams for the chord and pathfinder setups; `bb_voltage_scale` in calcBBPhase. The pathfinder kernel is regenerated at 464 frequencies in the merge |
 | #2018 | `jbm/bb-stokes` | `92eebd8a7` | 2026-12-11 | 2026-12-11 | cudaBasebandBeamPower: four polarization products in place of the summed power (on top of #2013) |
 | #2019 | `jbm/bb-fixed-pointing` | `638ea8f5d` | 2026-12-11 | 2026-12-11 | setBBBeams: a tracking beam can have a fixed pointing (`az_deg`, `el_deg`); choco's tracking job sends them |
+| #2022 | `jbm/bb-beam-dump` | `8a7bf9bc8` | 2026-12-11 | 2026-12-11 | basebandDumpBeamformer: a dump request with `beamformed` gives the beams, formed on the CPU with the phases of the time (on top of #2013); not in the site config yet |
 | #1984 | `jbm/eigen-baseline-mask` | `dda4452cd` | 2026-12-03 | 2026-12-03 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.

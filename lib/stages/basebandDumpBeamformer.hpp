@@ -1,0 +1,137 @@
+/*****************************************
+@file
+@brief Stage that forms the baseband beams from triggered baseband dumps
+- basebandDumpBeamformer : public kotekan::Stage
+*****************************************/
+#ifndef BASEBAND_DUMP_BEAMFORMER_HPP
+#define BASEBAND_DUMP_BEAMFORMER_HPP
+
+#include "Config.hpp"            // for Config
+#include "Stage.hpp"             // for Stage
+#include "buffer.hpp"            // for Buffer
+#include "bufferContainer.hpp"   // for bufferContainer
+#include "prometheusMetrics.hpp" // for MetricFamily, Counter
+
+#include <condition_variable> // for condition_variable
+#include <cstdint>            // for int64_t, int8_t, int32_t
+#include <mutex>              // for mutex
+#include <string>             // for string
+#include <vector>             // for vector
+
+/**
+ * @class basebandDumpBeamformer
+ * @brief Form the baseband beams from the frames of a triggered baseband dump.
+ *
+ * A dump frame holds samples that are older than the ones the GPU beamformer works on, by up
+ * to the length of the baseband ring. This stage keeps the phases and scales that calcBBPhase
+ * made for the last ``num_phase_frames`` phase lifetimes, and applies to each sample the ones
+ * of its time, with the GPU kernel's arithmetic: J = clamp(round(S / 2^24 Σ_d A E), ±127).
+ * The beams of a dump are thus the ones the GPU formed at that time, with the same pointings,
+ * gains and bad inputs.
+ *
+ * A dump frame that arrives before the phases of its time waits for them, up to
+ * ``phase_wait_s``. A frame whose phases are not there, or whose frequency calcBBPhase does
+ * not make phases for, is dropped.
+ *
+ * @par Buffers
+ * @buffer in_buf Dump frames from basebandReadout's ``beam_buf``
+ *         @buffer_format int4x2_swapped_withoffset [T][P][D], one frequency per frame
+ *         @buffer_metadata BasebandMetadata
+ * @buffer bb_phase The phases from calcBBPhase
+ *         @buffer_format int8 [Tbb=1][F][P][B][D][C]
+ *         @buffer_metadata chordMetadata
+ * @buffer bb_scale The scales from calcBBPhase
+ *         @buffer_format int32 [Tbb=1][F][P][B]
+ *         @buffer_metadata chordMetadata
+ * @buffer out_buf The beams of ``beams``, in that order, for the samples of one input frame
+ *         @buffer_format int8 [B][P][T][C], C = (real, imaginary)
+ *         @buffer_metadata BasebandMetadata, copied from the input frame
+ *
+ * @conf num_elements                 Int. Number of inputs, dishes times polarizations.
+ * @conf num_local_freq               Int. Number of frequencies in the phases.
+ * @conf bb_num_beams                 Int. Number of beams in the phases.
+ * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
+ * @conf num_phase_frames             Int. How many phase matrices to keep. This must cover
+ *                                    the baseband ring and the time a dump frame waits in
+ *                                    ``in_buf``.
+ * @conf beams                        Array of int, default all. The beams to form.
+ * @conf phase_wait_s                 Float, default 10. How long a dump frame waits for
+ *                                    phases that calcBBPhase has not made yet.
+ *
+ * @par Metrics
+ * @metric kotekan_baseband_dump_beamformer_frames_total
+ *         The count of dump frames taken. Labels:
+ *         - status: 'done', or 'dropped' for a frame without phases
+ */
+class basebandDumpBeamformer : public kotekan::Stage {
+public:
+    basebandDumpBeamformer(kotekan::Config& config, const std::string& unique_name,
+                           kotekan::bufferContainer& buffer_container);
+    virtual ~basebandDumpBeamformer() = default;
+    /// Keeps the phases and scales as calcBBPhase makes them
+    void main_thread() override;
+
+    /**
+     * @brief Form beams from the samples of one frequency.
+     *
+     * @param E the samples, int4x2_swapped_withoffset [T][P][D]
+     * @param A the phases of that frequency, int8 [P][B][D][C]
+     * @param S the scales of that frequency, [P][B]
+     * @param J the beams, int8 [B][P][T][C] with ``frame_samples`` on the T axis; only the
+     *          samples from ``sample0`` on are written
+     * @param num_samples   the length of the T axis of E
+     * @param num_beams     the length of the B axes
+     * @param num_dishes    the length of the D axes
+     * @param frame_samples the length of the T axis of J
+     * @param sample0       where on the T axis of J the samples of E go
+     */
+    static void form_beams(const std::uint8_t* E, const std::int8_t* A, const std::int32_t* S,
+                           std::int8_t* J, std::int64_t num_samples, int num_beams, int num_dishes,
+                           std::int64_t frame_samples, std::int64_t sample0);
+
+private:
+    /// Forms the beams of the dump frames
+    void dump_thread();
+
+    /**
+     * @brief Copy the phases and scales of one frequency at one time out of the history.
+     *
+     * @param seq the FPGA sample
+     * @param freq_id the frequency channel
+     * @param A the phases, [P][B][D][C] of the beams of ``beams``
+     * @param S the scales, [P][B]
+     * @return The first FPGA sample after the ones these phases cover, or -1 without phases
+     */
+    std::int64_t get_phases(std::int64_t seq, std::uint32_t freq_id, std::vector<std::int8_t>& A,
+                            std::vector<std::int32_t>& S);
+
+    const int num_dishes;
+    const int num_local_freq;
+    const int bb_num_beams;
+    const std::int64_t bb_phase_lifetime_in_samples;
+    const std::int64_t num_phase_frames;
+    const double phase_wait_s;
+    std::vector<int> beams;
+
+    Buffer* const in_buf;
+    Buffer* const A_buffer;
+    Buffer* const S_buffer;
+    Buffer* const out_buf;
+
+    /// Guards the history
+    std::mutex history_mutex;
+    std::condition_variable history_cv;
+    /// The first FPGA sample of each kept phase matrix, -1 for none
+    std::vector<std::int64_t> history_seq;
+    /// The kept phases [num_phase_frames][F][P][B][D][C] and scales [num_phase_frames][F][P][B]
+    std::vector<std::int8_t> history_A;
+    std::vector<std::int32_t> history_S;
+    /// The first FPGA sample after the newest kept phase matrix
+    std::int64_t history_end = -1;
+    /// The frequency channel of each frequency of the phases
+    std::vector<int> frequency_channels;
+
+    kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& frame_counter;
+};
+
+#endif

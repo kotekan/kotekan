@@ -54,6 +54,8 @@ basebandReadout::basebandReadout(Config& config, const std::string& unique_name,
     _max_dump_samples(config.get_default<uint64_t>(unique_name, "max_dump_samples", 1 << 30)),
     in_buf(get_buffer("in_buf")), next_frame(0), oldest_frame(-1), frame_locks(_num_frames_buffer),
     out_buf(get_buffer("out_buf")), out_frame_id(out_buf),
+    beam_buf(config.exists(unique_name, "beam_buf") ? get_buffer("beam_buf") : nullptr),
+    beam_frame_id(beam_buf ? beam_buf : out_buf),
     readout_counter(kotekan::prometheus::Metrics::instance().add_counter(
         "kotekan_baseband_readout_total", unique_name, {"freq_id", "status"})),
     readout_sent_frame_counter(kotekan::prometheus::Metrics::instance().add_counter(
@@ -80,6 +82,11 @@ basebandReadout::basebandReadout(Config& config, const std::string& unique_name,
     in_buf->register_consumer(unique_name);
 
     out_buf->register_producer(unique_name);
+    if (beam_buf) {
+        beam_buf->register_producer(unique_name);
+        if (beam_buf->frame_size != out_buf->frame_size)
+            throw std::runtime_error("beam_buf and out_buf must have frames of the same size");
+    }
 
     // Ensure input buffer is long enough.
     if (in_buf->num_frames <= _num_frames_buffer) {
@@ -194,12 +201,18 @@ void basebandReadout::readout_thread(const std::vector<uint32_t>& freq_ids,
                     start_fpga += (length_fpga - _max_dump_samples) / 2;
                 length_fpga = _max_dump_samples;
             }
-            auto data =
-                wait_for_data(request.event_id, freq_id, stream_freq_idx, start_fpga, length_fpga);
-            basebandDumpData::Status status = data.status;
+            basebandDumpData::Status status = basebandDumpData::Status::NoBeams;
+            if (!request.beamformed || beam_buf) {
+                auto data = wait_for_data(request.event_id, freq_id, stream_freq_idx, start_fpga,
+                                          length_fpga);
+                status = data.status;
 
-            if (status == basebandDumpData::Status::Ok) {
-                status = extract_data(data);
+                if (status == basebandDumpData::Status::Ok) {
+                    if (request.beamformed)
+                        status = extract_data(data, beam_buf, beam_frame_id);
+                    else
+                        status = extract_data(data, out_buf, out_frame_id);
+                }
             }
             readout_in_progress_metric.labels({std::to_string(freq_id)}).set(0);
 
@@ -254,6 +267,10 @@ void basebandReadout::end_processing(basebandDumpData::Status status, const uint
                     break;
                 case basebandDumpData::Status::ReserveFailed:
                     dump_status.reason = "No free space in the baseband buffer";
+                    readout_counter.labels({std::to_string(freq_id), "error"}).inc();
+                    break;
+                case basebandDumpData::Status::NoBeams:
+                    dump_status.reason = "This kotekan forms no beams from dumps.";
                     readout_counter.labels({std::to_string(freq_id), "error"}).inc();
                     break;
                 case basebandDumpData::Status::Cancelled:
@@ -401,7 +418,8 @@ basebandDumpData basebandReadout::wait_for_data(const uint64_t event_id, const u
     }
 }
 
-basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data) {
+basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data, Buffer* out_buf,
+                                                       frameID& out_frame_id) {
     DEBUG("Ready to copy samples into the baseband readout buffer");
     assert(data.dump_start_frame < data.dump_end_frame);
 
