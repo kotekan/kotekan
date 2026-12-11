@@ -594,6 +594,8 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     }
 
     port = config.get<int>(unique_name, "relay_port");
+    if (port < 1 || port > 65535)
+        FATAL_ERROR("DtvRelayReceiver: relay_port {:d} is not in 1 to 65535", port);
     multicast = config.get_default<bool>(unique_name, "relay_multicast", true);
     group_base = config.get_default<std::string>(unique_name, "relay_group_base", "239.77.0.0");
     interface = config.get_default<std::string>(unique_name, "relay_interface", "0.0.0.0");
