@@ -135,6 +135,28 @@ inline bool source_direction(const FleetLane& S, const ElemSteer& geo, double f_
         out[i] = std::complex<double>(sh[(size_t)i].real(), -sh[(size_t)i].imag());
     return true;
 }
+/// A modelled emitter's lane (GnssN2Project lane_model) on a channel at @p f_hz at time @p t, in
+/// the science N^2's frame: source_direction, conjugated with @p lane_conj, times the instrumental
+/// phasor @p u per element (inst_carry_phasors on the channel), times the response S.q where it is
+/// given (n_elem entries, the source's lane relative to this one, learned along its track). @p sh
+/// is scratch; out holds geo.n_elem() entries. False if the track is degenerate or S.q has another
+/// length (out untouched).
+inline bool model_direction(const FleetLane& S, const ElemSteer& geo, double f_hz, double t,
+                            bool lane_conj, const std::complex<double>* u,
+                            std::vector<ElemSteer::cf>& sh, std::complex<double>* out) {
+    const int n = geo.n_elem();
+    if (!S.q.empty() && S.q.size() != (size_t)n)
+        return false;
+    if (!source_direction(S, geo, f_hz, t, sh, out))
+        return false;
+    for (int i = 0; i < n; ++i) {
+        out[i] = (lane_conj ? std::conj(out[i]) : out[i]) * u[i];
+        if (!S.q.empty())
+            out[i] *= S.q[(size_t)i];
+    }
+    return true;
+}
+
 /**
  * @struct InstPhaseTable
  * @brief Each element's instrumental phase at knots in freq_id, from a Tau A calibration

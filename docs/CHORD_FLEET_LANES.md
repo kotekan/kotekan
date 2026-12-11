@@ -64,6 +64,7 @@ Three pieces:
     {"t_utc": <unix s>,
      "inst_delay_ns": [<n>] (optional; the pooled per-element instrumental delay),
      "protect": [...] (optional; lane_protect's sources, "Protected sources" below),
+     "model": [...] (optional; lane_model's emitters, "Modelled emitters" below),
      "lanes": [{"id": "<node>/<owner>", "f_src_hz": <Hz>, "t_utc": <unix s>,
                 "los": [E, N, U], "los_rate": [E, N, U] (per s), "coh": c, "power": p,
                 "fids": [[lo, hi], ...], "q": [[re, im], ...] (n entries, unit norm)}, ...]}
@@ -270,4 +271,38 @@ the frame time along its track (`gnss::source_direction`, geometry, then the ins
 u(f) with `lane_inst_phase`). Where a channel's lanes were replaced, they are projected off the
 part of each source's X and Y halves that the basis as built does not hold, so the new projector
 leaves the source as the carried lanes did. Per source this withholds two directions from the
-lanes. Gauge: `kotekan_gnss_n2project_lane_protect_dirs{freq_id}`. No relay sends the list yet.
+lanes. Gauge: `kotekan_gnss_n2project_lane_protect_dirs{freq_id}`.
+
+## Modelled emitters (lane_model)
+
+Some emitters no chain tracks: SVN 49 (NSY only, L2 lobe 1227.7 MHz), a GuoWang satellite before
+the search finds it, an aircraft. A lane needs the emitter's direction, not a lock. With
+`lane_model` (needs `fleet_lanes` and `lane_inst_phase`) the relay may list them:
+
+    "model": [{"name": "<name>", "los": [E, N, U], "los_rate": [E, N, U] (per s),
+               "t_utc": <unix s the los describes>, "fids": [[lo, hi], ...],
+               "g": [[re, im], ...] (optional, n entries)}, ...]
+
+Absent keeps the node's list, `[]` clears it, and a list not posted again within
+`fleet_lane_max_age_s` is not used; the body is refused (400) for a malformed entry or a `g` of
+another length. On each live channel in its `fids`, an entry's lane is its direction as a
+protected source's (geometry, then u(f)), times `g` per element where given
+(`gnss::model_direction`). The lanes go after the board's, the relay's and the plan's as
+transfers (`xfer` 1, `src` 2 in the lane dump, owner `model/<name>`), so they take no other
+lane's place in the budget or the duplicate test, and `lane_inchannel` measures them where they
+are detected. Gauge: `kotekan_gnss_n2project_lane_model_k{freq_id}`.
+
+`g` is the emitter's per-element response relative to that lane, learned along its track: on a
+past pass, the 21 s bin's top eigenvector of the projected N^2 times the conjugate of the model
+lane, where the two overlap (fixtures/proj_1211 `model_response.py`). A GPS track repeats each
+sidereal day, so the relay (`model_sources.py`) sends, per channel the table holds, the
+phase-aligned mean of the 5 entries nearest the emitter's direction now (within 0.3 deg), and
+the band's other channels share one entry without `g`. SVN 49's L2 lobe on cx43 (12-09's table
+on 12-11 05:52-06:38Z, 10 channels): one lane took out 0.36 of a bin's cross power from the
+model alone, 0.44 with `g`, against 0.59 for the bin's top eigenvector and 0.01 for a decoy on
+the same orbit 40 min on. The model alone falls short where each dish's response 50-70 deg off
+its axis differs from the others; `g` holds that.
+
+The direction is a plane wave, so an emitter must be in the far field: 2 D^2 / lambda is ~40 km
+for the array's 74 m at 1.1 GHz, beyond which a satellite always is and most aircraft are.
+

@@ -514,6 +514,42 @@ BOOST_AUTO_TEST_CASE(source_direction_matches_reference) {
     BOOST_CHECK_LT(e, 1e-6);
 }
 
+// A modelled emitter's lane: the protected source's direction through the instrumental phasors,
+// times the learned response where given; a response of the wrong length is refused.
+BOOST_AUTO_TEST_CASE(model_direction_is_the_source_times_its_response) {
+    const Fixture& F = fixture();
+    const gnss::ElemSteer geo(F.pos, std::vector<double>(), 0, F.sign, 0.0);
+    gnss::FleetLane S;
+    S.t_utc = F.t;
+    for (int i = 0; i < 3; ++i)
+        S.los[i] = F.los[i];
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<double> ph(-M_PI, M_PI);
+    std::vector<cd> u((size_t)F.n_e), g((size_t)F.n_e);
+    for (int el = 0; el < F.n_e; ++el) {
+        u[(size_t)el] = std::polar(1.0, ph(rng));
+        g[(size_t)el] = std::polar(0.5 + 0.5 * (el % 3), ph(rng));
+    }
+    std::vector<gnss::ElemSteer::cf> sh;
+    std::vector<cd> raw((size_t)F.n_e), m((size_t)F.n_e);
+    const double f_hz = F.ch[0].fid * 195312.5;
+    BOOST_REQUIRE(gnss::source_direction(S, geo, f_hz, F.t, sh, raw.data()));
+    double e = 0.0;
+    BOOST_REQUIRE(gnss::model_direction(S, geo, f_hz, F.t, true, u.data(), sh, m.data()));
+    for (int el = 0; el < F.n_e; ++el)
+        e = std::max(e, std::abs(m[(size_t)el] - std::conj(raw[(size_t)el]) * u[(size_t)el]));
+    S.q = g;
+    BOOST_REQUIRE(gnss::model_direction(S, geo, f_hz, F.t, false, u.data(), sh, m.data()));
+    for (int el = 0; el < F.n_e; ++el)
+        e = std::max(e, std::abs(m[(size_t)el] - raw[(size_t)el] * u[(size_t)el] * g[(size_t)el]));
+    BOOST_TEST_MESSAGE("model lane max error " << e);
+    BOOST_CHECK_LT(e, 1e-12);
+    S.q.pop_back();
+    const std::vector<cd> before = m;
+    BOOST_CHECK(!gnss::model_direction(S, geo, f_hz, F.t, false, u.data(), sh, m.data()));
+    BOOST_CHECK(m == before);
+}
+
 BOOST_AUTO_TEST_CASE(top_eig2_is_the_top_eigenvector) {
     std::mt19937 rng(11);
     std::normal_distribution<double> g(0.0, 1.0);

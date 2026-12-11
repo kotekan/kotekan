@@ -345,6 +345,17 @@
  *                             basis projects) rather than by its X and Y halves (two).
  * @conf lane_protect          Bool (false). Needs lane_inchannel and fleet_lanes.
  *
+ * With lane_model, set_lanes may also carry "model": [{"name", "los", "los_rate", "t_utc",
+ * "fids": [[lo, hi], ...], "g": [[re, im], ...]}, ...], the tracks of emitters no chain tracks
+ * ([] clears them, absent keeps them; a list not posted again within fleet_lane_max_age_s is not
+ * used). On each live channel in its fids, a source's lane is its direction as a protected
+ * source's (source_direction, then the instrumental phase table), times the per-element response
+ * g where given (n_elem entries, tracker element order; a response learned along the source's
+ * track, gnssFleetLane.hpp model_direction). The lanes go after all others as transfers, so they
+ * take no other lane's place and lane_inchannel measures them where detected. lane_model_k per
+ * freq_id counts those in the basis.
+ * @conf lane_model            Bool (false). Needs fleet_lanes and lane_inst_phase.
+ *
  * @buffer basis_buf  Optional. The basis record, one frame per input frame, no metadata.
  *
  * GPU (docs/CHORD_GPU_PROJECTION.md). With gpu, cudaGnssN2Project projects the correlation
@@ -434,7 +445,7 @@ private:
         int verdict = -1;  ///< 1 added, 0 duplicate, -1 not tested
         double new_frac = -1.0;
         double rank = 0.0;         ///< lane_rank_min_rel: the block power it explains, if ranked
-        int src = 0;               ///< 0 board, 1 fleet
+        int src = 0;               ///< 0 board, 1 fleet, 2 model
         int xfer = 0, fid_src = 0; ///< the board entry's (ProjEntry)
         bool carried = false;      ///< ... and whether its publisher carried it
         // Kept only for the lane dump
@@ -660,6 +671,15 @@ private:
     bool protect_on = false;   ///< lane_protect and the list is fresh this frame
     std::vector<std::vector<std::vector<cd>>> protect_v; ///< [source][channel][stations]; empty
                                                          ///< where not evaluated
+    const bool lane_model;
+    std::vector<int> model_k;                   ///< per channel: model lanes in the basis
+    std::vector<gnss::FleetLane> model_src;     ///< the modelled emitters' tracks (main_thread's)
+    std::vector<gnss::FleetLane> model_pending; ///< set_lanes' list, under fleet_mtx
+    bool model_pending_set = false;
+    double model_t_rx = 0.0; ///< steady seconds the list was taken
+    bool model_on = false;   ///< lane_model and the list is fresh this frame
+    std::vector<std::vector<std::vector<cd>>> model_v; ///< [source][channel][stations]; empty
+                                                       ///< where not evaluated
     /// lane_inchannel: measure the transfers in the basis build_lanes left in @p w for channel
     /// @p f from the block @p V less the noise model as applied (w.nd, w.ns), and rebuild it.
     void inchannel_lanes(Scratch& w, int f, const cd* V);
