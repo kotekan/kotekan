@@ -3,17 +3,24 @@
 #include "Config.hpp"            // for Config
 #include "gnssCombinerChain.hpp" // for CombinerChain
 #include "gnssHostRows.hpp"      // for RestGet
+#include "gnssInputGap.hpp"      // for note_input_gap
 #include "gnssRecord.hpp"        // for record_stride, REC_*, RECORD_UTC_SLOT
 
 #include "json.hpp" // for json
 
 #include <boost/test/included/unit_test.hpp>
-#include <cmath>   // for sin, lround, abs
-#include <complex> // for complex, polar
-#include <cstring> // for memcpy
-#include <random>  // for mt19937, normal_distribution
-#include <string>  // for string, to_string
-#include <vector>  // for vector
+#include <chrono>     // for milliseconds
+#include <cmath>      // for sin, lround, abs
+#include <complex>    // for complex, polar
+#include <cstdlib>    // for mkdtemp
+#include <cstring>    // for memcpy
+#include <filesystem> // for remove_all
+#include <fstream>    // for ifstream
+#include <iterator>   // for istreambuf_iterator
+#include <random>     // for mt19937, normal_distribution
+#include <string>     // for string, to_string
+#include <thread>     // for sleep_for
+#include <vector>     // for vector
 
 using json = nlohmann::json;
 using cd = std::complex<double>;
@@ -114,4 +121,75 @@ BOOST_AUTO_TEST_CASE(block_sum_holds_where_single_records_slip) {
     BOOST_TEST_MESSAGE("slips: 1 record " << one.slips << ", 4 records " << four.slips);
     BOOST_CHECK_GE(one.slips, 10);
     BOOST_CHECK_EQUAL(four.slips, 0);
+}
+
+// The input stage notes a zero-filled run at record 100's first sample: the chain writes its ring
+// (the 50 records up to and including that one) and the 50 after it to one file.
+BOOST_AUTO_TEST_CASE(adr_capture_around_an_input_gap) {
+    constexpr int N = 50, K_GAP = 100, FFT = 64;
+    char tmpl[] = "/tmp/test_gnss_combiner_adr_XXXXXX";
+    BOOST_REQUIRE(mkdtemp(tmpl) != nullptr);
+    const std::string dir = tmpl;
+    kotekan::Config config;
+    config.update_config(json{{"log_level", "warn"},
+                              {"c",
+                               {{"n_elements", 1},
+                                {"n_prn", 1},
+                                {"fft_len", FFT},
+                                {"integration_length", 20},
+                                {"adr_full_cycle", true},
+                                {"adr_capture_dir", dir},
+                                {"adr_capture_records", N}}}});
+    gnss::CombinerChain chain(config, "/c", "/capture");
+    const int stride = gnss::record_stride(1);
+    std::vector<float> rec(stride), out(stride);
+    for (int k = 0; k < 300; ++k) {
+        if (k == K_GAP)
+            gnss::note_input_gap((long long)K_GAP * FFT, 9 * FFT);
+        std::fill(rec.begin(), rec.end(), 0.0f);
+        const cd a = std::polar(1.0, 2.0 * M_PI * phase(k));
+        rec[gnss::REC_PRN] = 5.0f;
+        rec[gnss::REC_P_RE] = (float)a.real();
+        rec[gnss::REC_P_IM] = (float)a.imag();
+        rec[gnss::REC_P_ENERGY] = 1.0f;
+        rec[gnss::REC_NCHAN] = 1.0f;
+        rec[gnss::REC_CPHASE] = (float)DCMD;
+        const double utc = T0 + k * DT;
+        std::memcpy(&rec[gnss::RECORD_UTC_SLOT], &utc, sizeof(utc));
+        if (chain.ingest(rec.data(), k))
+            chain.emit(out.data());
+    }
+
+    // The file is written on its own thread: wait until it holds the header's records.
+    const std::string path = dir + "/adrcap_capture_" + std::to_string(K_GAP * FFT) + ".bin";
+    const size_t nf = (size_t)stride, nd = 1 + 4;
+    std::string data;
+    json h;
+    for (int i = 0; i < 250; ++i) {
+        std::ifstream f(path, std::ios::binary);
+        data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        const size_t eol = data.find('\n');
+        if (eol != std::string::npos) {
+            h = json::parse(data.substr(0, eol));
+            const size_t n = h.at("records").get<size_t>();
+            if (data.size() == eol + 1 + n * (nf * sizeof(float) + nd * sizeof(double))) {
+                data.erase(0, eol + 1);
+                break;
+            }
+        }
+        h = json();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    BOOST_REQUIRE(!h.is_null());
+    const int n = h.at("records").get<int>();
+    BOOST_CHECK_EQUAL(n, 2 * N);
+    BOOST_CHECK_EQUAL(h.at("gap_start_sample").get<long long>(), (long long)K_GAP * FFT);
+    BOOST_CHECK_EQUAL(h.at("rec_stride").get<int>(), stride);
+    const float* fv = reinterpret_cast<const float*>(data.data());
+    const double* dv = reinterpret_cast<const double*>(data.data() + n * nf * sizeof(float));
+    BOOST_CHECK_EQUAL(fv[gnss::REC_PRN], 5.0f);
+    BOOST_CHECK_EQUAL(dv[0], K_GAP - N + 1);        // the first record's hop
+    BOOST_CHECK_EQUAL(dv[(n - 1) * nd], K_GAP + N); // the last record's hop
+    BOOST_CHECK_EQUAL(dv[(n - 1) * nd + 4], 1.0);   // the arc held through the capture
+    std::filesystem::remove_all(dir);
 }

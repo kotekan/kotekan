@@ -333,6 +333,26 @@ private:
     std::vector<int> _st_deep_rec; ///< records in the chosen deep window (= full window unless the
                                    ///< auto-coherence ladder found a shorter, more coherent one)
 
+    /// ADR capture around input gaps (config adr_capture_dir; empty = off). Every record goes
+    /// into a ring of the last adr_capture_records: the chain's input block, then its hop and
+    /// per PRN [adr_cycles, res_cycles, arc id, phase held] after the record. When the records
+    /// reach the start of a new zero-filled run (gnssInputGap.hpp), the ring and as many
+    /// records again are written to one file, at most adr_capture_max times per run.
+    std::string _cap_dir;
+    int _cap_records = 0;
+    int _cap_max = 0;
+    int _cap_count = 0;
+    long long _cap_seen = 0; ///< seq of the newest input gap already handled
+    int _cap_head = 0, _cap_fill = 0;
+    std::vector<float> _cap_ring_f;  ///< [_cap_records][_n_prn * _rec_stride]
+    std::vector<double> _cap_ring_d; ///< [_cap_records][1 + 4 * _n_prn]
+    std::vector<float> _cap_out_f;   ///< the capture being collected, oldest record first
+    std::vector<double> _cap_out_d;
+    int _cap_left = 0; ///< records still to collect after the gap
+    long long _cap_gap_start = 0, _cap_gap_len = 0;
+    /// Add the record just ingested to the ring and the open capture, and open or close one.
+    void capture(const float* in, long long cur_hop);
+
     /// Guards the _st_* snapshots; REST reads them from its own thread.
     std::mutex _st_mtx;
 };

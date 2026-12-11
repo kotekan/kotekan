@@ -1,14 +1,18 @@
 #include "gnssCombinerChain.hpp"
 
 #include "gnssChannelizedDespread.hpp" // for overlay_apply, coherent_sum
+#include "gnssInputGap.hpp"            // for last_input_gap (ADR capture)
 #include "gnssOverlay.hpp"             // for overlay_by_name (the secondary-overlay registry)
 #include "visUtil.hpp"                 // for current_time
 
 #include "json.hpp" // for json
 
-#include <algorithm> // for max
+#include <algorithm> // for max, replace
 #include <cmath>     // for hypot, sqrt
+#include <cstdio>    // for fopen, fwrite, fclose
+#include <cstring>   // for memcpy
 #include <string>    // for string
+#include <thread>    // for thread
 
 #ifdef WITH_FFTW
 #include "fftwPlannerLock.hpp" // for fftw_planner_mutex
@@ -281,6 +285,15 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     if (_rec_export > 0) {
         _recex.assign(_n_prn, {});
         _st_recex.assign(_n_prn, {});
+    }
+    // adr_capture_dir: write the chain's records around each input gap (see the hpp).
+    _cap_dir = config.get_default<std::string>(cfg_path, "adr_capture_dir", "");
+    if (!_cap_dir.empty()) {
+        _cap_records = std::max(1, config.get_default<int>(cfg_path, "adr_capture_records", 1000));
+        _cap_max = config.get_default<int>(cfg_path, "adr_capture_max", 20);
+        _cap_ring_f.resize((size_t)_cap_records * _n_prn * _rec_stride);
+        _cap_ring_d.resize((size_t)_cap_records * (1 + 4 * _n_prn));
+        _cap_seen = gnss::last_input_gap().seq; // gaps before the chain started are not its own
     }
 
     acc_pow.assign(_n_prn, 0.0);
@@ -583,6 +596,8 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
         ref_cp[p] = ref[2];
         ref_utc[p] = utc_p;
     }
+    if (!_cap_dir.empty())
+        capture(in, cur_hop);
 
     if (_m_ingest_us)
         _m_ingest_us->inc((uint64_t)std::max(0.0, (current_time() - _t_ingest0) * 1e6));
@@ -1228,6 +1243,92 @@ void CombinerChain::push_recex(int p, long long hop, double re, double im, doubl
     r.push_back({(double)hop, re, im, energy});
     if ((int)r.size() > _rec_export)
         r.erase(r.begin(), r.begin() + ((int)r.size() - _rec_export));
+}
+
+void CombinerChain::capture(const float* in, long long cur_hop) {
+    const size_t nf = (size_t)_n_prn * _rec_stride, nd = 1 + 4 * (size_t)_n_prn;
+    float* f = &_cap_ring_f[(size_t)_cap_head * nf];
+    double* d = &_cap_ring_d[(size_t)_cap_head * nd];
+    std::memcpy(f, in, nf * sizeof(float));
+    d[0] = (double)cur_hop;
+    for (int p = 0; p < _n_prn; ++p) {
+        d[1 + 4 * p] = _adr_cyc[p];
+        d[2 + 4 * p] = _res_cyc[p];
+        d[3 + 4 * p] = _adr_arc[p];
+        d[4 + 4 * p] = _adr_ok[p];
+    }
+    _cap_head = (_cap_head + 1) % _cap_records;
+    _cap_fill = std::min(_cap_fill + 1, _cap_records);
+    const long long sample = cur_hop * (long long)_fft_len;
+
+    if (_cap_left > 0) {
+        _cap_out_f.insert(_cap_out_f.end(), f, f + nf);
+        _cap_out_d.insert(_cap_out_d.end(), d, d + nd);
+        if (--_cap_left > 0)
+            return;
+        // Gaps already behind this record are inside the capture.
+        const InputGap g = last_input_gap();
+        if (g.start < sample)
+            _cap_seen = g.seq;
+        // The chain's name is a config path ("/l5_combine"); the file takes it without slashes.
+        std::string name = _name;
+        name.erase(0, std::min(name.find_first_not_of('/'), name.size()));
+        std::replace(name.begin(), name.end(), '/', '_');
+        const std::string path =
+            _cap_dir + "/adrcap_" + name + "_" + std::to_string(_cap_gap_start) + ".bin";
+        const int records = (int)(_cap_out_d.size() / nd);
+        const nlohmann::json h = {
+            {"chain", _name},
+            {"n_prn", _n_prn},
+            {"n_elements", _n_elements},
+            {"rec_stride", _rec_stride},
+            {"fft_len", _fft_len},
+            {"records", records},
+            {"gap_start_sample", _cap_gap_start},
+            {"gap_samples", _cap_gap_len},
+            {"adr_full_cycle", _adr_full_cycle},
+            {"adr_sum_records", _adr_sum_records},
+            {"layout", "after this line: float32 [records][n_prn][rec_stride] input records "
+                       "(gnssRecord.hpp), then float64 [records][1 + 4 n_prn]: the hop, then "
+                       "per PRN adr_cycles, res_cycles, arc id, phase held, after the record"}};
+        INFO("ADR capture: {:d} records about the input gap at sample {:d} ({:d} samples) -> {:s}",
+             records, _cap_gap_start, _cap_gap_len, path);
+        // Written off the processing thread; the thread owns the data.
+        std::thread([path, hdr = h.dump() + "\n", fv = std::move(_cap_out_f),
+                     dv = std::move(_cap_out_d)]() {
+            FILE* fp = std::fopen(path.c_str(), "wb");
+            if (fp == nullptr) {
+                WARN_NON_OO("GnssCoherentCombiner: cannot write the ADR capture {:s}", path);
+                return;
+            }
+            std::fwrite(hdr.data(), 1, hdr.size(), fp);
+            std::fwrite(fv.data(), sizeof(float), fv.size(), fp);
+            std::fwrite(dv.data(), sizeof(double), dv.size(), fp);
+            std::fclose(fp);
+        }).detach();
+        _cap_out_f.clear();
+        _cap_out_d.clear();
+        return;
+    }
+    if (cur_hop < 0 || _cap_count >= _cap_max)
+        return;
+    const InputGap g = last_input_gap();
+    if (g.seq == _cap_seen || sample < g.start)
+        return;
+    // This record has reached a new gap: the capture opens with the ring, oldest first.
+    _cap_seen = g.seq;
+    _cap_gap_start = g.start;
+    _cap_gap_len = g.len;
+    ++_cap_count;
+    const int first = (_cap_head - _cap_fill + _cap_records) % _cap_records;
+    for (int i = 0; i < _cap_fill; ++i) {
+        const int k = (first + i) % _cap_records;
+        _cap_out_f.insert(_cap_out_f.end(), &_cap_ring_f[(size_t)k * nf],
+                          &_cap_ring_f[(size_t)(k + 1) * nf]);
+        _cap_out_d.insert(_cap_out_d.end(), &_cap_ring_d[(size_t)k * nd],
+                          &_cap_ring_d[(size_t)(k + 1) * nd]);
+    }
+    _cap_left = _cap_records;
 }
 
 // The commanded increments reach adr_cycles at every record (the snapshot adds the ones since the

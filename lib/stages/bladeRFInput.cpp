@@ -6,6 +6,7 @@
 #include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "gnssInputGap.hpp"      // for note_input_gap
 #include "kotekanLogging.hpp"    // for DEBUG, INFO, WARN, ERROR, FATAL_ERROR
 #include "prometheusMetrics.hpp" // for Metrics, Counter, Gauge
 #include "restServer.hpp"        // for connectionInstance, HTTP_RESPONSE, restServer
@@ -785,6 +786,7 @@ void bladeRFInput::stream() {
                     return;
                 skip = back;
             } else {
+                gnss::note_input_gap(next_sample_seq(), n_held - back);
                 if (!write_samples(nullptr, n_held - back))
                     return;
                 dropped_metric.inc(n_held - back);
@@ -808,6 +810,7 @@ void bladeRFInput::stream() {
                             gap);
                 return;
             }
+            gnss::note_input_gap(next_sample_seq(), gap);
             if (!write_samples(nullptr, gap))
                 return;
             dropped_metric.inc(gap);

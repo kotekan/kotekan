@@ -192,6 +192,10 @@ private:
     int frame_id = 0;
     /// Index in the stream of the current frame's first sample.
     int64_t frame_seq = 0;
+    /// Index in the stream of the next sample write_samples() writes.
+    int64_t next_sample_seq() const {
+        return frame_seq + (frame_ptr ? (int64_t)frame_loc : 0);
+    }
 
     // options
     std::string _serial;
