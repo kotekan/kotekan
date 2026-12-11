@@ -20,6 +20,7 @@ Base: `develop` at `41eb1bca1`.
 | #1979 | `jbm/pathfinder-464` | `89744c18d` | 2026-12-01 | 2026-12-02 | Pathfinder kernels for 464 frequencies, with the upchannelization schedule applied to 150 to 1600 MHz. #1979 merged into `eschnett-claude/frb-upchan-fds` (#1976) as `803544608`, not into `develop`; `chord` keeps our regeneration until #1976 merges. The upchan kernels were regenerated with #1987's `upchan.jl` in the merge of `develop` `4396c7942`, and the baseband beamformer kernel with `develop`'s `bb.jl` (#2010) in the merge of `728e22560`; `verify_baseband_beam_power.j2` has 464 frequencies |
 | #2013 | `jbm/bb-int8` | `ec19abea1` | 2026-12-11 | 2026-12-11 | bb.jl: int8 baseband beams for the chord and pathfinder setups; `bb_voltage_scale` in calcBBPhase. The pathfinder kernel is regenerated at 464 frequencies in the merge |
 | #2018 | `jbm/bb-stokes` | `92eebd8a7` | 2026-12-11 | 2026-12-11 | cudaBasebandBeamPower: four polarization products in place of the summed power (on top of #2013) |
+| #2019 | `jbm/bb-fixed-pointing` | `638ea8f5d` | 2026-12-11 | 2026-12-11 | setBBBeams: a tracking beam can have a fixed pointing (`az_deg`, `el_deg`); choco's tracking job sends them |
 | #1984 | `jbm/eigen-baseline-mask` | `dda4452cd` | 2026-12-03 | 2026-12-03 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.

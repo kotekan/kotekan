@@ -8,7 +8,8 @@
   cudaBasebandBeamPower averages |J_X|^2, |J_Y|^2 and the real and imaginary part of
   J_X conj(J_Y) over bb_num_times_per_output samples.
   bufferSend sends frames of [samples_per_data_set / bb_num_times_per_output, 16, num_local_freq, 4]
-  int16, and a record of the pointings ([16, 3]: CIRS RA, Dec, and 1 if the beam is on) at
+  int16, and a record of the pointings ([16, 3]: CIRS RA, Dec, and 1 if the beam is on; azimuth,
+  elevation and 2 for a beam with a fixed pointing) at
   start, after each change and every 10 min, stamped with the first FPGA sample it applies to.
   A beam is off if it is switched off or its target is below the horizon. The beams are
   tracking beams 0 to 15, pointed and switched on and off by

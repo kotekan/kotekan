@@ -126,10 +126,10 @@ bool setBBBeams::update_tracking_beams(nlohmann::json& json) {
         return false;
     }
     for (const TrackingBBBeam& b : beams)
-        if (!std::isfinite(b.ra_cirs_deg) || !std::isfinite(b.dec_cirs_deg)
-            || std::fabs(b.dec_cirs_deg) > 90) {
-            WARN("Rejecting tracking beams update: beam {:d} is at RA {:g}, Dec {:g}", b.id,
-                 b.ra_cirs_deg, b.dec_cirs_deg);
+        if (b.fixed ? !std::isfinite(b.az_deg) || !(b.el_deg > 0 && b.el_deg <= 90)
+                    : !std::isfinite(b.ra_cirs_deg) || !std::isfinite(b.dec_cirs_deg)
+                          || std::fabs(b.dec_cirs_deg) > 90) {
+            WARN("Rejecting tracking beams update: {}", b);
             return false;
         }
     std::lock_guard<std::mutex> lock(tracking_mtx);
@@ -281,17 +281,22 @@ void setBBBeams::main_thread() {
         for (size_t b = 0; b < tracking.size(); b++) {
             beam_id[b + b_off] = tracking.at(b).id;
 
-            // Get the pointing vector in the grid frame for this beam from its RA and DEC.
-            vec3d_t n_grid = tel.vec_cirs_ra_dec_to_grid(tracking.at(b).ra_cirs_deg,
-                                                         tracking.at(b).dec_cirs_deg, eop);
+            // Get the pointing vector in the grid frame for this beam, from its RA and DEC or
+            // from its fixed azimuth and elevation.
+            const TrackingBBBeam& beam = tracking.at(b);
+            const double az = deg2rad * beam.az_deg;
+            const double el = deg2rad * beam.el_deg;
+            const vec3d_t n_grid =
+                beam.fixed ? tel.vec_topo_to_grid({sin(az) * cos(el), cos(az) * cos(el), sin(el)})
+                           : tel.vec_cirs_ra_dec_to_grid(beam.ra_cirs_deg, beam.dec_cirs_deg, eop);
             // The position has no z component, so a target below the horizon cannot be given
-            const bool on = tracking.at(b).active && n_grid[2] > 0;
+            const bool on = beam.active && n_grid[2] > 0;
             // Set the beam position
             beam_pos[2 * (b + b_off) + 0] = on ? n_grid[0] : NAN;
             beam_pos[2 * (b + b_off) + 1] = on ? n_grid[1] : NAN;
-            pointing[3 * (b + b_off) + 0] = tracking.at(b).ra_cirs_deg;
-            pointing[3 * (b + b_off) + 1] = tracking.at(b).dec_cirs_deg;
-            pointing[3 * (b + b_off) + 2] = on;
+            pointing[3 * (b + b_off) + 0] = beam.fixed ? beam.az_deg : beam.ra_cirs_deg;
+            pointing[3 * (b + b_off) + 1] = beam.fixed ? beam.el_deg : beam.dec_cirs_deg;
+            pointing[3 * (b + b_off) + 2] = on ? (beam.fixed ? 2 : 1) : 0;
         }
 
         // Set pos metadata

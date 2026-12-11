@@ -62,6 +62,12 @@ struct TrackingBBBeam {
     double ra_cirs_deg;  /// Right Ascension of beam target in CIRS coordinates, in degrees.
     double dec_cirs_deg; /// Declination of beam target in CIRS coordinates, in degrees.
     bool active = true;  /// False if the beam is switched off. Optional in JSON.
+    /// True if the beam points at a fixed azimuth and elevation and not at a target on the
+    /// sky. In JSON such a beam has `az_deg` and `el_deg` in place of the RA and Dec.
+    bool fixed = false;
+    double az_deg =
+        0; /// Azimuth of a fixed pointing, from geodetic North through East, in degrees.
+    double el_deg = 0; /// Elevation of a fixed pointing above the geodetic horizon, in degrees.
 };
 
 /**

@@ -36,21 +36,30 @@ static const std::uint64_t lifetime = 64;
 static const std::uint64_t seq0 = 1000;
 static const std::vector<int> coarse_freq = {900, 901};
 
-// Where the tracking beam is told to point
+// Where the tracking beam is told to point: at RA and Dec, or at a fixed azimuth (`ra`) and
+// elevation (`dec`)
 struct target {
     double ra, dec;
     bool active = true;
+    bool fixed = false;
 };
 
 static json tracking(const target& t) {
     return {{"tracking_beams",
-             {{{"id", 1}, {"ra_cirs_deg", t.ra}, {"dec_cirs_deg", t.dec}, {"active", t.active}}}}};
+             {{{"id", 1},
+               {t.fixed ? "az_deg" : "ra_cirs_deg", t.ra},
+               {t.fixed ? "el_deg" : "dec_cirs_deg", t.dec},
+               {"active", t.active}}}}};
 }
 
 // The pointing vector of a target in the GRID frame, for the output frame that starts at `seq`
 static vec3d_t grid_vector(const target& t, std::uint64_t seq) {
     // The cast also links CHORDTelescope's registration from the static library
     const auto& tel = Telescope::instance().cast<CHORDTelescope>();
+    if (t.fixed) {
+        const double az = t.ra * M_PI / 180, el = t.dec * M_PI / 180;
+        return tel.vec_topo_to_grid({sin(az) * cos(el), cos(az) * cos(el), sin(el)});
+    }
     return tel.vec_cirs_ra_dec_to_grid(t.ra, t.dec,
                                        tel.get_EOP_at_time_ns(tel.to_time_ns(seq + lifetime / 2)));
 }
@@ -298,6 +307,48 @@ BOOST_AUTO_TEST_CASE(test_update_pointing) {
     update = tracking(t.first);
     BOOST_CHECK(h.stage->update_tracking_beams(update));
     record = h.await_record(t.set, t.first);
+    BOOST_CHECK_EQUAL(record.on, 1);
+
+    // A fixed pointing: the record has the azimuth and the elevation and marks the beam 2, and
+    // the position does not move with time
+    const target south{180, 60, true, true};
+    update = tracking(south);
+    BOOST_CHECK(h.stage->update_tracking_beams(update));
+    record = h.await_record(t.first, south);
+    BOOST_CHECK_EQUAL(record.on, 2);
+    h.check_unchanged(south);
+    const vec3d_t n = grid_vector(south, seq0);
+    BOOST_CHECK(n == grid_vector(south, seq0 + 1000000 * lifetime));
+    // It is where a target at the RA and Dec of that direction is at that time: due south, 30
+    // degrees from the zenith
+    {
+        const auto& tel = Telescope::instance().cast<CHORDTelescope>();
+        const EOP eop = tel.get_EOP_at_time_ns(tel.to_time_ns(seq0 + lifetime / 2));
+        const double c = cos(60 * M_PI / 180), sn = sin(60 * M_PI / 180);
+        double ra, dec;
+        tel.vec_cirs_to_ra_dec(tel.vec_itrs_to_cirs(tel.vec_topo_to_itrs({0, -c, sn}), eop), ra,
+                               dec);
+        const vec3d_t m = grid_vector({ra, dec}, seq0);
+        for (int i = 0; i < 3; ++i)
+            BOOST_CHECK_SMALL(n[i] - m[i], 1e-9);
+    }
+    BOOST_CHECK(h.stage->update_tracking_beams(update = tracking({0, 90, true, true})));
+    record = h.await_record(south, {0, 90, true, true});
+    BOOST_CHECK_EQUAL(record.on, 2);
+
+    // A fixed pointing at or below the horizon is rejected, as is an entry with both kinds of
+    // position
+    json below = tracking({0, 0, true, true});
+    BOOST_CHECK(!h.stage->update_tracking_beams(below));
+    json both = tracking(south);
+    both["tracking_beams"][0]["ra_cirs_deg"] = 10.0;
+    BOOST_CHECK(!h.stage->update_tracking_beams(both));
+    json half = {{"tracking_beams", {{{"id", 1}, {"az_deg", 30.0}}}}};
+    BOOST_CHECK(!h.stage->update_tracking_beams(half));
+
+    // And back to a target
+    BOOST_CHECK(h.stage->update_tracking_beams(update = tracking(t.second)));
+    record = h.await_record({0, 90, true, true}, t.second);
     BOOST_CHECK_EQUAL(record.on, 1);
 }
 

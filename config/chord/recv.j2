@@ -255,7 +255,8 @@ write_bb_power:
 
 # Where the beams pointed: one record from each half at start, after each change and every
 # 10 min. A record is [16, 3]: CIRS RA and Dec in degrees, and 1 if the beam is on, 0 if it is
-# switched off or its target is below the horizon; it has the FPGA_SEQ_NUM it applies from.
+# switched off or its target is below the horizon; for a beam with a fixed pointing, azimuth,
+# elevation and 2; it has the FPGA_SEQ_NUM it applies from.
 # One file per 16 records, i.e. per record of the array.
 bb_pointing_buffer:
     kotekan_buffer: ndarray
