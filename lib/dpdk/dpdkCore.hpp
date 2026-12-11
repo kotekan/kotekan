@@ -192,7 +192,8 @@ protected:
  *                                             packet buffer is nearly full. The link partner
  *                                             must have flow control enabled too. Startup
  *                                             fails if the NIC driver cannot set it; the ice
- *                                             driver (E810) needs DPDK 26.11 or later.
+ *                                             driver (E810) needs DPDK 26.11 or later. Every
+ *                                             port in @c lcore_port_map must have a handler.
  *
  * @par Metrics
  * NIC hardware counters, each with a @c port label. The counters after
@@ -308,6 +309,14 @@ private:
      * @return  0 if it worked, and an error value if it failed.
      */
     int32_t port_init(uint8_t port, uint32_t lcore_id);
+
+    /**
+     * @brief Stops every port in the lcore port mapping.
+     *
+     * A started port that no lcore polls fills its rx ring, and with @c pause_frames it then
+     * pauses its link partner. The lcores must have ended.
+     */
+    void stop_ports();
 
     /**
      * @brief Creates the handers for the ports

@@ -291,6 +291,19 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
         mbuf_pools.push_back(pool);
     }
 
+    // An lcore that finds a port without a handler polls none of its ports. With pause frames
+    // those ports would then pause their link partners for as long as kotekan runs.
+    if (pause_frames) {
+        for (uint32_t port : unique_ports) {
+            if (port < num_system_ports && handlers[port] == nullptr) {
+                throw std::runtime_error(fmt::format(
+                    fmt("DPDK port {:d} is in lcore_port_map but has no handler; pause_frames "
+                        "needs a handler on every port that is started"),
+                    port));
+            }
+        }
+    }
+
     // Init ports referenced in the lcore port mapping
     int i = 0; // Index into lcore_cpu_map
     for (vector<int> ports : lcore_port_map) {
@@ -298,6 +311,7 @@ dpdkCore::dpdkCore(Config& config, const string& unique_name, bufferContainer& b
             // TODO This will fail in a strange way if a port is listed more than once in the
             // config. We should have a check that each port assignment is unique.
             if (port_init(port, lcore_cpu_map.at(i)) != 0) {
+                stop_ports();
                 throw std::runtime_error(fmt::format(fmt("DPDK Cannot init port: {:d}"), port));
             }
         }
@@ -624,8 +638,8 @@ void dpdkCore::update_port_stats() {
 }
 
 dpdkCore::~dpdkCore() {
-    // TODO Make sure DPDK is stopped
-    // Requires an experimental feature not yet the version of DPDK used by kotekan
+    // The lcores have ended: kotekan joins main_thread() before it destroys the stage.
+    stop_ports();
 
     for (auto& pool : mbuf_pools) {
         rte_mempool_free(pool);
@@ -637,6 +651,16 @@ dpdkCore::~dpdkCore() {
             delete handlers[i];
     }
     free(handlers);
+}
+
+void dpdkCore::stop_ports() {
+    for (const vector<uint32_t>& ports : lcore_port_list) {
+        for (uint32_t port : ports) {
+            const int retval = rte_eth_dev_stop(port);
+            if (retval != 0)
+                WARN("Failed to stop port {:d}: {:s}", port, rte_strerror(-retval));
+        }
+    }
 }
 
 int32_t dpdkCore::port_init(uint8_t port, uint32_t lcore_id) {
