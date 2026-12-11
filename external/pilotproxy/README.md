@@ -4,10 +4,9 @@ The CUDA detector core is copied from `cuda/` in
 [WVURAIL/pilotproxy](https://github.com/WVURAIL/pilotproxy). `VENDOR.json` names the upstream revision and
 records each file's SHA-256 digest.
 
-Core 4 names the C API `PilotProxy_*` and the build macros `PILOTPROXY_*`.
-The detector uses a rank-based power ratio; the previous F-statistic names
-did not describe its production statistic. The rename leaves arithmetic and
-runtime bundle fields unchanged.
+The core is version 6. Its C API is `PilotProxy_*` and its build macros are `PILOTPROXY_*`.
+Its only decision entry is `PilotProxy_Compute_FineStatV3_U64`, the fine decision v3 statistic
+`[n_peak, d_rho]`.
 
 The eight upstream files are:
 

@@ -7,9 +7,8 @@
  *
  *     n_peak / d_rho <= word / 2^16,  evaluated as  n_peak * 2^16 <= word * d_rho,
  *
- * with both products formed exactly in 128 bits. This is the test of fine
- * decision v2 (pilotproxy_frac_less in the kernel epilogue) applied to the
- * largest target bin. As in Kotekan's RFI mask, 1 keeps and 0 flags.
+ * with both products formed exactly in 128 bits. As in Kotekan's RFI mask,
+ * 1 keeps and 0 flags.
  * pilot_proxy.fine_decision.fine_keep_v3 is the Python counterpart.
  */
 #ifndef PILOTPROXY_DECISION_H

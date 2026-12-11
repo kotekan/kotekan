@@ -21,13 +21,6 @@ set(PILOTPROXY_C_FUNCTIONS
     PilotProxy_Supports_FinePowers
     PilotProxy_Compute_FusedFine_U64
     PilotProxy_Supports_FusedFine
-    PilotProxy_Compute_FusedFineMask_U64
-    PilotProxy_Supports_FusedFineMask
-    PilotProxy_Compute_FusedFineMaskWithSupport_U64
-    PilotProxy_Supports_FusedFineMaskWithSupport
-    PilotProxy_Compute_FusedFineMaskV2_U64
-    PilotProxy_Compute_FusedFineMaskV2WithSupport_U64
-    PilotProxy_Supports_FusedFineMaskV2
     PilotProxy_Compute_FineStatV3_U64
     PilotProxy_Supports_FineStatV3
     PilotProxy_GetFineSpecs

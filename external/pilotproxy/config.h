@@ -24,7 +24,7 @@
  * when an entry point is removed or an output changes meaning. The minor
  * number changes when an entry point is added.
  */
-#define PILOTPROXY_CORE_VERSION_MAJOR 5
+#define PILOTPROXY_CORE_VERSION_MAJOR 6
 #define PILOTPROXY_CORE_VERSION_MINOR 0
 #define PILOTPROXY_CORE_VERSION_PATCH 0
 

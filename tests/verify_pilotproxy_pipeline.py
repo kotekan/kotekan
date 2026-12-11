@@ -4,8 +4,8 @@
 The raw array layouts and frequency IDs match config/tests/verify_pilotproxy_pipeline.yaml,
 and the timing is read from the frame metadata. The channel
 bindings, preprocessing, weights, and fine calibration are read from the runtime
-bundle. The fine masks and the fine decision v3 statistics are computed with the
-matching PilotProxy reference package.
+bundle. The fine decision v3 statistics are computed with the matching PilotProxy
+reference package. The detector makes no decision, so every mask row is 0.
 
 Usage:
     python3 tests/verify_pilotproxy_pipeline.py --calibrate \
@@ -182,44 +182,17 @@ def expected_row_projections(real, imag, weights_packed):
     return np.stack(projections)
 
 
-def synthetic_calibration(bundle, v3=True):
-    """Write a synthetic fine calibration into every bundle profile.
+def synthetic_calibration(bundle):
+    """Write a synthetic fine decision v3 word into every bundle profile.
 
-    The anchors alternate between an even and an odd fine bin, and the decision
-    version cycles v1, v1, v2, v3 over the profiles (v3 has no anchor or bulk).
-    Without ``v3``, or in a bundle without ``receiver_channel_id_namespace``,
-    which the detector requires for v3, the cycle is v1, v1, v2, v2.
-    The bulk is every second bin more than two fine bins from the anchor, so the
-    designated set and one independent bin on each side are excluded. Physical
-    channel 37 keeps the status ``control``, as the detector requires. The
-    calibration is for tests only.
+    The words alternate between a quarter and four (Q16), so some blocks keep and
+    some are flagged. Physical channel 37 keeps the status ``control``, as the
+    detector requires. The calibration is for tests only.
     """
-    last = "fine_decision_v2"
-    if v3 and "receiver_channel_id_namespace" in bundle:
-        last = "fine_decision_v3"
     for index, row in enumerate(bundle["profiles"]):
-        anchor, half_width = (254 if index % 2 == 0 else 1), 2
-        excluded = {(anchor + offset) % 256 for offset in range(-2, 3)}
-        bulk = [b for b in range(0, 256, 2) if b not in excluded]
-        words = [
-            sum(1 << (b % 64) for b in bulk if b // 64 == word) for word in range(4)
-        ]
-        version = (
-            "fine_decision_v1",
-            "fine_decision_v1",
-            "fine_decision_v2",
-            last,
-        )[index % 4]
-        geometry = {
-            "anchor_bin": anchor,
-            "designated_half_width": half_width,
-            "cfar_rank": len(bulk) // 2,
-            "bulk_mask_words_hex": [f"0x{word:016x}" for word in words],
-        }
         row["fine_calibration"] = {
             "status": "control" if row.get("physical_channel") == 37 else "calibrated",
-            "decision_version": version,
-            **({} if version == "fine_decision_v3" else geometry),
+            "decision_version": "fine_decision_v3",
             "cfar_multiplier_q16": (1 << 14) if index % 2 == 0 else (4 << 16),
             "provenance": {
                 "note": "Synthetic test calibration; not for deployment.",
@@ -279,19 +252,16 @@ def seal_bundle(bundle_dir, pilot_profiles):
 def expected_products(
     block_bytes, freq_ids, bundle, weight_bank, *, num_dishes=NUM_DISHES
 ):
-    """Reference masks, v3 statistics, rank support and fine powers for one detector block.
+    """Reference masks, v3 statistics, fine support and fine powers for one detector block.
 
-    The fine decisions are computed with the fixed-point Python FFT and the
-    integer references of PilotProxy. No GPU output is used to construct the
-    expected products. A row the detector does not evaluate for v3 holds
-    [0, 2^64 - 1]. The fine powers [F, 3, 256] are zero for a frequency
-    without a profile.
+    The statistics are computed with the fixed-point Python FFT and the integer
+    references of PilotProxy. No GPU output is used to construct the expected
+    products. The detector makes no decision, so every mask row is 0 and every
+    support row (-1, -1). A row the detector does not evaluate holds
+    [0, 2^64 - 1]. The fine powers [F, 3, 256] are zero for a frequency without
+    a profile.
     """
-    from pilot_proxy.fine_decision import (
-        FINE_DECISION_V3_VERSION,
-        decision_functions,
-        fine_stat_v3,
-    )
+    from pilot_proxy.fine_decision import FINE_DECISION_VERSION, fine_stat_v3
     from pilot_proxy.fxfft import fine_power_fx
 
     profiles = {
@@ -328,25 +298,13 @@ def expected_products(
             raise ValueError(
                 f"physical channel {profile['physical_channel']} is not calibrated"
             )
-        if calibration["decision_version"] == FINE_DECISION_V3_VERSION:
-            # the detector writes the statistic of every v3 row and leaves its mask 0
-            stat = fine_stat_v3(fine)
-            stats[index] = (stat.n_peak, stat.d_rho)
-            continue
-        decide, _ = decision_functions(calibration["decision_version"])
-        decision = decide(
-            fine,
-            anchor_bin=calibration["anchor_bin"],
-            designated_half_width=calibration["designated_half_width"],
-            bulk_mask=[int(word, 16) for word in calibration["bulk_mask_words_hex"]],
-            cfar_rank=calibration["cfar_rank"],
-            multiplier_q16=calibration["cfar_multiplier_q16"],
-        )
-        if calibration["status"] == "control":
-            # decided, with no mask and no support
-            continue
-        masks[index] = decision.mask
-        support[index] = (int(decision.valid), decision.n_bulk)
+        if calibration["decision_version"] != FINE_DECISION_VERSION:
+            raise ValueError(
+                f"physical channel {profile['physical_channel']} is not "
+                f"{FINE_DECISION_VERSION}"
+            )
+        stat = fine_stat_v3(fine)
+        stats[index] = (stat.n_peak, stat.d_rho)
     return masks, stats, support, fine_powers
 
 

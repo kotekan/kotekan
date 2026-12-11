@@ -3,16 +3,16 @@
   "component": "pilotproxy-detector-core",
   "upstream_repo": "https://github.com/WVURAIL/pilotproxy",
   "upstream_subdir": "cuda",
-  "upstream_commit": "15e5facd4cc7f916aa483431ccd444d23a1e6d49",
+  "upstream_commit": "0017dd7599e609f94b6ba2404a7151f75d44c515",
   "policy": "Files below are byte-identical copies of upstream. Re-vendoring is a pure copy + hash comparison; local edits are not permitted. Fix upstream first, then bump upstream_commit and refresh these digests.",
   "files": {
-    "config.h": "sha256:b82ba9ab243a3e974ce78a86cc17662f18bd547f072427b71eca1f1bc738b1c5",
-    "pilotproxy_detector.h": "sha256:b6a47f5ea7eb550f234accb34a21f2dfed5a8c0ec69f5e160a887b47de7fdb28",
-    "pilotproxy_detector.cu": "sha256:93aef920869c268a8c115a31f3f2a354a69999f6a5513f76214186b8ad2adaae",
+    "config.h": "sha256:cfacec46c5de3f24911c19be09fd3f85b1a6bb7f4d0d042e07cc9f5cfe6a8aa9",
+    "pilotproxy_detector.h": "sha256:e616da6a210ada6f641e8402a41d699a278a6b1501490b3c1133d8a67141d681",
+    "pilotproxy_detector.cu": "sha256:0d5031f4f57acbe33bb17370759bb9b764d5549d88fe240f5218195844ab77be",
     "pilotproxy_reference.h": "sha256:9407e506be061de40efcaedaa8bf35236ad513f43fa4183b719159d705d61c6a",
     "pilotproxy_reference.cpp": "sha256:69c2e466998a14a6597cd06d5ae71cc686c1513f642716eb6c3f03a325a79e8c",
     "fxfft_master_twiddle.h": "sha256:25e3c33ae3819b640604eb9b7ca6c95a5275d794d70a7f39e3d74301bb188c49",
     "fxfft256_ref.c": "sha256:8da20a49eb56816f66730cc045347c560e374895a18e07097a8fa9b99b3fc1e4",
-    "pilotproxy_decision.h": "sha256:b0588fbf0e0b7464b50abc1a08058451da003fa4c4104421b7852b1e8a1f6382"
+    "pilotproxy_decision.h": "sha256:418bd3ef58d7002fd4e0e2db8879b93f622a48fd0295ce9a260afcc8e0d9f543"
   }
 }
