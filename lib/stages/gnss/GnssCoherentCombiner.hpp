@@ -95,6 +95,10 @@
  * @conf bit_export          Bool (default false). Publish nav_obs in get_status.
  * @conf bit_export_track    Int (default 0). Half-width in bits of the local carrier phase that
  *                           each exported bit is decided against; 0 = the window's one phase.
+ * @conf adr_full_cycle      Bool (default false). Accumulate adr_cycles from the plain
+ *                           consecutive-record product instead of its square, so the ADR has
+ *                           whole-cycle ambiguity. Only for a pilot whose replica carries its
+ *                           overlay: a nav-bit or overlay sign flip would slip it by half a cycle.
  * @conf reset_on_prn_change Bool (default true). When a slot's records carry a new PRN (a live
  *                           swap), its state restarts cold, as GnssGpuRecordAssemble's does.
  * @conf chain               String, set by each row of @c chains. The row's broker chain (e.g.

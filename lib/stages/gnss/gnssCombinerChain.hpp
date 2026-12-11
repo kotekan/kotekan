@@ -204,6 +204,7 @@ private:
     bool _reset_on_prn_change; ///< cold-reset a slot when its PRN changes
     int _emit_every;           ///< records between emits (output cadence)
     int _navwipe_bit_records;  ///< records per nav bit (0 = no wipe)
+    bool _adr_full_cycle;      ///< ADR from the plain record product (pilots), not its square
     /// Shared secondary overlay wiped ahead of the nav-bit wipe; empty if unused.
     std::vector<int8_t> _secondary;
     /// F-engine FFT length (samples per hop), used only to turn GnssChanMetadata::sample_seq, an

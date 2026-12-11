@@ -213,6 +213,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _bit_export = config.get_default<bool>(cfg_path, "bit_export", false);
     _bit_export_track = config.get_default<int>(cfg_path, "bit_export_track", 0);
     _reset_on_prn_change = config.get_default<bool>(cfg_path, "reset_on_prn_change", true);
+    _adr_full_cycle = config.get_default<bool>(cfg_path, "adr_full_cycle", false);
     if (_bit_export)
         _st_nav_obs.assign(_n_prn, {});
 
@@ -460,8 +461,8 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
             // chips.
             const double dt_c = utc_p - car_prev_utc[p];
             if (car_prev_utc[p] > 0.0 && dt_c > 0.0 && dt_c < 0.050) {
-                std::complex<double> prod = A * std::conj(car_prev[p]);
-                prod *= prod;
+                const std::complex<double> prod1 = A * std::conj(car_prev[p]);
+                const std::complex<double> prod = prod1 * prod1;
                 car_S[p] += prod;
                 car_dt[p] += dt_c;
                 car_n[p] += 1;
@@ -485,7 +486,10 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     // phase is physical. With the wrong sign the ADR rate is off by twice
                     // the satellite's mean carrier residual, which is invisible while the
                     // carrier loop holds the residual near zero.
-                    const double dres = std::arg(prod) / (2.0 * M_PI * 2.0);
+                    // On a pilot whose replica carries the overlay, A keeps its sign and
+                    // the plain product (+-0.5 cycles per record) gives whole cycles.
+                    const double dres = _adr_full_cycle ? std::arg(prod1) / (2.0 * M_PI)
+                                                        : std::arg(prod) / (2.0 * M_PI * 2.0);
                     _adr_cyc[p] += dcmd - dres;
                     _res_cyc[p] += dres;
                     // The commanded-trim increment (slot 19) follows the ADR's arc
@@ -1310,6 +1314,8 @@ nlohmann::json CombinerChain::get_status() {
                          // id, its length in records, and how long it has held (s). 0 cycles
                          // with a new arc id means the arc just restarted.
                          {"adr_cycles", _st_adr[p]},
+                         // Whole-cycle ADR (adr_full_cycle); else ambiguous by half cycles.
+                         {"adr_full_cycle", _adr_full_cycle},
                          // The residual half of the ADR alone (sum of measured dres, same arc).
                          // Its change over adr_records across a poll span is a mHz-class
                          // carrier-rate measurement with no commanded integral in it; the
