@@ -215,11 +215,11 @@ write_dtv:
 {% endif %}
 
 {% if bb_enabled %}
-# Baseband beam power from the X-engine halves (bb.j2): frames of
-# 8192 / bb_num_times_per_output time samples, 16 beams and a half's num_local_freq
-# frequencies, 24 per second from each of 16 halves, written as they come with each frame's
+# Baseband beam polarization products from the X-engine halves (bb.j2): frames of
+# 8192 / bb_num_times_per_output time samples, 16 beams, a half's num_local_freq
+# frequencies and 4 products (|J_X|^2, |J_Y|^2, Re and Im of J_X conj(J_Y)), 24 per second from each of 16 halves, written as they come with each frame's
 # metadata (FPGA_SEQ_NUM and the frequencies identify the half). The shape and the port must
-# match bb.j2. At bb_num_times_per_output 256 this is 182 MB/s, 15.7 TB a day.
+# match bb.j2. At bb_num_times_per_output 1024 this is 182 MB/s, 15.7 TB a day.
 bb_power_pool:
     kotekan_metadata_pool: chordMetadata
     num_metadata_objects: 2200
@@ -227,11 +227,11 @@ bb_power_pool:
 bb_power_buffer:
     kotekan_buffer: ndarray
     num_frames: 2048
-    value_type: uint16
-    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ bb_num_beams }}, {{ num_local_freq }}]
+    value_type: int16
+    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ bb_num_beams }}, {{ num_local_freq }}, 4]
     quantity_name: "bb_power"
-    dimnames: ["Tbp", "B", "F"]
-    dimscalings: [{{ bb_num_times_per_output }}, 1, 1]
+    dimnames: ["Tbp", "B", "F", "PP"]
+    dimscalings: [{{ bb_num_times_per_output }}, 1, 1, 1]
     metadata_pool: bb_power_pool
 
 buffer_recv_bb_power:
@@ -249,7 +249,7 @@ write_bb_power:
     acq_dir: true
     file_name: bb_power
     prefix_hostname: false
-    # 16 halves send 382 frames a second: 4096 frames are 10.7 s, 1.9 GB at 256.
+    # 16 halves send 382 frames a second: 4096 frames are 10.7 s, 1.9 GB at 1024.
     frames_per_file: 4096
     record_per_frame_metadata: true
 

@@ -19,6 +19,7 @@ Base: `develop` at `19506d14b`.
 | #1903 | `jbm/incoherent-search` | `05775d56c` | 2026-11-17 | 2026-12-09 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
 | #1979 | `jbm/pathfinder-464` | `89744c18d` | 2026-12-01 | 2026-12-02 | Pathfinder kernels for 464 frequencies, with the upchannelization schedule applied to 150 to 1600 MHz. #1979 merged into `eschnett-claude/frb-upchan-fds` (#1976) as `803544608`, not into `develop`; `chord` keeps our regeneration until #1976 merges. The upchan kernels were regenerated with #1987's `upchan.jl` in the merge of `develop` `4396c7942`, and the baseband beamformer kernel with `develop`'s `bb.jl` (#2010) in the merge of `728e22560`; `verify_baseband_beam_power.j2` has 464 frequencies |
 | #2013 | `jbm/bb-int8` | `ec19abea1` | 2026-12-11 | 2026-12-11 | bb.jl: int8 baseband beams for the chord and pathfinder setups; `bb_voltage_scale` in calcBBPhase. The pathfinder kernel is regenerated at 464 frequencies in the merge |
+| #2018 | `jbm/bb-stokes` | `92eebd8a7` | 2026-12-11 | 2026-12-11 | cudaBasebandBeamPower: four polarization products in place of the summed power (on top of #2013) |
 | #1984 | `jbm/eigen-baseline-mask` | `dda4452cd` | 2026-12-03 | 2026-12-03 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
@@ -28,6 +29,6 @@ The PR branches carry the site config they need, so config/chord in `chord` is `
 | Commit | Files | Change |
 |---|---|---|
 | `12f44fcb5` | `CHORD_BRANCH.md`, `AGENTS.md` | This file and the chord workflow notes |
-| `f74eefb93`, the merge of #1970 and the merge of `develop` `728e22560` | `config/chord/{bb,telescope,pathfinder,recv}.j2` | Baseband tracking beams (`bb_enabled`, off by default); site config, not in a PR because it uses #1849's gains buffer. Since the merge of `728e22560`, `bb.j2` has #2010's scale ring buffer; since the merge of #2013, `bb_voltage_scale` 0.33 in place of `bb_gain` |
+| `f74eefb93`, the merge of #1970 and the merge of `develop` `728e22560` | `config/chord/{bb,telescope,pathfinder,recv}.j2` | Baseband tracking beams (`bb_enabled`, off by default); site config, not in a PR because it uses #1849's gains buffer. Since the merge of `728e22560`, `bb.j2` has #2010's scale ring buffer; since the merge of #2013, `bb_voltage_scale` 0.33 in place of `bb_gain`; since the merge of #2018, the power buffers are int16 with the `PP` axis and `bb_num_times_per_output` defaults to 1024 |
 | `7ea202789` | `config/chord/{pathfinder,recv}.j2` | N2AutoSpectrum reads the subset N2; the X-engines no longer send the full N2 |
 | `838828e36` | `lib/stages/N2AutoSpectrum.{cpp,hpp}`, `tests/boost/test_N2AutoSpectrum.cpp` | N2AutoSpectrum leaves the Missing elements' columns NaN for a DishInputs input; chord-only by choice, no PR to `develop` |
