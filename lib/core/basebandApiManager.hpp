@@ -143,6 +143,8 @@ public:
      *     Uncertainty on dispersion measure, in pc cm-3.
      *   - file_path : string
      *     the path relative to the archiver root where the baseband files should be saved
+     *   - beamformed : boolean, optional, default false
+     *     Dump the beams that `basebandDumpBeamformer` forms from the inputs, not the inputs
      *
      * On successful completion, sends over `conn` a JSON dictionary with keys
      * frequency indexes handled on the node, with the values another dictionary
