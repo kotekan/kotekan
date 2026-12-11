@@ -2,7 +2,7 @@
 # This file has been generated automatically by `bb.jl`.
 # Do not modify this file, your changes will be lost.
 
-@inbounds begin #= /tmp/jmertens-chord-bb-int8/julia/kernels/bb.jl:1074 =#
+@inbounds begin #= /tmp/jmertens-chord-2013/julia/kernels/bb.jl:1091 =#
     info = 1
     info_memory[(IndexSpaces.add(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 1), 32), 1), 1), 32), 1), IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_blockidx()::Int32, 0, 464), 1), 464), 1), 1), 464), 128), IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_warpidx()::Int32, 0, 4), 1), 4), 1), 1), 4), 32)) + 0) + 0x01] =
         info
