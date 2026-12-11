@@ -238,6 +238,13 @@ class Render:
             if n != 1:
                 raise SystemExit("site_render: expected one %s stage for stage_cores, found %d" % (kind, n))
         hdr = "# Rendered by scripts/gnss/site/standalone/drao/site_render.py for %s from config/bladerf_gnss.yaml.\n" % self.node["node"]
+        # NODE.yaml root_config: keys at the config's root, which every stage that looks one up reads
+        # (kotekan searches a stage's block, then its parents). They go after the document marker.
+        root = "".join("%s: %s  # NODE.yaml root_config\n" % (k, v) for k, v in (self.node.get("root_config") or {}).items())
+        if root:
+            txt, n = re.subn(r"^---\n", lambda m: m.group(0) + root, txt, count=1, flags=re.M)
+            if n != 1:
+                raise SystemExit("site_render: expected a '---' line in bladerf_gnss.yaml for root_config")
         return hdr + txt
 
     def broker_config(self):

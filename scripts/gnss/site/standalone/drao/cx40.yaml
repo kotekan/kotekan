@@ -78,3 +78,10 @@ local_logs: [sa-kotekan, sa-broker]
 stage_config:
     bladeRFInput:
         max_gap_fill_ms: 3000
+# Keys at the kotekan config's root (site_render's root_config). The ADR capture (KV 12-11, "capture first, then
+# fix"): every combiner writes its records ~1 s either side of each bladeRF dropout, at most 20 per run, to the
+# local disk (the files are ~5-15 MB each, one per combiner per dropout).
+root_config:
+    adr_capture_dir: /var/tmp/kvand-sa/adrcap
+    adr_capture_records: 1000
+    adr_capture_max: 20
