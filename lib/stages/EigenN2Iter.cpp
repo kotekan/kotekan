@@ -16,7 +16,6 @@
 #include "fmt.hpp"      // for format, fmt
 #include "gsl-lite.hpp" // for span
 
-#include <algorithm>     // for find, min
 #include <atomic>        // for atomic_bool
 #include <blaze/Blaze.h> // for setNumThreads
 #include <cblas.h>       // for openblas_set_num_threads
@@ -131,7 +130,8 @@ EigenN2Iter::EigenN2Iter(Config& config, const std::string& unique_name,
         // Frame element i is the telescope's i-th connected element for the compact
         // DishInputs layout, and array element i otherwise.
         const Telescope& tel = Telescope::instance();
-        const ElementOrder order = tel.fiducial_element_order();
+        const ElementOrder order = config.get_default<ElementOrder>(unique_name, "input_order",
+                                                                    tel.fiducial_element_order());
         std::vector<uint64_t> elements;
         if (in_desc->get_n2_layout() == N2Layout::DishInputs) {
             const CHORDTelescope* const chord_tel = dynamic_cast<const CHORDTelescope*>(&tel);
@@ -260,15 +260,11 @@ void EigenN2Iter::main_thread() {
 
             calculate_mask(num_elements, applied_flags, mask);
 
-            // Count the elements neither the flags nor the config masks out.
+            // Count the elements the mask leaves a product for.
             num_good_elements = 0;
             for (uint32_t i = 0; i < num_elements; i++) {
-                if (applied_flags[i] == 0.0f)
-                    continue;
-                if (std::find(_exclude_inputs.begin(), _exclude_inputs.end(), i)
-                    != _exclude_inputs.end())
-                    continue;
-                num_good_elements++;
+                if (blaze::sum(blaze::column(mask, i)) > 0.0f)
+                    num_good_elements++;
             }
 
             masked_elements_metric.set(num_elements - num_good_elements);

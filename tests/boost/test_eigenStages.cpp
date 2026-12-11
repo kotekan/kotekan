@@ -749,10 +749,17 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_dish_inputs) {
     check_phase_vector(evec, {}, 4, 1e-3, 1e-3);
 }
 
-// With min_baseline_m, the products of feeds closer than that do not reach the
-// decomposition. The feed positions must be those of the telescope's connected elements,
-// which for a compact DishInputs frame are not the frame's own indices.
-BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
+struct MinBaselineResult {
+    size_t num_short;
+    float eval;
+    float erms;
+    std::vector<std::complex<float>> evec;
+};
+
+// Run EigenN2Iter with min_baseline_m on one DishInputs frame of a row of 8 dishes, one of
+// them Missing, with the elements in input_order: rank-1 vis(a, b) = e^{i(a-b)}, with power
+// added to every product of feeds closer than the minimum baseline.
+static MinBaselineResult run_min_baseline(double min_baseline_m, ElementOrder input_order) {
     ensure_n2metadata_registered();
 
     const size_t num_dishes = 8;
@@ -769,13 +776,16 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
     cfg["n2buf"]["num_ev"] = 1;
     cfg["n2buf"]["n2_layout"] = "DishInputs";
 
-    cfg["eigen_mb"]["kotekan_stage"] = "EigenN2Iter";
-    cfg["eigen_mb"]["in_buf"] = "in_buf";
-    cfg["eigen_mb"]["out_buf"] = "out_buf";
-    cfg["eigen_mb"]["num_ev_conv"] = 1;
-    cfg["eigen_mb"]["max_iterations"] = 200;
-    // Dishes are 6.3 m apart: mask each dish with itself and with its neighbours
-    cfg["eigen_mb"]["min_baseline_m"] = 7.0;
+    // A name of its own for each run: the stage's metrics are registered under it
+    static std::atomic<int> run_counter{0};
+    const std::string eigen_name = "eigen_mb_" + std::to_string(run_counter++);
+    cfg[eigen_name]["kotekan_stage"] = "EigenN2Iter";
+    cfg[eigen_name]["in_buf"] = "in_buf";
+    cfg[eigen_name]["out_buf"] = "out_buf";
+    cfg[eigen_name]["num_ev_conv"] = 1;
+    cfg[eigen_name]["max_iterations"] = 200;
+    cfg[eigen_name]["min_baseline_m"] = min_baseline_m;
+    cfg[eigen_name]["input_order"] = input_order;
 
     cfg["dataset_manager"]["enable_state_caching"] = false;
     cfg["dataset_manager"]["use_dataset_broker"] = false;
@@ -802,8 +812,7 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
 
     const auto* tel = dynamic_cast<const CHORDTelescope*>(&Telescope::instance());
     BOOST_REQUIRE(tel != nullptr);
-    const std::vector<uint64_t> connected =
-        tel->get_connected_elements(tel->fiducial_element_order());
+    const std::vector<uint64_t> connected = tel->get_connected_elements(input_order);
     BOOST_REQUIRE_EQUAL(connected.size(), n);
     auto desc = std::make_shared<kotekan::N2FrameDesc>(conf, "/n2buf");
     BOOST_REQUIRE_EQUAL(desc->get_num_elements(), n);
@@ -820,31 +829,32 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
     bc.add_buffer("in_buf", &in_buf);
     bc.add_buffer("out_buf", &out_buf);
 
-    EigenN2Iter stage(conf, "/eigen_mb", bc);
+    EigenN2Iter stage(conf, "/" + eigen_name, bc);
     stage.start();
 
-    // One frame: rank-1 vis(a, b) = e^{i(a-b)} over the compact element axis, with
-    // power added to every product of feeds closer than the minimum baseline.
     BOOST_REQUIRE(in_buf.wait_for_empty_frame("test-producer", 0) != nullptr);
     in_buf.allocate_new_metadata_object(0);
     auto meta = get_N2_metadata(&in_buf, 0);
     meta->freq_id = 0;
     meta->fpga_start_tick = 100;
     meta->frame_length_fpga_ticks = 100;
-    size_t num_short = 0;
+    MinBaselineResult res{0, 0.0f, 0.0f, std::vector<std::complex<float>>(n)};
     {
         N2FrameView fv(&in_buf, 0);
         fv.zero_frame();
         const auto& prods = desc->get_product_list();
+        // The element index is dish + num_dishes * polarization in CHORDBeamformer order
+        // and polarization + 2 * dish in CHORDEarly order. Dishes are 6.3 m apart.
+        const bool early = input_order == ElementOrder::CHORDEarly;
         for (size_t p = 0; p < prods.size(); ++p) {
             const size_t a = prods[p].input_a, b = prods[p].input_b;
             fv.vis[p] = std::polar(1.0f, float(a) - float(b));
             fv.weight[p] = 1.0f;
-            // In the fiducial order the element index is dish + num_dishes * polarization
-            const int64_t dish_a = connected[a] % num_dishes, dish_b = connected[b] % num_dishes;
-            if (std::abs(dish_a - dish_b) <= 1) {
+            const int64_t dish_a = early ? connected[a] / 2 : connected[a] % num_dishes;
+            const int64_t dish_b = early ? connected[b] / 2 : connected[b] % num_dishes;
+            if (std::abs(dish_a - dish_b) * 6.3 < min_baseline_m) {
                 fv.vis[p] += 5.0f;
-                num_short++;
+                res.num_short++;
             }
         }
         for (size_t i = 0; i < n; ++i) {
@@ -852,8 +862,6 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
             fv.gain[i] = 1.0f;
         }
     }
-    // Each element with itself, 7 dishes across polarizations, 5 pairs of neighbours
-    BOOST_REQUIRE_EQUAL(num_short, n + 7 + 4 * 5);
     in_buf.mark_frame_full("test-producer", 0);
 
     const auto timeout = std::chrono::steady_clock::now() + std::chrono::seconds(60);
@@ -868,10 +876,36 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
     stage.join();
 
     N2FrameView out(&out_buf, 0);
-    BOOST_CHECK_GT(out.erms, 0.0f); // converged
-    BOOST_CHECK_CLOSE(out.eval[0], float(n), 1.0);
-    std::vector<std::complex<float>> evec(n);
+    res.eval = out.eval[0];
+    res.erms = out.erms;
     for (size_t i = 0; i < n; ++i)
-        evec[i] = out.evec[i];
-    check_phase_vector(evec, {}, n, 1e-3, 1e-3);
+        res.evec[i] = out.evec[i];
+    return res;
+}
+
+// With min_baseline_m, the products of feeds closer than that do not reach the
+// decomposition. The feed positions must be those of the telescope's connected elements,
+// which for a compact DishInputs frame are not the frame's own indices, in the frames'
+// element order.
+BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline) {
+    for (const ElementOrder order : {ElementOrder::CHORDBeamformer, ElementOrder::CHORDEarly}) {
+        // 7 m masks each dish with itself and with its neighbours
+        const MinBaselineResult res = run_min_baseline(7.0, order);
+        const size_t n = res.evec.size();
+        // Each element with itself, 7 dishes across polarizations, 5 pairs of neighbours
+        BOOST_REQUIRE_EQUAL(res.num_short, n + 7 + 4 * 5);
+        BOOST_CHECK_GT(res.erms, 0.0f); // converged
+        BOOST_CHECK_CLOSE(res.eval, float(n), 1.0);
+        check_phase_vector(res.evec, {}, n, 1e-3, 1e-3);
+    }
+}
+
+// A min_baseline_m longer than every baseline leaves no product to decompose, so the frame
+// is reported as failed.
+BOOST_AUTO_TEST_CASE(eigenN2Iter_min_baseline_masks_everything) {
+    const MinBaselineResult res = run_min_baseline(100.0, ElementOrder::CHORDBeamformer);
+    const size_t n = res.evec.size();
+    BOOST_REQUIRE_EQUAL(res.num_short, n * (n + 1) / 2);
+    BOOST_CHECK_EQUAL(res.eval, 0.0f);
+    BOOST_CHECK_LT(res.erms, 0.0f);
 }
