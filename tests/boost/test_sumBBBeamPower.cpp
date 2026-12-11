@@ -1,0 +1,259 @@
+#define BOOST_TEST_MODULE "test_sumBBBeamPower"
+
+#include "Config.hpp"                // for Config
+#include "NDArray.hpp"               // for GenericNDArray
+#include "buffer.hpp"                // for Buffer
+#include "bufferContainer.hpp"       // for bufferContainer
+#include "chordMetadata.hpp"         // for get_chord_metadata
+#include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
+#include "metadataFactory.hpp"       // for metadataFactory
+#include "sumBBBeamPower.hpp"        // for sumBBBeamPower
+
+#include "json.hpp" // for json
+
+#include <algorithm>                         // for copy, fill, max
+#include <boost/test/included/unit_test.hpp> // for BOOST_CHECK_EQUAL, BOOST_REQUIRE
+#include <cmath>                             // for llround, sqrt
+#include <map>                               // for map
+#include <memory>                            // for shared_ptr
+#include <random>                            // for mt19937
+#include <stdint.h>                          // for int16_t, int32_t, int64_t, uint8_t
+#include <string>                            // for string
+#include <time.h>                            // for timespec, clock_gettime
+#include <vector>                            // for vector
+
+using kotekan::bufferContainer;
+using kotekan::Config;
+using kotekan::metadataFactory;
+using json = nlohmann::json;
+
+BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
+
+static const int num_times = 4;
+static const int num_beams = 3;
+static const int num_freq = 3;
+static const int64_t in_downsampling = 256;
+static const int64_t frame_length = num_times * in_downsampling;
+static const std::vector<int> freq_ids = {1600, 2048, 2049};
+
+static std::mt19937 rng(1);
+
+static int random_int(int low, int high) {
+    return std::uniform_int_distribution<int>(low, high)(rng);
+}
+
+static json beam_outputs(const std::vector<json>& beams) {
+    json block;
+    block["beam_outputs"] = beams;
+    return block;
+}
+
+static json beam(bool write, int64_t num_times_per_output, double truncation = 0) {
+    return {{"write", write},
+            {"num_times_per_output", num_times_per_output},
+            {"truncation", truncation}};
+}
+
+struct Harness {
+    Config config;
+    metadataFactory mfac;
+    std::map<std::string, std::shared_ptr<metadataPool>> pools;
+    Buffer in, out;
+    bufferContainer bc;
+    int in_id = 0, out_id = 0;
+    // The input frames [Tbp][B][F][4] by frame number
+    std::map<int64_t, std::vector<int16_t>> frames;
+
+    static Config make_config(const json& outputs) {
+        json cfg;
+        cfg["type"] = "config";
+        cfg["log_level"] = "ERROR";
+        cfg["cpu_affinity"] = std::vector<int>{0};
+        cfg["chord_pool"] = {{"kotekan_metadata_pool", "chordMetadata"},
+                             {"num_metadata_objects", 64}};
+        cfg["sum"] = {{"kotekan_stage", "sumBBBeamPower"},
+                      {"in_buf", "power"},
+                      {"out_buf", "beam_power"},
+                      {"beam_outputs", outputs.at("beam_outputs")}};
+        Config config;
+        config.update_config(cfg);
+        return config;
+    }
+
+    Harness(const json& outputs) :
+        config(make_config(outputs)), mfac(config), pools(mfac.build_pools()),
+        in(8, num_times * num_beams * num_freq * 4 * 2, pools["chord_pool"], "power", "standard", 0,
+           false, false, std::vector<int>{}, true),
+        out(16, num_times * num_freq * 4 * 4, pools["chord_pool"], "beam_power", "standard", 0,
+            false, false, std::vector<int>{}, true) {
+        in.ensure_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::int16, "bb_power", {num_times, num_beams, num_freq, 4},
+            {"Tbp", "B", "F", "PP"}, {in_downsampling, 1, 1, 1}));
+        in.register_producer("test");
+        out.register_consumer("test");
+        bc.add_buffer("power", &in);
+        bc.add_buffer("beam_power", &out);
+    }
+
+    // Feed input frame `frame_number`. About one bin in `zero_one_in` has no valid sample.
+    void feed(int64_t frame_number, int zero_one_in = 0) {
+        std::vector<int16_t> values(num_times * num_beams * num_freq * 4);
+        for (std::size_t i = 0; i < values.size(); i += 4) {
+            const bool zero = zero_one_in && random_int(1, zero_one_in) == 1;
+            values[i] = zero ? 0 : random_int(2000, 4000);
+            values[i + 1] = zero ? 0 : random_int(2000, 4000);
+            values[i + 2] = zero ? 0 : random_int(-3000, 3000);
+            values[i + 3] = zero ? 0 : random_int(-3000, 3000);
+        }
+        frames[frame_number] = values;
+        const int id = in_id++ % in.num_frames;
+        uint8_t* frame = in.wait_for_empty_frame("test", id);
+        BOOST_REQUIRE(frame != nullptr);
+        std::copy(values.begin(), values.end(), (int16_t*)frame);
+        in.allocate_new_metadata_object(id);
+        auto meta = get_chord_metadata(&in, id);
+        meta->set_from_frame_desc(in.get_frame_desc<kotekan::GenericNDArray>());
+        meta->set_fpga_seq_num(frame_number * frame_length);
+        meta->set_coarse_freq(freq_ids);
+        in.mark_frame_full("test", id);
+    }
+
+    // The sum and the number of input bins of an output value, from the frames fed
+    void expected(int b, int64_t k, int64_t output_frame, int t_out, int f, int64_t sum[4],
+                  int& count) const {
+        count = 0;
+        std::fill(sum, sum + 4, 0);
+        for (int64_t bin = t_out * k; bin < (t_out + 1) * k; ++bin) {
+            const auto it = frames.find(output_frame * k + bin / num_times);
+            if (it == frames.end())
+                continue;
+            const int16_t* v =
+                it->second.data() + (((bin % num_times) * num_beams + b) * num_freq + f) * 4;
+            if (v[0] == 0 && v[1] == 0)
+                continue;
+            for (int p = 0; p < 4; ++p)
+                sum[p] += v[p];
+            ++count;
+        }
+    }
+
+    // Wait for the next output frame and check that it is beam `b`'s output frame
+    // `output_frame`; return the largest error over the noise
+    double check(int b, int64_t k, int64_t output_frame, double truncation = 0) {
+        timespec timeout;
+        clock_gettime(CLOCK_REALTIME, &timeout);
+        timeout.tv_sec += 5;
+        const int id = out_id++ % out.num_frames;
+        BOOST_REQUIRE_EQUAL(out.wait_for_full_frame_timeout("test", id, timeout), 0);
+        const int32_t* v = (const int32_t*)out.wait_for_full_frame("test", id);
+        const auto meta = get_chord_metadata(&out, id);
+        BOOST_CHECK_EQUAL(meta->get_beam_id(), b);
+        BOOST_CHECK_EQUAL(meta->get_fpga_seq_num(), output_frame * k * frame_length);
+        BOOST_CHECK_EQUAL(meta->get_time_downsampling_fpga(), k * in_downsampling);
+        BOOST_CHECK(meta->get_coarse_freq() == freq_ids);
+        BOOST_CHECK_EQUAL(meta->get_name(), "bb_beam_power");
+        BOOST_CHECK_EQUAL(meta->dims, 3);
+
+        double max_error = 0;
+        for (int t = 0; t < num_times; ++t)
+            for (int f = 0; f < num_freq; ++f) {
+                int64_t sum[4];
+                int count;
+                expected(b, k, output_frame, t, f, sum, count);
+                double exact[4] = {0, 0, 0, 0};
+                for (int p = 0; p < 4 && count; ++p)
+                    exact[p] = std::llround(double(sum[p]) * k / count);
+                const double num_samples = double(count) * in_downsampling;
+                const double cross = std::sqrt(exact[0] * exact[1] / (2 * num_samples));
+                const double noise[4] = {exact[0] / std::sqrt(num_samples),
+                                         exact[1] / std::sqrt(num_samples), cross, cross};
+                for (int p = 0; p < 4; ++p) {
+                    const double error = std::abs(v[(t * num_freq + f) * 4 + p] - exact[p]);
+                    if (truncation == 0 || count == 0)
+                        BOOST_CHECK_EQUAL(error, 0);
+                    else
+                        max_error = std::max(max_error, error / noise[p]);
+                }
+            }
+        out.mark_frame_empty("test", id);
+        return max_error;
+    }
+
+    // True if no output frame comes within 0.2 s
+    bool no_output() {
+        timespec timeout;
+        clock_gettime(CLOCK_REALTIME, &timeout);
+        timeout.tv_nsec += 200000000;
+        timeout.tv_sec += timeout.tv_nsec / 1000000000;
+        timeout.tv_nsec %= 1000000000;
+        return out.wait_for_full_frame_timeout("test", out_id % out.num_frames, timeout) != 0;
+    }
+};
+
+// Stops the stage's thread before the stage is destroyed
+struct shutdown_buffers {
+    Harness& h;
+    ~shutdown_buffers() {
+        h.in.send_shutdown_signal();
+        h.out.send_shutdown_signal();
+    }
+};
+
+BOOST_AUTO_TEST_CASE(test_sum) {
+    // Beam 0 at the input's cadence, beam 1 sums 2 bins, beam 2 is not written
+    Harness h(beam_outputs({beam(true, 1), beam(true, 2), beam(false, 1)}));
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    h.feed(10);
+    h.check(0, 1, 10);
+    h.feed(11, 4);
+    h.check(0, 1, 11);
+    h.check(1, 2, 5);
+    BOOST_CHECK(h.no_output());
+
+    // Input frame 13 is missing: beam 1's frame of 12 and 13 comes when 14 does
+    h.feed(12);
+    h.check(0, 1, 12);
+    BOOST_CHECK(h.no_output());
+    h.feed(14);
+    h.check(0, 1, 14);
+    h.check(1, 2, 6);
+    h.feed(15);
+    h.check(0, 1, 15);
+    h.check(1, 2, 7);
+
+    // Beam 2 goes on with 3 bins per sample and beam 0 off. Beam 1 gets a truncation.
+    json update = beam_outputs({beam(false, 1), beam(true, 2, 0.5), beam(true, 3)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    h.feed(16);
+    h.feed(17);
+    const double max_error = h.check(1, 2, 8, 0.5);
+    BOOST_CHECK_LE(max_error, 0.5);
+    // The truncation changed the values
+    BOOST_CHECK_GT(max_error, 0.1);
+    // Beam 2's frame of 15, 16 and 17 has the two it was on for
+    h.frames.erase(15);
+    h.check(2, 3, 5);
+
+    // A change of the output ends the frame in the making
+    h.feed(18);
+    update = beam_outputs({beam(false, 1), beam(false, 2), beam(true, 3)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    h.feed(19);
+    h.frames.erase(19);
+    h.check(1, 2, 9, 0.5);
+    BOOST_CHECK(h.no_output());
+
+    json wrong_count = beam_outputs({beam(true, 1)});
+    BOOST_CHECK(!stage.update_beam_outputs(wrong_count));
+    json zero = beam_outputs({beam(true, 0), beam(true, 1), beam(true, 1)});
+    BOOST_CHECK(!stage.update_beam_outputs(zero));
+    json too_long = beam_outputs({beam(true, 65537), beam(true, 1), beam(true, 1)});
+    BOOST_CHECK(!stage.update_beam_outputs(too_long));
+    json negative = beam_outputs({beam(true, 1, -1), beam(true, 1), beam(true, 1)});
+    BOOST_CHECK(!stage.update_beam_outputs(negative));
+    json missing = beam_outputs({{{"write", true}}, beam(true, 1), beam(true, 1)});
+    BOOST_CHECK(!stage.update_beam_outputs(missing));
+}
