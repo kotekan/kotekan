@@ -12,10 +12,12 @@ the broadcast orbit, and clk_s = af0 + offset, the broadcast bias being the send
 offset as GPS's af0 is, and offset (--clock-offset-us) one constant for the receiver. Satellites
 share codes, so each issue takes its name and code fields from the TLE record of its PRN that
 flies where the issue puts it, on whichever of the two shells that is. The satellites outside
-the almanac (sender IDs 109 and up) send only fill pages, which are skipped. A TLE segment is
-cut around the decoded arcs, so the TLE still covers the rest of the pass. The output is
-rewritten (atomically) whenever an issue or the TLE table changes; the broker reloads it by
-mtime (gw-table).
+the almanac (sender IDs 109 and up) send only fill pages, which are skipped. An issue's arc is
+cut to where its sender is above the horizon at the site (--site, CHORD's by default): the fit
+arc can outlast the sender's pass, and past its set another satellite on the code is the one
+up. A TLE segment is cut around the decoded arcs, so the TLE still covers the rest of the pass.
+The output is rewritten (atomically) whenever an issue or the TLE table changes; the broker
+reloads it by mtime (gw-table).
 
 With --site-live (gw_pass_feed.py's outbox: per-pass terms the site receiver measures on the
 satellites it tracks, schema site-gw-live/1) the table takes the site's measurement where the
@@ -52,7 +54,7 @@ file: each code's subframe count and when each subframe ended, over the last 2 m
     gw_nav_table.py --tle-table gw_ephem_tle.json --out gw_ephem.json [--clock-offset-us 0]
                     [--symbols http://localhost:12048/gw_symbols] [--every 5] [--log PATH]
                     [--decode-health-file PATH] [--progress-file PATH] [--site-live PATH]
-                    [--site-stream PATH]
+                    [--site-stream PATH] [--site LAT,LON,H]
 """
 
 import argparse
@@ -71,7 +73,8 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 
 import decode_health  # noqa: E402
 import guowang1202_nav as gn  # noqa: E402
-from gnss_ephemeris import BDT_GPST  # noqa: E402
+import guowang_passes as gp  # noqa: E402
+from gnss_ephemeris import BDT_GPST, _azel, _ecef_of_llh  # noqa: E402
 
 ARC = (-100.0, 600.0)  # the fit arc about toe (PAYLOAD.md)
 # An issue's TLE record is one that puts the satellite this close, m: TLEs are good to a few km,
@@ -173,6 +176,23 @@ def nav_record(prn, eph, w, offset_s, step_s, like, shell):
         nav_drift=w["af1"],
     )
     return r
+
+
+def above_horizon(rec, site):
+    """`rec` cut to its grid points where its satellite is above the horizon at `site` (lat,
+    lon, h), or None with fewer than two. An issue's fit arc can outlast its sender's pass, and
+    past the set another satellite on the code is the one up: on 12-11 code 1941's DIGUI-114
+    arc ran on at -15 deg while DIGUI-38 was up."""
+    lat, lon, h = site
+    rx = _ecef_of_llh(lat, lon, h)
+    up = [k for k, p in enumerate(rec["pos"]) if _azel(rx, p, lat, lon)[1] > 0.0]
+    if len(up) < 2:
+        return None
+    a, b = up[0], up[-1]
+    out = dict(rec, pos=rec["pos"][a : b + 1], vel=rec["vel"][a : b + 1])
+    out["t0_gpst"] = rec["t0_gpst"] + a * rec["dt"]
+    out["t1_gpst"] = rec["t0_gpst"] + b * rec["dt"]
+    return out
 
 
 def unix_of(sow, t_now):
@@ -396,7 +416,17 @@ def main():
         action="store_true",
         help="the arcs' offset from the --site-live feed's measurement, else --clock-offset-us",
     )
+    ap.add_argument(
+        "--site",
+        help="LAT,LON,H (deg, deg, m): the receiver, in place of CHORD's "
+        "(guowang_passes.SITE); an arc keeps only where its sender is above it",
+    )
     a = ap.parse_args()
+    site = (
+        tuple(float(x) for x in a.site.split(","))
+        if a.site
+        else (gp.SITE["lat"], gp.SITE["lon"], gp.SITE["h"])
+    )
     dhw = decode_health.DecodeHealthWriter(
         a.decode_health_file, chain="gw_1202", sys="W", log=print
     )
@@ -530,7 +560,12 @@ def main():
                 like, shell = sender(w, recs.get(prn, []))
                 if like is None:
                     continue
-                nav.append(nav_record(prn, eph, w, offset_s, a.step_s, like, shell))
+                rec = above_horizon(
+                    nav_record(prn, eph, w, offset_s, a.step_s, like, shell), site
+                )
+                if rec is None:
+                    continue
+                nav.append(rec)
                 keys.append((prn, toe))
         with_arc = {k[0] for k in keys}
         for prn in n_sf:

@@ -181,6 +181,57 @@ class Sender(unittest.TestCase):
             self.assertEqual(r["source"], "nav")
 
 
+
+SITE = (49.3199845, -119.62262691, 528.4)
+
+
+def over_site(heights, t0=1000.0):
+    """A nav arc on the 10 s grid whose satellite sits heights[k] m above the site's horizon
+    plane at grid point k (below it when negative), 100 km east of the site."""
+    lat, lon, h = SITE
+    rx = nt._ecef_of_llh(lat, lon, h)
+    up = np.array(
+        [
+            np.cos(np.radians(lat)) * np.cos(np.radians(lon)),
+            np.cos(np.radians(lat)) * np.sin(np.radians(lon)),
+            np.sin(np.radians(lat)),
+        ]
+    )
+    east = np.array([-np.sin(np.radians(lon)), np.cos(np.radians(lon)), 0.0])
+    # 100 km east as well: straight overhead, the azimuth is undefined.
+    pos = [list(np.array(rx) + z * up + 1e5 * east) for z in heights]
+    n = len(heights)
+    return dict(
+        prn=1941,
+        catnum=66953,
+        source="nav",
+        t0_gpst=t0,
+        t1_gpst=t0 + 10.0 * (n - 1),
+        dt=10.0,
+        pos=pos,
+        vel=[[0.0, 7e3, 0.0]] * n,
+    )
+
+
+class Horizon(unittest.TestCase):
+    def test_an_arc_ends_where_its_sender_sets(self):
+        # 12-11, code 1941: DIGUI-114's arc ran on 15 deg below the horizon under DIGUI-38.
+        r = nt.above_horizon(over_site([5e5, 3e5, 1e5, -1e5, -3e5]), SITE)
+        self.assertEqual((r["t0_gpst"], r["t1_gpst"]), (1000.0, 1020.0))
+        self.assertEqual((len(r["pos"]), len(r["vel"])), (3, 3))
+
+    def test_an_arc_starts_where_its_sender_rises(self):
+        r = nt.above_horizon(over_site([-2e5, 1e5, 2e5, 3e5]), SITE)
+        self.assertEqual((r["t0_gpst"], r["t1_gpst"]), (1010.0, 1030.0))
+
+    def test_an_arc_below_the_horizon_is_dropped(self):
+        self.assertIsNone(nt.above_horizon(over_site([-1e5, -2e5, 3e5]), SITE))
+
+    def test_an_arc_above_the_horizon_is_kept_whole(self):
+        a = over_site([1e5, 2e5, 3e5])
+        self.assertEqual(nt.above_horizon(a, SITE), a)
+
+
 EPOCH = 1480000000.0
 
 
