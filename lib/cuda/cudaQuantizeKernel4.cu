@@ -69,18 +69,19 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
     // output byte.
     static_assert(chunk_size % 2 == 0);
 
-    using std::isfinite, std::isnan, std::max, std::min, std::sqrt;
+    using std::isfinite, std::max, std::min, std::sqrt;
 
     // Find the mean of all valid input values, skipping samples that the packet loss mask marks as
-    // invalid. Calculate everything as `float` to avoid overflow. (Without valid values the mean
-    // is nan, and the offset and scale below become zero.)
+    // invalid and samples that are not finite. Calculate everything as `float` to avoid overflow.
+    // (Without valid values the mean is nan, and the offset and scale below become zero.)
     int count = 0;
     float sum = 0;
     for (int i = 0; i < chunk_size; ++i) {
-        if (!pl_mask[i * pl_mask_stride])
+        const float x = __half2float(input[i]);
+        if (!pl_mask[i * pl_mask_stride] || !isfinite(x))
             continue;
         ++count;
-        sum += __half2float(input[i]);
+        sum += x;
     }
     const float mean = sum / count;
     // Find the standard deviation, normalized by the number of valid samples, in a second pass.
@@ -88,9 +89,10 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
     // than the standard deviation.
     float sumd2 = 0;
     for (int i = 0; i < chunk_size; ++i) {
-        if (!pl_mask[i * pl_mask_stride])
+        const float x = __half2float(input[i]);
+        if (!pl_mask[i * pl_mask_stride] || !isfinite(x))
             continue;
-        const float d = __half2float(input[i]) - mean;
+        const float d = x - mean;
         sumd2 += d * d;
     }
     const float stddev = sqrt(sumd2 / count);
@@ -201,20 +203,12 @@ __global__ void gpu_quantize4_chunks(
     static_assert(nchunks == nthreads);
     static_assert(chunk_size == 8 * nthreads);
 
-    // The packet loss mask is the same for all beams. Load this thread's 8 values once, and count
-    // the valid values in the chunk; masked samples are skipped when finding the mean and
-    // standard deviation, and are encoded as -8.
+    // The packet loss mask is the same for all beams. Load this thread's 8 values once; masked
+    // and non-finite samples are skipped when finding the mean and standard deviation, and are
+    // encoded as -8.
     bool valid[8];
-    int count = 0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 8; ++i)
         valid[i] = pl_mask[(dim1 + 8 * thread + i) * pl_mask_stride + dim2];
-        count += valid[i];
-    }
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x01);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x02);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x04);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x08);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x10);
 
     // We store offset and scale only after finishing the loop over all chunks. Each thread stores
     // one offset/scale pair.
@@ -238,15 +232,31 @@ __global__ void gpu_quantize4_chunks(
         const float x6 = __half2float(__low2half(x67));
         const float x7 = __half2float(__high2half(x67));
 
-        // Skip masked values (which might not be finite)
-        const float v0 = valid[0] ? x0 : 0.0f;
-        const float v1 = valid[1] ? x1 : 0.0f;
-        const float v2 = valid[2] ? x2 : 0.0f;
-        const float v3 = valid[3] ? x3 : 0.0f;
-        const float v4 = valid[4] ? x4 : 0.0f;
-        const float v5 = valid[5] ? x5 : 0.0f;
-        const float v6 = valid[6] ? x6 : 0.0f;
-        const float v7 = valid[7] ? x7 : 0.0f;
+        // Skip masked and non-finite values, and count the remaining ones
+        const bool u0 = valid[0] && isfinite(x0);
+        const bool u1 = valid[1] && isfinite(x1);
+        const bool u2 = valid[2] && isfinite(x2);
+        const bool u3 = valid[3] && isfinite(x3);
+        const bool u4 = valid[4] && isfinite(x4);
+        const bool u5 = valid[5] && isfinite(x5);
+        const bool u6 = valid[6] && isfinite(x6);
+        const bool u7 = valid[7] && isfinite(x7);
+
+        int count = ((u0 + u1) + (u2 + u3)) + ((u4 + u5) + (u6 + u7));
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x01);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x02);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x04);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x08);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x10);
+
+        const float v0 = u0 ? x0 : 0.0f;
+        const float v1 = u1 ? x1 : 0.0f;
+        const float v2 = u2 ? x2 : 0.0f;
+        const float v3 = u3 ? x3 : 0.0f;
+        const float v4 = u4 ? x4 : 0.0f;
+        const float v5 = u5 ? x5 : 0.0f;
+        const float v6 = u6 ? x6 : 0.0f;
+        const float v7 = u7 ? x7 : 0.0f;
 
         float sum = ((v0 + v1) + (v2 + v3)) + ((v4 + v5) + (v6 + v7));
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x01);
@@ -259,14 +269,14 @@ __global__ void gpu_quantize4_chunks(
 
         // Sum the squared deviations from the mean in a second pass. This avoids the cancellation
         // in `sum(x^2) / count - mean^2` when the mean is much larger than the standard deviation.
-        const float d0 = valid[0] ? x0 - mean : 0.0f;
-        const float d1 = valid[1] ? x1 - mean : 0.0f;
-        const float d2 = valid[2] ? x2 - mean : 0.0f;
-        const float d3 = valid[3] ? x3 - mean : 0.0f;
-        const float d4 = valid[4] ? x4 - mean : 0.0f;
-        const float d5 = valid[5] ? x5 - mean : 0.0f;
-        const float d6 = valid[6] ? x6 - mean : 0.0f;
-        const float d7 = valid[7] ? x7 - mean : 0.0f;
+        const float d0 = u0 ? x0 - mean : 0.0f;
+        const float d1 = u1 ? x1 - mean : 0.0f;
+        const float d2 = u2 ? x2 - mean : 0.0f;
+        const float d3 = u3 ? x3 - mean : 0.0f;
+        const float d4 = u4 ? x4 - mean : 0.0f;
+        const float d5 = u5 ? x5 - mean : 0.0f;
+        const float d6 = u6 ? x6 - mean : 0.0f;
+        const float d7 = u7 ? x7 - mean : 0.0f;
         float sumd2 = ((d0 * d0 + d1 * d1) + (d2 * d2 + d3 * d3))
                       + ((d4 * d4 + d5 * d5) + (d6 * d6 + d7 * d7));
         sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x01);
