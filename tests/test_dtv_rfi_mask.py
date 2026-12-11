@@ -1,6 +1,7 @@
 """Test DTV mask routing and correlator counts with synthetic inputs."""
 
 import copy
+import json
 import struct
 
 import numpy as np
@@ -358,6 +359,9 @@ def test_mask_visibility_and_counts_across_ring_wrap(
     from pilot_proxy.fine_decision import fine_keep_v3
 
     T = num_times
+    bundle = json.loads((runtime[1] / "pilot_profiles.json").read_text())
+    if bundle["profiles"][0]["weight_bank_nbytes"] // 3 * 128 != T:
+        pytest.skip(f"requires a bundle whose detector block is {T} samples")
     pipeline, masks, packet_masks, word = setup_pipeline(
         tmp_path, runtime, num_times=T, reject_finite=reject_finite
     )
@@ -500,10 +504,11 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             f"_n{numa}"
         )
         assert stage["in_buffers"]["host_bf_mask_ringbuffer"].endswith(f"_n{numa}")
+        assert domain["write_dtv"]["log_level"] == "warn"
         assert all(
-            row["kotekan_stage"] == "rawFileWrite"
-            and row["file_name"].endswith(f"_n{numa}")
-            for row in domain["write_dtv"].values()
+            domain["write_dtv"][name]["kotekan_stage"] == "hdf5FileWrite"
+            and domain["write_dtv"][name]["file_name"].endswith(f"_n{numa}")
+            for name in ("mask", "stat")
         )
         added = set(domain) - set(base[f"numa_{numa}"])
         assert added == {
@@ -512,21 +517,21 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             "run_dtv_detector",
             "write_dtv",
         }
-        assert list(domain["write_dtv"]) == ["mask", "stat"]
-        # a restart numbers on, and a missing output directory is created
+        assert list(domain["write_dtv"]) == ["log_level", "mask", "stat"]
+        # a slow writer has 256 frames of slack before the detector waits on it
         for name in ("mask", "stat"):
-            raw = domain["write_dtv"][name]
-            assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
+            assert domain[f"host_dtv_{name}_buffer_n{numa}"]["num_frames"] == 256
+            dropped = detect_only[f"numa_{numa}"][f"host_dtv_{name}_buffer_n{numa}"]
+            assert dropped["num_frames"] == "host_buffer_depth"
+        # a restart writes a new acq directory, and every frame keeps its metadata
+        for name in ("mask", "stat"):
+            writer = domain["write_dtv"][name]
+            assert writer["acq_dir"] is True and writer["record_per_frame_metadata"] is True
 
 
 def test_chime_detector_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):
     """The K128 detector, DtvRfiMask and both correlators agree, with a word that
     flags the noise blocks."""
-    import json
-
-    bundle = json.loads((runtime[1] / "pilot_profiles.json").read_text())
-    if bundle["profiles"][0]["weight_bank_nbytes"] != 3 * 128:
-        pytest.skip("requires the K128 detector and matching bundle")
     test_mask_visibility_and_counts_across_ring_wrap(
         tmp_path, runtime, num_times=16384, reject_finite=True
     )

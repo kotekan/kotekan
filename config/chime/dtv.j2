@@ -22,12 +22,19 @@
   Bundle profiles must use chime_freq_id; see docs/sphinx/user/modules/pilotproxy.rst.
   The detector zeroes the inputs flagged by bufferBadInputs.
   dtv_write_enabled (default false) writes the mask and the fine_decision_v3 statistic
-  [n_peak, d_rho] under dtv_output_dir. Without it they have no consumer and each frame
-  is dropped. The words are fixed (PilotProxy bind-fixed-words), so no product is
-  recorded for calibration.
+  [n_peak, d_rho] to HDF5 under dtv_output_dir, with the metadata of every frame.
+  Without it they have no consumer and each frame is dropped. The words are fixed
+  (PilotProxy bind-fixed-words), so no product is recorded for calibration.
+  The writer is the only consumer that can block: when its input buffer is full the
+  detector waits, and the transposer waits on the detector. The writer's buffers are
+  therefore dtv_writer_buffer_frames deep (256 frames, 10.7 s; a frame is 16 or 256
+  bytes plus its metadata).
 -#}
-{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("data/pilotproxy_bundle") %}
+{#- make install puts the bundle under <prefix>/etc/kotekan/chime/dtv_bundles; a run may name another. #}
+{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chime/dtv_bundles/chime-fixed-word-5a180a8b") %}
 {% set dtv_output_dir = dtv_output_dir|default("/scratch/dtv") %}
+{% set dtv_write = dtv_write_enabled|default(false) %}
+{% set dtv_host_frames = dtv_writer_buffer_frames|default(256) if dtv_write else "host_buffer_depth" %}
 {%- if dtv_enabled|default(false) %}
     ############################################################################
     # DTV detector
@@ -37,7 +44,7 @@
     # One frame per 16384-sample block: the mask and the v3 statistic.
     host_dtv_mask_buffer{{ numa_sfx }}:
         kotekan_buffer: ndarray
-        num_frames: host_buffer_depth
+        num_frames: {{ dtv_host_frames }}
         value_type: int8
         extents: [1, num_freq_gpu_buf]
         quantity_name: "dtv_mask"
@@ -47,7 +54,7 @@
 
     host_dtv_stat_buffer{{ numa_sfx }}:
         kotekan_buffer: ndarray
-        num_frames: host_buffer_depth
+        num_frames: {{ dtv_host_frames }}
         value_type: uint64
         extents: [1, num_freq_gpu_buf, 2]
         quantity_name: "dtv_stat"
@@ -89,20 +96,24 @@
           gpu_mem: dtv_stat_buffer
           out_buf: host_dtv_stat
 
-{% if dtv_write_enabled|default(false) %}
+{% if dtv_write %}
     write_dtv:
+        # The writer logs one line per frame at info.
+        log_level: warn
 {% for product in ["mask", "stat"] %}
         {{ product }}:
-            kotekan_stage: rawFileWrite
+            kotekan_stage: hdf5FileWrite
             in_buf: host_dtv_{{ product }}_buffer{{ numa_sfx }}
             base_dir: {{ dtv_output_dir }}
-            # A restart numbers on from the last file instead of overwriting the previous run.
-            create_base_dir: true
-            continue_numbering: true
+            # One acq_<start time> directory per run, so a restart keeps the previous files.
+            acq_dir: true
             file_name: dtv_{{ product }}{{ numa_sfx }}
-            file_ext: raw
-            num_frames_per_file: 1024
-            allow_ndarray: true
+            frames_per_file: 16384
+            # The small json metadata of every frame, instead of the full chordMetadata.
+            record_per_frame_metadata: true
+            # bitshuffle+zstd makes these small per-frame chunks larger (3.6 kB against 1.7 kB
+            # per frame for 16 frequencies) and is slow on the CHIME upgrade nodes.
+            use_compression: false
 {% endfor %}
 {% endif %}
 {%- endif %}
