@@ -39,6 +39,8 @@ struct basebandRequest {
     std::string file_path;
     /// destination file (relative to ``file_path``)
     std::string file_name;
+    /// Dump the beams formed from the inputs, not the inputs
+    bool beamformed = false;
     /// Time when the request was received
     std::chrono::system_clock::time_point received = std::chrono::system_clock::now();
 };
@@ -87,7 +89,7 @@ struct basebandDumpStatus {
  */
 struct basebandDumpData {
     /// Indicates the reason why data could not be read, if it is not `Ok`
-    enum class Status { Ok, TooLong, Late, TooEarly, ReserveFailed, Cancelled };
+    enum class Status { Ok, TooLong, Late, TooEarly, ReserveFailed, Cancelled, NoBeams };
 
     /// Constructor used to indicate error
     basebandDumpData(Status);
