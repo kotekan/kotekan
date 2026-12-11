@@ -231,6 +231,7 @@ receive_dtv_relay:
         in_dtv_gate_buf: host_dtv_local_gate_buffer{{ n.sfx }}
         out_dtv_gate_buf: host_dtv_gate_buffer{{ n.sfx }}
         corr_buf: host_correlation_buffer{{ n.sfx }}
+        stat_buf: host_dtv_stat_buffer{{ n.sfx }}
         relay_instrument: pathfinder
         pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
         relay_bundle_hash: "{{ dtv_relay_bundle_hash }}"

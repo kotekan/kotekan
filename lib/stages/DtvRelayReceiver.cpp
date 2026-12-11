@@ -507,7 +507,7 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
                                    bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&DtvRelayReceiver::main_thread, this)),
     in_buf(get_buffer("in_dtv_gate_buf")), out_buf(get_buffer("out_dtv_gate_buf")),
-    corr_buf(get_buffer("corr_buf")),
+    corr_buf(get_buffer("corr_buf")), stat_buf(get_buffer("stat_buf")),
     released_metric(Metrics::instance().add_counter("kotekan_dtvrelayreceiver_released_total",
                                                     unique_name, {"channel", "code"})),
     refused_metric(Metrics::instance().add_counter("kotekan_dtvrelayreceiver_refused_packets_total",
@@ -522,6 +522,7 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
         Metrics::instance().add_gauge("kotekan_dtvrelayreceiver_waiting_frames", unique_name)) {
     in_buf->register_consumer(unique_name);
     out_buf->register_producer(unique_name);
+    stat_buf->register_consumer(unique_name);
 
     gate_desc = in_buf->require_frame_desc<kotekan::GenericNDArray>();
     if (gate_desc->get_value_datatype() != kotekan::uint8 || gate_desc->get_rank() != 2
@@ -530,6 +531,10 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
         FATAL_ERROR("DtvRelayReceiver in_dtv_gate_buf {:s} must be uint8 dtv_gate [T, F]",
                     in_buf->buffer_name);
     out_buf->ensure_frame_desc(gate_desc);
+    if (stat_buf->frame_size != gate_desc->get_extent(1) * 2 * sizeof(uint64_t))
+        FATAL_ERROR("DtvRelayReceiver stat_buf {:s} must hold a uint64 [n_peak, d_rho] row per "
+                    "frequency of the gate",
+                    stat_buf->buffer_name);
 
     const auto name = config.get<std::string>(unique_name, "relay_instrument");
     if (name == "pathfinder")
@@ -727,13 +732,18 @@ void DtvRelayReceiver::network_loop() {
     }
 }
 
-void DtvRelayReceiver::take_frame(int frame_id, double now) {
+void DtvRelayReceiver::take_frame(int frame_id, int stat_id, double now) {
     const auto meta = get_chord_metadata(in_buf, frame_id);
     meta->check_frame_desc(gate_desc);
     if (!meta->has_coarse_freq()
         || meta->get_coarse_freq().size() != size_t(gate_desc->get_extent(1)))
         FATAL_ERROR("DtvRelayReceiver frequency identity mismatch");
     const int64_t seq = meta->get_fpga_seq_num();
+    const auto stat_meta = get_chord_metadata(stat_buf, stat_id);
+    if (stat_meta->get_fpga_seq_num() != seq || !stat_meta->has_coarse_freq()
+        || stat_meta->get_coarse_freq() != meta->get_coarse_freq())
+        FATAL_ERROR("DtvRelayReceiver stat_buf frame does not match the gate frame at seq {:d}",
+                    seq);
     if (!receiver) {
         open_relay(meta->get_coarse_freq());
     } else {
@@ -767,16 +777,12 @@ void DtvRelayReceiver::take_frame(int frame_id, double now) {
     } catch (const std::exception& e) {
         FATAL_ERROR("DtvRelayReceiver: {:s}", e.what());
     }
-    // the local feed: a pilot bin's gate byte decides its channel
-    const int rows = gate_desc->get_extent(0), F = gate_desc->get_extent(1);
+    // the local feed: each local pilot's decision, as DtvRelaySender sends it
+    const uint64_t* pair = reinterpret_cast<const uint64_t*>(stat_buf->frames[stat_id]);
     for (const auto& [c, i] : bound) {
-        bool keep = true;
-        for (int t = 0; t < rows; ++t)
-            keep = keep && data[t * F + i];
-        dtv_relay::Packet p{instrument,     c,           epoch,
-                            uint64_t(seq),  bundle_hash, keep ? dtv_relay::KEEP : dtv_relay::FLAG,
-                            dtv_relay::NONE};
-        receiver->accept(p, now);
+        const uint8_t d = dtv_relay::decide(pair[2 * i], pair[2 * i + 1], roles.words.at(c));
+        receiver->accept({instrument, c, epoch, uint64_t(seq), bundle_hash, d, dtv_relay::NONE},
+                         now);
     }
 }
 
@@ -875,7 +881,7 @@ bool DtvRelayReceiver::room_needed() {
 }
 
 void DtvRelayReceiver::main_thread() {
-    int in_id = 0, out_id = 0;
+    int in_id = 0, stat_id = 0, out_id = 0;
     while (!stop_thread) {
         const auto wake = std::chrono::system_clock::now() + std::chrono::milliseconds(1);
         const auto ns =
@@ -887,9 +893,14 @@ void DtvRelayReceiver::main_thread() {
             break;
         const double now = monotonic_seconds();
         if (status == 0) {
-            take_frame(in_id, now);
+            // DtvRfiMask writes the gate frame from the statistic of the same frame
+            if (!stat_buf->wait_for_full_frame(unique_name, stat_id))
+                break;
+            take_frame(in_id, stat_id, now);
             in_buf->mark_frame_empty(unique_name, in_id);
+            stat_buf->mark_frame_empty(unique_name, stat_id);
             in_id = (in_id + 1) % in_buf->num_frames;
+            stat_id = (stat_id + 1) % stat_buf->num_frames;
         }
         if (!receiver)
             continue;

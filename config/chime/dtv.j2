@@ -148,6 +148,7 @@
         in_dtv_gate_buf: host_dtv_local_gate_buffer{{ numa_sfx }}
         out_dtv_gate_buf: host_dtv_gate_buffer{{ numa_sfx }}
         corr_buf: host_n2k_correlation_buffer{{ numa_sfx }}
+        stat_buf: host_dtv_stat_buffer{{ numa_sfx }}
         relay_instrument: chime_upgrade
         pilot_profiles_path: {{ dtv_runtime_bundle_dir }}/pilot_profiles.json
         relay_bundle_hash: "{{ dtv_relay_bundle_hash }}"

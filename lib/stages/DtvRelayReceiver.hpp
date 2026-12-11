@@ -194,10 +194,10 @@ private:
  * The stage sits between DtvRfiMask, which writes the local gate, and N2Accumulate. Each local
  * gate frame is a write of the receiver's queue. Every bin of a relayed channel is kept only
  * when the channel's keep bit arrived for that frame; every other bin keeps the local byte. A
- * channel whose pilot bin is on this node takes its decision from the local gate byte of that
- * bin, so the pilot bin keeps the local decision and its sister bins here follow it. The
- * other relayed channels take theirs from the packets of the relay, one UDP multicast group
- * per channel, at most 20 groups per socket.
+ * channel whose pilot bin is on this node takes its decision from the detector's statistic of
+ * that bin, decided as DtvRelaySender decides the packet, so its bins here follow the decision
+ * the packet carries. The other relayed channels take theirs from the packets of the relay, one
+ * UDP multicast group per channel, at most 20 groups per socket.
  *
  * The rules are those of dtv_relay::Receiver. The end of the queue is the correlation buffer:
  * when num_frames - spare_frames - 1 of its full frames wait on a gate this stage has not written,
@@ -221,6 +221,10 @@ private:
  *         @buffer_metadata chordMetadata
  * @buffer out_dtv_gate_buf The gate for N2Accumulate (its in_dtv_gate_buf), the same format.
  *         @buffer_format   NDArray uint8 [Tc, F], named dtv_gate
+ *         @buffer_metadata chordMetadata
+ * @buffer stat_buf  The detector's statistic, as DtvRfiMask reads it, one frame per gate frame.
+ *         The stage only consumes it.
+ *         @buffer_format   NDArray uint64 [1, F, 2] or [F, 2], rows [n_peak, d_rho]
  *         @buffer_metadata chordMetadata
  * @buffer corr_buf  N2Accumulate's correlation buffer. Only its full-frame count is read; the
  *         stage is neither producer nor consumer.
@@ -290,7 +294,7 @@ private:
         std::shared_ptr<chordMetadata> meta;
     };
 
-    void take_frame(int frame_id, double now);
+    void take_frame(int frame_id, int stat_id, double now);
     void open_relay(const std::vector<int>& freq);
     bool emit(int& out_id);
     void record(const dtv_relay::Receiver::Release& r, const std::vector<uint8_t>& row);
@@ -299,7 +303,7 @@ private:
     void network_loop();
     bool receive_enabled(nlohmann::json& json);
 
-    Buffer *in_buf, *out_buf, *corr_buf;
+    Buffer *in_buf, *out_buf, *corr_buf, *stat_buf;
     std::shared_ptr<const kotekan::GenericNDArray> gate_desc;
     int instrument;
     dtv_relay::Roles roles;

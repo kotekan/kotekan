@@ -293,7 +293,8 @@ the control is not relayed, and its bins keep the local byte.
 
 Every bin of a relayed channel is kept only when the channel's keep bit arrived
 for the frame; the other bins keep the local byte. A channel whose pilot bin is
-on the node takes its decision from the local gate byte of that bin. A frame
+on the node takes its decision from the detector's statistic of that bin
+(``stat_buf``), decided as the sender decides the packet. A frame
 waits until every relayed channel on the node is resolved:
 
 - a packet for frame ``f`` masks every waiting frame at or before ``f - 2``

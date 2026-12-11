@@ -736,7 +736,7 @@ struct StagePipeline {
     kotekan::Config config;
     std::shared_ptr<metadataPool> pool;
     std::vector<std::unique_ptr<Buffer>> owned;
-    Buffer *in, *out, *corr;
+    Buffer *in, *out, *corr, *stat;
     kotekan::bufferContainer buffers;
     std::unique_ptr<kotekan::Stage> stage;
     std::string path;
@@ -757,10 +757,15 @@ struct StagePipeline {
         in = owned[0].get();
         out = owned[1].get();
         corr = owned[2].get();
+        owned.emplace_back(std::make_unique<Buffer>(4, nf * 2 * sizeof(uint64_t), pool, "stat",
+                                                    "standard", 0, false, false, std::vector<int>{},
+                                                    true));
+        stat = owned[3].get();
         nlohmann::json cfg = base_config();
         cfg[name.substr(1)] = {{"in_dtv_gate_buf", "in"},
                                {"out_dtv_gate_buf", "out"},
                                {"corr_buf", "corr"},
+                               {"stat_buf", "stat"},
                                {"relay_instrument", "pathfinder"},
                                {"pilot_profiles_path", path},
                                {"relay_bundle_hash", fmt::format("{:#x}", hash)},
@@ -785,6 +790,7 @@ struct StagePipeline {
             buffers.add_buffer(b->buffer_name, b.get());
         in->register_producer("test");
         out->register_consumer("test");
+        stat->register_producer("test");
         corr->register_producer("test");
         corr->register_consumer("n2a");
         auto makers = kotekan::StageFactoryRegistry::get_registered_stages();
@@ -804,9 +810,11 @@ struct StagePipeline {
         return (1000 + i) * N_F;
     }
 
-    /// Give the stage local gate frame i, and wait for it to be taken.
-    void fill(int i, const std::vector<uint8_t>& keep) {
-        put(i, keep);
+    /// Give the stage local gate frame i and its statistic, and wait for them to be taken.
+    /// Without stat_rows, a bin's row keeps where its byte is 1 and flags where it is 0.
+    void fill(int i, const std::vector<uint8_t>& keep,
+              std::vector<std::pair<uint64_t, uint64_t>> stat_rows = {}) {
+        put(i, keep, stat_rows);
         const int slot = i % 4;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!in->is_frame_empty(slot) && std::chrono::steady_clock::now() < deadline)
@@ -814,9 +822,24 @@ struct StagePipeline {
         BOOST_REQUIRE(in->is_frame_empty(slot));
     }
 
-    /// Give the stage local gate frame i.
-    void put(int i, const std::vector<uint8_t>& keep) {
+    /// Give the stage local gate frame i and its statistic.
+    void put(int i, const std::vector<uint8_t>& keep,
+             std::vector<std::pair<uint64_t, uint64_t>> stat_rows = {}) {
         const int slot = i % 4;
+        if (stat_rows.empty())
+            for (const uint8_t k : keep) // n_peak 1 keeps and 4 flags at every word here
+                stat_rows.push_back({k ? 1 : 4, 1});
+        BOOST_REQUIRE(stat->wait_for_empty_frame("test", slot));
+        stat->allocate_new_metadata_object(slot);
+        auto stat_meta = get_chord_metadata(stat, slot);
+        stat_meta->set_fpga_seq_num(seq(i));
+        stat_meta->set_coarse_freq(freq);
+        uint64_t* pair = reinterpret_cast<uint64_t*>(stat->frames[slot]);
+        for (int f = 0; f < nf; ++f) {
+            pair[2 * f] = stat_rows[f].first;
+            pair[2 * f + 1] = stat_rows[f].second;
+        }
+        stat->mark_frame_full("test", slot);
         BOOST_REQUIRE(in->wait_for_empty_frame("test", slot));
         in->allocate_new_metadata_object(slot);
         auto meta = get_chord_metadata(in, slot);
@@ -919,6 +942,25 @@ BOOST_AUTO_TEST_CASE(stage_composes_the_local_and_relayed_decisions) {
                            + "channel=\"18\",code=\"kept\"} 2\n"));
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_refused_packets_total" + stage
                            + "reason=\"ahead\"} 1\n"));
+}
+
+BOOST_AUTO_TEST_CASE(stage_on_the_pilot_node_takes_the_decision_from_the_statistic) {
+    StagePipeline p;
+    p.stage->start();
+    // d_rho = 0 is no decision, though the local byte is 0 as for a flag
+    p.fill(0, {0, 1, 1, 1}, {{5, 0}, {1, 1}, {1, 1}, {1, 1}});
+    p.send(0, 29, KEEP);
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 0, 1, 1}));
+    // the sister follows the statistic, not the pilot's local byte
+    p.fill(1, {0, 1, 1, 1}, {{1, 1}, {1, 1}, {1, 1}, {1, 1}});
+    p.send(1, 29, KEEP, KEEP);
+    BOOST_CHECK(*p.gate(1) == (std::vector<int>{0, 1, 1, 1}));
+    const std::string stage = "{stage_name=\"/relay\",";
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"18\",code=\"no_decision\"} 1\n"));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"18\",code=\"kept\"} 1\n"));
+    BOOST_CHECK(!has_metric("channel=\"18\",code=\"dtv\""));
 }
 
 BOOST_AUTO_TEST_CASE(stage_masks_the_oldest_when_the_correlation_buffer_needs_a_slot) {
