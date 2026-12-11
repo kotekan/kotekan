@@ -54,15 +54,18 @@ struct N2MetadataFormat {
     uint64_t frame_length_fpga_ticks = 0;
     /// Amount of data that actually went into the frame (in FPGA ticks)
     uint64_t n_valid_fpga_ticks = 0;
-    /// The number of FPGA frames flagged as containing RFI. NOTE: This value
+    /// The number of FPGA frames flagged as containing first-stage RFI. NOTE: This value
     /// might contain overlap with lost samples, as that counts missing samples
     /// as well as RFI. For renormalization this value should NOT be used, use
     /// lost samples (= @c frame_length_fpga_ticks - @c n_valid_fpga_ticks) instead.
     uint64_t n_rfi_fpga_ticks = 0;
-    /// Number of received (not lost) FPGA samples flagged as containing RFI. No
-    /// contamination with lost samples.
-    /// frame_length = n_valid + n_rfi_only + n_pl
+    /// Number of received (not lost) FPGA samples flagged as containing first-stage RFI. No
+    /// contamination with lost samples or second-stage frame excision.
+    /// frame_length = n_valid + n_rfi_only + n_rfi_second_stage_only + n_pl
     uint64_t n_rfi_only_fpga_ticks = 0;
+    /// Number of FPGA samples that survived first-stage RFI and packet loss, but were dropped
+    /// by second-stage RFI frame excision.
+    uint64_t n_rfi_second_stage_only_fpga_ticks = 0;
     /// Number of FPGA samples lost to Packet Loss.
     uint64_t n_pl_fpga_ticks = 0;
     /// FPGA ticks of this frame during which first-stage (GPU) RFI excision was enabled.

@@ -32,6 +32,7 @@ size_t N2Metadata::set_from_bytes(const char* bytes, [[maybe_unused]] size_t len
     n_valid_fpga_ticks = fmt->n_valid_fpga_ticks;
     n_rfi_fpga_ticks = fmt->n_rfi_fpga_ticks;
     n_rfi_only_fpga_ticks = fmt->n_rfi_only_fpga_ticks;
+    n_rfi_second_stage_only_fpga_ticks = fmt->n_rfi_second_stage_only_fpga_ticks;
     n_pl_fpga_ticks = fmt->n_pl_fpga_ticks;
     dataset_id = fmt->dataset_id;
     n_rfi_first_stage_enabled_fpga_ticks = fmt->n_rfi_first_stage_enabled_fpga_ticks;
@@ -70,6 +71,7 @@ size_t N2Metadata::serialize(char* bytes) {
     fmt->n_valid_fpga_ticks = n_valid_fpga_ticks;
     fmt->n_rfi_fpga_ticks = n_rfi_fpga_ticks;
     fmt->n_rfi_only_fpga_ticks = n_rfi_only_fpga_ticks;
+    fmt->n_rfi_second_stage_only_fpga_ticks = n_rfi_second_stage_only_fpga_ticks;
     fmt->n_pl_fpga_ticks = n_pl_fpga_ticks;
     fmt->dataset_id = dataset_id;
     fmt->n_rfi_first_stage_enabled_fpga_ticks = n_rfi_first_stage_enabled_fpga_ticks;
@@ -132,6 +134,7 @@ void to_json(nlohmann::json& j, const N2Metadata& m) {
     j.emplace("n_valid_fpga_ticks", m.n_valid_fpga_ticks);
     j.emplace("n_rfi_fpga_ticks", m.n_rfi_fpga_ticks);
     j.emplace("n_rfi_only_fpga_ticks", m.n_rfi_only_fpga_ticks);
+    j.emplace("n_rfi_second_stage_only_fpga_ticks", m.n_rfi_second_stage_only_fpga_ticks);
     j.emplace("n_pl_fpga_ticks", m.n_pl_fpga_ticks);
     j.emplace("dataset_id", m.dataset_id);
     j.emplace("n_rfi_first_stage_enabled_fpga_ticks", m.n_rfi_first_stage_enabled_fpga_ticks);
@@ -164,6 +167,9 @@ void from_json(const nlohmann::json& j, N2Metadata& m) {
     m.n_valid_fpga_ticks = j.at("n_valid_fpga_ticks");
     m.n_rfi_fpga_ticks = j.at("n_rfi_fpga_ticks");
     m.n_rfi_only_fpga_ticks = j.at("n_rfi_only_fpga_ticks");
+    // Older JSON may omit n_rfi_second_stage_only_fpga_ticks.
+    m.n_rfi_second_stage_only_fpga_ticks =
+        j.value("n_rfi_second_stage_only_fpga_ticks", uint64_t(0));
     m.n_pl_fpga_ticks = j.at("n_pl_fpga_ticks");
     // Older JSON may omit dataset_id.
     m.dataset_id = j.value("dataset_id", dset_id_t::null);

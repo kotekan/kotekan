@@ -665,6 +665,8 @@ public:
         file.createAttribute("n_valid_fpga_ticks", frame.n_valid_fpga_ticks);
         file.createAttribute("n_rfi_fpga_ticks", frame.n_rfi_fpga_ticks);
         file.createAttribute("n_rfi_only_fpga_ticks", frame.n_rfi_only_fpga_ticks);
+        file.createAttribute("n_rfi_second_stage_only_fpga_ticks",
+                             frame.n_rfi_second_stage_only_fpga_ticks);
         file.createAttribute("n_pl_fpga_ticks", frame.n_pl_fpga_ticks);
         file.createAttribute("n_rfi_first_stage_enabled_fpga_ticks",
                              frame.n_rfi_first_stage_enabled_fpga_ticks);

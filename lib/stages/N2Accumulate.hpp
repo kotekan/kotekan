@@ -371,6 +371,7 @@ private:
     std::vector<float> _n_valid_sample_diff_sq_sum;
     std::vector<int32_t> _n_usable_variance_pairs; ///< Accepted pairs with samples in both frames
     std::vector<uint64_t> _n_rfi_samples_in_vis;
+    std::vector<uint64_t> _n_rfi_second_stage_only_samples_in_vis;
     std::vector<uint64_t> _n_pl_samples_in_vis;
     /// Bad feed mask folded (AND) over the current accumulation bin (1 == good), input order
     std::vector<uint8_t> _accum_bad_feed_mask;

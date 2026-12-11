@@ -115,11 +115,14 @@ protected:
     std::vector<uint64_t> valid_fpga_count;    // (f, t)
     std::vector<uint64_t> rfi_fpga_count;      // (f, t)
     std::vector<uint64_t> rfi_only_fpga_count; // (f, t)
+    std::vector<uint64_t> rfi_second_stage_only_fpga_count; // (f, t)
     std::vector<uint64_t> pl_fpga_count;       // (f, t)
     std::vector<uint64_t> variance_pair_count; // (f, t) ; uses n_usable_variance_pairs
     std::vector<float> frac_lost;              // (f, t) ; uses n_valid_fpga_ticks
     std::vector<float> frac_rfi;               // (f, t) ; uses n_rfi_fpga_ticks
     std::vector<float> frac_rfi_only;          // (f, t) ; uses n_rfi_only_fpga_ticks
+    // (f, t) ; uses n_rfi_second_stage_only_fpga_ticks
+    std::vector<float> frac_rfi_second_stage_only;
     std::vector<float> frac_pl;                // (f, t) ; uses n_pl_fpga_ticks
     std::vector<float> flags;                  // (f, i, t)
     std::vector<float> radiometer_chi2;        // (f, t, pp)
