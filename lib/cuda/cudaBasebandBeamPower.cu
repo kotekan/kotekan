@@ -1,4 +1,4 @@
-// Power of the baseband beams, averaged in time.
+// Polarization products of the baseband beams, averaged in time.
 //
 // See cudaBasebandBeamPower.hpp for the public launcher API.
 
@@ -13,33 +13,41 @@ namespace {
 
 constexpr int threads_per_block = 256;
 
-// |J|^2 of one sample: the real part in the low byte, the imaginary part in the high byte
-__device__ inline std::uint32_t sample_power(const std::uint16_t s) {
-    const int re = std::int8_t(s & 0xff);
-    const int im = std::int8_t(s >> 8);
-    return std::uint32_t(re * re + im * im);
+// The sums of the four products over the samples of `x` and `y` (real part in the low byte,
+// imaginary part in the high byte)
+struct products {
+    std::int32_t v[bb_power_num_products];
+};
+
+__host__ __device__ inline void add_products(products& sum, const int xr, const int xi,
+                                             const int yr, const int yi) {
+    sum.v[0] += xr * xr + xi * xi;
+    sum.v[1] += yr * yr + yi * yi;
+    sum.v[2] += xr * yr + xi * yi;
+    sum.v[3] += xi * yr - xr * yi;
 }
 
-// Twice the mean of `sum` over `count` samples, rounded to nearest and saturating; 0 for no
-// samples
-__host__ __device__ inline std::uint16_t scaled_mean(const std::uint64_t sum,
-                                                     const std::uint64_t count) {
+// The mean of `sum` over `count` samples, rounded to nearest and saturating; 0 for no samples
+__host__ __device__ inline std::int16_t rounded_mean(const std::int64_t sum,
+                                                     const std::int64_t count) {
     if (count == 0)
         return 0;
-    const std::uint64_t value = (2 * sum + count / 2) / count;
-    return std::uint16_t(value < 65535 ? value : 65535);
+    const std::int64_t magnitude = ((sum < 0 ? -sum : sum) * 2 + count) / (2 * count);
+    const std::int64_t value = sum < 0 ? -magnitude : magnitude;
+    return std::int16_t(value < -32768 ? -32768 : value > 32767 ? 32767 : value);
 }
 
 } // namespace
 
-// One block per (beam, frequency); one thread per 64 samples of one polarization at a time
+// One block per (beam, frequency); one thread per 64 samples of both polarizations at a time
 __global__ void
-bb_power_kernel(std::uint16_t* __restrict__ const power, const std::int8_t* __restrict__ const J,
+bb_power_kernel(std::int16_t* __restrict__ const power, const std::int8_t* __restrict__ const J,
                 const std::uint64_t* __restrict__ const bb_pl_mask, const std::ptrdiff_t num_beams,
                 const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
                 const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
                 const std::ptrdiff_t ringbuf_pos) {
-    __shared__ unsigned long long sums[bb_power_max_num_outputs];
+    // The sums are signed, added as two's complement
+    __shared__ unsigned long long sums[bb_power_max_num_outputs][bb_power_num_products];
     __shared__ unsigned long long counts[bb_power_max_num_outputs];
 
     const std::ptrdiff_t freq = blockIdx.x;
@@ -48,41 +56,55 @@ bb_power_kernel(std::uint16_t* __restrict__ const power, const std::int8_t* __re
     const std::ptrdiff_t num_outputs = num_times / num_times_per_output;
 
     for (std::ptrdiff_t o = threadIdx.x; o < num_outputs; o += blockDim.x) {
-        sums[o] = 0;
+#pragma unroll
+        for (int p = 0; p < bb_power_num_products; ++p)
+            sums[o][p] = 0;
         counts[o] = 0;
     }
     __syncthreads();
 
-    for (std::ptrdiff_t w = threadIdx.x; w < 2 * num_rows; w += blockDim.x) {
-        const std::ptrdiff_t polr = w / num_rows;
-        const std::ptrdiff_t row = w % num_rows;
-        const std::uint64_t valid =
-            bb_pl_mask[(((ringbuf_pos + row) % ringbuf_size) * num_frequencies + freq) * 2 + polr];
-        const uint4* const samples = reinterpret_cast<const uint4*>(
-            &J[2 * (((beam * num_frequencies + freq) * 2 + polr) * num_times + row * 64)]);
-        std::uint32_t sum = 0;
+    for (std::ptrdiff_t row = threadIdx.x; row < num_rows; row += blockDim.x) {
+        const std::uint64_t* const mask =
+            &bb_pl_mask[(((ringbuf_pos + row) % ringbuf_size) * num_frequencies + freq) * 2];
+        const std::uint64_t valid = mask[0] & mask[1];
+        const std::int8_t* const J_x =
+            &J[2 * (((beam * num_frequencies + freq) * 2 + 0) * num_times + row * 64)];
+        const uint4* const x_samples = reinterpret_cast<const uint4*>(J_x);
+        const uint4* const y_samples = reinterpret_cast<const uint4*>(J_x + 2 * num_times);
+        products sum = {};
 #pragma unroll
         for (int q = 0; q < 8; ++q) {
-            const uint4 v = samples[q];
-            const std::uint32_t words[4] = {v.x, v.y, v.z, v.w};
+            const uint4 xv = x_samples[q];
+            const uint4 yv = y_samples[q];
+            const std::uint32_t x_words[4] = {xv.x, xv.y, xv.z, xv.w};
+            const std::uint32_t y_words[4] = {yv.x, yv.y, yv.z, yv.w};
 #pragma unroll
             for (int i = 0; i < 8; ++i) {
                 const int t = 8 * q + i;
-                if ((valid >> t) & 1)
-                    sum += sample_power(std::uint16_t(words[i / 2] >> (16 * (i % 2))));
+                if ((valid >> t) & 1) {
+                    const std::uint32_t x = x_words[i / 2] >> (16 * (i % 2));
+                    const std::uint32_t y = y_words[i / 2] >> (16 * (i % 2));
+                    add_products(sum, std::int8_t(x & 0xff), std::int8_t((x >> 8) & 0xff),
+                                 std::int8_t(y & 0xff), std::int8_t((y >> 8) & 0xff));
+                }
             }
         }
         const std::ptrdiff_t o = row * 64 / num_times_per_output;
-        atomicAdd(&sums[o], (unsigned long long)sum);
+#pragma unroll
+        for (int p = 0; p < bb_power_num_products; ++p)
+            atomicAdd(&sums[o][p], (unsigned long long)(long long)sum.v[p]);
         atomicAdd(&counts[o], (unsigned long long)__popcll(valid));
     }
     __syncthreads();
 
     for (std::ptrdiff_t o = threadIdx.x; o < num_outputs; o += blockDim.x)
-        power[(o * num_beams + beam) * num_frequencies + freq] = scaled_mean(sums[o], counts[o]);
+#pragma unroll
+        for (int p = 0; p < bb_power_num_products; ++p)
+            power[((o * num_beams + beam) * num_frequencies + freq) * bb_power_num_products + p] =
+                rounded_mean((long long)sums[o][p], (long long)counts[o]);
 }
 
-void launch_bb_power(std::uint16_t* const power, const std::int8_t* const J,
+void launch_bb_power(std::int16_t* const power, const std::int8_t* const J,
                      const std::uint64_t* const bb_pl_mask, const std::ptrdiff_t num_beams,
                      const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
                      const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
@@ -105,7 +127,7 @@ void launch_bb_power(std::uint16_t* const power, const std::int8_t* const J,
         ringbuf_size, ringbuf_pos);
 }
 
-void cpu_bb_power(std::uint16_t* const power, const std::int8_t* const J,
+void cpu_bb_power(std::int16_t* const power, const std::int8_t* const J,
                   const std::uint64_t* const bb_pl_mask, const std::ptrdiff_t num_beams,
                   const std::ptrdiff_t num_frequencies, const std::ptrdiff_t num_times,
                   const std::ptrdiff_t num_times_per_output, const std::ptrdiff_t ringbuf_size,
@@ -118,22 +140,26 @@ void cpu_bb_power(std::uint16_t* const power, const std::int8_t* const J,
     for (std::ptrdiff_t beam = 0; beam < num_beams; ++beam)
         for (std::ptrdiff_t freq = 0; freq < num_frequencies; ++freq)
             for (std::ptrdiff_t o = 0; o < num_outputs; ++o) {
-                std::uint64_t sum = 0, count = 0;
-                for (std::ptrdiff_t polr = 0; polr < 2; ++polr)
-                    for (std::ptrdiff_t t = o * num_times_per_output;
-                         t < (o + 1) * num_times_per_output; ++t) {
-                        const std::ptrdiff_t row = (ringbuf_pos + t / 64) % ringbuf_size;
-                        const std::uint64_t valid =
-                            bb_pl_mask[(row * num_frequencies + freq) * 2 + polr];
-                        if ((valid >> (t % 64)) & 1) {
-                            const std::int8_t* const sample =
-                                &J[2
-                                   * (((beam * num_frequencies + freq) * 2 + polr) * num_times
-                                      + t)];
-                            sum += sample[0] * sample[0] + sample[1] * sample[1];
-                            ++count;
-                        }
+                std::int64_t sum[bb_power_num_products] = {};
+                std::int64_t count = 0;
+                for (std::ptrdiff_t t = o * num_times_per_output;
+                     t < (o + 1) * num_times_per_output; ++t) {
+                    const std::ptrdiff_t row = (ringbuf_pos + t / 64) % ringbuf_size;
+                    const std::uint64_t* const mask =
+                        &bb_pl_mask[(row * num_frequencies + freq) * 2];
+                    if (((mask[0] & mask[1]) >> (t % 64)) & 1) {
+                        const std::int8_t* const x =
+                            &J[2 * (((beam * num_frequencies + freq) * 2 + 0) * num_times + t)];
+                        const std::int8_t* const y = x + 2 * num_times;
+                        products one = {};
+                        add_products(one, x[0], x[1], y[0], y[1]);
+                        for (int p = 0; p < bb_power_num_products; ++p)
+                            sum[p] += one.v[p];
+                        ++count;
                     }
-                power[(o * num_beams + beam) * num_frequencies + freq] = scaled_mean(sum, count);
+                }
+                for (int p = 0; p < bb_power_num_products; ++p)
+                    power[((o * num_beams + beam) * num_frequencies + freq) * bb_power_num_products
+                          + p] = rounded_mean(sum[p], count);
             }
 }
