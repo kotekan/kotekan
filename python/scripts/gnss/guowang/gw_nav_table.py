@@ -17,6 +17,33 @@ cut around the decoded arcs, so the TLE still covers the rest of the pass. The o
 rewritten (atomically) whenever an issue or the TLE table changes; the broker reloads it by
 mtime (gw-table).
 
+With --site-live (gw_pass_feed.py's outbox: per-pass terms the site receiver measures on the
+satellites it tracks, schema site-gw-live/1) the table takes the site's measurement where the
+broadcast is missing or wrong, and is written in the corrected form (chord-gnss-gw-ephem/1: the
+records under "records_corr", "records" one entry a reader without "corr" fails on). A TLE record
+of a satellite with no arc there takes the gated term of its pass (same catalogue number, same
+TLE epoch, the term's pass overlapping the record): clk_s 0 and the term's "corr" (along-track
+shift and the whole clock, gnss_ephemeris._gw_state and _gw_clk) with its clk_sigma_s. An arc
+keeps its orbit, and takes a clock correction only when the site measured its issue's arrivals
+more than SITE_CLOCK_DISAGREE_S off what the arc predicts (the outbox's arc_checks, no TLE
+involved): some senders broadcast a bias microseconds off. The table is rewritten when an applied
+term moves by SITE_REWRITE_CLK_S or SITE_REWRITE_DT_S. With --clock-offset-from-site the arcs'
+offset is the site's measurement of it instead of --clock-offset-us: the feed's reference offset
+less its receiver constant (the median of its decoded issues' measured minus arc arrival), while
+the feed is fresh and the constant rests on SITE_REF_MIN_N issues; the terms are already on that
+scale, so arcs and terms move together.
+
+With --site-stream (gw_clock_stream.py --terms-out: the same terms refreshed every second from the
+site's fit so far, gated on the next seconds' error rather than the whole pass's) a satellite the site
+holds gets its term within seconds of first lock; both feeds' terms go in together, the newest fit
+winning. The stream also carries "last_pass" terms: each satellite's last site pass, for its later
+passes, whose record clk_sigma_s grows from sigma0_s at a rate (the clocks wander ~0.1-0.16 us an
+hour between passes, 12-10), so the broker's seed gate (half a chip) takes them only while young.
+A pass term always wins over a last-pass term. (A term's own "prior" key, from either feed, only
+says its fit used a prior; it is a pass term.) The stream's file is ignored once STREAM_STALE_S old.
+--site-stream without --site-live takes the stream's terms alone, on the configured arc offset: the
+site's table seeded from CHORD's locks (the broker's chord_gw_seed.json, in the stream's schema).
+
 With --decode-health-file it also exports each code's decode state for the viewer's
 decode-health panel (decode_health.py): subframes decoded, whether its symbols decode now, and
 whether a broadcast arc is in the table. With --progress-file it writes nav_decode's progress
@@ -24,7 +51,8 @@ file: each code's subframe count and when each subframe ended, over the last 2 m
 
     gw_nav_table.py --tle-table gw_ephem_tle.json --out gw_ephem.json [--clock-offset-us 0]
                     [--symbols http://localhost:12048/gw_symbols] [--every 5] [--log PATH]
-                    [--decode-health-file PATH] [--progress-file PATH]
+                    [--decode-health-file PATH] [--progress-file PATH] [--site-live PATH]
+                    [--site-stream PATH]
 """
 
 import argparse
@@ -59,6 +87,29 @@ CLK_SIGMA_NAV_S = 50e-9
 # (each good to toe + 600 s).
 FIRST_WRITE_S = 60.0
 PROGRESS_KEEP_S = 120.0
+# Site terms (--site-live): an arc's clock is corrected only past what the site's measurement of it
+# can explain (measured minus arc agreed to 0.07 us rms over 12-09's issues), with
+# SITE_ARC_SIGMA_S, and only from SITE_ARC_MIN_ROWS rows (a row scatters ~0.6 us: the median of 100
+# is good to ~0.08 us); a term covers its pass from first lock, padded; the table is rewritten when
+# a term moves by this much.
+SITE_CLOCK_DISAGREE_S = 0.3e-6
+# A term reaches SITE_REACH_S past its last fitted row while its pass runs (the feed refits every
+# 30 s); the feed's file is ignored once SITE_STALE_S old (it rewrites it at least every minute),
+# so a stopped feed cannot carry a drifting clock into later passes.
+SITE_REACH_S = 300.0
+SITE_REF_MIN_N = 20
+SITE_REWRITE_OFFSET_S = 5e-9
+SITE_STALE_S = 180.0
+SITE_ARC_SIGMA_S = 0.1e-6
+SITE_ARC_MIN_ROWS = 100
+SITE_PAD_S = 120.0
+TLE_EPOCH_MATCH_S = 1.0
+SITE_REWRITE_CLK_S, SITE_REWRITE_DT_S = 10e-9, 5e-3
+STREAM_STALE_S = 15.0
+SENTINEL = {
+    "prn": "this table needs a reader with records_corr (gnss_ephemeris._gw_clk)",
+    "corr_table": 1,
+}
 
 
 def gpst(bdt_week, sow):
@@ -150,22 +201,157 @@ def cut(rec, t0, t1):
     return out
 
 
-def build(tle, nav):
-    """The TLE table with the nav records in and the TLE records cut around them."""
+def site_term(terms, r):
+    """The newest gated site term of record r's satellite and elements whose pass overlaps r; a
+    last-pass term only when no pass term does."""
+    best = None
+    for last_pass in (False, True):
+        best = _site_term(terms, r, last_pass)
+        if best is not None:
+            break
+    return best
+
+
+def _site_term(terms, r, last_pass):
+    best = None
+    for t in terms:
+        if bool(t.get("last_pass")) != last_pass:
+            continue
+        if t["catnum"] != r.get("catnum") or not t.get("gated") or "corr" not in t:
+            continue
+        if (
+            "tle_epoch_gpst" in r
+            and abs(t["tle_epoch_gpst"] - r["tle_epoch_gpst"]) > TLE_EPOCH_MATCH_S
+        ):
+            continue
+        w0 = t["first_lock_gpst"] - SITE_PAD_S
+        w1 = t["fit_to_gpst"] + (SITE_PAD_S if t["ended"] else SITE_REACH_S)
+        if w0 <= r["t1_gpst"] and r["t0_gpst"] <= w1:
+            if best is None or t["fit_to_gpst"] > best["fit_to_gpst"]:
+                best = t
+    return best
+
+
+def arc_check(checks, r):
+    """The site's measured error (s) of arc r's arrivals, from the check of its issue, or None."""
+    for c in checks:
+        if (
+            c["catnum"] == r.get("catnum")
+            and abs(c["toe_gpst"] - r["toe_gpst"]) < 1.0
+            and c["n_rows"] >= SITE_ARC_MIN_ROWS
+        ):
+            return c["arc_err_us"] * 1e-6
+    return None
+
+
+def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
+    """The TLE table with the nav records in and each satellite's TLE records cut around its own
+    arcs (codes are shared: another satellite on the code keeps its TLE). With `terms` (the
+    site's, --site-live), the corrected form: a TLE record with no arc takes its pass's term,
+    and an arc whose arrivals the site measured off (`checks`) takes the measured clock. The
+    terms are on the feed's reference offset; term_shift_s (the arcs' offset less that) moves
+    them with the arcs.
+    """
     doc = copy.deepcopy(tle)
     spans = {}
     for r in nav:
-        spans.setdefault(r["prn"], []).append((r["t0_gpst"], r["t1_gpst"]))
+        spans.setdefault((r["prn"], r.get("catnum")), []).append(
+            (r["t0_gpst"], r["t1_gpst"])
+        )
     recs = []
     for r in doc["records"]:
         r["clk_sigma_s"] = CLK_SIGMA_TLE_S
         parts = [r]
-        for t0, t1 in spans.get(r["prn"], []):
+        for t0, t1 in spans.get((r["prn"], r.get("catnum")), []):
             parts = [q for p in parts for q in cut(p, t0, t1)]
         recs += parts
-    doc["records"] = recs + nav
+    nav = copy.deepcopy(nav)
     doc["nav_records"] = len(nav)
+    if terms is None:
+        doc["records"] = recs + nav
+        return doc
+    n_tle = n_arc = 0
+    for r in recs:
+        t = site_term(terms, r)
+        if t is not None:
+            r["clk_s"] = 0.0
+            r["clk_sigma_s"] = t["clk_sigma_s"]
+            if t.get("last_pass") and all(k in t for k in ("sigma_ref_gpst", "sigma0_s", "sigma_rate")):
+                age = max(0.0, r["t0_gpst"] - t["sigma_ref_gpst"])
+                r["clk_sigma_s"] = min(CLK_SIGMA_TLE_S, t["sigma0_s"] + t["sigma_rate"] * age)
+            r["corr"] = dict(t["corr"])
+            r["corr"]["clk_s"] = t["corr"]["clk_s"] + term_shift_s
+            n_tle += 1
+    for r in nav:
+        # measured later than the arc predicts = the sender's clock earlier than it broadcasts
+        e = arc_check(checks, r)
+        if e is not None and abs(e) > SITE_CLOCK_DISAGREE_S:
+            r["clk_sigma_s"] = SITE_ARC_SIGMA_S
+            r["corr"] = dict(
+                along_dt_s=0.0,
+                dR_m=0.0,
+                dN_m=0.0,
+                clk_s=-e,
+                clk_rate=0.0,
+                clk_ref_gpst=r["toe_gpst"],
+                src="site arc check",
+                arc_err_us=round(e * 1e6, 3),
+            )
+            n_arc += 1
+    doc.update(
+        schema="chord-gnss-gw-ephem/1",
+        records=[SENTINEL],
+        records_corr=recs + nav,
+        site_corr=dict(tle_records=n_tle, arcs=n_arc),
+    )
     return doc
+
+
+def site_live(live, now):
+    """(terms, checks) of the feed's file `live`, or ([], []) once it is SITE_STALE_S old."""
+    if live is None or now - live.get("generated_unix", 0.0) > SITE_STALE_S:
+        return [], []
+    return live.get("terms", []), live.get("arc_checks", [])
+
+
+def stream_terms(stream, now):
+    """The stream's terms (--site-stream), or [] once its file is STREAM_STALE_S old."""
+    if stream is None or now - stream.get("generated_unix", 0.0) > STREAM_STALE_S:
+        return []
+    return stream.get("terms", [])
+
+
+def arc_offset_s(configured_us, live, now):
+    """The arcs' clock offset (s): the site's measurement (--clock-offset-from-site) when its feed
+    is fresh and its receiver constant rests on SITE_REF_MIN_N issues, else the configured one.
+    """
+    terms, _ = site_live(live, now)
+    if (
+        live is not None
+        and (terms or live.get("arc_checks"))
+        and live.get("rx_const_us") is not None
+        and (live.get("rx_const_n") or 0) >= SITE_REF_MIN_N
+        and now - live.get("generated_unix", 0.0) <= SITE_STALE_S
+    ):
+        return (live["clock_offset_us"] - live["rx_const_us"]) * 1e-6
+    return configured_us * 1e-6
+
+
+def site_key(terms):
+    """What a rewrite depends on: each gated term, quantised."""
+    return tuple(
+        sorted(
+            (
+                t["catnum"],
+                t["first_lock_gpst"],
+                round(t["corr"]["clk_s"] / SITE_REWRITE_CLK_S),
+                round(t["corr"]["along_dt_s"] / SITE_REWRITE_DT_S),
+                t["ended"],
+            )
+            for t in terms
+            if t.get("gated") and "corr" in t
+        )
+    )
 
 
 def write(doc, path):
@@ -198,6 +384,18 @@ def main():
     ap.add_argument(
         "--progress-file", help="subframes decoded per code, as nav_decode's"
     )
+    ap.add_argument(
+        "--site-live", help="the site receiver's per-pass terms (gw_pass_feed.py)"
+    )
+    ap.add_argument(
+        "--site-stream",
+        help="the site's per-second terms and last-pass priors (gw_clock_stream.py --terms-out)",
+    )
+    ap.add_argument(
+        "--clock-offset-from-site",
+        action="store_true",
+        help="the arcs' offset from the --site-live feed's measurement, else --clock-offset-us",
+    )
     a = ap.parse_args()
     dhw = decode_health.DecodeHealthWriter(
         a.decode_health_file, chain="gw_1202", sys="W", log=print
@@ -208,6 +406,8 @@ def main():
     offset_s = a.clock_offset_us * 1e-6
     ephs, seen = {}, set()
     tle, tle_mtime, written = None, None, None
+    live, site_mtime, stale = None, None, False
+    stream, stream_mtime, stream_err = None, None, None
     logf = open(a.log, "a") if a.log else None
     while True:
         try:
@@ -218,6 +418,28 @@ def main():
                 tle_mtime = m
         except (OSError, ValueError) as e:
             print("TLE table unreadable: %s" % e, flush=True)
+        if a.site_live:
+            try:
+                m = os.stat(a.site_live).st_mtime_ns
+                if m != site_mtime:
+                    with open(a.site_live) as fh:
+                        live = json.load(fh)
+                    site_mtime = m
+            except (OSError, ValueError) as e:
+                print("site terms unreadable: %s" % e, flush=True)
+        if a.site_stream:
+            try:
+                m = os.stat(a.site_stream).st_mtime_ns
+                if m != stream_mtime:
+                    with open(a.site_stream) as fh:
+                        stream = json.load(fh)
+                    stream_mtime = m
+                stream_err = None
+            except (OSError, ValueError) as e:
+                # Once per error: the stream may be missing for long stretches.
+                if str(e) != stream_err:
+                    print("site stream unreadable: %s" % e, flush=True)
+                stream_err = str(e)
         try:
             rows = json.load(
                 urllib.request.urlopen(a.symbols + "/get_status", timeout=5)
@@ -273,6 +495,23 @@ def main():
         if tle is None:
             time.sleep(a.every)
             continue
+        terms, checks = None, []
+        if a.site_live and a.clock_offset_from_site:
+            offset_s = arc_offset_s(a.clock_offset_us, live, time.time())
+        if a.site_live:
+            t_now = time.time()
+            terms, checks = site_live(live, t_now)
+            terms = terms + stream_terms(stream, t_now)
+            old = live is None or t_now - live.get("generated_unix", 0.0) > SITE_STALE_S
+            if old != stale:
+                stale = old
+                print(
+                    "site terms %s"
+                    % ("STALE or missing: ignored" if stale else "fresh"),
+                    flush=True,
+                )
+        elif a.site_stream:
+            terms = stream_terms(stream, time.time())
         # Every complete issue whose arc reaches from 5 minutes ago into the future.
         now_sow = (
             time.time() - 315964800 + 18 + BDT_GPST
@@ -304,19 +543,41 @@ def main():
                 eph=prn in with_arc,
             )
         dhw.flush(time.time())
-        state = (tle_mtime, tuple(keys))
+        state = (
+            tle_mtime,
+            tuple(keys),
+            site_key(terms) if terms is not None else None,
+            tuple(
+                (c["catnum"], c["toe_gpst"])
+                for c in checks
+                if abs(c["arc_err_us"]) * 1e-6 > SITE_CLOCK_DISAGREE_S
+                and c["n_rows"] >= SITE_ARC_MIN_ROWS
+            ),
+            round(offset_s / SITE_REWRITE_OFFSET_S),
+        )
         if state != written and (
             written is not None or time.time() - t_start >= FIRST_WRITE_S
         ):
-            write(build(tle, nav), a.out)
+            shift = 0.0
+            if terms is not None and live is not None and "clock_offset_us" in live:
+                shift = offset_s - live["clock_offset_us"] * 1e-6
+            doc = build(tle, nav, terms, checks, shift)
+            write(doc, a.out)
             written = state
             print(
-                "%s wrote %s: %d nav arc(s) %s"
+                "%s wrote %s: %d nav arc(s) %s; arc offset %.3f us%s"
                 % (
                     time.strftime("%H:%M:%S"),
                     a.out,
                     len(nav),
                     " ".join("%d@%d" % k for k in keys),
+                    offset_s * 1e6,
+                    (
+                        "; site terms on %(tle_records)d TLE record(s), %(arcs)d arc clock(s)"
+                        % doc["site_corr"]
+                        if "site_corr" in doc
+                        else ""
+                    ),
                 ),
                 flush=True,
             )
