@@ -221,7 +221,8 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * @metric  kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv
  *      Fraction of each output frame's ticks received but skipped by the DTV gate, by freq_id.
  * @metric  kotekan_N2accumulate_skipped_frames
- *      Sample pairs skipped in the last output frame, by freq_id and reason (rfi, dtv).
+ *      Fraction of the sample pairs skipped in the last output frame, by freq_id and reason
+ *      (rfi, dtv).
  * @metric  kotekan_N2accumulate_dtv_gate_full_frames
  *      Full DTV gate frames when a correlation frame is taken.
  * @metric  kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total
