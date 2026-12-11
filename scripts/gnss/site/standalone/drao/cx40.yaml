@@ -85,3 +85,7 @@ root_config:
     adr_capture_dir: /var/tmp/kvand-sa/adrcap
     adr_capture_records: 1000
     adr_capture_max: 20
+# CHORD's GuoWang locks seed the site's table (KV 12-11: CHORD searches GuoWang down to the horizon and seeds the
+# standalone with its dead-reckon solution, so the site tracks it and its nav bits flow). CHORD's broker writes the file
+# in the site stream's schema; gw_nav_table reads it with --site-stream alone, and ignores it while missing or stale.
+gw_seed_stream: /home/kvand/gnss/standalone/run/gw/chord_gw_seed.json

@@ -148,6 +148,11 @@ class Render:
         if "nav_symbol_anchor.py" in txt and self.node.get("navsym_hold_sats"):
             txt = re.sub(r"^(ExecStart=.*nav_symbol_anchor\.py)", r"\1 --hold-sats " + self.node["navsym_hold_sats"], txt, flags=re.M)
             notes.append("--hold-sats is NODE.yaml's navsym_hold_sats.")
+        if self.node.get("gw_seed_stream"):
+            txt, n = re.subn(r"^(ExecStart=.*gw_nav_table\.py)", r"\1 --site-stream " + self.node["gw_seed_stream"], txt,
+                             flags=re.M)
+            if n:
+                notes.append("--site-stream is NODE.yaml's gw_seed_stream: CHORD's GuoWang locks seed the site's table.")
         if "mirror_clock.py" in txt:
             txt = re.sub(r"^(ExecStart=.*mirror_clock\.py)", r"\1 --unit sa-kotekan", txt, flags=re.M)
             notes.append("--unit is the site's kotekan unit: mirror_clock ignores obs rows from before its start.")

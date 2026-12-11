@@ -398,7 +398,8 @@ def ephem_snapshot(path):
     if not d or "records" not in d:
         return None
     recs = []
-    for r in d["records"]:
+    # A table with terms (gw_nav_table --site-stream) keeps its records under records_corr.
+    for r in d.get("records_corr", d["records"]):
         recs.append(dict(prn=int(r["prn"]), name=r["name"], catnum=int(r["catnum"]),
                          t0=gpst_to_unix(r["t0_gpst"]), t1=gpst_to_unix(r["t1_gpst"]),
                          implied=bool(r.get("implied")), nav=r.get("source") == "nav",
