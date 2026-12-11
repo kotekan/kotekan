@@ -631,6 +631,9 @@ dpdk:
     # The number of stream IDs expected per worker
     num_expected_stream_ids: 4
     lcore_start_delay: 10
+    # The NICs pause the switch rather than overflow their receive packet buffers. Needs flow
+    # control enabled on the switch ports, and DPDK 26.11 or later for the E810 (ice driver).
+    pause_frames: true
     # List of PCIe addresses to block from DPDK use
     pcie_block_list:
         - "0000:37:00.0"
