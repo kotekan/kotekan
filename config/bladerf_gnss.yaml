@@ -1192,6 +1192,8 @@ l5_assemble:
 l5_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [l5_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 32
     # 0.2 s of 1 ms records.
     integration_length: 200
@@ -1223,6 +1225,8 @@ e5a_assemble:
 e5a_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [e5a_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 36
     integration_length: 200
     record_export: 64
@@ -1252,6 +1256,8 @@ b2a_assemble:
 b2a_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [b2a_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 34
     integration_length: 200
     record_export: 64
@@ -1428,6 +1434,8 @@ e6_assemble:
 e6_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [e6_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 32
     # A pilot ~11 dB under E5a here (the antenna rolls off at 1278 MHz): 1 s instead of 200 ms.
     integration_length: 1000
@@ -1458,6 +1466,8 @@ l2c_assemble:
 l2c_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [l2c_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 28
     integration_length: 200
     record_export: 64
@@ -1471,6 +1481,8 @@ qzss_l2c_assemble:
 qzss_l2c_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [qzss_l2c_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 6
     integration_length: 200
     record_export: 64
@@ -1499,6 +1511,8 @@ e5b_assemble:
 e5b_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [e5b_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 36
     integration_length: 200
     record_export: 64
@@ -1539,6 +1553,8 @@ qzss_assemble:
 qzss_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [qzss_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 7
     integration_length: 200
     record_export: 64
@@ -1604,6 +1620,8 @@ l3oc_assemble:
 l3oc_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [l3oc_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 14
     integration_length: 200
     record_export: 64
@@ -1634,6 +1652,8 @@ l2oc_assemble:
 l2oc_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [l2oc_rec_buf]
+    # Pilot with its overlay in the replica: whole-cycle ADR.
+    adr_full_cycle: true
     n_prn: 14
     integration_length: 200
     record_export: 64
