@@ -208,6 +208,19 @@ uint64_t bundle_hash(const std::string& profiles_path, const std::string& weight
 #endif
 }
 
+uint64_t parse_bundle_hash(const std::string& text) {
+    size_t used = 0;
+    uint64_t hash = 0;
+    try {
+        hash = std::stoull(text, &used, 16);
+    } catch (const std::exception&) {
+        used = std::string::npos;
+    }
+    if (used != text.size())
+        throw std::invalid_argument("relay_bundle_hash \"" + text + "\" is not a hex number");
+    return hash;
+}
+
 std::string group(int c, const std::string& base) {
     in_addr addr{};
     if (inet_pton(AF_INET, base.c_str(), &addr) != 1)

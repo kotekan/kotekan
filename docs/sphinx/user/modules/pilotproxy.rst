@@ -284,7 +284,10 @@ The relayed set, the bin membership and the permanent list ``P``
 packets with another epoch or bundle hash (``dtv_relay_bundle_hash``) are refused.
 The receiver and the sender each hash their installed bundle, the first 8 bytes
 of SHA-256 over ``pilot_profiles.json`` then ``weights.bin``, and stop when it
-differs from ``dtv_relay_bundle_hash``.
+differs from ``dtv_relay_bundle_hash``. In the bundle directory,
+``cat pilot_profiles.json weights.bin | sha256sum | cut -c1-16`` prints it. The
+hash needs a build with OpenSSL (``-DUSE_OPENSSL=ON``); without it both stages
+stop at startup.
 The control, channel 37, is in the relayed set when it is masked:
 ``dtv_mask_control`` sets ``relay_mask_control`` on the receiver and the sender
 as well as ``mask_control`` on ``DtvRfiMask``, and the control is then relayed
@@ -356,7 +359,9 @@ and the receivers' gap rule covers it. Multicast loops back to the host, for the
 receiver of the other half. Without multicast (``relay_multicast: false``,
 ``dtv_relay_multicast``) the stage sends each channel to its ``relay_fanout``
 list (``dtv_relay_fanout``) instead, and the receiver binds
-``dtv_relay_interface`` on ``dtv_relay_port``. The metrics are
+``dtv_relay_interface`` on ``dtv_relay_port``. A unicast port is bound once, and
+both halves of a node take the same port, so ``dtv_relay_sister_freq_ids`` must
+then keep a node's relayed bins in one half. The metrics are
 ``kotekan_dtvrelaysender_decisions_total{channel, decision}``,
 ``kotekan_dtvrelaysender_sent_packets_total{channel}`` and
 ``kotekan_dtvrelaysender_send_errors_total{channel, reason}`` (reason

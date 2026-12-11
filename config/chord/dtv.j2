@@ -15,7 +15,8 @@
   dtv_relay (default false, with dtv_gate) puts DtvRelayReceiver between DtvRfiMask and
   N2Accumulate in each half: every bin of a relayed channel is kept only when the channel's
   keep bit arrived from its pilot node. DtvRelaySender sends the keep bits of the half's own
-  pilots. It needs dtv_relay_bundle_hash, and takes
+  pilots. It needs dtv_relay_bundle_hash (in the bundle directory:
+  cat pilot_profiles.json weights.bin | sha256sum | cut -c1-16), and takes
   dtv_relay_port, dtv_relay_interface and dtv_relay_permanent_freq_ids (P).
   dtv_relay_mode: shadow runs the receiver's rules without applying them, and
   dtv_relay_record_dir records what it releases (DtvRelayReceiver).
@@ -23,6 +24,8 @@
   the local gate.
   dtv_relay_multicast: false sends by unicast to dtv_relay_fanout,
   {"<channel>": ["host" or "host:port", ...]}, and the receiver binds dtv_relay_interface.
+  A unicast port is bound once, so dtv_relay_sister_freq_ids must then keep a node's
+  relayed bins in one half.
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
   Profiles bind by receiver_channel_id against each NUMA half's coarse_freq.

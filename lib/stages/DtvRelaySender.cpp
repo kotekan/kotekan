@@ -28,11 +28,25 @@ const char* decision_name(uint8_t d) {
     return d == dtv_relay::KEEP ? "keep" : d == dtv_relay::FLAG ? "flag" : "no_decision";
 }
 
+/// The whole of text as an integer. Throws std::invalid_argument naming what.
+int whole_int(const std::string& text, const std::string& what) {
+    size_t used = 0;
+    int value = 0;
+    try {
+        value = std::stoi(text, &used);
+    } catch (const std::exception&) {
+        used = std::string::npos;
+    }
+    if (used != text.size())
+        throw std::invalid_argument(what + " " + text + " is not an integer");
+    return value;
+}
+
 /// host or host:port; the port defaults to port. Throws std::invalid_argument.
 sockaddr_in destination(const std::string& host, int port) {
     const auto colon = host.find(':');
     if (colon != std::string::npos)
-        port = std::stoi(host.substr(colon + 1));
+        port = whole_int(host.substr(colon + 1), "relay_fanout port");
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
@@ -96,16 +110,20 @@ DtvRelaySender::DtvRelaySender(Config& config, const std::string& unique_name,
             nlohmann::json::parse(stream), std::set<int>(p.begin(), p.end()),
             config.get_default<bool>(unique_name, "relay_mask_control", false));
         bundle_hash =
-            std::stoull(config.get<std::string>(unique_name, "relay_bundle_hash"), nullptr, 16);
+            dtv_relay::parse_bundle_hash(config.get<std::string>(unique_name, "relay_bundle_hash"));
         installed = dtv_relay::bundle_hash(
             path, std::filesystem::path(path).replace_filename("weights.bin").string());
         if (multicast) // checks relay_port and relay_group_base before open_relay uses them
             destination(dtv_relay::group(dtv_relay::FIRST_CHANNEL, group_base), port);
         const auto lists = config.get_default<nlohmann::json>(unique_name, "relay_fanout",
                                                               nlohmann::json::object());
-        for (const auto& [c, hosts] : lists.items())
+        for (const auto& [key, hosts] : lists.items()) {
+            const int c = whole_int(key, "relay_fanout channel");
+            if (c < dtv_relay::FIRST_CHANNEL || c > dtv_relay::CONTROL_CHANNEL)
+                throw std::invalid_argument("relay_fanout channel " + key + " is not in 14 to 37");
             for (const auto& host : hosts.get<std::vector<std::string>>())
-                fanout[std::stoi(c)].push_back(destination(host, port));
+                fanout[c].push_back(destination(host, port));
+        }
     } catch (const std::exception& e) {
         FATAL_ERROR("DtvRelaySender: {:s}", e.what());
     }

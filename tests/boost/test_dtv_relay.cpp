@@ -1387,10 +1387,23 @@ BOOST_AUTO_TEST_CASE(stages_stop_unless_the_bundle_hashes_to_relay_bundle_hash) 
     clean_up_stopped("sender");
 }
 
+BOOST_AUTO_TEST_CASE(receiver_stops_on_a_bad_port_group_base_or_hash) {
+    for (const char* settings :
+         {R"({"relay_port": 0})", R"({"relay_port": 65536})", R"({"relay_group_base": "x"})",
+          R"({"relay_bundle_hash": ""})", R"({"relay_bundle_hash": "12zz"})"}) {
+        BOOST_TEST_CONTEXT(settings) {
+            BOOST_CHECK_THROW(StagePipeline{nlohmann::json::parse(settings)}, FatalError);
+            clean_up_stopped("relay");
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(sender_stops_on_a_bad_fanout) {
     for (const char* fanout :
          {R"({"29": ["127.0.0.1:65536"]})", R"({"29": ["127.0.0.1:0"]})",
-          R"({"29": ["127.0.0.1:x"]})", R"({"x": ["127.0.0.1"]})", R"({"29": ["host"]})"}) {
+          R"({"29": ["127.0.0.1:x"]})", R"({"x": ["127.0.0.1"]})", R"({"29": ["host"]})",
+          R"({"29x": ["127.0.0.1"]})", R"({"92": ["127.0.0.1"]})", R"({"29": ["127.0.0.1:80:90"]})",
+          R"({"29": ["127.0.0.1:80x"]})"}) {
         BOOST_TEST_CONTEXT(fanout) {
             BOOST_CHECK_THROW(
                 SenderPipeline({2869}, {{"relay_port", 11060},

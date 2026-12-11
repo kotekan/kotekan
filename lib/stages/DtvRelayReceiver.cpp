@@ -569,7 +569,7 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
             nlohmann::json::parse(stream), permanent,
             config.get_default<bool>(unique_name, "relay_mask_control", false));
         bundle_hash =
-            std::stoull(config.get<std::string>(unique_name, "relay_bundle_hash"), nullptr, 16);
+            dtv_relay::parse_bundle_hash(config.get<std::string>(unique_name, "relay_bundle_hash"));
         installed = dtv_relay::bundle_hash(
             path, std::filesystem::path(path).replace_filename("weights.bin").string());
     } catch (const std::exception& e) {
@@ -599,6 +599,11 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     multicast = config.get_default<bool>(unique_name, "relay_multicast", true);
     group_base = config.get_default<std::string>(unique_name, "relay_group_base", "239.77.0.0");
     interface = config.get_default<std::string>(unique_name, "relay_interface", "0.0.0.0");
+    try { // open_relay builds the groups on the frame thread
+        dtv_relay::group(dtv_relay::FIRST_CHANNEL, group_base);
+    } catch (const std::exception& e) {
+        FATAL_ERROR("DtvRelayReceiver: {:s}", e.what());
+    }
 
     const auto mode = config.get_default<std::string>(unique_name, "relay_mode", "apply");
     if (mode != "apply" && mode != "shadow")
