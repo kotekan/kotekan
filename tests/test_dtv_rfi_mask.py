@@ -526,7 +526,10 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
         # a restart writes a new acq directory, and every frame keeps its metadata
         for name in ("mask", "stat"):
             writer = domain["write_dtv"][name]
-            assert writer["acq_dir"] is True and writer["record_per_frame_metadata"] is True
+            assert (
+                writer["acq_dir"] is True
+                and writer["record_per_frame_metadata"] is True
+            )
 
 
 def test_chime_detector_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):

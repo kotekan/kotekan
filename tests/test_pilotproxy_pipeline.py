@@ -417,6 +417,9 @@ def test_pathfinder_relay_unicast_check_config():
     binary = runner.KotekanRunner.kotekan_binary()
     if not binary or not Path(binary).exists():
         pytest.skip("no kotekan binary")
+    stages = runner.KotekanRunner.kotekan_config().get("available_stages", [])
+    if not {"dpdkCore", "cudaProcess"} <= set(stages):
+        pytest.skip("the Pathfinder config needs a build with DPDK and CUDA")
     template = ROOT / "config/chord/pathfinder.j2"
     command = [binary, "--check-config", "-c", str(template)]
     command += ["-e", json.dumps(RELAY_UNICAST)]

@@ -3,6 +3,7 @@
 Usage: python3 -I dtv_relay_python_fixtures.py <dtv-relay checkout> > dtv_relay_python_fixtures.hpp
 then clang-format-18 -i dtv_relay_python_fixtures.hpp
 """
+
 import json
 import pathlib
 import subprocess
@@ -15,7 +16,7 @@ from relay import node  # noqa: E402
 
 FRAME0_NS = 1_700_000_000_000_000_000
 HASH = 0x123456789ABCDEF0
-TOP = 2 ** 64 - 1
+TOP = 2**64 - 1
 
 # test_dtv_relay's bundle: pilots of 18, 24 and 29, and the control 37
 WORDS = {18: 3 << 16, 24: 3 << 16, 29: 2 << 16}
@@ -70,13 +71,13 @@ PACKETS = [
     msg.Packet(
         msg.CHIME_UPGRADE,
         37,
-        2 ** 63 - 1,
-        16384 * (2 ** 40 + 3),
+        2**63 - 1,
+        16384 * (2**40 + 3),
         TOP,
         msg.KEEP,
         msg.NO_DECISION,
     ),
-    msg.Packet(msg.CHIME_UPGRADE, 18, -(2 ** 63), 16384 * 7, 1, msg.NONE, msg.NONE),
+    msg.Packet(msg.CHIME_UPGRADE, 18, -(2**63), 16384 * 7, 1, msg.NONE, msg.NONE),
 ]
 
 DECIDE = [
@@ -84,16 +85,16 @@ DECIDE = [
     (4, 1, 3 << 16),
     (0, TOP, 3 << 16),
     (5, 0, 3 << 16),
-    (3 * 2 ** 16 + 1, 2 ** 16, 3 << 16),
+    (3 * 2**16 + 1, 2**16, 3 << 16),
     (TOP, TOP, 1 << 16),
     (TOP, TOP - 1, 1 << 16),
     (TOP, 1, TOP),
     (0, 1, 1),
     (5, 0, TOP),
-    (2 ** 48, 1, 2 ** 32),
-    (2 ** 48 + 1, 1, 2 ** 32),
-    (TOP, 2 ** 48, 2 ** 32),
-    (TOP >> 1, 2 ** 47, 2 ** 32),
+    (2**48, 1, 2**32),
+    (2**48 + 1, 1, 2**32),
+    (TOP, 2**48, 2**32),
+    (TOP >> 1, 2**47, 2**32),
 ]
 
 # The sender: a node holding the pilots of 18 and 29 and a sister bin of 18, frames 1000 to 1007, with
@@ -132,7 +133,15 @@ def sender_packets(freq=FREQ, mask_control=False):
     roles = msg.bundle_roles(BUNDLE, mask_control=mask_control)
     sent = []
     pipe = node.Pipeline(
-        "pilot", msg.PATHFINDER, FRAME0_NS, freq, roles, BUNDLE_HASH, stat_of(freq), [], {}
+        "pilot",
+        msg.PATHFINDER,
+        FRAME0_NS,
+        freq,
+        roles,
+        BUNDLE_HASH,
+        stat_of(freq),
+        [],
+        {},
     )
     pipe.send = lambda c, raw: sent.append((c, raw))
     for f in range(FIRST, FIRST + FRAMES):
@@ -180,7 +189,7 @@ def main():
         "const std::vector<PacketCase> packets = {",
     ]
     for p in PACKETS:
-        epoch = f"INT64_MIN" if p.epoch == -(2 ** 63) else f"{p.epoch}LL"
+        epoch = f"INT64_MIN" if p.epoch == -(2**63) else f"{p.epoch}LL"
         out.append(
             f"    {{{p.instrument}, {p.channel}, {epoch}, {p.s}ULL, 0x{p.bundle_hash:x}ULL, {p.this}, {p.prev},"
             f" {array(msg.encode(p))}}},"
