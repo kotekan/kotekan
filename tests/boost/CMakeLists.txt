@@ -547,6 +547,9 @@ add_executable(
 target_link_libraries(test_dtv_relay PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                              libexternal pilotproxy_decision)
 target_include_directories(test_dtv_relay PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
+if(OPENSSL_CRYPTO_LIBRARY)
+    target_link_libraries(test_dtv_relay PRIVATE ${OPENSSL_CRYPTO_LIBRARY})
+endif()
 
 add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)

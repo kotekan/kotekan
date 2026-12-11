@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <stdexcept>
@@ -70,15 +71,22 @@ DtvRelaySender::DtvRelaySender(Config& config, const std::string& unique_name,
     std::ifstream stream(path);
     if (!stream)
         FATAL_ERROR("DtvRelaySender cannot open {:s}", path);
+    uint64_t installed = 0;
     try {
         roles = dtv_relay::bundle_roles(
             nlohmann::json::parse(stream), std::set<int>(p.begin(), p.end()),
             config.get_default<bool>(unique_name, "relay_mask_control", false));
         bundle_hash =
             std::stoull(config.get<std::string>(unique_name, "relay_bundle_hash"), nullptr, 16);
+        installed = dtv_relay::bundle_hash(
+            path, std::filesystem::path(path).replace_filename("weights.bin").string());
     } catch (const std::exception& e) {
         FATAL_ERROR("DtvRelaySender: {:s}", e.what());
     }
+    if (installed != bundle_hash)
+        FATAL_ERROR("DtvRelaySender: the bundle of {:s} hashes to {:016x}, not relay_bundle_hash "
+                    "{:016x}",
+                    path, installed, bundle_hash);
 
     port = config.get<int>(unique_name, "relay_port");
     ttl = config.get_default<int>(unique_name, "relay_ttl", 1);

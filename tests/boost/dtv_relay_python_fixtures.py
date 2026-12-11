@@ -3,8 +3,11 @@
 Usage: python3 -I dtv_relay_python_fixtures.py <dtv-relay checkout> > dtv_relay_python_fixtures.hpp
 then clang-format-18 -i dtv_relay_python_fixtures.hpp
 """
+import json
+import pathlib
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, sys.argv[1])
 from relay import messages as msg  # noqa: E402
@@ -43,6 +46,22 @@ BUNDLE = {
         }
     ]
 }
+
+# The bundle as test_dtv_relay installs it: nlohmann::json::dump() of bundle(), and weights.bin
+BUNDLE_TEXT = json.dumps(BUNDLE, separators=(",", ":"), sort_keys=True)
+WEIGHTS = "weights of test_dtv_relay"
+
+
+def installed_hash():
+    with tempfile.TemporaryDirectory() as d:
+        profiles = pathlib.Path(d, "pilot_profiles.json")
+        weights = pathlib.Path(d, "weights.bin")
+        profiles.write_text(BUNDLE_TEXT)
+        weights.write_text(WEIGHTS)
+        return msg.bundle_hash(str(profiles), str(weights))
+
+
+BUNDLE_HASH = installed_hash()
 
 PACKETS = [
     msg.Packet(msg.PATHFINDER, 29, FRAME0_NS, 1000 * 8192, HASH, msg.KEEP, msg.NONE),
@@ -113,7 +132,7 @@ def sender_packets(freq=FREQ, mask_control=False):
     roles = msg.bundle_roles(BUNDLE, mask_control=mask_control)
     sent = []
     pipe = node.Pipeline(
-        "pilot", msg.PATHFINDER, FRAME0_NS, freq, roles, HASH, stat_of(freq), [], {}
+        "pilot", msg.PATHFINDER, FRAME0_NS, freq, roles, BUNDLE_HASH, stat_of(freq), [], {}
     )
     pipe.send = lambda c, raw: sent.append((c, raw))
     for f in range(FIRST, FIRST + FRAMES):
@@ -139,10 +158,16 @@ def main():
         "",
         "#include <array>",
         "#include <cstdint>",
+        "#include <string>",
         "#include <utility>",
         "#include <vector>",
         "",
         "namespace python_fixtures {",
+        "",
+        "/// test_dtv_relay's bundle as installed, and msg.bundle_hash of it",
+        f'const std::string bundle_text = R"json({BUNDLE_TEXT})json";',
+        f'const std::string bundle_weights = "{WEIGHTS}";',
+        f"constexpr uint64_t bundle_hash = 0x{BUNDLE_HASH:016x}ULL;",
         "",
         "struct PacketCase {",
         "    int instrument, channel;",

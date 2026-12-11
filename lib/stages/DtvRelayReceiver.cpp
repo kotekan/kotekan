@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <netinet/in.h>
@@ -555,15 +556,22 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     std::ifstream stream(path);
     if (!stream)
         FATAL_ERROR("DtvRelayReceiver cannot open {:s}", path);
+    uint64_t installed = 0;
     try {
         roles = dtv_relay::bundle_roles(
             nlohmann::json::parse(stream), permanent,
             config.get_default<bool>(unique_name, "relay_mask_control", false));
         bundle_hash =
             std::stoull(config.get<std::string>(unique_name, "relay_bundle_hash"), nullptr, 16);
+        installed = dtv_relay::bundle_hash(
+            path, std::filesystem::path(path).replace_filename("weights.bin").string());
     } catch (const std::exception& e) {
         FATAL_ERROR("DtvRelayReceiver: {:s}", e.what());
     }
+    if (installed != bundle_hash)
+        FATAL_ERROR("DtvRelayReceiver: the bundle of {:s} hashes to {:016x}, not relay_bundle_hash "
+                    "{:016x}",
+                    path, installed, bundle_hash);
 
     params.c = corr_buf->num_frames;
     params.spare = config.get_default<int>(unique_name, "spare_frames", 1);

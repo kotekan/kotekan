@@ -227,7 +227,9 @@ private:
  *
  * @conf relay_instrument        String. "pathfinder" or "chime_upgrade".
  * @conf pilot_profiles_path     String. pilot_profiles.json of the runtime bundle.
- * @conf relay_bundle_hash       String. The expected bundle hash, hex (e.g. "0x1234...").
+ * @conf relay_bundle_hash       String. The expected bundle hash, hex (e.g. "0x1234..."). The
+ *       stage stops unless pilot_profiles.json and the weights.bin beside it hash to this value
+ *       (dtv_relay::bundle_hash).
  * @conf relay_permanent_freq_ids List of int. P, the cluster-wide permanent list (default []).
  * @conf relay_mask_control      Bool. Relay and gate the control, channel 37, like a calibrated
  *       channel (default false). Set it with DtvRfiMask's mask_control, on every node.

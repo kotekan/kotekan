@@ -4,7 +4,12 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <fstream>
+#include <iterator>
 #include <netinet/in.h>
+#ifdef WITH_SSL
+#include <openssl/evp.h> // for EVP_Digest, EVP_sha256
+#endif
 #include <stdexcept>
 
 namespace dtv_relay {
@@ -183,6 +188,24 @@ std::map<int, int> bound_pilots(const Roles& roles, const std::vector<int>& coar
             out[c] = it - coarse_freq.begin();
     }
     return out;
+}
+
+uint64_t bundle_hash(const std::string& profiles_path, const std::string& weights_path) {
+    std::string bytes;
+    for (const auto& path : {profiles_path, weights_path}) {
+        std::ifstream file(path, std::ios::binary);
+        if (!file)
+            throw std::runtime_error("cannot read " + path);
+        bytes.append(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    }
+#ifdef WITH_SSL
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    if (!EVP_Digest(bytes.data(), bytes.size(), digest, nullptr, EVP_sha256(), nullptr))
+        throw std::runtime_error("SHA-256 failed");
+    return get_be(digest, 8);
+#else
+    throw std::runtime_error("Kotekan was built without OpenSSL, so the bundle cannot be hashed");
+#endif
 }
 
 std::string group(int c, const std::string& base) {

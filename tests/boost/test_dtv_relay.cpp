@@ -693,10 +693,24 @@ namespace {
 const std::vector<int> stage_freq = {2531, 2532, 2870, 2048};
 constexpr int rows = 2;
 
-std::string write_bundle(const nlohmann::json& b, const std::string& name = "") {
-    const std::string path = "/tmp/test_dtv_relay_" + name + std::to_string(getpid()) + ".json";
-    std::ofstream(path) << b.dump();
-    return path;
+/// Installs the bundle in its own directory, with the fixtures' weights.bin; returns the path of
+/// pilot_profiles.json.
+std::string write_bundle(const nlohmann::json& b, const std::string& name) {
+    const std::string dir = "/tmp/test_dtv_relay_" + name + "_" + std::to_string(getpid());
+    BOOST_REQUIRE_EQUAL(system(("mkdir -p " + dir).c_str()), 0);
+    std::ofstream(dir + "/pilot_profiles.json") << b.dump();
+    std::ofstream(dir + "/weights.bin") << python_fixtures::bundle_weights;
+    return dir + "/pilot_profiles.json";
+}
+
+std::string weights_of(const std::string& path) {
+    return path.substr(0, path.rfind('/')) + "/weights.bin";
+}
+
+void remove_bundle(const std::string& path) {
+    std::remove(path.c_str());
+    std::remove(weights_of(path).c_str());
+    rmdir(path.substr(0, path.rfind('/')).c_str());
 }
 
 nlohmann::json base_config() {
@@ -726,6 +740,7 @@ struct StagePipeline {
     kotekan::bufferContainer buffers;
     std::unique_ptr<kotekan::Stage> stage;
     std::string path;
+    uint64_t hash;
     int64_t epoch = 0;
 
     explicit StagePipeline(const nlohmann::json& settings = nlohmann::json::object(),
@@ -734,7 +749,7 @@ struct StagePipeline {
                            const std::string& name_ = "/relay") :
         freq(freq_), nf(freq_.size()), port(20000 + getpid() % 20000), name(name_),
         pool(metadataPool::create(64, sizeof(chordMetadata), "pool", "chordMetadata")),
-        path(write_bundle(b)) {
+        path(write_bundle(b, name.substr(1))), hash(bundle_hash(path, weights_of(path))) {
         chordMetadata metadata;
         for (const auto* name : {"in", "out", "corr"})
             owned.emplace_back(std::make_unique<Buffer>(4, rows * nf, pool, name, "standard", 0,
@@ -748,7 +763,7 @@ struct StagePipeline {
                                {"corr_buf", "corr"},
                                {"relay_instrument", "pathfinder"},
                                {"pilot_profiles_path", path},
-                               {"relay_bundle_hash", "0x123456789abcdef0"},
+                               {"relay_bundle_hash", fmt::format("{:#x}", hash)},
                                {"relay_port", port},
                                {"relay_multicast", false},
                                {"relay_interface", "127.0.0.1"}};
@@ -782,7 +797,7 @@ struct StagePipeline {
         stage->stop();
         stage->join();
         kotekan::prometheus::Metrics::instance().remove_stage_metrics(name);
-        std::remove(path.c_str());
+        remove_bundle(path);
     }
 
     int64_t seq(int i) const {
@@ -817,7 +832,7 @@ struct StagePipeline {
 
     /// A packet to the stage's port: unicast on loopback, or to the channel's group.
     void send(int i, int c, uint8_t this_frame, uint8_t prev = NONE, bool to_group = false) {
-        const auto raw = encode({PATHFINDER, c, epoch, uint64_t(seq(i)), HASH, this_frame, prev});
+        const auto raw = encode({PATHFINDER, c, epoch, uint64_t(seq(i)), hash, this_frame, prev});
         const int s = socket(AF_INET, SOCK_DGRAM, 0);
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
@@ -1127,13 +1142,14 @@ struct SenderPipeline {
         pool(metadataPool::create(16, sizeof(chordMetadata), "sender_pool", "chordMetadata")),
         stat(std::make_unique<Buffer>(4, freq.size() * 2 * sizeof(uint64_t), pool, "stat",
                                       "standard", 0, false, false, std::vector<int>{}, true)),
-        path(write_bundle(bundle(), "sender_")) {
+        path(write_bundle(bundle(), "sender")) {
         nlohmann::json cfg = base_config();
-        cfg["sender"] = {{"stat_buf", "stat"},
-                         {"relay_instrument", "pathfinder"},
-                         {"pilot_profiles_path", path},
-                         {"relay_bundle_hash", "0x123456789abcdef0"},
-                         {"relay_interface", "127.0.0.1"}};
+        cfg["sender"] = {
+            {"stat_buf", "stat"},
+            {"relay_instrument", "pathfinder"},
+            {"pilot_profiles_path", path},
+            {"relay_bundle_hash", fmt::format("{:#x}", bundle_hash(path, weights_of(path)))},
+            {"relay_interface", "127.0.0.1"}};
         cfg["sender"].update(settings);
         config.update_config(cfg);
         Telescope::instance(config);
@@ -1149,7 +1165,7 @@ struct SenderPipeline {
         stage->stop();
         stage->join();
         kotekan::prometheus::Metrics::instance().remove_stage_metrics("/sender");
-        std::remove(path.c_str());
+        remove_bundle(path);
     }
 
     /// Give the stage the statistic of frame f, and wait for it to be released.
@@ -1295,6 +1311,34 @@ BOOST_AUTO_TEST_CASE(sender_counts_send_errors_and_keeps_going) {
                             "channel=\"18\",reason=\"other\"} 6\n"));
     BOOST_CHECK(wait_metric("kotekan_dtvrelaysender_decisions_total{stage_name=\"/sender\","
                             "channel=\"29\",decision=\"keep\"} 6\n"));
+}
+
+BOOST_AUTO_TEST_CASE(bundle_hash_matches_the_python_reference) {
+    BOOST_CHECK_EQUAL(bundle().dump(), python_fixtures::bundle_text);
+    const std::string path = write_bundle(bundle(), "hash");
+    BOOST_CHECK_EQUAL(bundle_hash(path, weights_of(path)), python_fixtures::bundle_hash);
+    remove_bundle(path);
+}
+
+namespace {
+
+/// What a pipeline whose stage stopped in its constructor leaves behind.
+void clean_up_stopped(const std::string& name) {
+    kotekan::prometheus::Metrics::instance().remove_stage_metrics("/" + name);
+    remove_bundle("/tmp/test_dtv_relay_" + name + "_" + std::to_string(getpid())
+                  + "/pilot_profiles.json");
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(stages_stop_unless_the_bundle_hashes_to_relay_bundle_hash) {
+    const nlohmann::json wrong = {
+        {"relay_port", 11060},
+        {"relay_bundle_hash", fmt::format("{:#x}", python_fixtures::bundle_hash ^ 1)}};
+    BOOST_CHECK_THROW(StagePipeline{wrong}, FatalError);
+    clean_up_stopped("relay");
+    BOOST_CHECK_THROW(SenderPipeline({2531}, wrong), FatalError);
+    clean_up_stopped("sender");
 }
 
 BOOST_AUTO_TEST_CASE(sender_to_receiver_round_trip) {

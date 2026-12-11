@@ -104,6 +104,10 @@ std::vector<int> local_channels(int instrument, const Roles& roles,
                                 const std::vector<int>& coarse_freq);
 /// Local index of each relayed pilot bound on a node, by channel.
 std::map<int, int> bound_pilots(const Roles& roles, const std::vector<int>& coarse_freq);
+/// relay_bundle_hash of an installed bundle: the first 8 bytes, big-endian, of SHA-256 over
+/// pilot_profiles.json then weights.bin. Throws std::runtime_error when a file cannot be read.
+uint64_t bundle_hash(const std::string& profiles_path, const std::string& weights_path);
+
 /// The multicast group of channel c: the base address plus c.
 std::string group(int c, const std::string& base = "239.77.0.0");
 } // namespace dtv_relay

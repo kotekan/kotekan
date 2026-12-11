@@ -282,6 +282,9 @@ channel (``239.77.0.0`` plus the channel, port ``dtv_relay_port``, default
 The relayed set, the bin membership and the permanent list ``P``
 (``dtv_relay_permanent_freq_ids``) follow the dtv-relay integration guide, and
 packets with another epoch or bundle hash (``dtv_relay_bundle_hash``) are refused.
+The receiver and the sender each hash their installed bundle, the first 8 bytes
+of SHA-256 over ``pilot_profiles.json`` then ``weights.bin``, and stop when it
+differs from ``dtv_relay_bundle_hash``.
 The control, channel 37, is in the relayed set when it is masked:
 ``dtv_mask_control`` sets ``relay_mask_control`` on the receiver and the sender
 as well as ``mask_control`` on ``DtvRfiMask``, and the control is then relayed

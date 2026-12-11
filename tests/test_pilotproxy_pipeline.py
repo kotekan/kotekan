@@ -379,7 +379,7 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
 RELAY_UNICAST = {
     "dtv_gate": True,
     "dtv_relay": True,
-    "dtv_relay_bundle_hash": "ef14658c",
+    "dtv_relay_bundle_hash": "84303834080af931",
     "dtv_relay_multicast": False,
     "dtv_relay_fanout": {"29": ["10.10.0.2"]},
     "dtv_relay_sister_freq_ids": [2870],
