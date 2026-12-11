@@ -74,7 +74,10 @@
  *                         diagonal bands. The feed positions are the telescope's: a frame
  *                         element is the telescope's connected element of the same index
  *                         for a DishInputs buffer, and the array element of the same index
- *                         in the telescope's fiducial order otherwise.
+ *                         otherwise, both in `input_order`.
+ * @conf  input_order      String, default Telescope::fiducial_element_order(). The
+ *                         element order of the incoming frames. Only `min_baseline_m`
+ *                         uses it.
  * @conf  exclude_inputs   List of UInts, optional. Inputs to exclude (rows and
  *                         columns to set to zero) in visibilities prior to
  *                         factorization. These are indices into the incoming
@@ -117,8 +120,8 @@
  * @metric kotekan_eigenN2iter_num_failed_eigencalc
  *         The number of failed eigenvector decompositions.
  * @metric kotekan_eigenN2iter_masked_elements
- *         The number of elements the current mask excludes, from the config and
- *         from the incoming frames' flags together.
+ *         The number of elements the current mask leaves no product for, from the
+ *         config and from the incoming frames' flags together.
  * @metric kotekan_eigenN2iter_num_mask_updates
  *         The number of times the mask has been rebuilt. Rebuilds happen when
  *         the flags change, so a steadily climbing count means the flagging

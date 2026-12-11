@@ -21,7 +21,7 @@ Base: `develop` at `bd8612a78`.
 | #2018 | `jbm/bb-stokes` | `92eebd8a7` | 2026-12-11 | 2026-12-11 | cudaBasebandBeamPower: four polarization products in place of the summed power (on top of #2013) |
 | #2019 | `jbm/bb-fixed-pointing` | `638ea8f5d` | 2026-12-11 | 2026-12-11 | setBBBeams: a tracking beam can have a fixed pointing (`az_deg`, `el_deg`); choco's tracking job sends them |
 | #2022 | `jbm/bb-beam-dump` | `8a7bf9bc8` | 2026-12-11 | 2026-12-11 | basebandDumpBeamformer: a dump request with `beamformed` gives the beams, formed on the CPU with the phases of the time (on top of #2013); not in the site config yet |
-| #1984 | `jbm/eigen-baseline-mask` | `dda4452cd` | 2026-12-03 | 2026-12-03 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
+| #1984 | `jbm/eigen-baseline-mask` | `c31210990` | 2026-12-03 | 2026-12-11 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
 
