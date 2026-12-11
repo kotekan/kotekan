@@ -43,10 +43,12 @@ FIT_WINDOW_S = 240.0
 STEP_PHASE_S = 0.35
 STATE_EVERY_S = 30.0  # re-read the file feed's state (priors, receiver constant)
 START_BACK_BYTES = 120 * 2**20  # start each obs log this far from its end (> F.KEEP_ROWS_S of rows)
-# Table terms (--terms-out), as gw_pass_feed's: gated when the horizon's error is at most GATE_US and the
-# clock's at most CLK_ERR_MAX_US; clk_sigma_s 3 x the horizon's error, between 0.1 and 0.2 us.
-GATE_US, CLK_ERR_MAX_US = 0.05, 0.05
+# Table terms (--terms-out): gated when the horizon's error is at most GATE_US, whether or not clk_off and
+# dt have separated (CHORD sits beside the site: it needs their sum now, not the split); clk_sigma_s 3 x
+# the horizon's error, between 0.1 and 0.2 us.
+GATE_US = 0.05
 SIGMA_MIN_US, SIGMA_MAX_US = 0.1, 0.2
+MIN_ROWS = 5  # a pass's rows before its first fit; the horizon gate judges the fit
 # A last-pass prior: its sigma from the pass's end, and how far ahead it is offered (the TLE table's span).
 SIGMA0_US, SIGMA_RATE_US_H = 0.05, 0.16
 PRIOR_AHEAD_S = 3 * 3600.0
@@ -111,20 +113,23 @@ class Stream(F.Feed):
             R = {k: v[o] for k, v in R.items()}
             ck = self.clock_now(segs, R["t"])
             ok = np.where(np.isfinite(ck))[0]
-            if len(ok) < 20:
+            if len(ok) < MIN_ROWS:
                 continue
             cut = np.where(np.diff(R["t"][ok]) > G.PASS_GAP_S)[0] + 1
             gidx = np.split(ok, cut)[-1]
             for name, entry, sat, omm, idx in G.satellite_passes(R, gidx, lib[code], R["t"]):
-                if len(idx) < 20 or "theta_us" not in entry or R["t"][idx[-1]] < now - ACTIVE_S:
+                if len(idx) < MIN_ROWS or "theta_us" not in entry or R["t"][idx[-1]] < now - ACTIVE_S:
                     continue
                 P = G.make_pass(R, ck, idx, entry, sat)
-                if len(P["t"]) < 20:
+                if len(P["t"]) < MIN_ROWS:
                     continue
                 cat = int(entry["catnum"])
                 prior = self.prior_for(cat, P, sat, omm)
                 sel = P["t"] >= P["t"][-1] - FIT_WINDOW_S
-                f = G.fit_prior(P, sel, prior) if prior else G.fit_pass(P, "clk_dt", sel=sel)
+                try:
+                    f = G.fit_prior(P, sel, prior) if prior else G.fit_pass(P, "clk_dt", sel=sel)
+                except np.linalg.LinAlgError:
+                    continue  # too few rows kept by the clipping: the next second has more
                 sig = G.sigma_pred_max(f, self.rd_horizon(P, now))
                 m = self.message(code, name, cat, sat, P, f, sig, prior, ref, now)
                 m["clk_err_us"] = round(float(f.get("clk_err_us", 0.0)), 4)
@@ -140,7 +145,7 @@ class Stream(F.Feed):
         for m in msgs:
             if "corr" not in m:
                 continue
-            gated = m["sig_h_us"] <= GATE_US and m["clk_err_us"] <= CLK_ERR_MAX_US
+            gated = m["sig_h_us"] <= GATE_US
             c = dict(m["corr"], clk_ref_gpst=round(gps(m["t_row_unix"]), 3), n_rows=m["n_rows"])
             terms.append(dict(catnum=m["catnum"], prn=m["prn"], name=m["name"], ended=False, gated=gated,
                               tle_epoch_gpst=m["tle_epoch_gpst"], first_lock_gpst=m["first_lock_gpst"],
