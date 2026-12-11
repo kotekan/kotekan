@@ -62,6 +62,7 @@ T::Integer
     const Wb = idiv(B, 8)
     const Wd = 2
     const Wp = 1
+    const num_blocks_per_sm = 1
 
 elseif setup ≡ :hirax
 
@@ -74,6 +75,7 @@ elseif setup ≡ :hirax
     const Wb = idiv(B, 8)
     const Wd = 2
     const Wp = 1
+    const num_blocks_per_sm = 5
 
 elseif setup ≡ :hirax128
 
@@ -86,6 +88,7 @@ elseif setup ≡ :hirax128
     const Wb = idiv(B, 8)
     const Wd = 1
     const Wp = 2
+    const num_blocks_per_sm = 5
 
 elseif setup ≡ :pathfinder || setup ≡ :smallfinder
 
@@ -98,6 +101,7 @@ elseif setup ≡ :pathfinder || setup ≡ :smallfinder
     const Wb = idiv(B, 8)
     const Wd = 1
     const Wp = 2
+    const num_blocks_per_sm = 7
 
 elseif setup ≡ :chime
 
@@ -110,6 +114,7 @@ elseif setup ≡ :chime
     const Wb = idiv(B, 16)
     const Wd = 4
     const Wp = 1
+    const num_blocks_per_sm = 1
 
 elseif setup ≡ :charts
 
@@ -122,6 +127,8 @@ elseif setup ≡ :charts
     const Wb = idiv(B, 8)
     const Wd = 1
     const Wp = 2
+    # 7 blocks fit, but spill with 72 registers
+    const num_blocks_per_sm = 6
 
 else
     @assert false
@@ -167,7 +174,6 @@ const num_simd_bits = 32
 const num_threads = 32
 const num_warps = Wb * Wd * Wp
 const num_blocks = Bt * Bp * F
-const num_blocks_per_sm = 32 ÷ num_warps
 
 const cacheline_length = 32     # counting in UInt32
 
@@ -184,6 +190,12 @@ const Ju_shared_length = C * (B + 2) * 32 * Wd * Wp
 
 const total_shared_length = (Ju_shared_offset + Ju_shared_length + cacheline_length - 1) & -cacheline_length
 const shmem_bytes = sizeof(UInt32) * total_shared_length
+
+# The register limit per thread is 65536 / (32 num_warps num_blocks_per_sm). The setups use as many
+# blocks per SM as fit into the shared memory (100 kB per SM on the A40, L40S and RTX 5090, 1 kB of it
+# reserved per block), or fewer where more registers avoid spilling.
+@assert num_warps * num_blocks_per_sm ≤ 32
+@assert num_blocks_per_sm * (shmem_bytes + 1024) ≤ 100 * 1024
 
 const kernel_setup = KernelSetup(num_threads, num_warps, num_blocks, num_blocks_per_sm, shmem_bytes)
 
