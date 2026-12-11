@@ -205,16 +205,17 @@ public:
     double overlap(int slot, int ch) const {
         if (!ok(slot, ch) || _ht[idx(slot, ch)] < 0.0)
             return 0.0;
-        const cd* m = &_m[idx(slot, ch) * (size_t)_n];
-        const cd* h = &_hm[idx(slot, ch) * (size_t)_n];
-        cd acc(0.0, 0.0);
-        double e1 = 0.0, e2 = 0.0;
-        for (int i = 0; i < _n; ++i) {
-            acc += std::conj(h[i]) * m[i];
-            e1 += std::norm(m[i]);
-            e2 += std::norm(h[i]);
-        }
-        return (e1 > 0.0 && e2 > 0.0) ? std::norm(acc) / (e1 * e2) : 0.0;
+        return cos2(&_hm[idx(slot, ch) * (size_t)_n], &_m[idx(slot, ch) * (size_t)_n]);
+    }
+    /// cos^2 between the live means of two channels of a slot; 0 when either is cold. Both are
+    /// in the steered frame, so one satellite's means agree across its channels up to the
+    /// instrumental phase slope and their noise; a channel whose rows carry another source's
+    /// leakage does not.
+    double cross_overlap(int slot, int ch_a, int ch_b) const {
+        if (!ok(slot, ch_a) || !ok(slot, ch_b) || _age[idx(slot, ch_a)] <= 0.0
+            || _age[idx(slot, ch_b)] <= 0.0)
+            return 0.0;
+        return cos2(&_m[idx(slot, ch_a) * (size_t)_n], &_m[idx(slot, ch_b) * (size_t)_n]);
     }
     /// Captured by a bright pass: its code leaks COHERENTLY into this slot, so the lane's
     /// coherence JUMPS above @p gain times the slot's (decayed) best while its mean leaves
@@ -251,6 +252,16 @@ public:
     }
 
 private:
+    double cos2(const cd* a, const cd* b) const {
+        cd acc(0.0, 0.0);
+        double ea = 0.0, eb = 0.0;
+        for (int i = 0; i < _n; ++i) {
+            acc += std::conj(a[i]) * b[i];
+            ea += std::norm(a[i]);
+            eb += std::norm(b[i]);
+        }
+        return (ea > 0.0 && eb > 0.0) ? std::norm(acc) / (ea * eb) : 0.0;
+    }
     /// out = conj(D) o m / |m|; false if m is zero.
     bool steer_out(const cd* m, const ElemSteer::cf* D, cd* out) const {
         double e = 0.0;

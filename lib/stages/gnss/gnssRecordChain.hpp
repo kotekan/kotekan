@@ -415,18 +415,21 @@ private:
     // victim's row carries no bright-source leakage. elem_dir_hold_s (0 = off): a channel whose
     // row falls below elem_dir_coh_min (a bright pass takes the tracker's lock) keeps
     // publishing its last coherent mean, steered with the current geometry, for this long.
+    // elem_dir_hold_agree_cos2 (0 = off): that mean is kept only while it agrees with the
+    // slot's most coherent channel (LaneDirection::cross_overlap).
     bool _lane_on = false;
     int _lane_every = 4;
     double _lane_coh_min = 0.02;
     double _lane_hold_s = 0.0;
-    double _lane_hold_coh_min = 0.08; ///< the hold snapshot's coherence floor
-    double _lane_hold_frac = 0.9;     ///< ... and within this of the slot's best (peak-hold)
-    double _lane_capture_cos2 = 0.5;  ///< a live direction further from the held one is captured
-    double _lane_capture_gain = 1.5;  ///< ... and its coherence jumped this much above the best
+    double _lane_hold_coh_min = 0.08;   ///< the hold snapshot's coherence floor
+    double _lane_hold_frac = 0.9;       ///< ... and within this of the slot's best (peak-hold)
+    double _lane_capture_cos2 = 0.5;    ///< a live direction further from the held one is captured
+    double _lane_capture_gain = 1.5;    ///< ... and its coherence jumped this much above the best
+    double _lane_hold_agree_cos2 = 0.0; ///< a snapshot agrees with the slot's best channel (0 off)
     std::vector<std::complex<double>> _lane_hdir; ///< [n_elem] scratch: the held direction
     /// Running totals of lane publish outcomes (the lane_publish_total gauge).
     uint64_t _dg_live = 0, _dg_held = 0, _dg_no_snap = 0, _dg_expired = 0, _dg_unsteered = 0,
-             _dg_captured = 0;
+             _dg_captured = 0, _dg_hold_refused = 0;
     std::string _lane_group;
     std::vector<int> _lane_fids;
     gnss::LaneDirection _lane;

@@ -227,6 +227,13 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         // it (the hold path).
         _lane_capture_gain =
             std::max(1.0, config.get_default<double>(cfg_path, "elem_dir_capture_gain", 1.5));
+        // A channel with no snapshot yet has nothing for the capture test to compare with, and
+        // a channel in its signal's null is never coherent on its own: a bright pass's leakage
+        // becomes its best mean and is held. A snapshot is taken only while the channel's mean
+        // agrees with the slot's most coherent channel to at least this cos^2 (0 = off).
+        _lane_hold_agree_cos2 = std::min(
+            1.0,
+            std::max(0.0, config.get_default<double>(cfg_path, "elem_dir_hold_agree_cos2", 0.0)));
         _lane_fids = config.get_default<std::vector<int>>(cfg_path, "channel_ids", {});
         _lane_group = _name.substr(0, _name.find('_'));
         const int np = (int)_prns.size();
@@ -281,11 +288,12 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
             INFO("lane directions: publishing every running non-probe slot's prompt-row "
                  "direction per channel to the board group {:s}, tau {:.2f} s, every {:d} "
                  "records, coherence >= {:.3f}, held {:.0f} s from a mean within {:.2f} of "
-                 "the slot's best coherence (floor {:.2f}), captured on a {:.2f}x coherence jump "
+                 "the slot's best coherence (floor {:.2f}) that agrees with its most coherent "
+                 "channel to cos^2 {:.2f}, captured on a {:.2f}x coherence jump "
                  "below cos^2 {:.2f} of the held direction, transferred to {:d} more channels, "
                  "instrumental delay {:s}",
                  _lane_group, tau, _lane_every, _lane_coh_min, _lane_hold_s, _lane_hold_frac,
-                 _lane_hold_coh_min, _lane_capture_gain, _lane_capture_cos2,
+                 _lane_hold_coh_min, _lane_hold_agree_cos2, _lane_capture_gain, _lane_capture_cos2,
                  (int)_lane_xfer_fids.size(),
                  !_inst_on     ? "off"
                  : _inst_apply ? "on"
@@ -1010,6 +1018,16 @@ int64_t RecordChain::assemble_record(int r, float* out) {
             gnss::ProjBoard& board = _board;
             const double now_s = _clock_s();
             std::fill(_lane_ok.begin(), _lane_ok.end(), 0);
+            // The slot's most coherent channel: the hold's reference (elem_dir_hold_agree_cos2).
+            int ref_ch = -1;
+            double ref_coh = 0.0;
+            if (_lane_hold_agree_cos2 > 0.0)
+                for (int ch = 0; ch < n_chan; ++ch)
+                    if (((c.chan_mask >> ch) & 1ULL) && _lane.warm(p, ch)
+                        && _lane.coherence(p, ch) > ref_coh) {
+                        ref_coh = _lane.coherence(p, ch);
+                        ref_ch = ch;
+                    }
             for (int ch = 0; ch < n_chan; ++ch) {
                 if (!((c.chan_mask >> ch) & 1ULL))
                     continue;
@@ -1032,7 +1050,10 @@ int64_t RecordChain::assemble_record(int r, float* out) {
                             _lane_ok[(size_t)ch] = 2;
                             ++_dg_captured;
                         }
-                        if (!captured)
+                        if (!captured && _lane_hold_agree_cos2 > 0.0 && ch != ref_ch
+                            && _lane.cross_overlap(p, ch, ref_ch) < _lane_hold_agree_cos2)
+                            ++_dg_hold_refused;
+                        else if (!captured)
                             _lane.hold_if_best(p, ch, utc, _lane_hold_frac, _lane_hold_coh_min);
                     }
                     if (!captured) {
@@ -1538,6 +1559,7 @@ int64_t RecordChain::assemble_record(int r, float* out) {
         _m_lane_pub->labels({"hold_expired"}).set((double)_dg_expired);
         _m_lane_pub->labels({"not_steered"}).set((double)_dg_unsteered);
         _m_lane_pub->labels({"captured"}).set((double)_dg_captured);
+        _m_lane_pub->labels({"hold_refused"}).set((double)_dg_hold_refused);
     }
     return wstart;
 }

@@ -295,6 +295,37 @@ BOOST_AUTO_TEST_CASE(capture_needs_a_coherence_jump_and_a_new_direction) {
     BOOST_CHECK(!L.captured(0, 0, 300.0, 1.5, 0.5));
 }
 
+BOOST_AUTO_TEST_CASE(cross_overlap_tells_a_leak_from_the_satellite) {
+    // Channel 0 holds the satellite strongly, channel 1 weakly (its lobe's edge), channel 2 only
+    // another satellite's leakage (its null, during a bright pass). In the steered frame the
+    // satellite's means agree across channels; the leakage does not, coherent as it is.
+    const int n = 48;
+    const double dt = 0.01049, tau = 1.0;
+    Sim sat(n, 1.0), leak(n, 1.0);
+    for (int i = 0; i < n; ++i)
+        leak.s[i] = std::polar(1.0, 0.37 * i + 1.0);
+    LaneDirection L(n, 3, 1, tau);
+    std::vector<cd> v(n);
+    BOOST_CHECK_EQUAL(L.cross_overlap(0, 0, 1), 0.0); // cold
+    for (int r = 0; r < 1000; ++r) {
+        sat.row(0.3, v.data());
+        L.push(0, 0, v.data(), dt);
+        sat.row(3.0, v.data());
+        L.push(0, 1, v.data(), dt);
+        leak.row(0.3, v.data());
+        L.push(0, 2, v.data(), dt);
+    }
+    const double weak = L.cross_overlap(0, 1, 0), leaked = L.cross_overlap(0, 2, 0);
+    BOOST_TEST_MESSAGE("coherence " << L.coherence(0, 0) << " / " << L.coherence(0, 1) << " / "
+                                    << L.coherence(0, 2) << "; cross_overlap with channel 0: weak "
+                                    << weak << ", leakage " << leaked);
+    BOOST_CHECK_GT(L.coherence(0, 2), L.coherence(0, 1)); // the leak is the more coherent
+    BOOST_CHECK_GT(weak, 0.5);
+    BOOST_CHECK_LT(leaked, 0.1);
+    BOOST_CHECK_CLOSE(L.cross_overlap(0, 1, 0), L.cross_overlap(0, 0, 1), 1e-9);
+    BOOST_CHECK_CLOSE(L.cross_overlap(0, 0, 0), 1.0, 1e-9);
+}
+
 BOOST_AUTO_TEST_CASE(held_direction_survives_lost_coherence) {
     const int n = 48;
     const double dt = 0.01049, tau = 1.0;
