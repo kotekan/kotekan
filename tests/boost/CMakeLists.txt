@@ -525,6 +525,12 @@ target_link_libraries(test_setBBBeams PRIVATE kotekan_core kotekan_metadata kote
                                               libexternal)
 target_include_directories(test_setBBBeams PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
 
+add_executable(test_sumBBBeamPower test_sumBBBeamPower.cpp
+                                   ${KOTEKAN_SOURCE_DIR}/lib/stages/sumBBBeamPower.cpp)
+target_link_libraries(test_sumBBBeamPower PRIVATE kotekan_core kotekan_metadata kotekan_utils
+                                                  libexternal)
+target_include_directories(test_sumBBBeamPower PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
+
 add_executable(test_DtvRfiMask test_DtvRfiMask.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRfiMask.cpp)
 target_link_libraries(test_DtvRfiMask PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                               libexternal pilotproxy_decision)
