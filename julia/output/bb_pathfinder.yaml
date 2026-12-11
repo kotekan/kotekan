@@ -21,7 +21,7 @@ kernel-description:
     threads: [32, 4]
     blocks: [464]
     shmem_bytes: 13568
-  kernel-symbol: "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES4_S5_S5_"
+  kernel-symbol: "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES2_S5_S5_"
   kernel-arguments:
     - name: "Tmin"
       intent: in
@@ -49,7 +49,7 @@ kernel-description:
       strides: [1, 16, 32]
     - name: "J"
       intent: out
-      type: Int4
+      type: Int8
       indices: [C, T, P, F, B, Thi]
       shape: [2, 8192, 2, 464, 16, 1]
       strides: [1, 2, 16384, 32768, 15204352, 15204352]

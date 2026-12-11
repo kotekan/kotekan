@@ -4,7 +4,7 @@
   it (recv.j2).
   setBBBeams gives the beam directions, calcBBPhase turns them into phases with the bad feed
   mask and weights 1/conj(g) from the calibration gains (bufferGains), cudaBasebandBeamformer forms the
-  int4 beams from the voltage ring, cudaPLMaskBasebandBeamformer marks their lost samples and
+  int8 beams from the voltage ring, cudaPLMaskBasebandBeamformer marks their lost samples and
   cudaBasebandBeamPower averages |J_X|^2 + |J_Y|^2 over bb_num_times_per_output samples.
   bufferSend sends frames of [samples_per_data_set / bb_num_times_per_output, 16, num_local_freq]
   uint16, and a record of the pointings ([16, 3]: CIRS RA, Dec, and 1 if the beam is on) at
@@ -17,10 +17,11 @@
 {% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port with context %}
 # One phase matrix per bad feed mask frame
 bb_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
-# The noise of an int4 beam in units of the noise of an input; calcBBPhase normalizes by the
-# dishes, the bad feeds and the gains. 1/2 leaves room for a bright source:
-# cudaBasebandBeamPower reads too low once the beams reach the int4 range.
-bb_gain: 1 / 2
+# The int8 beam voltage J of a calibrated beam voltage of 1, at every frequency and
+# polarization, so the power is in calibrated units times 0.33^2. With the gains of 2026-12-09
+# the beam noise is 4 per component at the median channel and 19 at the 99th percentile.
+# Where the gains put the scale out of range the beam is off at that frequency.
+bb_voltage_scale: 0.33
 
 {% for n in numa_halves %}
 host_bb_beam_positions_buffer{{ n.sfx }}:

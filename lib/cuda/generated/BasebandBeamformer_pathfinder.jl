@@ -2,7 +2,7 @@
 # This file has been generated automatically by `bb.jl`.
 # Do not modify this file, your changes will be lost.
 
-@inbounds begin #= /tmp/jmertens-chord-develop/julia/kernels/bb.jl:1038 =#
+@inbounds begin #= /tmp/jmertens-chord-bb-int8/julia/kernels/bb.jl:1074 =#
     info = 1
     info_memory[(IndexSpaces.add(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 1), 32), 1), 1), 32), 1), IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_blockidx()::Int32, 0, 464), 1), 464), 1), 1), 464), 128), IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_warpidx()::Int32, 0, 4), 1), 4), 1), 1), 4), 32)) + 0) + 0x01] =
         info
@@ -278,14 +278,6 @@
     end
     for T1 in 0:128:32767
         Tmin + T1 ≥ Tmax && break
-        Jper_polr0_time0 = zero(Int4x8)
-        Jper_polr0_time32 = zero(Int4x8)
-        Jper_polr0_time64 = zero(Int4x8)
-        Jper_polr0_time96 = zero(Int4x8)
-        Jper_polr1_time0 = zero(Int4x8)
-        Jper_polr1_time32 = zero(Int4x8)
-        Jper_polr1_time64 = zero(Int4x8)
-        Jper_polr1_time96 = zero(Int4x8)
         for T2 in 0:32:127
             if IndexSpaces.cuda_warpidx() < 4
                 (E_dish0_time0, E_dish4_time0, E_dish8_time0, E_dish12_time0) = IndexSpaces.unsafe_load4(
@@ -1473,603 +1465,385 @@
             J_cplx1_polr1_time24 = Ju_cplx1_polr1_time24
             J_cplx0_polr0_time0 = let
                 Jscaled = (Int64(J_cplx0_polr0_time0) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr0_time0 = let
                 Jscaled = (Int64(J_cplx1_polr0_time0) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx0_polr1_time0 = let
                 Jscaled = (Int64(J_cplx0_polr1_time0) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr1_time0 = let
                 Jscaled = (Int64(J_cplx1_polr1_time0) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx0_polr0_time8 = let
                 Jscaled = (Int64(J_cplx0_polr0_time8) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr0_time8 = let
                 Jscaled = (Int64(J_cplx1_polr0_time8) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx0_polr1_time8 = let
                 Jscaled = (Int64(J_cplx0_polr1_time8) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr1_time8 = let
                 Jscaled = (Int64(J_cplx1_polr1_time8) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx0_polr0_time16 = let
                 Jscaled = (Int64(J_cplx0_polr0_time16) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr0_time16 = let
                 Jscaled = (Int64(J_cplx1_polr0_time16) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx0_polr1_time16 = let
                 Jscaled = (Int64(J_cplx0_polr1_time16) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr1_time16 = let
                 Jscaled = (Int64(J_cplx1_polr1_time16) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx0_polr0_time24 = let
                 Jscaled = (Int64(J_cplx0_polr0_time24) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr0_time24 = let
                 Jscaled = (Int64(J_cplx1_polr0_time24) * Int64(S_polr0) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx0_polr1_time24 = let
                 Jscaled = (Int64(J_cplx0_polr1_time24) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
             J_cplx1_polr1_time24 = let
                 Jscaled = (Int64(J_cplx1_polr1_time24) * Int64(S_polr1) + 8388608) >> 24
-                Jnew = clamp(Jscaled, -7:7)
+                Jnew = clamp(Jscaled, -127:127)
                 hasoverflow |= Jnew != Jscaled
                 Jnew % Int32
             end
-            J_polr0 = Int4x8(
-                J_cplx1_polr0_time0,
-                J_cplx0_polr0_time0,
-                J_cplx1_polr0_time8,
-                J_cplx0_polr0_time8,
-                J_cplx1_polr0_time16,
-                J_cplx0_polr0_time16,
-                J_cplx1_polr0_time24,
-                J_cplx0_polr0_time24,
+            J_cplx0_polr0_time0 = Int16x2((J_cplx0_polr0_time0, J_cplx0_polr0_time8))
+            J_cplx1_polr0_time0 = Int16x2((J_cplx1_polr0_time0, J_cplx1_polr0_time8))
+            J_cplx0_polr1_time0 = Int16x2((J_cplx0_polr1_time0, J_cplx0_polr1_time8))
+            J_cplx1_polr1_time0 = Int16x2((J_cplx1_polr1_time0, J_cplx1_polr1_time8))
+            J_cplx0_polr0_time16 = Int16x2((J_cplx0_polr0_time16, J_cplx0_polr0_time24))
+            J_cplx1_polr0_time16 = Int16x2((J_cplx1_polr0_time16, J_cplx1_polr0_time24))
+            J_cplx0_polr1_time16 = Int16x2((J_cplx0_polr1_time16, J_cplx0_polr1_time24))
+            J_cplx1_polr1_time16 = Int16x2((J_cplx1_polr1_time16, J_cplx1_polr1_time24))
+            J_polr0_time0 = Int8x4((J_cplx0_polr0_time0, J_cplx1_polr0_time0))
+            J_polr1_time0 = Int8x4((J_cplx0_polr1_time0, J_cplx1_polr1_time0))
+            J_polr0_time16 = Int8x4((J_cplx0_polr0_time16, J_cplx1_polr0_time16))
+            J_polr1_time16 = Int8x4((J_cplx0_polr1_time16, J_cplx1_polr1_time16))
+            (J_polr0_time0, J_polr0_time16) = (
+                IndexSpaces.get_lo16(J_polr0_time0, J_polr0_time16), IndexSpaces.get_hi16(J_polr0_time0, J_polr0_time16)
             )
-            J_polr0 ⊻= Int4x8(0x88888888)
-            J_polr1 = Int4x8(
-                J_cplx1_polr1_time0,
-                J_cplx0_polr1_time0,
-                J_cplx1_polr1_time8,
-                J_cplx0_polr1_time8,
-                J_cplx1_polr1_time16,
-                J_cplx0_polr1_time16,
-                J_cplx1_polr1_time24,
-                J_cplx0_polr1_time24,
+            (J_polr1_time0, J_polr1_time16) = (
+                IndexSpaces.get_lo16(J_polr1_time0, J_polr1_time16), IndexSpaces.get_hi16(J_polr1_time0, J_polr1_time16)
             )
-            J_polr1 ⊻= Int4x8(0x88888888)
-            if T2 == 0
-                Jper_polr0_time0 = J_polr0
+            is_lo_thread = IndexSpaces.cuda_threadidx() & 0x00000001 == 0x00
+            (J_polr0_time0, J_polr0_time16) = let
+                src = if is_lo_thread
+                    J_polr0_time16
+                else
+                    J_polr0_time0
+                end
+                dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
+                if is_lo_thread
+                    (J_polr0_time0, dst)
+                else
+                    (dst, J_polr0_time16)
+                end
             end
-            if T2 == 32
-                Jper_polr0_time32 = J_polr0
+            (J_polr1_time0, J_polr1_time16) = let
+                src = if is_lo_thread
+                    J_polr1_time16
+                else
+                    J_polr1_time0
+                end
+                dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
+                if is_lo_thread
+                    (J_polr1_time0, dst)
+                else
+                    (dst, J_polr1_time16)
+                end
             end
-            if T2 == 64
-                Jper_polr0_time64 = J_polr0
+            (J_polr0_time0, J_polr0_time16) = (
+                IndexSpaces.get_lo16(J_polr0_time0, J_polr0_time16), IndexSpaces.get_hi16(J_polr0_time0, J_polr0_time16)
+            )
+            (J_polr1_time0, J_polr1_time16) = (
+                IndexSpaces.get_lo16(J_polr1_time0, J_polr1_time16), IndexSpaces.get_hi16(J_polr1_time0, J_polr1_time16)
+            )
+            is_lo_thread = IndexSpaces.cuda_threadidx() & 0x00000002 == 0x00
+            (J_polr0_time0, J_polr0_time16) = let
+                src = if is_lo_thread
+                    J_polr0_time16
+                else
+                    J_polr0_time0
+                end
+                dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000002)
+                if is_lo_thread
+                    (J_polr0_time0, dst)
+                else
+                    (dst, J_polr0_time16)
+                end
             end
-            if T2 == 96
-                Jper_polr0_time96 = J_polr0
+            (J_polr1_time0, J_polr1_time16) = let
+                src = if is_lo_thread
+                    J_polr1_time16
+                else
+                    J_polr1_time0
+                end
+                dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000002)
+                if is_lo_thread
+                    (J_polr1_time0, dst)
+                else
+                    (dst, J_polr1_time16)
+                end
             end
-            if T2 == 0
-                Jper_polr1_time0 = J_polr1
-            end
-            if T2 == 32
-                Jper_polr1_time32 = J_polr1
-            end
-            if T2 == 64
-                Jper_polr1_time64 = J_polr1
-            end
-            if T2 == 96
-                Jper_polr1_time96 = J_polr1
-            end
-        end
-        (Jper_polr0_time0, Jper_polr0_time32) = (
-            IndexSpaces.get_lo8(Jper_polr0_time0, Jper_polr0_time32), IndexSpaces.get_hi8(Jper_polr0_time0, Jper_polr0_time32)
-        )
-        (Jper_polr1_time0, Jper_polr1_time32) = (
-            IndexSpaces.get_lo8(Jper_polr1_time0, Jper_polr1_time32), IndexSpaces.get_hi8(Jper_polr1_time0, Jper_polr1_time32)
-        )
-        (Jper_polr0_time64, Jper_polr0_time96) = (
-            IndexSpaces.get_lo8(Jper_polr0_time64, Jper_polr0_time96), IndexSpaces.get_hi8(Jper_polr0_time64, Jper_polr0_time96)
-        )
-        (Jper_polr1_time64, Jper_polr1_time96) = (
-            IndexSpaces.get_lo8(Jper_polr1_time64, Jper_polr1_time96), IndexSpaces.get_hi8(Jper_polr1_time64, Jper_polr1_time96)
-        )
-        is_lo_thread = IndexSpaces.cuda_threadidx() & 0x00000001 == 0x00
-        (Jper_polr0_time0, Jper_polr0_time32) = let
-            src = if is_lo_thread
-                Jper_polr0_time32
-            else
-                Jper_polr0_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr0_time0, dst)
-            else
-                (dst, Jper_polr0_time32)
-            end
-        end
-        (Jper_polr1_time0, Jper_polr1_time32) = let
-            src = if is_lo_thread
-                Jper_polr1_time32
-            else
-                Jper_polr1_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr1_time0, dst)
-            else
-                (dst, Jper_polr1_time32)
-            end
-        end
-        (Jper_polr0_time64, Jper_polr0_time96) = let
-            src = if is_lo_thread
-                Jper_polr0_time96
-            else
-                Jper_polr0_time64
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr0_time64, dst)
-            else
-                (dst, Jper_polr0_time96)
-            end
-        end
-        (Jper_polr1_time64, Jper_polr1_time96) = let
-            src = if is_lo_thread
-                Jper_polr1_time96
-            else
-                Jper_polr1_time64
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr1_time64, dst)
-            else
-                (dst, Jper_polr1_time96)
-            end
-        end
-        (Jper_polr0_time0, Jper_polr0_time32) = (
-            IndexSpaces.get_lo8(Jper_polr0_time0, Jper_polr0_time32), IndexSpaces.get_hi8(Jper_polr0_time0, Jper_polr0_time32)
-        )
-        (Jper_polr1_time0, Jper_polr1_time32) = (
-            IndexSpaces.get_lo8(Jper_polr1_time0, Jper_polr1_time32), IndexSpaces.get_hi8(Jper_polr1_time0, Jper_polr1_time32)
-        )
-        (Jper_polr0_time64, Jper_polr0_time96) = (
-            IndexSpaces.get_lo8(Jper_polr0_time64, Jper_polr0_time96), IndexSpaces.get_hi8(Jper_polr0_time64, Jper_polr0_time96)
-        )
-        (Jper_polr1_time64, Jper_polr1_time96) = (
-            IndexSpaces.get_lo8(Jper_polr1_time64, Jper_polr1_time96), IndexSpaces.get_hi8(Jper_polr1_time64, Jper_polr1_time96)
-        )
-        is_lo_thread = IndexSpaces.cuda_threadidx() & 0x00000002 == 0x00
-        (Jper_polr0_time0, Jper_polr0_time64) = let
-            src = if is_lo_thread
-                Jper_polr0_time64
-            else
-                Jper_polr0_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000002)
-            if is_lo_thread
-                (Jper_polr0_time0, dst)
-            else
-                (dst, Jper_polr0_time64)
-            end
-        end
-        (Jper_polr1_time0, Jper_polr1_time64) = let
-            src = if is_lo_thread
-                Jper_polr1_time64
-            else
-                Jper_polr1_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000002)
-            if is_lo_thread
-                (Jper_polr1_time0, dst)
-            else
-                (dst, Jper_polr1_time64)
-            end
-        end
-        (Jper_polr0_time32, Jper_polr0_time96) = let
-            src = if is_lo_thread
-                Jper_polr0_time96
-            else
-                Jper_polr0_time32
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000002)
-            if is_lo_thread
-                (Jper_polr0_time32, dst)
-            else
-                (dst, Jper_polr0_time96)
-            end
-        end
-        (Jper_polr1_time32, Jper_polr1_time96) = let
-            src = if is_lo_thread
-                Jper_polr1_time96
-            else
-                Jper_polr1_time32
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000002)
-            if is_lo_thread
-                (Jper_polr1_time32, dst)
-            else
-                (dst, Jper_polr1_time96)
-            end
-        end
-        (Jper_polr0_time0, Jper_polr0_time64) = (
-            IndexSpaces.get_lo16(Jper_polr0_time0, Jper_polr0_time64), IndexSpaces.get_hi16(Jper_polr0_time0, Jper_polr0_time64)
-        )
-        (Jper_polr1_time0, Jper_polr1_time64) = (
-            IndexSpaces.get_lo16(Jper_polr1_time0, Jper_polr1_time64), IndexSpaces.get_hi16(Jper_polr1_time0, Jper_polr1_time64)
-        )
-        (Jper_polr0_time32, Jper_polr0_time96) = (
-            IndexSpaces.get_lo16(Jper_polr0_time32, Jper_polr0_time96), IndexSpaces.get_hi16(Jper_polr0_time32, Jper_polr0_time96)
-        )
-        (Jper_polr1_time32, Jper_polr1_time96) = (
-            IndexSpaces.get_lo16(Jper_polr1_time32, Jper_polr1_time96), IndexSpaces.get_hi16(Jper_polr1_time32, Jper_polr1_time96)
-        )
-        is_lo_thread = IndexSpaces.cuda_threadidx() & 0x00000004 == 0x00
-        (Jper_polr0_time0, Jper_polr0_time32) = let
-            src = if is_lo_thread
-                Jper_polr0_time32
-            else
-                Jper_polr0_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000004)
-            if is_lo_thread
-                (Jper_polr0_time0, dst)
-            else
-                (dst, Jper_polr0_time32)
-            end
-        end
-        (Jper_polr1_time0, Jper_polr1_time32) = let
-            src = if is_lo_thread
-                Jper_polr1_time32
-            else
-                Jper_polr1_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000004)
-            if is_lo_thread
-                (Jper_polr1_time0, dst)
-            else
-                (dst, Jper_polr1_time32)
-            end
-        end
-        (Jper_polr0_time64, Jper_polr0_time96) = let
-            src = if is_lo_thread
-                Jper_polr0_time96
-            else
-                Jper_polr0_time64
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000004)
-            if is_lo_thread
-                (Jper_polr0_time64, dst)
-            else
-                (dst, Jper_polr0_time96)
-            end
-        end
-        (Jper_polr1_time64, Jper_polr1_time96) = let
-            src = if is_lo_thread
-                Jper_polr1_time96
-            else
-                Jper_polr1_time64
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000004)
-            if is_lo_thread
-                (Jper_polr1_time64, dst)
-            else
-                (dst, Jper_polr1_time96)
-            end
-        end
-        is_lo_thread = IndexSpaces.cuda_threadidx() & 0x00000001 == 0x00
-        (Jper_polr0_time0, Jper_polr0_time64) = let
-            src = if is_lo_thread
-                Jper_polr0_time64
-            else
-                Jper_polr0_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr0_time0, dst)
-            else
-                (dst, Jper_polr0_time64)
-            end
-        end
-        (Jper_polr1_time0, Jper_polr1_time64) = let
-            src = if is_lo_thread
-                Jper_polr1_time64
-            else
-                Jper_polr1_time0
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr1_time0, dst)
-            else
-                (dst, Jper_polr1_time64)
-            end
-        end
-        (Jper_polr0_time32, Jper_polr0_time96) = let
-            src = if is_lo_thread
-                Jper_polr0_time96
-            else
-                Jper_polr0_time32
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr0_time32, dst)
-            else
-                (dst, Jper_polr0_time96)
-            end
-        end
-        (Jper_polr1_time32, Jper_polr1_time96) = let
-            src = if is_lo_thread
-                Jper_polr1_time96
-            else
-                Jper_polr1_time32
-            end
-            dst = IndexSpaces.cuda_shfl_xor_sync(0xffffffff, src, 0x00000001)
-            if is_lo_thread
-                (Jper_polr1_time32, dst)
-            else
-                (dst, Jper_polr1_time96)
-            end
-        end
-        IndexSpaces.unsafe_store4!(
-            J_memory,
-            (
-                IndexSpaces.add(
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(
-                                IndexSpaces.add(
-                                    IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(0::Int32, 32), 4), 4),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 1
+            IndexSpaces.unsafe_store2!(
+                J_memory,
+                (
+                    IndexSpaces.add(
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(
+                                    IndexSpaces.add(
+                                        IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(0::Int32, 16), 2), 2),
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(IndexSpaces.assume_inrange(T2::Int32, 0, 32, 128), 32), 4
                                             ),
-                                            2,
+                                            32,
                                         ),
-                                        16,
-                                    ),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 4
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 1
+                                                ),
+                                                4,
                                             ),
-                                            2,
+                                            8,
                                         ),
-                                        32,
-                                    ),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 2
-                                            ),
-                                            2,
-                                        ),
-                                        64,
-                                    ),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(IndexSpaces.assume_inrange(T1::Int32, 0, 128, 32768), 128), 256
-                                        ),
-                                        128,
-                                    ),
-                                ),
-                                4,
-                            ),
-                            2048,
-                        ),
-                        1,
-                    ),
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(
-                                IndexSpaces.mul(
-                                    IndexSpaces.imod(
-                                        IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_blockidx()::Int32, 0, 464), 1),
-                                        464,
-                                    ),
-                                    1,
-                                ),
-                                1,
-                            ),
-                            464,
-                        ),
-                        4096,
-                    ),
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(0::Int32, 1), 2), 1), 1), 2
-                        ),
-                        2048,
-                    ),
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(
-                                IndexSpaces.add(
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_warpidx()::Int32, 0, 4), 1
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 4
+                                                ),
+                                                2,
                                             ),
                                             4,
                                         ),
-                                        4,
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(IndexSpaces.assume_inrange(T1::Int32, 0, 128, 32768), 128), 256
+                                            ),
+                                            128,
+                                        ),
                                     ),
+                                    2,
+                                ),
+                                4096,
+                            ),
+                            1,
+                        ),
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(0::Int32, 1), 2), 1), 1), 2
+                            ),
+                            4096,
+                        ),
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(
                                     IndexSpaces.mul(
                                         IndexSpaces.imod(
                                             IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 8
+                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_blockidx()::Int32, 0, 464), 1
                                             ),
-                                            4,
+                                            464,
                                         ),
                                         1,
                                     ),
+                                    1,
                                 ),
-                                1,
+                                464,
                             ),
-                            16,
+                            8192,
                         ),
-                        1900544,
-                    ),
-                ) + 0
-            ) + 0x01,
-            (Jper_polr0_time0, Jper_polr0_time32, Jper_polr0_time64, Jper_polr0_time96),
-        )
-        IndexSpaces.unsafe_store4!(
-            J_memory,
-            (
-                IndexSpaces.add(
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(
-                                IndexSpaces.add(
-                                    IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(0::Int32, 32), 4), 4),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 1
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(
+                                    IndexSpaces.add(
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_warpidx()::Int32, 0, 4), 1
+                                                ),
+                                                4,
                                             ),
-                                            2,
+                                            4,
                                         ),
-                                        16,
-                                    ),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 4
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 8
+                                                ),
+                                                4,
                                             ),
-                                            2,
+                                            1,
                                         ),
-                                        32,
-                                    ),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 2
-                                            ),
-                                            2,
-                                        ),
-                                        64,
-                                    ),
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(IndexSpaces.assume_inrange(T1::Int32, 0, 128, 32768), 128), 256
-                                        ),
-                                        128,
-                                    ),
-                                ),
-                                4,
-                            ),
-                            2048,
-                        ),
-                        1,
-                    ),
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(
-                                IndexSpaces.mul(
-                                    IndexSpaces.imod(
-                                        IndexSpaces.idiv(IndexSpaces.assume_inrange(IndexSpaces.cuda_blockidx()::Int32, 0, 464), 1),
-                                        464,
                                     ),
                                     1,
                                 ),
-                                1,
+                                16,
                             ),
-                            464,
+                            3801088,
                         ),
-                        4096,
-                    ),
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(1::Int32, 1), 2), 1), 1), 2
-                        ),
-                        2048,
-                    ),
-                    IndexSpaces.mul(
-                        IndexSpaces.imod(
-                            IndexSpaces.idiv(
-                                IndexSpaces.add(
-                                    IndexSpaces.mul(
-                                        IndexSpaces.imod(
-                                            IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_warpidx()::Int32, 0, 4), 1
+                    ) + 0
+                ) + 0x01,
+                (J_polr0_time0, J_polr0_time16),
+            )
+            IndexSpaces.unsafe_store2!(
+                J_memory,
+                (
+                    IndexSpaces.add(
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(
+                                    IndexSpaces.add(
+                                        IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(0::Int32, 16), 2), 2),
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(IndexSpaces.assume_inrange(T2::Int32, 0, 32, 128), 32), 4
+                                            ),
+                                            32,
+                                        ),
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 1
+                                                ),
+                                                4,
+                                            ),
+                                            8,
+                                        ),
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 4
+                                                ),
+                                                2,
                                             ),
                                             4,
                                         ),
-                                        4,
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(IndexSpaces.assume_inrange(T1::Int32, 0, 128, 32768), 128), 256
+                                            ),
+                                            128,
+                                        ),
                                     ),
+                                    2,
+                                ),
+                                4096,
+                            ),
+                            1,
+                        ),
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(IndexSpaces.mul(IndexSpaces.imod(IndexSpaces.idiv(1::Int32, 1), 2), 1), 1), 2
+                            ),
+                            4096,
+                        ),
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(
                                     IndexSpaces.mul(
                                         IndexSpaces.imod(
                                             IndexSpaces.idiv(
-                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 8
+                                                IndexSpaces.assume_inrange(IndexSpaces.cuda_blockidx()::Int32, 0, 464), 1
                                             ),
-                                            4,
+                                            464,
                                         ),
                                         1,
                                     ),
+                                    1,
                                 ),
-                                1,
+                                464,
                             ),
-                            16,
+                            8192,
                         ),
-                        1900544,
-                    ),
-                ) + 0
-            ) + 0x01,
-            (Jper_polr1_time0, Jper_polr1_time32, Jper_polr1_time64, Jper_polr1_time96),
-        )
+                        IndexSpaces.mul(
+                            IndexSpaces.imod(
+                                IndexSpaces.idiv(
+                                    IndexSpaces.add(
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_warpidx()::Int32, 0, 4), 1
+                                                ),
+                                                4,
+                                            ),
+                                            4,
+                                        ),
+                                        IndexSpaces.mul(
+                                            IndexSpaces.imod(
+                                                IndexSpaces.idiv(
+                                                    IndexSpaces.assume_inrange(IndexSpaces.cuda_threadidx()::Int32, 0, 32), 8
+                                                ),
+                                                4,
+                                            ),
+                                            1,
+                                        ),
+                                    ),
+                                    1,
+                                ),
+                                16,
+                            ),
+                            3801088,
+                        ),
+                    ) + 0
+                ) + 0x01,
+                (J_polr1_time0, J_polr1_time16),
+            )
+        end
     end
     any_hasoverflow = sync_threads_or(hasoverflow)
     if any_hasoverflow
