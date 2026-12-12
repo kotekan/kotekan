@@ -4,6 +4,7 @@
 #include "json.hpp" // for nlohmann::json
 
 #include <iostream>
+#include <stdexcept> // for invalid_argument
 
 namespace Beams {
 
@@ -18,6 +19,9 @@ std::string format_as(const FixedBBBeam& b) {
 }
 
 std::string format_as(const TrackingBBBeam& b) {
+    if (b.fixed)
+        return fmt::format("TrackingBBBeam(id: {:d}, az_deg: {:f}, el_deg: {:f}, active: {})", b.id,
+                           b.az_deg, b.el_deg, b.active);
     return fmt::format(
         "TrackingBBBeam(id: {:d}, ra_cirs_deg: {:f}, dec_cirs_deg: {:f}, active: {})", b.id,
         b.ra_cirs_deg, b.dec_cirs_deg, b.active);
@@ -56,8 +60,13 @@ void to_json(nlohmann::json& j, const FixedBBBeam& b) {
 void to_json(nlohmann::json& j, const TrackingBBBeam& b) {
     j = {};
     j.emplace("id", b.id);
-    j.emplace("ra_cirs_deg", b.ra_cirs_deg);
-    j.emplace("dec_cirs_deg", b.dec_cirs_deg);
+    if (b.fixed) {
+        j.emplace("az_deg", b.az_deg);
+        j.emplace("el_deg", b.el_deg);
+    } else {
+        j.emplace("ra_cirs_deg", b.ra_cirs_deg);
+        j.emplace("dec_cirs_deg", b.dec_cirs_deg);
+    }
     j.emplace("active", b.active);
 }
 
@@ -75,8 +84,19 @@ void from_json(const nlohmann::json& j, FixedBBBeam& b) {
 
 void from_json(const nlohmann::json& j, TrackingBBBeam& b) {
     b.id = j.at("id");
-    b.ra_cirs_deg = j.at("ra_cirs_deg");
-    b.dec_cirs_deg = j.at("dec_cirs_deg");
+    b.fixed = j.contains("az_deg") || j.contains("el_deg");
+    if (b.fixed) {
+        if (j.contains("ra_cirs_deg") || j.contains("dec_cirs_deg"))
+            throw std::invalid_argument(
+                fmt::format("Beam {:d} has both a fixed pointing and a target", b.id));
+        b.az_deg = j.at("az_deg");
+        b.el_deg = j.at("el_deg");
+        b.ra_cirs_deg = b.dec_cirs_deg = 0;
+    } else {
+        b.ra_cirs_deg = j.at("ra_cirs_deg");
+        b.dec_cirs_deg = j.at("dec_cirs_deg");
+        b.az_deg = b.el_deg = 0;
+    }
     b.active = j.value("active", true);
 }
 }

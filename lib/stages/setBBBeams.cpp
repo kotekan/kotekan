@@ -31,6 +31,20 @@ constexpr double deg2rad = M_PI / 180.0;
 
 REGISTER_KOTEKAN_STAGE(setBBBeams);
 
+// Whether the position of a tracking beam is one the stage can point at
+static bool valid_position(const TrackingBBBeam& b) {
+    return b.fixed ? std::isfinite(b.az_deg) && b.el_deg > 0 && b.el_deg <= 90
+                   : std::isfinite(b.ra_cirs_deg) && std::isfinite(b.dec_cirs_deg)
+                         && std::fabs(b.dec_cirs_deg) <= 90;
+}
+
+// The unit vector in the topocentric frame (East, North, Up) at an azimuth and elevation
+static vec3d_t topo_vector(const double az_deg, const double el_deg) {
+    const double az = deg2rad * az_deg;
+    const double el = deg2rad * el_deg;
+    return {sin(az) * cos(el), cos(az) * cos(el), sin(el)};
+}
+
 setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
                        bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&setBBBeams::main_thread, this)),
@@ -75,6 +89,9 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
         FATAL_ERROR("Unknown fixed_mode: {:s}", fixed_mode);
     }
     tracking_beams = tracking_beam_table;
+    for (const TrackingBBBeam& b : tracking_beams)
+        if (!valid_position(b))
+            FATAL_ERROR("tracking_beams has a position out of range: {}", b);
     // The initial block arrives through this callback during subscribe()
     if (config.exists(unique_name, "updatable_config/tracking_beams"))
         kotekan::configUpdater::instance().subscribe(
@@ -126,10 +143,8 @@ bool setBBBeams::update_tracking_beams(nlohmann::json& json) {
         return false;
     }
     for (const TrackingBBBeam& b : beams)
-        if (!std::isfinite(b.ra_cirs_deg) || !std::isfinite(b.dec_cirs_deg)
-            || std::fabs(b.dec_cirs_deg) > 90) {
-            WARN("Rejecting tracking beams update: beam {:d} is at RA {:g}, Dec {:g}", b.id,
-                 b.ra_cirs_deg, b.dec_cirs_deg);
+        if (!valid_position(b)) {
+            WARN("Rejecting tracking beams update: {}", b);
             return false;
         }
     std::lock_guard<std::mutex> lock(tracking_mtx);
@@ -281,17 +296,20 @@ void setBBBeams::main_thread() {
         for (size_t b = 0; b < tracking.size(); b++) {
             beam_id[b + b_off] = tracking.at(b).id;
 
-            // Get the pointing vector in the grid frame for this beam from its RA and DEC.
-            vec3d_t n_grid = tel.vec_cirs_ra_dec_to_grid(tracking.at(b).ra_cirs_deg,
-                                                         tracking.at(b).dec_cirs_deg, eop);
+            // Get the pointing vector in the grid frame for this beam, from its RA and DEC or
+            // from its fixed azimuth and elevation.
+            const TrackingBBBeam& beam = tracking.at(b);
+            const vec3d_t n_grid =
+                beam.fixed ? tel.vec_topo_to_grid(topo_vector(beam.az_deg, beam.el_deg))
+                           : tel.vec_cirs_ra_dec_to_grid(beam.ra_cirs_deg, beam.dec_cirs_deg, eop);
             // The position has no z component, so a target below the horizon cannot be given
-            const bool on = tracking.at(b).active && n_grid[2] > 0;
+            const bool on = beam.active && n_grid[2] > 0;
             // Set the beam position
             beam_pos[2 * (b + b_off) + 0] = on ? n_grid[0] : NAN;
             beam_pos[2 * (b + b_off) + 1] = on ? n_grid[1] : NAN;
-            pointing[3 * (b + b_off) + 0] = tracking.at(b).ra_cirs_deg;
-            pointing[3 * (b + b_off) + 1] = tracking.at(b).dec_cirs_deg;
-            pointing[3 * (b + b_off) + 2] = on;
+            pointing[3 * (b + b_off) + 0] = beam.fixed ? beam.az_deg : beam.ra_cirs_deg;
+            pointing[3 * (b + b_off) + 1] = beam.fixed ? beam.el_deg : beam.dec_cirs_deg;
+            pointing[3 * (b + b_off) + 2] = on ? (beam.fixed ? 2 : 1) : 0;
         }
 
         // Set pos metadata
