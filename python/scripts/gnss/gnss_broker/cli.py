@@ -939,6 +939,14 @@ def build_parser(description):
         "default.",
     )
     ap.add_argument(
+        "--dr-slew-keep-offset",
+        action="store_true",
+        help="with --hint-skip-dr, keep a handed-over PRN's offset from the model while the "
+        "model owns its seed: the slew then follows the model's rate, not its phase, and the "
+        "DLL trim carries the rest. For satellites whose broadcast model sits chips off the "
+        "signal (the WAAS GEOs). Off by default.",
+    )
+    ap.add_argument(
         "--search-margin-hz",
         type=float,
         default=500.0,

@@ -100,10 +100,11 @@ def joint_rate(n_sats, clk_rate, ref_hz=CHIP_HZ):
         deadreckon.joint_read, deadreckon._log_rl = saved
 
 
-def handover(q, clk_sigma_s=0.0, best=None):
+def handover(q, clk_sigma_s=0.0, best=None, keep=False):
     """A model-born PRN 3 turned into a locked, held search seed on a chain with a search, then
-    one dr_seed pass with --hint-skip-dr: (ctx, log lines, the seed's phase before)."""
-    argkw = {"lock_q": 2.2, "hint_skip_dr": True}
+    one dr_seed pass with --hint-skip-dr (and --dr-slew-keep-offset if keep): (ctx, log lines,
+    the seed's phase before)."""
+    argkw = {"lock_q": 2.2, "hint_skip_dr": True, "dr_slew_keep_offset": keep}
     _o, _c, _l, ctx = run_dr_seed(make_rx("fed"), "trk", {3: 0.0, 9: 0.0}, argkw=argkw)
     ctx.dr_state["seeded"].discard(3)
     ctx.cp_held = {3}
@@ -140,6 +141,21 @@ def handover_checks():
         and ctx.seeds[3].owners().startswith("dop=dr_slew cp0=dr_slew"),
         "...and it is slewed at the cap, not re-born (%s)" % (slew[:1],),
     )
+    ctx, lines, _b = handover(3.0, keep=True)
+    slew = [m for m in lines if m.startswith("dead-reckon SLEW PRN 3:")]
+    check(
+        slew and "step +0.000" in slew[0] and "kept offset" in slew[0],
+        "--dr-slew-keep-offset: the seed keeps its handover offset (%s)" % (slew[:1],),
+    )
+    ctx.dr_state["seeded"].discard(3)
+    ctx.hold.q[3] = 1.0  # unlocked: not handed over again
+    saved = deadreckon._log, deadreckon._log_rl
+    deadreckon._log = deadreckon._log_rl = lambda *a, **k: None
+    try:
+        deadreckon.dr_seed(ctx)
+    finally:
+        deadreckon._log, deadreckon._log_rl = saved
+    check(3 not in ctx.dr_state["slew_keep"], "...and forgets it once handed back")
     ctx, lines, _b = handover(1.4)
     check(3 not in ctx.dr_state["seeded"], "an unlocked one stays the search's")
     ctx, lines, _b = handover(3.0, clk_sigma_s=1e-6)

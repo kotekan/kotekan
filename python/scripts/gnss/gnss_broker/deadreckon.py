@@ -2261,6 +2261,10 @@ def dr_seed(ctx):
                     )
                 )
         xb_prns = getattr(ctx.args, "seed_from_prns", None) or ()
+        # --dr-slew-keep-offset: a PRN's handover offset lasts while the model owns its seed.
+        _keep = ctx.dr_state.setdefault("slew_keep", {})
+        for prn in [p for p in _keep if p not in ctx.dr_state["seeded"]]:
+            del _keep[prn]
         for (ctag, prn), v in sorted(ctx.drp.pd.items()):
             # Signal capability first (--dr-min-prn, --signal-capability): the model predicts a code
             # phase for a signal the satellite does not broadcast, and seeding it would despread
@@ -2558,6 +2562,13 @@ def dr_seed(ctx):
                 _dcp = (
                     (_model - _held + ctx.drp.mod / 2.0) % ctx.drp.mod
                 ) - ctx.drp.mod / 2.0
+                # --dr-slew-keep-offset: the first slew after a handover takes the locked seed's
+                # offset from the model as that satellite's model error and keeps it, so the slew
+                # follows the model's rate and does not walk the seed off the signal.
+                _kept = 0.0
+                if getattr(ctx.args, "dr_slew_keep_offset", False):
+                    _kept = _keep.setdefault(prn, _dcp)
+                    _dcp -= _kept
                 # The cap makes the slew a rate-limited integrator: a seed several chips from its
                 # model closes at slew_cap per pass, and while the step sits on the cap it does not
                 # depend on the target, so moving the target (the joint `slew` consumer) does not
@@ -2617,8 +2628,16 @@ def dr_seed(ctx):
                 _log_rl(
                     "drslew-%d" % prn,
                     "dead-reckon SLEW PRN %d: model-held %+.3f chips, "
-                    "step %+.3f (cap %.2f), dop %+.0f rate %+.2f"
-                    % (prn, _dcp, _step, _cap, dop_seed, drate),
+                    "step %+.3f (cap %.2f), dop %+.0f rate %+.2f%s"
+                    % (
+                        prn,
+                        _dcp,
+                        _step,
+                        _cap,
+                        dop_seed,
+                        drate,
+                        " (kept offset %+.3f)" % _kept if _kept else "",
+                    ),
                     every_s=120.0,
                 )
                 continue
