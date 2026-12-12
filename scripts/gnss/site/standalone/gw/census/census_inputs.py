@@ -536,6 +536,24 @@ def gx10_code_day(d):
         return None
 
 
+SITE_DISCOVER_SCHEMA = "gw-census-site-discover/1"
+
+
+def site_discover(d):
+    """A site code discovery (discover/code_discover.py: a GuoWang code confirmed on an object's TLE
+    Doppler; None if it is not one) as a gx10 code day: g2, prn, day, runs [(first, last)],
+    attributed [(catnum, name)], and its chance_p and re-checks."""
+    try:
+        if d.get("schema") != SITE_DISCOVER_SCHEMA:
+            return None
+        t0, t1 = parse_iso(d["first_utc"]), parse_iso(d["last_utc"])
+        return dict(g2=int(d["g2_phase"]), prn=int(d["prn"]), day=d["first_utc"][:10], runs=[(t0, max(t0, t1))],
+                    attributed=[(int(d["catnum"]), str(d.get("name", "")))], chance_p=float(d["chance_p"]),
+                    rechecks=str(d.get("rechecks", "")))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 # --------------------------------------------------------------------------- elements
 
 

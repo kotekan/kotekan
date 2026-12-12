@@ -10,7 +10,7 @@ library fold.
 One run (the sa-gw-census timer, every 10 min) reads the new lines of the site's gw_1202
 observables, the broker's search lines and kotekan's search detections, snapshots the GuoWang
 table (each PRN's owner) and the pass feed's state (decoded issues, full-pass clock terms), reads
-the peers' inbox (CHORD crossings, gx10 code days), then judges every pass that set in
+the peers' inbox (CHORD crossings, gx10 code days, the site's code discoveries), then judges every pass that set in
 [last_done, now - 5 min] and no later than every source has been read:
 
     site/ledger_YYYYMMDD.jsonl            one line per pass (gzipped the next day)
@@ -196,6 +196,7 @@ class Census:
         G.elements_at = self.elements_at  # attribution (gw_pass_fit.satellite_passes) on the census's element sets
         self.chord = I.Inbox(a.chord_inbox, "chord_crossings_*.jsonl", rd.get("chord"))
         self.gx10 = I.Inbox(a.gx10_inbox, "gx10_codes_*.jsonl", rd.get("gx10"))
+        self.site_disc = I.Inbox(a.site_discover_inbox, "site_discover_*.jsonl", rd.get("site_discover"))
         for k, v in dict(last_done=a.start_t, u_done=a.start_t, eta_done=a.start_t, sats={}, own={"cov": [], "seg": {}},
                          issues=[], priors={}, navth=[], foreign=[], chord_pending=[], chord_seen=[], chord_held=[],
                          proposed={}, daily={}, flags={}).items():
@@ -220,7 +221,7 @@ class Census:
     def save(self):
         os.makedirs(self.sd, exist_ok=True)
         self.st["readers"] = dict(obs=self.obs.state(), broker=self.broker.state(), kotekan=self.kot.state(),
-                                  chord=self.chord.state(), gx10=self.gx10.state())
+                                  chord=self.chord.state(), gx10=self.gx10.state(), site_discover=self.site_disc.state())
         self.st["model"] = self.model.state()
         write_json(os.path.join(self.sd, "census_state.json"), self.st)
         tmp = os.path.join(self.sd, ".buffer.npz")
@@ -527,6 +528,7 @@ class Census:
         P = self.params(beam is not None, now)
         ev = self.chord_evidence(now, sats, cat_of, P)
         ev += self.gx10_evidence(now, cat_of)
+        ev += self.site_discover_evidence(now, cat_of)
         self.apply(now, ev, P)
         self.chord_passes(now)
         self.theta_events(now)
@@ -848,25 +850,53 @@ class Census:
             if g is None:
                 self.gx10.bad += 1
                 continue
-            for t0, t1 in g["runs"]:
-                if t0 > now:
+            out += self.code_runs(now, name_of, g, "gx10", "gx10 code %d %s-%s", "broadcast",
+                                  "gx10 sender-key attribution, %s", "gx10 code day")
+        return out
+
+    def site_discover_evidence(self, now, cat_of):
+        """The site's code discoveries (discover/code_discover.py): a code confirmed by re-checks at
+        an uncoded object's TLE Doppler, taken as a gx10 code day attributed to that object.
+        Positive only."""
+        name_of = {c: n for n, c in cat_of.items()}
+        out = []
+        for d in self.site_disc.read():
+            g = I.site_discover(d)
+            if g is None:
+                self.site_disc.bad += 1
+                continue
+            how = "site code discovery at the TLE Doppler (%s re-checks, chance %.1g), %%s" % (g["rechecks"], g["chance_p"])
+            out += self.code_runs(now, name_of, g, "site", "site discover code %d %s-%s", "tle", how, "site code discovery",
+                                  confirm_implied=True)
+        return out
+
+    def code_runs(self, now, name_of, g, src, text_fmt, orbit, source_fmt, note, confirm_implied=False):
+        """A code day's runs (gx10_code_day's dict): an attributed run is a track, and a code event
+        and proposal when the code is not the satellite's (with confirm_implied, also when it is
+        its implied or slot-rule code: new_code, as a CHORD track on it); an unattributed one
+        supports every holder of the code."""
+        out = []
+        for t0, t1 in g["runs"]:
+            if t0 > now:
+                continue
+            text = text_fmt % (g["g2"], short(t0), hms(t1))
+            if not g["attributed"]:
+                out += [dict(t=t0, sat=n, kind="support", src=src, text=text) for n in self.holders.get(g["prn"], [])]
+            for cat, nm in g["attributed"]:
+                n = name_of.get(cat, nm)
+                s = self.st["sats"].get(n)
+                if s is None:
                     continue
-                text = "gx10 code %d %s-%s" % (g["g2"], short(t0), hms(t1))
-                if not g["attributed"]:
-                    out += [dict(t=t0, sat=n, kind="support", src="gx10", text=text) for n in self.holders.get(g["prn"], [])]
-                for cat, nm in g["attributed"]:
-                    n = name_of.get(cat, nm)
-                    s = self.st["sats"].get(n)
-                    if s is None:
-                        continue
-                    out.append(dict(t=t0, t1=t1, sat=n, kind="track", src="gx10", text=text))
-                    s["tracks"] = [x for x in s.get("tracks", []) if x >= now - 2 * 86400.0] + [t0]
-                    if self.code.get(n, (None,))[0] != g["g2"] and (self.lib.get(n) or {}).get("g2_phase") != g["g2"]:
-                        self.event(now, "code_change" if s["lib"]["g2"] is not None else "new_code", n, g2=g["g2"],
-                                   old_g2=s["lib"]["g2"], source="gx10")
-                        self.code_proposal(now, n, cat, g["g2"], dict(
-                            g2_phase=g["g2"], old_g2=s["lib"]["g2"], theta_us=None, measured_utc=iso(t0), orbit="broadcast",
-                            source="gx10 sender-key attribution, %s" % text, note="gx10 code day", sep_deg=None))
+                out.append(dict(t=t0, t1=t1, sat=n, kind="track", src=src, text=text))
+                s["tracks"] = [x for x in s.get("tracks", []) if x >= now - 2 * 86400.0] + [t0]
+                if self.code.get(n, (None,))[0] != g["g2"] and (self.lib.get(n) or {}).get("g2_phase") != g["g2"]:
+                    self.event(now, "code_change" if s["lib"]["g2"] is not None else "new_code", n, g2=g["g2"],
+                               old_g2=s["lib"]["g2"], source=src)
+                    self.code_proposal(now, n, cat, g["g2"], dict(
+                        g2_phase=g["g2"], old_g2=s["lib"]["g2"], theta_us=None, measured_utc=iso(t0), orbit=orbit,
+                        source=source_fmt % text, note=note, sep_deg=None))
+                elif confirm_implied and self.code.get(n, (None, None))[1] in ("implied", "slot_pred"):
+                    self.new_code(now, n, cat, g["g2"], source_fmt % text, t0, None, None)
         return out
 
     # ------------------------------------------------------------------ state machine
@@ -1074,7 +1104,8 @@ class Census:
                      lib=dict(status=s["lib"]["status"], pending=s["lib"]["pending"]))
             out[n] = {k: v for k, v in e.items() if v is not None}
         params = dict(P, elements=os.path.basename(elem_path), last_done=iso(self.st["last_done"]), beam_map=self.a.beam_map,
-                      chord_bad_lines=self.chord.bad, gx10_bad_lines=self.gx10.bad)
+                      chord_bad_lines=self.chord.bad, gx10_bad_lines=self.gx10.bad,
+                      site_discover_bad_lines=self.site_disc.bad)
         acq = self.model.acq_e
         if len(acq) >= 50 and P["thr"] is not None:
             p95 = float(np.percentile(acq, 95))
@@ -1196,6 +1227,8 @@ def args(argv=None):
     ap.add_argument("--slot-rule", default="/home/kvand/gnss/gw1202-wt/python/scripts/gnss/guowang/gw_slot_rule.py")
     ap.add_argument("--chord-inbox", default=os.path.join(GW, "inbox", "chord"))
     ap.add_argument("--gx10-inbox", default=os.path.join(GW, "inbox", "gx10"))
+    ap.add_argument("--site-discover-inbox", default=os.path.join(GW, "inbox", "site_discover"),
+                    help="the site's code discoveries (discover/code_discover.py)")
     ap.add_argument("--max-read-mb", type=float, default=600.0)
     a = ap.parse_args(argv)
     run = a.run_dir

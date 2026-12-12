@@ -207,6 +207,19 @@ class PeerTest(unittest.TestCase):
         self.assertEqual(g["attributed"], [(67064, "DIGUI-124")])
         self.assertIsNone(I.gx10_code_day({"schema": "other"}))
 
+    def test_site_discover(self):
+        line = {"schema": "gw-census-site-discover/1", "made_utc": "2026-12-12T21:04:10Z", "catnum": 101322,
+                "name": "DIGUI-234", "g2_phase": 776, "prn": 777, "first_utc": "2026-12-12T21:01:08Z",
+                "last_utc": "2026-12-12T21:03:09Z", "snr": [12.1, 11.0, 13.4], "offset_hz": 412.0, "rechecks": "2/2",
+                "chance_p": 1.2e-11}
+        g = I.site_discover(line)
+        self.assertEqual((g["g2"], g["prn"], g["day"], g["rechecks"]), (776, 777, "2026-12-12", "2/2"))
+        self.assertEqual(g["runs"], [(I.parse_iso("2026-12-12T21:01:08"), I.parse_iso("2026-12-12T21:03:09"))])
+        self.assertEqual(g["attributed"], [(101322, "DIGUI-234")])
+        self.assertIsNone(I.site_discover(dict(line, schema="gw-census-gx10-code-day/1")))
+        self.assertIsNone(I.site_discover({k: v for k, v in line.items() if k != "chance_p"}))
+        self.assertIsNone(I.site_discover(dict(line, g2_phase="x")))
+
 
 class ElementsTest(unittest.TestCase):
     def test_newest_at_or_before_with_fallback(self):

@@ -27,10 +27,11 @@ def census(tmp, *extra):
     db = os.path.join(tmp, "db.json")
     with open(db, "w") as fh:
         json.dump({"satellites": lib, "theta_unknown_us": 0.738}, fh)
-    for d in ("chord", "gx10"):
+    for d in ("chord", "gx10", "site_discover"):
         os.makedirs(os.path.join(tmp, d), exist_ok=True)
     a = C.args(["--out-dir", os.path.join(tmp, "out"), "--run-dir", os.path.join(tmp, "run"), "--db", db,
                 "--chord-inbox", os.path.join(tmp, "chord"), "--gx10-inbox", os.path.join(tmp, "gx10"),
+                "--site-discover-inbox", os.path.join(tmp, "site_discover"),
                 "--implied", os.path.join(tmp, "gw_implied.json"), "--now", str(NOW)] + list(extra))
     c = C.Census(a)
     c.events, c.props, c.ledger, c.evidence = [], [], [], []
@@ -106,6 +107,57 @@ class ChordTest(unittest.TestCase):
         c.chord_evidence(NOW, {}, {"DIGUI-125": 67065, "DIGUI-67": 65173}, {"R_chord": 5.0})
         self.assertEqual([p["kind"] for p in c.props], ["code"])
         self.assertEqual((c.props[0]["g2_phase"], c.props[0]["sep_deg"]), (1695, 1.0))
+
+
+def discovery(**kw):
+    d = {"schema": "gw-census-site-discover/1", "made_utc": "2026-12-09T14:20:00Z", "catnum": 65173, "name": "DIGUI-67",
+         "g2_phase": 1695, "prn": 1696, "first_utc": "2026-12-09T14:12:00Z", "last_utc": "2026-12-09T14:14:05Z",
+         "snr": [9.1, 8.7, 10.2], "offset_hz": -310.0, "rechecks": "2/2", "chance_p": 3e-12}
+    d.update(kw)
+    return d
+
+
+class SiteDiscoverTest(unittest.TestCase):
+    """A site code discovery (discover/code_discover.py) proposed as a gx10 code day is."""
+
+    CAT_OF = {"DIGUI-125": 67065, "DIGUI-67": 65173, "DIGUI-234": 101322, "GUOWANG-30 OBJECT C": 101400}
+
+    def run_lines(self, lines):
+        tmp = tempfile.mkdtemp()
+        c = census(tmp)
+        c.st["sats"]["DIGUI-234"] = S.bootstrap("DIGUI-234", 101322, None)
+        c.st["sats"]["GUOWANG-30 OBJECT C"] = S.bootstrap("GUOWANG-30 OBJECT C", 101400, None)
+        with open(os.path.join(tmp, "site_discover", "site_discover_20261209.jsonl"), "w") as fh:
+            fh.write("".join((json.dumps(x) if isinstance(x, dict) else x) + "\n" for x in lines))
+        ev = c.site_discover_evidence(NOW, self.CAT_OF)
+        return c, ev
+
+    def test_implied_code_confirmed(self):
+        c, ev = self.run_lines([discovery()])
+        self.assertEqual([(e["sat"], e["kind"], e["src"]) for e in ev], [("DIGUI-67", "track", "site")])
+        self.assertEqual([(p["kind"], p["sat"], p["g2_phase"], p["orbit"]) for p in c.props], [("code", "DIGUI-67", 1695, "tle")])
+        self.assertIn("site code discovery", c.props[0]["source"])
+        self.assertEqual([e["kind"] for e in c.events], ["new_code"])
+
+    def test_new_code_for_an_uncoded_library_satellite(self):
+        c, ev = self.run_lines([discovery(g2_phase=499, prn=500)])
+        self.assertEqual([(p["kind"], p["g2_phase"], p["old_g2"]) for p in c.props], [("code", 499, None)])
+        self.assertEqual([(e["kind"], e["g2"]) for e in c.events], [("new_code", 499)])
+
+    def test_new_entry_and_provisional_name(self):
+        c, ev = self.run_lines([discovery(catnum=101322, name="DIGUI-234", g2_phase=776, prn=777),
+                                discovery(catnum=101400, name="GUOWANG-30 OBJECT C", g2_phase=12, prn=13)])
+        self.assertEqual([(p["kind"], p["sat"], p["g2_phase"], p["transmitting"]) for p in c.props],
+                         [("new_entry", "DIGUI-234", 776, True)])
+        self.assertIn("provisional_name_held", [e["kind"] for e in c.events])
+
+    def test_known_code_duplicates_and_bad_lines(self):
+        c, ev = self.run_lines([discovery(catnum=67065, name="DIGUI-125", g2_phase=1835, prn=1836),  # its library code
+                                discovery(g2_phase=499, prn=500), discovery(g2_phase=499, prn=500),
+                                "{bad", discovery(schema="x"), discovery(chance_p=None)])
+        self.assertEqual([(p["sat"], p["g2_phase"]) for p in c.props], [("DIGUI-67", 499)])
+        self.assertEqual(c.site_disc.bad, 3)
+        self.assertEqual(sum(1 for e in ev if e["kind"] == "track"), 3)
 
 
 class ProposalTest(unittest.TestCase):

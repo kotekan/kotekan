@@ -112,7 +112,10 @@ track is a `conflict`, not counted. Misses on an implied or slot-rule code are p
 (`inbox/chord`) count within R_chord (min of 5 deg and the first 1 deg bin whose hit rate's Wilson
 upper bound is under 0.95, over satellites the site tracked within +-12 h), not ambiguous, with a
 baseline, gate on; 5-30 deg and ambiguous ones support only. gx10 code days (`inbox/gx10`) give
-positive evidence only.
+positive evidence only. So do the site's code discoveries (`inbox/site_discover`,
+`gw-census-site-discover/1` lines from `../../discover/code_discover.py`: a code confirmed by
+re-checks at an object's TLE Doppler), each read as a gx10 code day attributed to its object; one
+on the object's implied or slot-rule code is a `new_code`, as a CHORD track on it is.
 
 ## Proposals (`gw-census-proposal/1`)
 
