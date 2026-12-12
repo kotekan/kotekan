@@ -73,7 +73,7 @@ def make_ctx():
 
 
 def hinted(ctx):
-    """The PRNs stage_narrow_search posts, and its log lines."""
+    """The PRNs stage_narrow_search hints (clears, margin < 0, left out), and its log lines."""
     posts, lines = [], []
     saved = (searchhint._post, searchhint._log, searchhint._log_rl)
     searchhint._post = lambda url, body: posts.append(body)
@@ -83,7 +83,7 @@ def hinted(ctx):
         searchhint.stage_narrow_search(ctx)
     finally:
         searchhint._post, searchhint._log, searchhint._log_rl = saved
-    return sorted(h["prn"] for h in posts[0]), lines
+    return sorted(h["prn"] for h in posts[0] if h["margin_hz"] >= 0.0), lines
 
 
 def joint_rate(n_sats, clk_rate, ref_hz=CHIP_HZ):
@@ -249,7 +249,19 @@ def main():
     ctx = make_ctx()
     ctx.args.hint_skip_dr_grace_s = 10.0
     ctx.dr_state["seeded"] = {5}
-    hinted(ctx)  # locked at T0: stamps its lock time
+    _posted = []
+    _saved = (searchhint._post, searchhint._log, searchhint._log_rl)
+    searchhint._post = lambda url, body: _posted.append(body)
+    searchhint._log = searchhint._log_rl = lambda *a, **k: None
+    try:
+        searchhint.stage_narrow_search(ctx)  # locked at T0: stamps its lock time
+    finally:
+        searchhint._post, searchhint._log, searchhint._log_rl = _saved
+    check(
+        _posted and _posted[0][0] == dict(prn=5, doppler_hz=0.0, margin_hz=-1.0),
+        "--hint-skip-dr-grace-s: the skipped PRN's hint is cleared, first (%s)"
+        % (_posted[0][:1] if _posted else None,),
+    )
     ctx.hold.q[5] = 1.4
     ctx.t0 = T0 + 4.0
     check(hinted(ctx)[0] == [7, 9, 11], "--hint-skip-dr-grace-s: owned, 4 s unlocked: kept")

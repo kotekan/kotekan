@@ -944,8 +944,9 @@ def build_parser(description):
         default=0.0,
         help="with --hint-skip-dr, a PRN the model already owns stays unhinted (and model-owned) "
         "until it has been below lock this many seconds, so a brief dip does not hand it back "
-        "to the search and re-anchor its seed. 0 (default) hands it back on the first unlocked "
-        "cycle.",
+        "to the search and re-anchor its seed; the search's hint for such a PRN is cleared, so a "
+        "stale hint (hint_ttl_s) does not detect it and hand it back. 0 (default) hands it back "
+        "on the first unlocked cycle and leaves stale hints to expire.",
     )
     ap.add_argument(
         "--dr-slew-keep-offset",

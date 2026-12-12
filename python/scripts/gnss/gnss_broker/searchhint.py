@@ -82,9 +82,22 @@ def stage_narrow_search(ctx):
         # --hint-skip-dr: the search is for satellites that are not locked or that the model
         # cannot seed. The dead-reckon stage takes over the seed of one left unhinted.
         n_dr = 0
+        dr_clears = []
         if getattr(ctx.args, "hint_skip_dr", False):
             kept = [h for h in hints if not dr_owns_unhinted(ctx, h["prn"])]
             n_dr = len(hints) - len(kept)
+            # --hint-skip-dr-grace-s: also clear the skipped PRNs' hints. The search keeps an
+            # unlisted PRN's last hint for its hint_ttl_s (30 s on the bladeRF), so without the
+            # clear it goes on detecting a PRN the model has just taken over, and that detection
+            # hands it straight back (the WAAS GEOs, 12-12). An unhinted PRN's held detection is
+            # dropped on the search's next pass.
+            if getattr(ctx.args, "hint_skip_dr_grace_s", 0.0) > 0.0:
+                _kp = set(h["prn"] for h in kept)
+                dr_clears = [
+                    dict(prn=h["prn"], doppler_hz=0.0, margin_hz=-1.0)
+                    for h in hints
+                    if h["prn"] not in _kp
+                ]
             hints = kept
         # The clears go first: the search applies a list in order, so a PRN cleared from the
         # warm turn and hinted otherwise in the same post keeps its hint.
@@ -92,6 +105,7 @@ def stage_narrow_search(ctx):
         if ctx.unpredicted or ctx.warm["cur"]:
             clears, warm = _warm_hints(ctx, margin)
             hints = clears + hints + warm
+        hints = dr_clears + hints
         # NH alignment hint (--nh-hint). The acquire builds a full surface per overlay
         # alignment, so scanning all of them is most of a pass. nh is the overlay chip index
         # at transmit, so the ephemeris gives it outright (pred[3] is the range in m, pred[4]
