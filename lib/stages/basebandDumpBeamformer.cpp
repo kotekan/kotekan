@@ -226,12 +226,12 @@ void basebandDumpBeamformer::hold_phases() {
     }
 }
 
-void basebandDumpBeamformer::form_beams(const std::uint8_t* const E, const std::int8_t* const A,
-                                        const std::int32_t* const S, std::int8_t* const J,
-                                        const std::int64_t num_samples, const int num_beams,
-                                        const int b, const int num_dishes,
-                                        const std::int64_t frame_samples,
-                                        const std::int64_t sample0) {
+void basebandDumpBeamformer::form_beam(const std::uint8_t* const E, const std::int8_t* const A,
+                                       const std::int32_t* const S, std::int8_t* const J,
+                                       const std::int64_t num_samples, const int num_beams,
+                                       const int b, const int num_dishes,
+                                       const std::int64_t frame_samples,
+                                       const std::int64_t sample0) {
     std::vector<std::int32_t> Ere(num_dishes), Eim(num_dishes), Are(num_dishes), Aim(num_dishes);
     for (int p = 0; p < 2; ++p) {
         const std::int8_t* const A_beam = A + std::size_t(p * num_beams + b) * num_dishes * 2;
@@ -261,6 +261,25 @@ void basebandDumpBeamformer::form_beams(const std::uint8_t* const E, const std::
     }
 }
 
+std::vector<int>
+basebandDumpBeamformer::request_beams(kotekan::basebandReadoutManager* const readout,
+                                      const std::uint64_t event_id) const {
+    std::vector<int> frame_beams;
+    const auto dump = readout ? readout->find(event_id) : nullptr;
+    if (!dump || dump->request.beams.empty()) {
+        frame_beams.resize(beams.size());
+        std::iota(frame_beams.begin(), frame_beams.end(), 0);
+        return frame_beams;
+    }
+    for (const int beam : dump->request.beams) {
+        const auto it = std::find(beams.begin(), beams.end(), beam);
+        if (it == beams.end())
+            return {};
+        frame_beams.push_back(it - beams.begin());
+    }
+    return frame_beams;
+}
+
 void basebandDumpBeamformer::dump_thread() {
     const int num_beams = beams.size();
     const std::int64_t frame_samples = in_buf->frame_size / (2 * num_dishes);
@@ -272,24 +291,13 @@ void basebandDumpBeamformer::dump_thread() {
         const auto in_meta =
             std::static_pointer_cast<BasebandMetadata>(in_buf->get_metadata(in_frame_id));
 
-        // The beams of the request, as indices into `beams`; all of them if it names none
         auto* const readout =
             kotekan::basebandApiManager::instance().find_readout_manager(in_meta->freq_id);
-        std::vector<int> frame_beams;
-        bool have_beams = true;
-        const auto dump = readout ? readout->find(in_meta->event_id) : nullptr;
-        if (dump && !dump->request.beams.empty()) {
-            for (const int beam : dump->request.beams) {
-                const auto it = std::find(beams.begin(), beams.end(), beam);
-                have_beams = have_beams && it != beams.end();
-                frame_beams.push_back(it - beams.begin());
-            }
-        } else {
-            frame_beams.resize(num_beams);
-            std::iota(frame_beams.begin(), frame_beams.end(), 0);
-        }
-        if (!have_beams)
-            frame_beams.clear();
+        const std::vector<int> frame_beams = request_beams(readout, in_meta->event_id);
+        // Why the frame is dropped, if it is
+        std::string error;
+        if (frame_beams.empty())
+            error = "The stage does not form a beam of the request.";
 
         // The phases of the frame are held while it waits here
         std::vector<std::int8_t*> out_frames;
@@ -311,8 +319,7 @@ void basebandDumpBeamformer::dump_thread() {
         // The samples past valid_to are padding, and their beams are 0
         const std::int64_t num_valid =
             std::clamp<std::int64_t>(in_meta->valid_to, 0, frame_samples);
-        bool have_phases = have_beams;
-        for (std::int64_t t = 0; have_beams && t < num_valid;) {
+        for (std::int64_t t = 0; error.empty() && t < num_valid;) {
             const std::int64_t seq = in_meta->frame_fpga_seq + t;
             std::shared_ptr<const Phases> phases;
             for (const auto& held_for_frame : frame_phases)
@@ -322,15 +329,15 @@ void basebandDumpBeamformer::dump_thread() {
             if (!phases)
                 phases = get_phases(seq, in_meta->freq_id);
             if (!phases) {
-                have_phases = false;
+                error = "No phases to form the beams with.";
                 break;
             }
             const std::int64_t num =
                 std::min(phases->seq + bb_phase_lifetime_in_samples - seq, num_valid - t);
             for (std::size_t i = 0; i < frame_beams.size(); ++i)
-                form_beams(in_frame + t * 2 * num_dishes, phases->A.data(), phases->S.data(),
-                           out_frames[i], num, num_beams, frame_beams[i], num_dishes, frame_samples,
-                           t);
+                form_beam(in_frame + t * 2 * num_dishes, phases->A.data(), phases->S.data(),
+                          out_frames[i], num, num_beams, frame_beams[i], num_dishes, frame_samples,
+                          t);
             t += num;
         }
         for (std::int8_t* const out_frame : out_frames)
@@ -338,18 +345,13 @@ void basebandDumpBeamformer::dump_thread() {
                 std::fill_n(out_frame + (p * frame_samples + num_valid) * 2,
                             (frame_samples - num_valid) * 2, 0);
 
-        if (!stop_thread) {
-            if (readout)
-                readout->beam_frame_done(in_meta->event_id, num_valid * 2 * num_dishes,
-                                         in_meta->frame_fpga_seq + num_valid
-                                             >= std::int64_t(in_meta->event_end_fpga),
-                                         have_phases  ? ""
-                                         : have_beams ? "No phases to form the beams with."
-                                                      : "The stage does not form a beam of the "
-                                                        "request.");
-        }
+        if (readout && !stop_thread)
+            readout->beam_frame_done(in_meta->event_id, num_valid * 2 * num_dishes,
+                                     in_meta->frame_fpga_seq + num_valid
+                                         >= std::int64_t(in_meta->event_end_fpga),
+                                     error);
 
-        if (have_phases) {
+        if (error.empty()) {
             for (const int b : frame_beams) {
                 out_buf->allocate_new_metadata_object(out_frame_id);
                 out_buf->get_metadata(out_frame_id)->deepCopy(in_buf->get_metadata(in_frame_id));
@@ -360,9 +362,8 @@ void basebandDumpBeamformer::dump_thread() {
             }
             frame_counter.labels({"done"}).inc();
         } else if (!stop_thread) {
-            WARN("No {:s} for event {:d}, frequency {:d}, FPGA sample {:d}: dropping the frame",
-                 have_beams ? "phases" : "such beam", in_meta->event_id, in_meta->freq_id,
-                 in_meta->frame_fpga_seq);
+            WARN("Dropping the frame of event {:d}, frequency {:d}, FPGA sample {:d}: {:s}",
+                 in_meta->event_id, in_meta->freq_id, in_meta->frame_fpga_seq, error);
             frame_counter.labels({"dropped"}).inc();
         }
         in_buf->mark_frame_empty(unique_name, in_frame_id);

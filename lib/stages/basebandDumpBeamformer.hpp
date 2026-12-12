@@ -6,11 +6,12 @@
 #ifndef BASEBAND_DUMP_BEAMFORMER_HPP
 #define BASEBAND_DUMP_BEAMFORMER_HPP
 
-#include "Config.hpp"            // for Config
-#include "Stage.hpp"             // for Stage
-#include "buffer.hpp"            // for Buffer
-#include "bufferContainer.hpp"   // for bufferContainer
-#include "prometheusMetrics.hpp" // for MetricFamily, Counter
+#include "Config.hpp"                 // for Config
+#include "Stage.hpp"                  // for Stage
+#include "basebandReadoutManager.hpp" // for basebandReadoutManager
+#include "buffer.hpp"                 // for Buffer
+#include "bufferContainer.hpp"        // for bufferContainer
+#include "prometheusMetrics.hpp"      // for MetricFamily, Counter
 
 #include <condition_variable> // for condition_variable
 #include <cstddef>            // for size_t
@@ -74,7 +75,8 @@
  * @par Metrics
  * @metric kotekan_baseband_dump_beamformer_frames_total
  *         The count of dump frames taken. Labels:
- *         - status: 'done', or 'dropped' for a frame without phases
+ *         - status: 'done', or 'dropped' for a frame without phases or with a request for a
+ *           beam that is not in ``beams``
  */
 class basebandDumpBeamformer : public kotekan::Stage {
 public:
@@ -99,9 +101,9 @@ public:
      * @param frame_samples the length of the T axis of J
      * @param sample0       where on the T axis of J the samples of E go
      */
-    static void form_beams(const std::uint8_t* E, const std::int8_t* A, const std::int32_t* S,
-                           std::int8_t* J, std::int64_t num_samples, int num_beams, int beam,
-                           int num_dishes, std::int64_t frame_samples, std::int64_t sample0);
+    static void form_beam(const std::uint8_t* E, const std::int8_t* A, const std::int32_t* S,
+                          std::int8_t* J, std::int64_t num_samples, int num_beams, int beam,
+                          int num_dishes, std::int64_t frame_samples, std::int64_t sample0);
 
 private:
     /// Keeps the phases and scales as they come, until shutdown
@@ -109,6 +111,17 @@ private:
 
     /// Forms the beams of the dump frames
     void dump_thread();
+
+    /**
+     * @brief The beams to form for a dump, as indices into ``beams``.
+     *
+     * @param readout the readout manager of the dump's frequency, or nullptr if it has none
+     * @param event_id the event of the dump
+     * @return The beams of the request, or all of ``beams`` if it names none or there is no
+     *         request. Empty if the request has a beam that is not in ``beams``.
+     */
+    std::vector<int> request_beams(kotekan::basebandReadoutManager* readout,
+                                   std::uint64_t event_id) const;
 
     /// The phases and scales of one frequency from one phase matrix
     struct Phases {

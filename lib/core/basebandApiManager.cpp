@@ -243,6 +243,8 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         const double dm_error = request["dm_error"];
         const bool beamformed = request.value("beamformed", false);
         const std::vector<int> beams = request.value("beams", std::vector<int>{});
+        if (!beamformed && !beams.empty())
+            throw std::runtime_error("the request has beams but is not beamformed");
         for (const int beam : beams)
             if (beam < 0)
                 throw std::runtime_error("a beam of the request is negative");

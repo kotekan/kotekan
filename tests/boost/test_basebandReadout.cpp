@@ -318,6 +318,15 @@ BOOST_AUTO_TEST_CASE(test_dispersed_multifreq_dump) {
     for (int freq_idx : {3, 2, 1, 0})
         check_dump(out, out_frame_id, 3, freq_idx, start3 + 200, 1000);
 
+    // A request that names beams and is not `beamformed` is refused
+    const json with_beams = {{"event_id", 6}, {"start_unix_seconds", -1}, {"duration_nano", 0},
+                             {"dm", 0.},      {"dm_error", 0.},           {"file_path", "dumps"},
+                             {"beams", {0}}};
+    BOOST_CHECK(!restClient::instance()
+                     .make_request_blocking("/baseband", with_beams, "127.0.0.1",
+                                            restServer::instance().port())
+                     .first);
+
     // A request for beams goes to the other buffer
     request_dump(7, start3, 100, 0., 0., true);
     int beam_frame_id = 0;
