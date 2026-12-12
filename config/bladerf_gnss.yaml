@@ -394,7 +394,7 @@ cs_search:
     kotekan_stage: GnssChannelizedSearch
     in_buf: search_buf
     signal: CS_1176
-    prns: &cs_prns [53, 239, 456, 462, 1437, 1000, 1001, 25, 1002]
+    prns: &cs_prns [53, 239, 456, 462, 1437, 1000, 1001, 25, 1002, 1458]
     f_offset: -48.55e6
     n_channels: 64
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
@@ -421,17 +421,17 @@ cs_search:
     acquire_threads: 2
     cpu_affinity: [10, 11, 12, 13, 19]
 # CentiSpace-1 (1176.45 MHz, on L5's lobe): DFT bins 37 to 41, frame positions 5 to 9, the main
-# lobe. gnss_gpu::frame_bytes(9 PRNs, 5 channels, 4 rows, 1 element).
+# lobe. gnss_gpu::frame_bytes(10 PRNs, 5 channels, 4 rows, 1 element).
 cs_epl_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 8
-    frame_size: 85424
+    frame_size: 94896
 cs_rec_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 64
-    frame_size: 9 * 44 * 4 + 9 * 5 * 9 * 4
+    frame_size: 10 * 44 * 4 + 10 * 5 * 9 * 4
 
 # GuoWang (1202.025 MHz, 22.975 MHz below the LO): DFT bins 50 to 54, frame positions 18 to 22,
 # the main lobe and part of the first sidelobes. gnss_gpu::frame_bytes(70 PRNs, 5 channels, 4 rows,
@@ -1310,7 +1310,7 @@ cs_assemble:
 cs_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [cs_rec_buf]
-    n_prn: 9
+    n_prn: 10
     integration_length: 200
     record_export: 64
 # GuoWang's high-rate channel: the data half of every 2 ms frame is a second code cyclically
@@ -1385,7 +1385,8 @@ cs_halves:
     chan_buf: search_buf
     signal: CS_1176
     prns: *cs_prns
-    pairs: [[25, 1365], [53, 1368], [239, 1696], [456, 1965], [462, 1524], [1437, 226]]
+    pairs: [[25, 1365], [53, 1368], [239, 1696], [456, 1965], [462, 1524], [1437, 226],
+            [1458, 231]]
     f_offset: -48.55e6
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
                   48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
