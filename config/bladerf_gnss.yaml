@@ -319,8 +319,13 @@ gw_search:
     doppler_max: 40000
     doppler_step: 250
     doppler_margin_hz: 40000
-    acquire_windows: 10
-    acquire_snr: 6
+    # 50 windows (100 ms) with each window shifted by its code drift (~5 chips per 100 ms at 30 kHz):
+    # the pure-noise ceiling falls from ~3.1 (10 windows) to ~1.95, so 3.0 keeps the same margin
+    # while a satellite needs a per-window SNR of ~2 instead of ~5 (~4 dB, KV 12-12: risers were
+    # first found at el 15-17, 43 s median after the site's ridge).
+    acquire_windows: 50
+    acquire_snr: 3.0
+    acquire_code_drift: true
     acquire_fine_step: 2
     hint_ttl_s: 30
     # The refine needs only the acquire peak's few samples (a whole hop is 129 trials).
