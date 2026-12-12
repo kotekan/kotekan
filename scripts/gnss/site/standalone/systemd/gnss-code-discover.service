@@ -1,0 +1,20 @@
+[Unit]
+Description=Code discovery: sweeps the codes of uncoded GuoWang and CentiSpace objects with kotekan's gw_discover and cs_discover, confirms hits by re-checks, and reports them (discover/code_discover.py)
+PartOf=gnss.target
+After=gnss-kotekan.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/gnss/bladerf/site.env
+WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/scripts/gnss/site/standalone/discover
+# Reads the GuoWang and CentiSpace OMM caches (~/.cache/guowang, ~/.cache/centispace), the GuoWang library and
+# cs_db.json; posts only to kotekan's gw_discover and cs_discover; writes discover/ (discoveries.jsonl, state.json),
+# the census inbox (builds/gwcensus/inbox/site_discover) and, for a confirmed CentiSpace pilot and data pair,
+# cs_db.json. A restart loses nothing (state.json); kotekan's restart resets only the slot map it posts.
+ExecStart=/usr/bin/python3 -u -I -B code_discover.py --site ${GNSS_SITE} --gw-db /home/lwlab/gnss/bladerf/gw/guowang_1202_db.json --cs-db /home/lwlab/gnss/bladerf/cs/cs_db.json --out-dir /home/lwlab/gnss/bladerf/discover --kotekan-config /home/lwlab/gnss/wt-chord-gnss/config/bladerf_gnss.yaml
+Restart=on-failure
+RestartSec=60
+Nice=10
+
+[Install]
+WantedBy=gnss.target

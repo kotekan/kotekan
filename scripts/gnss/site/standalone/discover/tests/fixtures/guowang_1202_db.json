@@ -1,0 +1,25 @@
+{
+ "schema": "test fixture: four entries of the 12-12 library",
+ "satellites": {
+  "DIGUI-126": {
+   "status": "no_transmission",
+   "catnum": 67066,
+   "g2_phase": null
+  },
+  "DIGUI-166": {
+   "status": "transmitting",
+   "catnum": 68658,
+   "g2_phase": 555
+  },
+  "DIGUI-49": {
+   "status": "transmitting",
+   "catnum": 65106,
+   "g2_phase": 1374
+  },
+  "DIGUI-154": {
+   "status": "transmitting",
+   "catnum": 67530,
+   "g2_phase": 942
+  }
+ }
+}

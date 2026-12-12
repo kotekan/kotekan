@@ -1,0 +1,16 @@
+{
+ "what": "test fixture",
+ "theta_unknown_us": 0.0,
+ "satellites": {
+  "CS05 69582 P1": {
+   "g2_phase": 24,
+   "theta_us": 268.98,
+   "norad": 69582
+  },
+  "CS05 69582 P2": {
+   "g2_phase": 1364,
+   "theta_us": 268.98,
+   "norad": 69582
+  }
+ }
+}
