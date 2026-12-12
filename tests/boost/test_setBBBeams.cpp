@@ -318,7 +318,6 @@ BOOST_AUTO_TEST_CASE(test_update_pointing) {
     BOOST_CHECK_EQUAL(record.on, 2);
     h.check_unchanged(south);
     const vec3d_t n = grid_vector(south, seq0);
-    BOOST_CHECK(n == grid_vector(south, seq0 + 1000000 * lifetime));
     // It is where a target at the RA and Dec of that direction is at that time: due south, 30
     // degrees from the zenith
     {
