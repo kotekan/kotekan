@@ -52,6 +52,7 @@ add_library(
     visAccumulate.cpp
     visCompression.cpp
     timeDownsample.cpp
+    basebandBeamReadout.cpp
     basebandReadout.cpp
     BasebandWriter.cpp
     BaseWriter.cpp

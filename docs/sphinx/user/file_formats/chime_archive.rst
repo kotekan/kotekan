@@ -68,7 +68,10 @@ goes to its own raw file::
     <root_path>/baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data
 
 Frames are appended as a 1-byte valid flag, the serialized
-``BasebandMetadata``, and the raw baseband payload. An event's files are
+``BasebandMetadata``, and the raw baseband payload. For a dump of baseband
+beams (``basebandBeamReadout``) the payload is one beam, int8 ``[P][T][C]``,
+and the metadata's ``beam`` names it: the file of a frequency holds the
+frames of all the beams of the dump. An event's files are
 closed after ``dump_timeout`` (default 60 s) without new data;
 ``max_frames_per_second`` (default 0 = off) throttles the write rate.
 

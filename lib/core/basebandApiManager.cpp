@@ -18,6 +18,7 @@
 #include <json.hpp>    // for json_ref, json, basic_json
 #include <memory>      // for shared_ptr, unique_ptr, __shared_ptr_access
 #include <sstream>     // for basic_ostream, basic_ostringstream, ostringstream
+#include <stdexcept>   // for runtime_error
 #include <string>      // for basic_string, char_traits, operator<, to_string
 #include <type_traits> // for enable_if<>::type  // IWYU pragma: keep
 #include <utility>     // for pair
@@ -90,6 +91,10 @@ void to_json(json& j, const basebandDumpStatus& d) {
             j["reason"] = "Internal: Unknown status code";
     }
 
+    if (d.request.beamformed) {
+        j["beamformed"] = true;
+    }
+
     if (d.started) {
         j["started"] = *d.started;
     }
@@ -140,15 +145,17 @@ void basebandApiManager::status_callback_all(connectionInstance& conn) {
     }
 
     // If there isn't an event_id given, then return all the events
-    auto registry_lock = readout_registry.lock();
-    for (auto& element : readout_registry) {
-        uint32_t freq_id = element.first;
-        auto& readout_manager = element.second;
+    for (auto* registry : {&readout_registry, &beam_readout_registry}) {
+        auto registry_lock = registry->lock();
+        for (auto& element : *registry) {
+            uint32_t freq_id = element.first;
+            auto& readout_manager = element.second;
 
-        for (auto event : readout_manager.all()) {
-            json j(event);
-            j["freq_id"] = freq_id;
-            event_readout_status[std::to_string(event.request.event_id)].push_back(j);
+            for (auto event : readout_manager.all()) {
+                json j(event);
+                j["freq_id"] = freq_id;
+                event_readout_status[std::to_string(event.request.event_id)].push_back(j);
+            }
         }
     }
     conn.send_json_reply(json(event_readout_status));
@@ -159,16 +166,18 @@ void basebandApiManager::status_callback_single_event(const uint64_t event_id,
                                                       connectionInstance& conn) {
     std::vector<json> event_status;
 
-    auto registry_lock = readout_registry.lock();
-    for (auto& element : readout_registry) {
-        uint32_t freq_id = element.first;
-        auto& readout_manager = element.second;
+    for (auto* registry : {&readout_registry, &beam_readout_registry}) {
+        auto registry_lock = registry->lock();
+        for (auto& element : *registry) {
+            uint32_t freq_id = element.first;
+            auto& readout_manager = element.second;
 
-        auto event = readout_manager.find(event_id);
-        if (event) {
-            json j(*event);
-            j["freq_id"] = freq_id;
-            event_status.push_back(j);
+            auto event = readout_manager.find(event_id);
+            if (event) {
+                json j(*event);
+                j["freq_id"] = freq_id;
+                event_status.push_back(j);
+            }
         }
     }
 
@@ -232,10 +241,23 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         }
         const double dm = request["dm"];
         const double dm_error = request["dm_error"];
+        const bool beamformed = request.value("beamformed", false);
+        const std::vector<int> beams = request.value("beams", std::vector<int>{});
+        if (!beamformed && !beams.empty())
+            throw std::runtime_error("the request has beams but is not beamformed");
+        for (const int beam : beams)
+            if (beam < 0)
+                throw std::runtime_error("a beam of the request is negative");
 
         json response = json::object({});
-        auto registry_lock = readout_registry.lock();
-        for (auto& element : readout_registry) {
+        auto& registry = beamformed ? beam_readout_registry : readout_registry;
+        auto registry_lock = registry.lock();
+        // basebandBeamReadout works on several requests at a time, and their frames
+        // would mix in the files of one event
+        if (beamformed && registry.begin() != registry.end()
+            && registry.begin()->second.find(event_id))
+            throw std::runtime_error("there is a beamformed request with this event_id");
+        for (auto& element : registry) {
             const uint32_t freq_id = element.first;
             auto& readout_entry = element.second;
 
@@ -245,7 +267,7 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
             const auto readout_slice =
                 translate_trigger(start_fpga, duration_fpga, dm, dm_error, freq_id);
             readout_entry.add({event_id, readout_slice.start_fpga, readout_slice.length_fpga,
-                               file_path, readout_file_name, now});
+                               file_path, readout_file_name, beamformed, beams, now});
             response[std::to_string(freq_id)] = json{{"file_name", readout_file_name},
                                                      {"start_fpga", readout_slice.start_fpga},
                                                      {"length_fpga", readout_slice.length_fpga}};
@@ -267,6 +289,15 @@ basebandApiManager::register_readout_stage(const std::vector<uint32_t>& freq_ids
     auto registry_lock = readout_registry.lock();
     for (uint32_t freq_id : freq_ids)
         mgrs.push_back(&readout_registry[freq_id]);
+    return mgrs;
+}
+
+std::vector<basebandReadoutManager*>
+basebandApiManager::register_beam_readout_stage(const std::vector<uint32_t>& freq_ids) {
+    std::vector<basebandReadoutManager*> mgrs;
+    auto registry_lock = beam_readout_registry.lock();
+    for (uint32_t freq_id : freq_ids)
+        mgrs.push_back(&beam_readout_registry[freq_id]);
     return mgrs;
 }
 

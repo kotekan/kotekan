@@ -1,0 +1,5 @@
+*******************
+basebandBeamReadout
+*******************
+
+.. doxygenclass:: basebandBeamReadout
