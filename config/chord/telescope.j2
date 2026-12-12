@@ -40,7 +40,8 @@
 {#- Baseband beams, for pathfinder.j2 (with bb.j2) and recv.j2; import with context:
     bb_enabled (default false): form the beams on the X-engines; recv1 writes the power of
     the beams whose output in /updatable_config/bb_beam_outputs has write on (none at start,
-    but the bb_targets).
+    but the bb_targets) under beams/tracking, and of those whose output in
+    /updatable_config/bb_fixed_outputs has write on (none at start) under beams/fixed.
     bb_targets: up to 16 [ra_cirs_deg, dec_cirs_deg] the beams track at start, as CIRS
     (apparent) coordinates of date, not J2000: used as they are, J2000 coordinates point 0.06 to
     0.15 deg off (Tau A 0.065), up to most of a beam width at 1.6 GHz. The beams after the
@@ -60,6 +61,7 @@
 {% set bb_num_times_per_output = bb_num_times_per_output|default(256) -%}
 {% set bb_power_port = 11045 -%}
 {% set bb_pointing_port = 11047 -%}
+{% set bb_fixed_power_port = 11049 -%}
 telescope:
     name: CHORDTelescope
     sampling_rate_MHz: 3200.0

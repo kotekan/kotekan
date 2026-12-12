@@ -156,13 +156,24 @@ updatable_config:
 {%- for b in range(bb_num_beams) %}
             - {write: {{ 'true' if b < bb_targets|length else 'false' }}, num_times_per_output: 1, truncation: 0.0}
 {%- endfor %}
+    # A second output of every beam, with the same settings, that the recv node writes apart
+    # from the first: the beams with a fixed pointing, written all the time, go here, so that
+    # their files and those of the tracking windows can be kept for different times. POST the
+    # whole list to /updatable_config/bb_fixed_outputs (choco's tracking job does).
+    bb_fixed_outputs:
+        kotekan_update_endpoint: json
+        beam_outputs:
+{%- for b in range(bb_num_beams) %}
+            - {write: false, num_times_per_output: 1, truncation: 0.0}
+{%- endfor %}
 {%- endif %}
 
 
 # Pools
 main_pool:
     kotekan_metadata_pool: chordMetadata
-    num_metadata_objects: 15 * buffer_depth + 2 * {{ baseband_buffer_depth }}
+    # The last term is for the frames of the beams' two outputs (bb.j2), both halves
+    num_metadata_objects: 15 * buffer_depth + 2 * {{ baseband_buffer_depth }}{% if bb_enabled %} + {{ 16 * bb_num_beams }}{% endif %}
 
 baseband_pool:
     kotekan_metadata_pool: BasebandMetadata

@@ -18,8 +18,12 @@
   tracking beams 0 to 15, pointed and switched on and off by
   /updatable_config/bb_tracking_beams (pathfinder.j2). kotekan stops on an update it rejects,
   e.g. one without all 16 beams. A beam's power is sent only while its output has write on.
+  A second sumBBBeamPower gives every beam a second output with its own list,
+  /updatable_config/bb_fixed_outputs, sent to its own port: the recv node writes the first
+  under beams/tracking and the second under beams/fixed, for the beams with a fixed pointing
+  that are written all the time.
 -#}
-{% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port with context %}
+{% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port with context %}
 # One phase matrix per bad feed mask frame
 bb_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
 # The int8 beam voltage J of a calibrated beam voltage of 1, at every frequency and
@@ -136,6 +140,20 @@ host_bb_power_buffer{{ n.sfx }}:
 # One beam per frame. The time samples are those of a power frame at any cadence; the
 # metadata's time_downsampling_fpga has the FPGA samples of one.
 host_bb_beam_power_buffer{{ n.sfx }}:
+    kotekan_buffer: ndarray
+    num_frames: 4 * {{ bb_num_beams }}
+    value_type: int32
+    extents: [samples_per_data_set / {{ bb_num_times_per_output }}, num_local_freq, 4]
+    quantity_name: "bb_beam_power"
+    dimnames: ["Tbp", "F", "PP"]
+    dimscalings: [{{ bb_num_times_per_output }}, 1, 1]
+    metadata_pool: main_pool
+{%- if n.id %}
+    numa_node: {{ n.id }}
+{%- endif %}
+
+# The same for the beams' second output (bb_fixed_outputs).
+host_bb_fixed_power_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
     num_frames: 4 * {{ bb_num_beams }}
     value_type: int32
@@ -298,6 +316,32 @@ send_bb_power:
         buf: host_bb_beam_power_buffer{{ n.sfx }}
         server_ip: 10.222.0.51
         server_port: {{ bb_power_port }}
+        reconnect_time: 10
+        drop_frames: true
+{% endfor %}
+
+# The beams' second output: its own stage with its own list of outputs, sent to its own port,
+# so that the recv node writes it to another directory (the beams with a fixed pointing).
+sum_bb_fixed_power:
+{% for n in numa_halves %}
+    power_{{ n.id }}:
+        kotekan_stage: sumBBBeamPower
+        cpu_affinity: {{ n.other_cpus }}
+        in_buf: host_bb_power_buffer{{ n.sfx }}
+        out_buf: host_bb_fixed_power_buffer{{ n.sfx }}
+        updatable_config:
+            beam_outputs: /updatable_config/bb_fixed_outputs
+{% endfor %}
+
+send_bb_fixed_power:
+{% for n in numa_halves %}
+    power_{{ n.id }}:
+        kotekan_stage: bufferSend
+        cpu_affinity: {{ n.other_cpus }}
+        use_frame_desc: true
+        buf: host_bb_fixed_power_buffer{{ n.sfx }}
+        server_ip: 10.222.0.51
+        server_port: {{ bb_fixed_power_port }}
         reconnect_time: 10
         drop_frames: true
 {% endfor %}
