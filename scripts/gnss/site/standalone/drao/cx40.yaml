@@ -90,6 +90,8 @@ stage_name_cores:
     quant: [6]
     valve: [7]
     pw_valve: [7]
+    # QZSS L6 off the pool (~1.4 cores per satellite while it is up): two idle cores and their siblings.
+    qzss_l6: [24, 28, 30, 31, 62, 63]
 # R13 carries L3OC and L2OC (prnmap SLOT_CARRIES); R19's slot goes to it.
 prn_swaps:
     l3oc_prns: {19: 13}

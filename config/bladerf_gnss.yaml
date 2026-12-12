@@ -1363,8 +1363,9 @@ qzss_l6:
     out_e_buf: qzss_l6e_navsym_buf
     signal: GAL_E6_C
     prns: *qzss_prns
-    # Pinned to QZS-7 (201/211, up all day in CHORD's sidelobes) for CHORD's L6 chains (KV 12-09).
-    l6_prns: [[201, 201, 211]]
+    # QZS-7 (201/211, up all day in CHORD's sidelobes, KV 12-09) and the Block II satellites that rise
+    # in the northwest (KV 12-12: CHORD's L6 chains carry 194-196 and wiped them on the bare code).
+    l6_prns: [[201, 201, 211], [195, 195, 205], [194, 194, 204], [196, 196, 206]]
     f_offset: 53.75e6
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
                   48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
@@ -1373,7 +1374,7 @@ qzss_l6:
     csk_channels: [25, 26, 27, 28, 29, 30]
     # One satellite's symbols are spread over the workers (symbol index mod n_workers): two kept
     # up with ~72% of J09's 250 per second.
-    n_workers: 4
+    n_workers: 6
     cpu_affinity: [0, 4, 9, 18]
 
 # CentiSpace-1's data codes: BPSK symbols of half a code period (0.5 ms), despread per half

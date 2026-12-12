@@ -280,6 +280,9 @@ class Render:
                 raise SystemExit("site_render: expected one %s stage for stage_cores, found %d" % (kind, n))
         # NODE.yaml stage_name_cores: the same for a stage named by its config block (a kind with several stages).
         for name, cores in (self.node.get("stage_name_cores") or {}).items():
+            # The block's own cpu_affinity (in the gx10's cores) gives way to the node's.
+            txt = re.sub(r"^(%s:\n(?:[ \t]+.*\n)*?)[ \t]+cpu_affinity: .*\n" % re.escape(name), r"\1", txt, count=1,
+                         flags=re.M)
             txt, n = re.subn(r"^(%s:\n)(\s+)(kotekan_stage: \S+)$" % re.escape(name),
                              lambda m: "%s%s%s\n%scpu_affinity: %s  # NODE.yaml stage_name_cores" % (
                                  m.group(1), m.group(2), m.group(3), m.group(2), list(cores)), txt, flags=re.M)
