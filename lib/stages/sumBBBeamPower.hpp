@@ -40,9 +40,12 @@
  * `num_times_per_output` k sends one frame per k input frames, when the last of them arrives.
  * The k input frames are those whose frame number, `fpga_seq_num` over the length of a frame,
  * has the same quotient by k, so every stage on the array cuts the time at the same samples.
- * Its metadata is that of its first input frame with `fpga_seq_num` of its first time sample,
- * even if the beam was switched on after it, `time_downsampling_fpga` the FPGA samples per
- * output time sample, and `beam_id` the beam's index in the input. The scaling of the time
+ * Its metadata is that of the first input frame added to it, with `fpga_seq_num` of its first
+ * time sample, even if the beam was switched on after it, `time_downsampling_fpga` the FPGA
+ * samples per output time sample, and `beam_id` the beam's index in the input. A change of a
+ * beam's settings ends its frame in the making, which is sent as it is, and the next input
+ * frame starts another: the two can have the same `fpga_seq_num`, each 0 where the other has
+ * values. The scaling of the time
  * axis in the array description is that of the input, whatever k is.
  *
  * A value is the sum of the k input bins. An input bin with |J_X|^2 and |J_Y|^2 both 0 has no
@@ -96,6 +99,8 @@ private:
         bool started = false;
         // The number of the output frame: the input frame number over num_times_per_output
         int64_t output_frame = 0;
+        // FPGA sample of its first time sample
+        int64_t fpga_seq_num = 0;
         // Metadata of the first input frame added
         std::shared_ptr<chordMetadata> meta;
         // Sums [Tbp][F][4] and the number of input bins in them [Tbp][F]
