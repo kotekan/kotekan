@@ -26,6 +26,14 @@ Why the gx10's files cannot be used as they are:
   gnss VM: GnssNavSymbolSend keeps 127.0.0.1:12080, and the VM relay is unchanged.
 - gnss-sky serves the site position at /api/config: it binds to NODE.yaml's sky_bind, else 127.0.0.1.
 - Cores and GPU come from NODE.yaml's core_map and gpu_id; --preview-cores leaves the gx10's.
+- NODE.yaml's unit_cpus, when set, is every unit's CPUAffinity except kotekan's, which pins its own threads:
+  the node's CPUs that share no physical core with kotekan's input chain and pool. Every unit but kotekan's
+  also runs with one BLAS thread: numpy's pool is otherwise one worker per allowed CPU, and a call wakes them
+  on kotekan's cores too.
+- NODE.yaml's stage_name_cores gives a stage, by its config name, its own cpu_affinity (the node's cores).
+- NODE.yaml's buffer_frames sets a buffer's num_frames, by its config name: the front end's depth in frames.
+- NODE.yaml's prn_swaps replaces PRNs in an anchored PRN list ({anchor: {old: new}}), for a satellite the
+  gx10's list lacks (R13's L3OC, 12-11), so the node boots on it instead of a post after every restart.
 - NODE.yaml's cs_prior, when set, is the CentiSpace prior that cs_pass_feed and cs_corr_apply read in place of
   the site's own outbox/gx10_cs_orbit.json (the gx10's, until the site's cs_orbit_product has 3 days of logs).
 Fails (exit 2) on anything gx10-specific left after the mapping.
@@ -62,6 +70,7 @@ MAP = [
 # PATH: the gx10's run_obs.sh and run_viewer.sh call a bare python3, which is the system's (no numpy) on a node.
 ENV = ["HOME=%s/home" % ROOT, "PATH=%s/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" % ROOT, "GNSS_BLADERF_DIR=" + RUN, "GNSS_SITE_YAML=%s/broker/chains_l5.yaml" % RUN,
        "GNSS_OBS_DIR=%s/obs" % RUN, "GNSS_CS_DIR=%s/cs" % RUN]
+ONE_BLAS_THREAD = ["OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1"]
 PUSH = re.compile(r" --push\b| --dest \S+| --ssh-config \S+")
 TUNNEL_CMD = ("ExecStart=/usr/bin/ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 "
               "-o ServerAliveCountMax=4 -N -L 127.0.0.1:12080:127.0.0.1:12080 gnss")
@@ -191,6 +200,10 @@ class Render:
             txt = txt.replace("[Unit]\n", "[Unit]\n%s%s" % (hdr, hosts), 1)
         if "[Service]\n" in txt:
             svc = "".join("Environment=%s\n" % e for e in ENV)
+            if f != "gnss-kotekan.service":
+                svc += "".join("Environment=%s\n" % e for e in ONE_BLAS_THREAD)
+                if self.node.get("unit_cpus"):
+                    svc += "CPUAffinity=%s\n" % self.node["unit_cpus"]
             # A site node's user journal may not be readable (cx40): a unit without its own log appends to one.
             if "StandardOutput=" not in txt:
                 stem = rename(f)[:-len(".service")]
@@ -265,6 +278,29 @@ class Render:
                                  m.group(1), m.group(2), m.group(1), list(cores)), txt, flags=re.M)
             if n != 1:
                 raise SystemExit("site_render: expected one %s stage for stage_cores, found %d" % (kind, n))
+        # NODE.yaml stage_name_cores: the same for a stage named by its config block (a kind with several stages).
+        for name, cores in (self.node.get("stage_name_cores") or {}).items():
+            txt, n = re.subn(r"^(%s:\n)(\s+)(kotekan_stage: \S+)$" % re.escape(name),
+                             lambda m: "%s%s%s\n%scpu_affinity: %s  # NODE.yaml stage_name_cores" % (
+                                 m.group(1), m.group(2), m.group(3), m.group(2), list(cores)), txt, flags=re.M)
+            if n != 1:
+                raise SystemExit("site_render: expected one stage named %s for stage_name_cores, found %d" % (name, n))
+        for anchor, swaps in (self.node.get("prn_swaps") or {}).items():
+            def swap(m, swaps=swaps):
+                prns = [int(x) for x in m.group(2).split(",")]
+                missing = [o for o in swaps if int(o) not in prns]
+                if missing:
+                    raise SystemExit("site_render: prn_swaps: %s not in &%s" % (missing, anchor))
+                prns = [int(swaps.get(p, p)) for p in prns]
+                return "%s%s]  # NODE.yaml prn_swaps %s" % (m.group(1), ", ".join(str(p) for p in prns), dict(swaps))
+            txt, n = re.subn(r"^(\s+prns: &%s \[)([0-9, ]+)\]$" % re.escape(anchor), swap, txt, flags=re.M)
+            if n != 1:
+                raise SystemExit("site_render: expected one one-line list &%s for prn_swaps, found %d" % (anchor, n))
+        for name, n_frames in (self.node.get("buffer_frames") or {}).items():
+            txt, n = re.subn(r"^(%s:\n(?:[ \t]+.*\n)*?[ \t]+num_frames: )\S+$" % re.escape(name),
+                             lambda m: "%s%d  # NODE.yaml buffer_frames" % (m.group(1), int(n_frames)), txt, flags=re.M)
+            if n != 1:
+                raise SystemExit("site_render: expected one buffer %s with num_frames for buffer_frames, found %d" % (name, n))
         hdr = "# Rendered by scripts/gnss/site/standalone/drao/site_render.py for %s from config/bladerf_gnss.yaml.\n" % self.node["node"]
         # NODE.yaml root_config: keys at the config's root, which every stage that looks one up reads
         # (kotekan searches a stage's block, then its parents). They go after the document marker.

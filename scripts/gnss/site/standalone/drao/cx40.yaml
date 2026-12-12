@@ -78,6 +78,29 @@ local_logs: [sa-kotekan, sa-broker]
 stage_config:
     bladeRFInput:
         max_gap_fill_ms: 3000
+        # libbladeRF's ring: 1024 x 32768 samples, 273 ms (the default 64 is 17 ms, about one
+        # in-flight queue: a reader 17 ms late lost 1046528 samples, 12-11/12).
+        num_buffers: 1024
+# Every unit but kotekan's: off the physical cores of kotekan's input chain and pool (4-15 with their
+# hyperthreads 36-47) and off the search and decoder cores (16-19, 24-29).
+unit_cpus: 0-3 30-35 48-51 56-63
+# The stages that back-pressure the bladeRF (quant) or drop frames (the valves) when they wait for a
+# CPU: idle isolated cores, out of the pool (they waited 15-240 ms there in the 12-12 drops).
+stage_name_cores:
+    quant: [6]
+    valve: [7]
+    pw_valve: [7]
+# R13 carries L3OC and L2OC (prnmap SLOT_CARRIES); R19's slot goes to it.
+prn_swaps:
+    l3oc_prns: {19: 13}
+# Front-end depth in 16 ms frames: a stall lags the chain instead of dropping samples or frames.
+buffer_frames:
+    input_buf: 64
+    chan_buf: 32
+    q_buf: 32
+    q_valve_buf: 128
+    pw_in_buf: 32
+    search_buf: 32
 # Keys at the kotekan config's root (site_render's root_config). The ADR capture (KV 12-11, "capture first, then
 # fix"): every combiner writes its records ~1 s either side of each bladeRF dropout, at most 20 per run, to the
 # local disk (the files are ~5-15 MB each, one per combiner per dropout).
