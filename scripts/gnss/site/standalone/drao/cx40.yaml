@@ -92,6 +92,11 @@ stage_name_cores:
     pw_valve: [7]
     # QZSS L6 off the pool (~1.4 cores per satellite while it is up): two idle cores and their siblings.
     qzss_l6: [24, 28, 30, 31, 62, 63]
+    # Code discovery, one thread each on an idle isolated NUMA1 core (0% busy 12-12 19:40Z, as their
+    # siblings 54 and 55, left idle). One core each: threads that share a mask of isolated cores are
+    # not balanced across it.
+    gw_discover: [22]
+    cs_discover: [23]
 # R13 carries L3OC and L2OC (prnmap SLOT_CARRIES); R19's slot goes to it.
 prn_swaps:
     l3oc_prns: {19: 13}
