@@ -32,8 +32,16 @@
  * overlap. It never holds a frame of the ring back: when ``out_buf`` is full the readout
  * waits and the ring moves on. Samples that leave the ring before they are read are not in
  * the dump. A frequency that lost its first samples this way, or whose request came after
- * them, starts later. A frequency with a gap after its first sample ends with an error, as
- * does one that got no samples or whose span is further ahead than the ring is long.
+ * them, starts later. The status of a frequency is an error only if it got no samples. One
+ * that got some of its samples is done, and the ``reason`` of its status says that samples
+ * were not in the ring. Beams of the request that the stage does not have are left out and
+ * named in the ``reason``.
+ *
+ * The readout waits for a span that is ahead of the ring, as the low frequencies of a
+ * dispersed signal are: at 150 MHz the delay after 400 MHz is 0.158 s for each pc cm-3. A
+ * span that starts more than ``max_request_ahead_s`` after the newest sample is refused.
+ * The default of 60 s takes a request for 150 MHz up to a DM of about 380 pc cm-3, less
+ * about 6 pc cm-3 for each second that the request comes after the signal at 400 MHz.
  *
  * @par Buffers
  * @buffer in_buf The beams, as cudaOutputData copies them from the GPU. Must have more
@@ -51,6 +59,8 @@
  * @conf  num_frames_buffer  Int. The number of input frames to keep.
  * @conf  max_dump_samples   Int, default 2^30. Maximum number of samples in the dump of one
  *                           frequency. A longer request is cut down to its middle samples.
+ * @conf  max_request_ahead_s  Double, default 60. How far ahead of the newest sample the span
+ *                           of a frequency can start, in seconds.
  *
  * @par Metrics
  * @metric kotekan_baseband_beam_readout_total
@@ -87,8 +97,6 @@ private:
         double time0_ctime_offset = 0;
         /// The number of samples copied
         int64_t num_copied = 0;
-        /// Samples after the first copied one were not in the ring
-        bool gap = false;
         bool done = false;
     };
 
@@ -101,6 +109,8 @@ private:
         std::vector<freqDump> freqs;
         /// The number of frequencies that ended with an error
         int num_errors = 0;
+        /// The beams of the request that the stage does not have, for the status
+        std::string note;
     };
 
     /// Takes the requests from the readout managers, until shutdown
@@ -113,7 +123,7 @@ private:
      * @brief Start to work on a request: set the samples of each frequency and its status.
      *
      * @param dump the request
-     * @return false if the request has a beam that the stage does not have. Its frequencies
+     * @return false if the stage has none of the beams of the request. Its frequencies
      *         end with an error.
      */
     bool open_dump(beamDump& dump);
@@ -127,14 +137,16 @@ private:
      */
     bool read_frequency(beamDump& dump, uint32_t freq_idx);
 
-    /// Set the status of a frequency whose dump ended. An empty `reason` is no error.
-    void end_frequency(beamDump& dump, uint32_t freq_idx, const std::string& reason);
+    /// Set the status of a frequency whose dump ended: an error if `error` is not empty,
+    /// otherwise done, with a reason if samples or beams are missing.
+    void end_frequency(beamDump& dump, uint32_t freq_idx, const std::string& error);
 
     // settings from the config file
     const int _num_beams;
     const int _num_freq;
     const int _num_frames_buffer;
     const int64_t _max_dump_samples;
+    const double _max_request_ahead_s;
 
     Buffer* in_buf;
     Buffer* out_buf;

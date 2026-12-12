@@ -81,6 +81,8 @@ void to_json(json& j, const basebandDumpStatus& d) {
             break;
         case basebandDumpStatus::State::DONE:
             j["status"] = "done";
+            if (!d.reason.empty())
+                j["reason"] = d.reason;
             break;
         case basebandDumpStatus::State::ERROR:
             j["status"] = "error";
@@ -253,7 +255,8 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         auto& registry = beamformed ? beam_readout_registry : readout_registry;
         auto registry_lock = registry.lock();
         // basebandBeamReadout works on several requests at a time, and their frames
-        // would mix in the files of one event
+        // would mix in the files of one event. A request that is not beamformed can have
+        // the event_id: one event can have a dump of each kind.
         if (beamformed && registry.begin() != registry.end()
             && registry.begin()->second.find(event_id))
             throw std::runtime_error("there is a beamformed request with this event_id");

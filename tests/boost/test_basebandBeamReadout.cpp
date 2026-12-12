@@ -232,16 +232,18 @@ static bool ended(const json& status) {
     return true;
 }
 
-// Wait until the dump of every frequency of an event has ended, and check that it ended with
-// the error `reason`, or without one if `reason` is empty.
-static void check_status(uint64_t event_id, const std::string& reason) {
+// Wait until the dump of every frequency of an event has ended, and check its `reason`. The
+// dump must end with an error if it has a reason, unless `done` is set: it is then done, and
+// the reason says what it does not have.
+static void check_status(uint64_t event_id, const std::string& reason, bool done = false) {
     json status = get_status(event_id);
     for (int i = 0; !ended(status) && i < 500; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         status = get_status(event_id);
     }
     for (const json& dump : status) {
-        BOOST_CHECK_EQUAL(dump.at("status").get<std::string>(), reason.empty() ? "done" : "error");
+        BOOST_CHECK_EQUAL(dump.at("status").get<std::string>(),
+                          reason.empty() || done ? "done" : "error");
         BOOST_CHECK_EQUAL(dump.value("reason", ""), reason);
         BOOST_CHECK(dump.value("beamformed", false));
     }
@@ -318,7 +320,7 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
         BOOST_REQUIRE_LT(i, 500);
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    check_status(90, "The stage has no beam 3.");
+    check_status(90, "Beams not in the stage: 3.");
 
     // A dispersed event arriving at 400 MHz in frame 9. Each frequency is dumped at its own
     // delay: the 312.5 MHz samples have not arrived, the others are in the ring.
@@ -341,9 +343,11 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
     check_status(2, "");
     BOOST_CHECK(!ended(get_status(1)));
 
-    // A second beamformed request with an event's identifier is refused, as is one with beams
-    // that is not beamformed. A request that is not beamformed is not for this stage.
+    // A second beamformed request with an event's identifier is refused, as are one with a
+    // negative beam and one with beams that is not beamformed. A request that is not
+    // beamformed is not for this stage.
     BOOST_CHECK(!post_dump(1, start2, 10, 0., 0., {}).first);
+    BOOST_CHECK(!post_dump(91, start2, 10, 0., 0., {-1}).first);
     BOOST_CHECK(!post_dump(91, start2, 10, 0., 0., {0}, false).first);
     BOOST_CHECK(json::parse(post_dump(91, start2, 10, 0., 0., {}, false).second).empty());
 
@@ -374,7 +378,7 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
     for (auto& dump : expected)
         dump.second.time0 = dump.second.next = frame_seq(24);
     check_dumps(out, out_frame_id, expected);
-    check_status(4, "");
+    check_status(4, "Samples of the dump were not in the ring.", true);
 
     // A request without a start time is for the first samples of the ring
     request_dump(5, -1, samples_per_frame + 10, 0., 0., {0});
@@ -393,11 +397,12 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
     check_status(6, "");
 
     // Requests for samples that have left the ring, and for samples further ahead of the
-    // newest frame than the ring is long, end with an error
+    // newest frame than max_request_ahead_s, end with an error
     request_dump(7, frame_seq(10), samples_per_frame, 0., 0., {});
     check_status(7, "No data captured.");
-    request_dump(8, frame_seq(num_fed + ring_frames + 4), 10, 0., 0., {});
-    check_status(8, "Requested data is further ahead than the buffer is long.");
+    const int64_t ahead8 = 61e9 / Telescope::instance().seq_length_nsec();
+    request_dump(8, frame_seq(num_fed) + ahead8, 10, 0., 0., {});
+    check_status(8, "Requested data is further ahead than max_request_ahead_s.");
     BOOST_CHECK(out.is_frame_empty(out_frame_id));
 
     // A dump of more frames than the output buffer has, which the test does not read. The
@@ -406,8 +411,8 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
     request_dump(9, start9, 10 * samples_per_frame, 0., 0., {});
     while (num_fed < 76)
         feed_frame(in, num_fed++);
-    // The frames that were copied are intact, and a frequency whose samples left the ring
-    // ends with an error
+    // The frames that were copied are intact. A frequency that lost samples to the ring is
+    // done if it has some of them, and ends with an error if it has none.
     json status9 = get_status(9);
     for (int i = 0; !ended(status9) || !out.is_frame_empty(out_frame_id); ++i) {
         BOOST_REQUIRE_LT(i, 1000);
@@ -422,15 +427,18 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
         }
         status9 = get_status(9);
     }
-    int num_errors = 0;
+    int num_partial = 0;
     for (const json& dump : status9) {
         if (dump.at("status") == "error") {
+            BOOST_CHECK_EQUAL(dump.at("reason").get<std::string>(), "No data captured.");
+            ++num_partial;
+        } else if (dump.contains("reason")) {
             BOOST_CHECK_EQUAL(dump.at("reason").get<std::string>(),
                               "Samples of the dump were not in the ring.");
-            ++num_errors;
+            ++num_partial;
         }
     }
-    BOOST_CHECK_GT(num_errors, 0);
+    BOOST_CHECK_GT(num_partial, 0);
 
     // The readout goes on with the requests after it
     request_dump(10, frame_seq(num_fed - 1), samples_per_frame, 0., 0., {0});
@@ -439,4 +447,16 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
         expect(expected, 10, freq_idx, {0}, frame_seq(num_fed - 1), samples_per_frame);
     check_dumps(out, out_frame_id, expected);
     check_status(10, "");
+
+    // The readout waits for samples that are further ahead than the ring is long. A beam
+    // that the stage does not have is left out and named in the status.
+    const int64_t start11 = frame_seq(num_fed + ring_frames + 4);
+    request_dump(11, start11, samples_per_frame, 0., 0., {1, num_beams});
+    while (frame_seq(num_fed) < start11 + samples_per_frame)
+        feed_frame(in, num_fed++);
+    expected.clear();
+    for (int freq_idx : {3, 2, 1, 0})
+        expect(expected, 11, freq_idx, {1}, start11, samples_per_frame);
+    check_dumps(out, out_frame_id, expected);
+    check_status(11, "Beams not in the stage: 3.", true);
 }
