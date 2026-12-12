@@ -546,8 +546,16 @@ void GnssChannelizedSearch::search_snapshot() {
     int n_unhinted = 0;
     long n_dop_scanned = 0; // Doppler bins over the hinted PRNs, for the pass log
     double t_refine = 0.0;  // seconds in the refines, for the pass log
+    nlohmann::json pass_slots = nlohmann::json::array(); // for get_pass
+    long cells_per_bin = 0; // surface cells per Doppler bin and alignment, for get_pass
 
     for (int p = 0; p < n_prn; ++p) {
+        pass_slots.push_back({{"prn", _prns[p]},
+                              {"hinted", false},
+                              {"bins", 0},
+                              {"snr", 0.0},
+                              {"doppler_hz", 0.0},
+                              {"detected", false}});
         if (cov_local.empty()) { // carrier not in this subband: nothing to find
             std::lock_guard<std::mutex> lk(_det_mtx);
             _detections[p] = Detection{};
@@ -879,6 +887,14 @@ void GnssChannelizedSearch::search_snapshot() {
                  unique_name, _prns[p], a.snr, dop, _snap_start_hop, a.code_phase_chips,
                  best_cp - a.code_phase_chips, det.nh, dp.cp0, dp.cp_long, dp.cp_at_ref);
         }
+        nlohmann::json& slot = pass_slots.back();
+        slot["hinted"] = true;
+        slot["bins"] = (int)grid.size();
+        if (!grid.empty())
+            cells_per_bin = _last_surface_cells / (long)grid.size();
+        slot["snr"] = a.snr;
+        slot["doppler_hz"] = det.valid ? det.doppler_hz : -a.doppler_hz;
+        slot["detected"] = det.valid;
         // Latch: a fresh detection replaces the held one; a miss keeps the last valid one for
         // _hold_snapshots snapshots, so a momentary miss does not drop the seed.
         std::lock_guard<std::mutex> lk(_det_mtx);
@@ -890,25 +906,40 @@ void GnssChannelizedSearch::search_snapshot() {
                 _detections[p].valid = false;
         }
     }
+    // Pure-noise expectation of the best SNR, so a threshold below it shows in the log. A
+    // surface cell is a sum of k = nwin unit-mean |D|^2 draws, Gamma(k) up to channel-count
+    // effects. The largest of N = (surface cells) x n_nh cells, as x = peak / mean, solves
+    // N * P(cell > k*x) = 1 with the Gamma tail:
+    //     k*x - (k-1)*ln(k*x) + ln((k-1)!) = ln(N).
+    // The Gaussian shortcut 1 + c/sqrt(k) underestimates it badly at small k (~5.0 against
+    // ~7.5 at k = 4). Correlation between cells makes this a mild overestimate.
+    const int kwin = std::min(_acquire_windows, (int)(_snap_hops / (size_t)_hops_per_record));
+    double ceiling = 0.0;
+    if (kwin > 0 && _last_surface_cells > 0) {
+        double lgamma_k = std::lgamma((double)kwin); // ln((k-1)!)
+        const double lnN = std::log((double)_last_surface_cells * std::max(1, _n_nh));
+        double kx = std::max((double)kwin, lnN); // iterate kx = lnN + (k-1)ln(kx) - ln((k-1)!)
+        for (int it = 0; it < 50; ++it)
+            kx = lnN + (kwin - 1) * std::log(kx) - lgamma_k;
+        ceiling = kx / (double)kwin;
+    }
+    {
+        std::lock_guard<std::mutex> lk(_pass_mtx);
+        _last_pass = {{"pass", ++_n_passes},
+                      {"ref_hop", _snap_start_hop},
+                      {"unix_done", std::chrono::duration<double>(
+                                        std::chrono::system_clock::now().time_since_epoch())
+                                        .count()},
+                      {"ms", 1e3 * (steady_s() - _snap_taken_s)},
+                      {"windows", kwin},
+                      {"threshold", _acquire_snr},
+                      {"ceiling", ceiling},
+                      {"cells_per_bin", cells_per_bin},
+                      {"alignments", std::max(1, _n_nh)},
+                      {"slots", std::move(pass_slots)}};
+    }
     // Log the pass's best SNR whether or not it cleared acquire_snr, so a near-miss is visible.
     if (best_any_prn >= 0) {
-        // Pure-noise expectation of the best SNR, so a threshold below it shows in the log. A
-        // surface cell is a sum of k = nwin unit-mean |D|^2 draws, Gamma(k) up to channel-count
-        // effects. The largest of N = (surface cells) x n_nh cells, as x = peak / mean, solves
-        // N * P(cell > k*x) = 1 with the Gamma tail:
-        //     k*x - (k-1)*ln(k*x) + ln((k-1)!) = ln(N).
-        // The Gaussian shortcut 1 + c/sqrt(k) underestimates it badly at small k (~5.0 against
-        // ~7.5 at k = 4). Correlation between cells makes this a mild overestimate.
-        const int kwin = std::min(_acquire_windows, (int)(_snap_hops / (size_t)_hops_per_record));
-        double ceiling = 0.0;
-        if (kwin > 0) {
-            double lgamma_k = std::lgamma((double)kwin); // ln((k-1)!)
-            const double lnN = std::log((double)_last_surface_cells * std::max(1, _n_nh));
-            double kx = std::max((double)kwin, lnN); // iterate kx = lnN + (k-1)ln(kx) - ln((k-1)!)
-            for (int it = 0; it < 50; ++it)
-                kx = lnN + (kwin - 1) * std::log(kx) - lgamma_k;
-            ceiling = kx / (double)kwin;
-        }
         INFO("GnssChannelizedSearch[{:s}]: pass best snr {:.2f} (PRN {:d}{:s}), threshold {:.2f}, "
              "pure-noise ceiling ~{:.2f}, done {:.0f} ms after its snapshot closed ({:d} PRNs, "
              "{:d} Doppler bins, {:d} channels, {:.0f} ms refining){:s}",
@@ -961,6 +992,8 @@ void GnssChannelizedSearch::main_thread() {
     kotekan::restServer::instance().register_get_callback(
         unique_name + "/get_detections",
         std::bind(&GnssChannelizedSearch::get_detections_callback, this, _1));
+    kotekan::restServer::instance().register_get_callback(
+        unique_name + "/get_pass", std::bind(&GnssChannelizedSearch::get_pass_callback, this, _1));
     kotekan::restServer::instance().register_post_callback(
         unique_name + "/set_doppler_hints",
         std::bind(&GnssChannelizedSearch::set_doppler_hints_callback, this, _1, _2));
@@ -1083,11 +1116,17 @@ void GnssChannelizedSearch::stage_prns(const std::vector<int>& want) {
     if (want != _prns) {
         _pending_prns = want;
         _prn_pending = true;
+        for (auto it = _staged_hints.begin(); it != _staged_hints.end();)
+            if (std::find(want.begin(), want.end(), it->first) == want.end())
+                it = _staged_hints.erase(it);
+            else
+                ++it;
     }
 }
 
 void GnssChannelizedSearch::apply_prn_swaps() {
     std::vector<std::pair<int, int>> changed; // (slot, old prn)
+    std::map<int, DopHint> staged;            // hints posted for the new PRNs, by PRN
     {
         std::lock_guard<std::mutex> lk(_prn_mtx);
         if (!_prn_pending)
@@ -1109,6 +1148,7 @@ void GnssChannelizedSearch::apply_prn_swaps() {
             _prns[p] = np;
         }
         _pending_prns.clear();
+        staged.swap(_staged_hints);
     }
     if (changed.empty())
         return;
@@ -1118,6 +1158,8 @@ void GnssChannelizedSearch::apply_prn_swaps() {
     std::vector<int> cov_local;
     for (int c : _repl0_cover)
         cov_local.push_back(local_of_global(c));
+    const double t_build = steady_s();
+    int n_staged = 0;
     for (const auto& c : changed) {
         const size_t p = (size_t)c.first;
         if (!_repl0_cover.empty())
@@ -1137,17 +1179,30 @@ void GnssChannelizedSearch::apply_prn_swaps() {
         }
         {
             // Hints are per satellite: carried across a swap they would narrow the new
-            // satellite's scan to the old one's Doppler and alignment.
+            // satellite's scan to the old one's Doppler and alignment. A hint posted for the
+            // new PRN while the swap was staged takes the slot, and counts for this pass when it
+            // came before the snapshot closed, as a live hint would have.
             std::lock_guard<std::mutex> lk(_hint_mtx);
-            _dop_hints[p] = DopHint{};
+            const auto it = staged.find(_prns[p]);
+            const DopHint h = (it != staged.end()) ? it->second : DopHint{};
+            n_staged += h.valid ? 1 : 0;
+            _dop_hints[p] = h;
+            _snap_hints[p] = (h.valid && h.t_recv <= _snap_taken_s) ? h : DopHint{};
             _nh_hints[p] = NhHint{};
-            _snap_hints[p] = DopHint{};
             _nh_snap_hints[p] = NhHint{};
         }
-        WARN("GnssChannelizedSearch[{:s}]: slot {:d} PRN {:d} -> {:d}; acquire replica and "
-             "refine code tables rebuilt, detection and hints cleared for that slot.",
-             unique_name, c.first, c.second, _prns[p]);
+        if (changed.size() <= 4)
+            WARN("GnssChannelizedSearch[{:s}]: slot {:d} PRN {:d} -> {:d}; acquire replica and "
+                 "refine code tables rebuilt, detection and hints cleared for that slot.",
+                 unique_name, c.first, c.second, _prns[p]);
     }
+    // A sweep through a code family swaps every slot each pass: one line, not one per slot.
+    if (changed.size() > 4)
+        INFO("GnssChannelizedSearch[{:s}]: {:d} slots swapped (slot {:d} PRN {:d} -> {:d}, ...); "
+             "acquire replicas rebuilt in {:.0f} ms, detections cleared, {:d} staged hints "
+             "applied.",
+             unique_name, (int)changed.size(), changed[0].first, changed[0].second,
+             _prns[(size_t)changed[0].first], 1e3 * (steady_s() - t_build), n_staged);
 }
 
 void GnssChannelizedSearch::get_detections_callback(kotekan::connectionInstance& conn) {
@@ -1169,6 +1224,15 @@ void GnssChannelizedSearch::get_detections_callback(kotekan::connectionInstance&
                          // the modulus of the two phases above
                          {"long_code_chips", (double)_replica->code_length() * n_nh},
                          {"snr", d.snr}});
+    }
+    conn.send_json_reply(reply);
+}
+
+void GnssChannelizedSearch::get_pass_callback(kotekan::connectionInstance& conn) {
+    nlohmann::json reply;
+    {
+        std::lock_guard<std::mutex> lk(_pass_mtx);
+        reply = _last_pass.is_null() ? nlohmann::json{{"pass", 0}} : _last_pass;
     }
     conn.send_json_reply(reply);
 }
@@ -1215,17 +1279,22 @@ void GnssChannelizedSearch::set_doppler_hints_callback(kotekan::connectionInstan
         std::lock_guard<std::mutex> lk(_hint_mtx);
         for (const auto& h : json_request) {
             const int prn = h.at("prn").get<int>();
-            for (size_t i = 0; i < _prns.size(); ++i) {
-                if (_prns[i] != prn)
-                    continue;
-                const double margin = h.value("margin_hz", 0.0);
-                if (margin < 0.0)
-                    _dop_hints[i] = DopHint{}; // clear -> the PRN is skipped
-                else
-                    _dop_hints[i] =
-                        DopHint{true, h.at("doppler_hz").get<double>(), margin, steady_s()};
-                break;
-            }
+            const auto it = std::find(_prns.begin(), _prns.end(), prn);
+            // A PRN of the staged map takes its hint into its slot with the swap.
+            const bool staged = it == _prns.end() && _prn_pending
+                                && std::find(_pending_prns.begin(), _pending_prns.end(), prn)
+                                       != _pending_prns.end();
+            if (it == _prns.end() && !staged)
+                continue;
+            const double margin = h.value("margin_hz", 0.0);
+            const DopHint hint =
+                (margin < 0.0) // clear -> the PRN is skipped
+                    ? DopHint{}
+                    : DopHint{true, h.at("doppler_hz").get<double>(), margin, steady_s()};
+            if (staged)
+                _staged_hints[prn] = hint;
+            else
+                _dop_hints[(size_t)(it - _prns.begin())] = hint;
         }
     } catch (const std::exception& e) {
         conn.send_error(e.what(), kotekan::HTTP_RESPONSE::BAD_REQUEST);

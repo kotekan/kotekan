@@ -19,6 +19,7 @@
 
 #include <complex>            // for complex
 #include <condition_variable> // for condition_variable
+#include <map>                // for map
 #include <memory>             // for unique_ptr
 #include <mutex>              // for mutex
 #include <string>             // for string
@@ -39,7 +40,9 @@
  * defined by @ref gnss::DetectionPhase.
  *
  * REST: @c set_doppler_hints and @c set_nh_hint narrow the search per PRN; @c set_prns
- * changes the slot -> PRN map.
+ * changes the slot -> PRN map. @c GET unique_name/get_pass describes the last pass: its slot
+ * map, each slot's peak SNR and Doppler whether or not it cleared the threshold, the threshold
+ * and the pure-noise ceiling, and the surface size the ceiling comes from.
  *
  * @conf signal/sample_rate/spectrum_length/num_taps/pfb_window  As the F-engine.
  * @conf input_type       String (default "real"). "real", or "complex" or "complex_int8" for
@@ -94,7 +97,10 @@
  * The broker posts per-PRN predictions @c [{prn, doppler_hz, margin_hz}]. A hinted PRN is
  * scanned only over @c doppler_hz +- margin_hz, on the @c doppler_step grid; an unhinted PRN
  * is skipped for the pass, so the cost follows the visible set even when @c prns lists a whole
- * constellation.
+ * constellation. A hint for a PRN that a set_prns has staged but not yet applied is held and
+ * takes its slot with the swap, so set_prns then set_doppler_hints searches the new PRN on the
+ * first pass after the swap (as a live hint, only when it came before that pass's snapshot
+ * closed).
  *
  * @buffer in_buf This subband's channels, [hop][n_channels] cfloat32, with GnssChanMetadata
  *                (each frame is placed by its sample_seq).
@@ -112,6 +118,8 @@ private:
     void search_worker();
     void search_snapshot();
     void get_detections_callback(kotekan::connectionInstance& conn);
+    /// GET: the last pass (see @c _last_pass).
+    void get_pass_callback(kotekan::connectionInstance& conn);
     /// Fill slot @p p's rows of the head/tail bank (@c _repl_head, @c _repl_tail) on the
     /// covering channels, from the slot's current code in @c _replica. Worker thread only.
     void build_head_tail(int p, const std::vector<int>& cov_local,
@@ -201,6 +209,9 @@ private:
         double t_recv = 0.0;
     };
     std::vector<DopHint> _dop_hints; ///< parallel to _prns (live, updated by REST)
+    /// Hints posted for PRNs of the staged map that hold no slot yet, by PRN, under
+    /// @c _prn_mtx. The swap moves each into its new slot; a new staged map drops the rest.
+    std::map<int, DopHint> _staged_hints;
     /// The hint table as of the snapshot, copied under _hint_mtx when the snapshot finalizes.
     /// The worker searches these, not the live table: the broker keeps predicting the current
     /// sky while a pass works on frozen data, and a satellite's Doppler drifts up to ~1 Hz/s.
@@ -304,6 +315,14 @@ private:
 
     std::vector<Detection> _detections; ///< per-PRN latest detection
     std::mutex _det_mtx;
+
+    /// The last pass, served at get_pass: {pass, ref_hop, unix_done, ms, windows, threshold,
+    /// ceiling, cells_per_bin, slots: [{prn, hinted, bins, snr, doppler_hz, detected}]}. snr is
+    /// the slot's peak / mean whether or not it cleared the threshold; doppler_hz is that
+    /// peak's, physical sign. Written by the worker at the end of each pass.
+    nlohmann::json _last_pass;
+    long _n_passes = 0;
+    std::mutex _pass_mtx;
 
     // --- snapshot hand-off (consumer loop -> worker) ---
     std::vector<std::complex<float>> _snapshot; ///< acquire_windows*hpr hops, n_chan each
