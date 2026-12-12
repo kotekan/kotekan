@@ -142,8 +142,8 @@ void configUpdater::subscribe(const std::string& name,
                               std::function<bool(nlohmann::json&)> callback,
                               std::function<std::string(const nlohmann::json&)> validator) {
     if (!validator)
-        throw std::runtime_error("configUpdater: Was passed a validator for endpoint '" + name
-                                 + "', that does not exist.");
+        throw std::runtime_error("configUpdater: subscribe() for endpoint '" + name
+                                 + "' was given an empty validator.");
     if (_init_values.count(name) == 0)
         throw std::runtime_error("configUpdater: There is no updatable config block at '" + name
                                  + "'.");
