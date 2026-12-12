@@ -11,7 +11,10 @@ WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/scripts/gnss/site/standalone/dis
 # cs_db.json; posts only to kotekan's gw_discover and cs_discover; writes discover/ (discoveries.jsonl, state.json),
 # the census inbox (builds/gwcensus/inbox/site_discover) and, for a confirmed CentiSpace pilot and data pair,
 # cs_db.json. A restart loses nothing (state.json); kotekan's restart resets only the slot map it posts.
-ExecStart=/usr/bin/python3 -u -I -B code_discover.py --site ${GNSS_SITE} --gw-db /home/lwlab/gnss/bladerf/gw/guowang_1202_db.json --cs-db /home/lwlab/gnss/bladerf/cs/cs_db.json --out-dir /home/lwlab/gnss/bladerf/discover --kotekan-config /home/lwlab/gnss/wt-chord-gnss/config/bladerf_gnss.yaml
+# Report only (12-12): a sweep gives ~25 candidates against 0.5 modelled, many near strong
+# satellites' Doppler (cross-correlation suspected), so a spur could pass the re-checks.
+# Confirmations go to discoveries.jsonl only, until the candidate tail is understood.
+ExecStart=/usr/bin/python3 -u -I -B code_discover.py --site ${GNSS_SITE} --gw-db /home/lwlab/gnss/bladerf/gw/guowang_1202_db.json --cs-db /home/lwlab/gnss/bladerf/cs/cs_db.json --out-dir /home/lwlab/gnss/bladerf/discover --kotekan-config /home/lwlab/gnss/wt-chord-gnss/config/bladerf_gnss.yaml --census-inbox= --no-apply-cs
 Restart=on-failure
 RestartSec=60
 Nice=10
