@@ -68,8 +68,10 @@ stage_cores:
     GnssPwDespread: [20, 21]  # threads: 2 (gx10 a992b87ff), one core each
 # Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
 # stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
-# sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births.
-navsym_hold_sats: C58
+# sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births. S131/S133/S135 (12-12): the
+# sbas_symbols stream's sign flips every few tens of seconds (20-100% of some minutes' messages inverted), faster
+# than the anchor's checks; held until the cause is fixed.
+navsym_hold_sats: C58,S131,S133,S135
 # Real-time units log to cx40's local disk, not NFS (12-10 05:00Z: an NFS write stall in bladeRFInput's
 # read-loop warning stalled the RX ~1 s and kotekan exited). The census reads them there (it runs on cx40).
 local_log_dir: /var/tmp/kvand-sa/live
