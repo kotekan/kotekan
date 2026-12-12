@@ -23,7 +23,7 @@
   under beams/tracking and the second under beams/fixed, for the beams with a fixed pointing
   that are written all the time.
 -#}
-{% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port, recv_ip with context %}
+{% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port, bb_dump_port, recv_ip, baseband_recv_ip with context %}
 # One phase matrix per bad feed mask frame
 bb_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
 # The int8 beam voltage J of a calibrated beam voltage of 1, at every frequency and
@@ -359,4 +359,73 @@ send_bb_pointing:
         server_port: {{ bb_pointing_port }}
         reconnect_time: 10
         drop_frames: true
+{% endfor %}
+
+## Triggered dumps of the beams ##
+# A POST /baseband request with "beamformed": true gives the beams of the dump's samples in
+# place of the inputs. basebandReadout copies the dump into a staging buffer,
+# basebandDumpBeamformer forms the beams on one core per half with the phases and scales the
+# GPU had at the time of each sample, and bufferSend sends them to the baseband receiver
+# (recv_baseband.j2), which writes them under beams/triggered. The pointings of that time are
+# in the recv node's pointing record (beams/pointing).
+# The staging buffer holds one dump of the longest length at every frequency (16 GiB of
+# ordinary memory per half). A second request that finds it full loses frames, and its dump
+# ends in an error.
+{% set bb_dump_staging_depth =
+    num_local_freq * ((baseband_max_dump_samples - 1) // baseband_samples_per_frame + 1) %}
+{% for n in numa_halves %}
+baseband_beam_staging_buffer{{ n.sfx }}:
+    kotekan_buffer: ndarray
+    num_frames: {{ bb_dump_staging_depth }}
+    value_type: int4x2_swapped_withoffset
+    extents: [1, {{ baseband_samples_per_frame }}, 2, num_elements / 2]
+    dimnames: ["F", "T", "P", "D"]
+    metadata_pool: baseband_pool
+{%- if n.id %}
+    numa_node: {{ n.id }}
+{%- endif %}
+
+# int8 [bb_num_beams, 2, baseband_samples_per_frame, 2] {B, P, T, C}, one frequency per
+# frame with the BasebandMetadata of its dump frame. The samples past valid_to are 0.
+baseband_beam_buffer{{ n.sfx }}:
+    kotekan_buffer: ndarray
+    num_frames: num_local_freq
+    value_type: int8
+    extents: [{{ bb_num_beams }}, 2, {{ baseband_samples_per_frame }}, 2]
+    dimnames: ["B", "P", "T", "C"]
+    metadata_pool: baseband_pool
+{%- if n.id %}
+    numa_node: {{ n.id }}
+{%- endif %}
+{% endfor %}
+
+# num_phase_frames: a dump frame needs the phases of its time when it reaches the staging
+# buffer. That is up to the length of the baseband ring after the samples were taken, plus the
+# time the readout takes to copy the dump out of the ring (512 frames are 21 s). 2 GB per 1000
+# frames and half.
+baseband_dump_beamformer:
+{% for n in numa_halves %}
+    beams_{{ n.id }}:
+        kotekan_stage: basebandDumpBeamformer
+        cpu_affinity: {{ n.other_cpus }}
+        bb_num_beams: {{ bb_num_beams }}
+        num_phase_frames: {{ baseband_buffer_depth + 512 }}
+        in_buf: baseband_beam_staging_buffer{{ n.sfx }}
+        bb_phase: host_bb_phase_buffer{{ n.sfx }}
+        bb_scale: host_bb_scale_buffer{{ n.sfx }}
+        out_buf: baseband_beam_buffer{{ n.sfx }}
+{% endfor %}
+
+# Nothing is dropped here: the beams wait while the receiver is slow or away.
+send_baseband_beams:
+{% for n in numa_halves %}
+    beams_{{ n.id }}:
+        kotekan_stage: bufferSend
+        cpu_affinity: {{ n.other_cpus }}
+        use_frame_desc: true
+        buf: baseband_beam_buffer{{ n.sfx }}
+        server_ip: {{ baseband_recv_ip }}
+        server_port: {{ bb_dump_port }}
+        reconnect_time: 10
+        drop_frames: false
 {% endfor %}
