@@ -156,6 +156,12 @@ at the node, so what ages is the element response, which the lane average alread
 over `elem_dir_tau_s`. A LEO near the beam is the case that needs seconds; its own-channel
 lanes are local, and its carried ones are as old as the relay's or less.
 
+The average itself lags a response that changes: a LEO satellite crosses the dishes' sidelobes
+in seconds, and a 0.5 s average is then half a second behind. `elem_dir_fit: 1` on a chain's
+assembler makes the lane a line per element (level and slope, the same e-folding time) read
+`elem_dir_lead_s` past the last record: no lag for a steady drift, at about 2.5 times the
+average's noise power. `--elem-dir-response` sets it per chain.
+
 ## Failure
 
 | what fails | what happens |

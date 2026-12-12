@@ -43,6 +43,14 @@ namespace gnss {
  * power iteration ProjSubspace does on v v^H): the direction is then phase-invariant and
  * only its own phase origin is arbitrary. A PRN change on the slot is a reset.
  *
+ * Fit: the plain average lags a response that changes (a LEO satellite crossing the dishes'
+ * sidelobes: by tau times its rate). set_fit(1, lead_s) makes the state a straight line per
+ * element, level and slope, by the fading-memory least-squares fit of the same e-folding
+ * time (alpha = 1 - th^2, beta = (1 - th)^2, th = exp(-dt / tau)): it follows a steady drift
+ * with no lag and direction() can evaluate it lead_s past the last record, at about 2.5
+ * times the average's noise power for one tau. mean(), the coherence and the holds read the
+ * level.
+ *
  * Hold: hold() keeps a copy of the mean with its coherence and power. When the row stops
  * being coherent (the tracker loses the satellite while a bright one passes), the steered
  * mean is still the satellite's element response, so held_direction() re-steered with the
@@ -78,6 +86,17 @@ public:
     double tau_s() const {
         return _tau;
     }
+    /// The fit's degree: 0 the plain average (the default), 1 a line per element whose slope
+    /// direction() carries @p lead_s past the last record. Clears every slot.
+    void set_fit(int degree, double lead_s) {
+        _fit = degree > 0 ? 1 : 0;
+        _lead = _fit ? lead_s : 0.0;
+        _s.assign(_fit ? _m.size() : 0, cd(0.0, 0.0));
+        std::fill(_age.begin(), _age.end(), 0.0);
+    }
+    int fit() const {
+        return _fit;
+    }
 
     /// Feed one record's steered row v (v[i] = row_i * D_i) for (slot, ch), dt_s after the
     /// previous one. The first record after a reset sets the state outright.
@@ -90,13 +109,20 @@ public:
         double e = 0.0;
         for (int i = 0; i < _n; ++i)
             e += std::norm(v[i]);
+        cd* s = _fit ? &_s[idx(slot, ch) * (size_t)_n] : nullptr;
         if (age <= 0.0 || !(dt_s > 0.0)) {
             for (int i = 0; i < _n; ++i)
                 m[i] = v[i];
+            if (s)
+                std::fill(s, s + _n, cd(0.0, 0.0));
             p = e;
             age = (dt_s > 0.0) ? dt_s : 1e-3;
             return;
         }
+        // The line's value at this record: what the record is aligned to and compared with.
+        if (s)
+            for (int i = 0; i < _n; ++i)
+                m[i] += s[i] * dt_s;
         // Align the record's common phase to the mean: rotate v by conj(phase(mean^H v)).
         // A record orthogonal to the mean (pure noise, or the first after a sign flip of
         // a cold mean) keeps its phase; its weight in the mean is small anyway.
@@ -105,9 +131,19 @@ public:
             ip += std::conj(m[i]) * v[i];
         const double ipa = std::abs(ip);
         const cd rot = ipa > 0.0 ? std::conj(ip) / ipa : cd(1.0, 0.0);
-        const double a = 1.0 - std::exp(-dt_s / _tau);
-        for (int i = 0; i < _n; ++i)
-            m[i] += a * (v[i] * rot - m[i]);
+        const double th = std::exp(-dt_s / _tau);
+        const double a = 1.0 - th;
+        if (s) {
+            const double al = 1.0 - th * th, be = a * a / dt_s;
+            for (int i = 0; i < _n; ++i) {
+                const cd r = v[i] * rot - m[i];
+                m[i] += al * r;
+                s[i] += be * r;
+            }
+        } else {
+            for (int i = 0; i < _n; ++i)
+                m[i] += a * (v[i] * rot - m[i]);
+        }
         p += a * (e - p);
         age += dt_s;
     }
@@ -157,7 +193,13 @@ public:
     bool direction(int slot, int ch, const ElemSteer::cf* D, cd* out) const {
         if (!ok(slot, ch) || _age[idx(slot, ch)] <= 0.0)
             return false;
-        return steer_out(&_m[idx(slot, ch) * (size_t)_n], D, out);
+        const cd* m = &_m[idx(slot, ch) * (size_t)_n];
+        if (!_fit || _lead == 0.0)
+            return steer_out(m, D, out);
+        const cd* s = &_s[idx(slot, ch) * (size_t)_n];
+        for (int i = 0; i < _n; ++i)
+            out[i] = m[i] + _lead * s[i];
+        return steer_out(out, D, out);
     }
 
     /// Keep the current mean, its coherence and power as the held direction, stamped @p t_utc.
@@ -282,7 +324,10 @@ private:
     }
     int _n = 0, _nc = 0, _ns = 0;
     double _tau = 0.5;
+    int _fit = 0;       ///< 0 the average, 1 a line per element
+    double _lead = 0.0; ///< seconds past the last record direction() evaluates the line at
     std::vector<cd> _m;
+    std::vector<cd> _s; ///< the line's slope per second (fit 1)
     std::vector<double> _p, _age;
     std::vector<cd> _hm;               ///< held means
     std::vector<double> _hp, _hc, _ht; ///< held power, coherence, utc (-1 = none)
