@@ -14,6 +14,10 @@ cross-band bootstrap and same-band adoption), its NH search hint learns no overl
 (searchhint), and its clock mod the overlay epoch is not published (seeding). A chain locked
 on noise would otherwise hand another chain a clock whole code periods off, and the hint would
 learn the same wrong epoch.
+
+A detection votes on the receiver clock mod the overlay epoch (the NH joint fit) or teaches the
+nh hint only within nh_dop_gate_hz of the model's Doppler: further off it is an overlay
+sideband, whose period is wrong the same way on every satellite.
 """
 
 
@@ -34,3 +38,29 @@ def dr_solve_healthy(
     resid = [abs(v[0]) for v in integ.values() if now - v[1] <= max_age_s]
     inside = sum(1 for r in resid if r <= max_chips)
     return inside >= min_sats and max(resid, default=0.0) <= max_any_chips
+
+
+def nh_dop_gate_hz(ctx):
+    """How far a detection's Doppler may sit from the model's before it may teach the receiver
+    clock mod the overlay epoch (the NH joint vote, the nh hint): --nh-joint-max-dop-resid-hz,
+    or with that unset a quarter of the code rate (250 Hz on a 1 ms code). 0 = no gate.
+
+    A search window that excludes a satellite's true Doppler still reports a peak: an overlay
+    sideband, the satellite correlated against its own overlay shifted by whole code periods.
+    Off by half the code rate (500 Hz at L5), NH20 shifted by half its length correlates at 0.8
+    of full, so every satellite reports a segment 10 ms off and the votes agree with each
+    other. A detection a quarter of the code rate or more off the model is nearer that sideband
+    than the satellite; on a disciplined oscillator a real detection sits within the search's
+    Doppler quantum of the model."""
+    v = getattr(ctx.args, "nh_joint_max_dop_resid_hz", None)
+    if v is None or v < 0:
+        return 0.25 * ctx.args.chip_rate_hz / ctx.code_len
+    return float(v)
+
+
+def nh_dop_resid_hz(ctx, prn, dop):
+    """A detection's Doppler less the model's: the orbit prediction (ctx.pred) plus the
+    clock-frequency bias the seeds ride (ClockBias.seed, 0 under --seed-bias-source zero, where
+    the oscillator is declared disciplined). Not the hints' bias: a sideband captures that one,
+    since the bias is solved from the same detections."""
+    return float(dop) - (ctx.pred[prn][0] + ctx.cb.seed)

@@ -31,7 +31,7 @@ import statistics
 from gnss_broker.signals import prn_carrier_hz
 from gnss_broker.sky import C_LIGHT
 from gnss_broker.transport import _log, _log_rl, axis_now
-from gnss_broker.clockhealth import dr_solve_healthy
+from gnss_broker.clockhealth import dr_solve_healthy, nh_dop_gate_hz, nh_dop_resid_hz
 from gnss_broker.deadreckon import _in_transit_cone
 from gnss_broker.seed import Seed
 from gnss_broker.fits import (
@@ -76,16 +76,34 @@ def _nh_joint_pred_chips(ctx, prn, t_utc):
     return (t_tx % ctx.lc_epoch) * ctx.args.chip_rate_hz
 
 
-def _nh_joint_vote(ctx, prn, ph_ref, ref_hop, snr, now):
+def _nh_joint_vote(ctx, prn, ph_ref, ref_hop, snr, now, dop_resid_hz=None):
     """Record one detection's vote: the receiver-common overlay offset implied by its phase at
     its own epoch. delta = (measured - predicted) mod LLc is the receiver clock in chips mod
     the overlay epoch, the same number for every satellite when the model is right, so the
     per-satellite spread in the NH-JOINT log checks the model. Only phases at their own epoch
-    vote: a period carried through cp0 rides the t_abs Doppler lever and is noise."""
+    vote: a period carried through cp0 rides the t_abs Doppler lever and is noise.
+
+    dop_resid_hz is the detection's Doppler less the model's (clockhealth.nh_dop_resid_hz).
+    Past clockhealth.nh_dop_gate_hz the detection is an overlay sideband, its segment off the
+    same way on every satellite, so it does not vote: returns None and keeps the PRN's standing
+    vote. A vote without it is not gated."""
+    if dop_resid_hz is not None:
+        gate = nh_dop_gate_hz(ctx)
+        if gate > 0.0 and abs(dop_resid_hz) > gate:
+            ctx.cpt.nh_refused[prn] = (now, float(dop_resid_hz))
+            _log_rl(
+                "nhjdop-%d" % prn,
+                "NH-JOINT: PRN %d vote REFUSED -- its Doppler is %+.0f Hz off the model's "
+                "(> %.0f Hz): an overlay sideband, whose segment is off the same way on "
+                "every satellite" % (prn, dop_resid_hz, gate),
+                every_s=60.0,
+            )
+            return None
     t_ref = ctx.utc0_sample0 + ref_hop / ctx.args.hops_per_sec
     LLc = ctx.lc_seg * ctx.code_len
     delta = (ph_ref - _nh_joint_pred_chips(ctx, prn, t_ref)) % LLc
     ctx.cpt.nh_votes[prn] = (now, delta, min(float(snr), 200.0))
+    ctx.cpt.nh_refused.pop(prn, None)
     return delta
 
 
@@ -94,7 +112,11 @@ def _nh_joint_consensus(ctx, now):
     over chips mod LLc. Continuous, not an integer vote: the sub-ms part of the receiver clock
     is common too, and an integer vote splits when the offset sits near a segment boundary.
     A resolved consensus is a run constant: it is kept when votes thin out and only replaced by
-    a newer resolution, never expired."""
+    a newer resolution, never expired.
+
+    It resolves only while the runner-up, the heaviest group of votes whole overlay segments
+    off the consensus, carries less than 1/nh_joint_margin of the inliers' weight: a close
+    second alignment means the satellites do not agree on the period."""
     a = ctx.args
     LLc = ctx.lc_seg * ctx.code_len
     votes = ctx.cpt.nh_votes
@@ -108,6 +130,12 @@ def _nh_joint_consensus(ctx, now):
         if t is None or now - t > a.nh_joint_window_s
     ]:
         votes.pop(p)
+    for p in [
+        p
+        for p, (t, _) in ctx.cpt.nh_refused.items()
+        if t is None or now - t > a.nh_joint_window_s
+    ]:
+        ctx.cpt.nh_refused.pop(p)
     if len(votes) < a.nh_joint_min_prns:
         return ctx.cpt.nh_common
     # circular mean as the pivot, then a weighted median of the wrapped deviations
@@ -137,10 +165,26 @@ def _nh_joint_consensus(ctx, now):
     w_tot = sum(w for _, _, w in inliers)
     w_in = sum(w for _, _, w in inl)
     spread = max((abs(dv) for _, dv, _ in inl), default=0.0)
+    # The runner-up: the other votes grouped by the whole overlay segments they sit off the
+    # consensus. Half the epoch off (10 periods of NH20) is named apart: an overlay sideband
+    # half the code rate off a satellite's Doppler lands there.
+    half_seg = ctx.lc_seg // 2
+    seg_w = {}
+    for _p, dv, w in inliers:
+        k = ((int(round(dv / ctx.code_len)) + half_seg) % ctx.lc_seg) - half_seg
+        if k and abs(dv) > a.nh_joint_tol_chips:
+            seg_w[k] = seg_w.get(k, 0.0) + w
+    run_k, run_w = 0, 0.0
+    for k in sorted(seg_w):
+        if seg_w[k] > run_w:
+            run_k, run_w = k, seg_w[k]
+    margin = getattr(a, "nh_joint_margin", 2.0)
+    clear = not margin or w_in >= margin * run_w
     _log_rl(
         "nhjoint",
         "NH-JOINT: delta %+.1f chips (%.3f ms, seg %d) from %d/%d sats "
-        "(weight %.0f/%.0f), max inlier dev %.1f chips"
+        "(weight %.0f/%.0f), max inlier dev %.1f chips; runner-up %+d seg(s) weight %.0f, "
+        "the %d-seg alias %.0f; %d sat(s) refused off the model's Doppler"
         % (
             dstar,
             dstar / a.chip_rate_hz * 1e3,
@@ -150,10 +194,22 @@ def _nh_joint_consensus(ctx, now):
             w_in,
             w_tot,
             spread,
+            run_k,
+            run_w,
+            half_seg,
+            seg_w.get(-half_seg, 0.0),
+            len(ctx.cpt.nh_refused),
         ),
         every_s=60.0,
     )
-    if len(inl) >= a.nh_joint_min_prns and w_in >= 0.6 * w_tot:
+    if not clear:
+        _log_rl(
+            "nhjoint-margin",
+            "NH-JOINT: not resolved -- the runner-up %+d seg(s) off carries weight %.0f "
+            "against the inliers' %.0f (margin x%.1f)" % (run_k, run_w, w_in, margin),
+            every_s=60.0,
+        )
+    if len(inl) >= a.nh_joint_min_prns and w_in >= 0.6 * w_tot and clear:
         prev = ctx.cpt.nh_common
         moved = (
             prev is None
@@ -812,7 +868,15 @@ def stage_detections_to_seeds(ctx):
                     and snr >= ctx.args.nh_joint_min_snr
                     and prn not in ctx.unhealthy
                 ):
-                    _nh_joint_vote(ctx, prn, _ph_raw, ref_hop, snr, ctx.drp.now_w)
+                    _nh_joint_vote(
+                        ctx,
+                        prn,
+                        _ph_raw,
+                        ref_hop,
+                        snr,
+                        ctx.drp.now_w,
+                        dop_resid_hz=nh_dop_resid_hz(ctx, prn, dop),
+                    )
                 # Period continuity is a check, not an authority. The search measures the overlay
                 # period (AcquisitionResult::peak_tau_samples), so overriding it from history can
                 # only add error, and a resolver that stored its own corrections would make one bad

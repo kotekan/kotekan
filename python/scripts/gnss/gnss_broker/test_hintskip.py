@@ -14,6 +14,7 @@ joint_min_sats and joint_max_rate_ppm.
 import sys
 
 from gnss_broker import deadreckon, searchhint
+from gnss_broker.loopstate import CpTracking
 from gnss_broker.test_jointsource import make_rx, run_dr_seed
 
 _fails = []
@@ -209,6 +210,15 @@ def main():
     ctx = make_ctx()
     ctx.hold.q[5] = 1.4
     check(hinted(ctx)[0] == [5, 7, 9, 11], "an unlocked PRN stays hinted")
+    ctx = make_ctx()
+    ctx.args.nh_joint = "apply"
+    ctx.cpt = CpTracking()
+    check(
+        hinted(ctx)[0] == [5, 7, 9, 11],
+        "with --nh-joint apply, a locked PRN stays hinted until the fit resolves",
+    )
+    ctx.cpt.nh_common = (208.0, T0, 3, 1.0)
+    check(hinted(ctx)[0] == [7, 9, 11], "...and is skipped once it has")
     ctx = make_ctx()
     ctx.hold.q[5], ctx.hold.prev[5] = 1.4, 8.0
     check(

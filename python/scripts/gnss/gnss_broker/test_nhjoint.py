@@ -12,6 +12,8 @@ shows in the NH-JOINT lines and the nhjapp/nhjref log keys.
 import sys
 import types
 
+from gnss_broker import seeding
+from gnss_broker.clockhealth import nh_dop_gate_hz
 from gnss_broker.loopstate import CpTracking
 from gnss_broker.receiver import Receiver
 from gnss_broker.seeding import (
@@ -262,6 +264,142 @@ def test_model_mode_takes_the_clock_record():
     check(k == 0, "the right half stays")
 
 
+# An on-sky bootstrap: the receiver clock mod 20 ms is 18.961 ms (seg 19), and every
+# detection is an overlay sideband ~+1510 Hz off the model's Doppler and 10 periods (and 7
+# chips) off, so an ungated fit resolves 8.960 ms (seg 9) from 3/3 satellites, weight 191.
+TRUE_CLK = 193972.4
+SIDEBAND = ((1, 89.4, 1507.0), (3, 18.8, 1505.0), (4, 82.7, 1518.0))
+
+
+def _sideband_ph(ctx, prn, ref_hop):
+    return (true_ph(ctx, prn, ref_hop) - 10 * CODE_LEN - 7.1) % LLC
+
+
+def test_sideband_votes_resolve_seg9_ungated():
+    ctx = mk_ctx(delta_true_chips=TRUE_CLK)
+    for prn, snr, _dres in SIDEBAND:
+        _nh_joint_vote(ctx, prn, _sideband_ph(ctx, prn, 1000), 1000, snr, ctx.drp.now_w)
+    c = _nh_joint_consensus(ctx, ctx.drp.now_w)
+    check(
+        c is not None and int(round(c[0] / CODE_LEN)) % LC_SEG == 9,
+        "ungated, the sideband votes resolve seg 9 (got %s)" % (c and c[0]),
+    )
+    check(
+        c is not None and abs(dev(c[0], TRUE_CLK - 10 * CODE_LEN)) < 10.0,
+        "...10 periods off the truth, as on sky (8.960 ms)",
+    )
+
+
+def test_sideband_votes_refused():
+    ctx = mk_ctx(delta_true_chips=TRUE_CLK)
+    t = ctx.drp.now_w
+    for prn, snr, dres in SIDEBAND:
+        got = _nh_joint_vote(
+            ctx, prn, _sideband_ph(ctx, prn, 1000), 1000, snr, t, dop_resid_hz=dres
+        )
+        check(got is None, "PRN %d %+.0f Hz off the model: no vote" % (prn, dres))
+    check(not ctx.cpt.nh_votes and len(ctx.cpt.nh_refused) == 3, "three refusals kept")
+    check(_nh_joint_consensus(ctx, t) is None, "nothing resolves on refused votes")
+    # the window comes right: the same satellites at their true Doppler
+    for j, (prn, snr, _dres) in enumerate(SIDEBAND):
+        _nh_joint_vote(
+            ctx,
+            prn,
+            true_ph(ctx, prn, 2000 + j),
+            2000 + j,
+            snr * 25.0,
+            t + 300.0,
+            dop_resid_hz=(2.0, -1.0, 3.0)[j],
+        )
+    c = _nh_joint_consensus(ctx, t + 300.0)
+    check(
+        c is not None and int(round(c[0] / CODE_LEN)) % LC_SEG == 19,
+        "the true detections resolve seg 19 (got %s)" % (c and c[0]),
+    )
+    check(c is not None and abs(dev(c[0], TRUE_CLK)) < 5.0, "...at 18.961 ms")
+    # a sideband after the resolution moves nothing
+    got = _nh_joint_vote(
+        ctx, 6, _sideband_ph(ctx, 6, 2100), 2100, 80.0, t + 301.0, dop_resid_hz=1490.0
+    )
+    c2 = _nh_joint_consensus(ctx, t + 301.0)
+    check(
+        got is None and c2 is not None and c2[0] == c[0],
+        "a later sideband moves nothing",
+    )
+
+
+def test_dop_gate_bounds():
+    ctx = mk_ctx(delta_true_chips=TRUE_CLK)
+    check(
+        nh_dop_gate_hz(ctx) == 250.0, "default gate: a quarter of the code rate, 250 Hz"
+    )
+    t = ctx.drp.now_w
+    check(
+        _nh_joint_vote(
+            ctx, 1, true_ph(ctx, 1, 1000), 1000, 100.0, t, dop_resid_hz=-240.0
+        )
+        is not None,
+        "240 Hz off votes",
+    )
+    check(
+        _nh_joint_vote(
+            ctx, 3, true_ph(ctx, 3, 1000), 1000, 100.0, t, dop_resid_hz=260.0
+        )
+        is None,
+        "260 Hz off does not",
+    )
+    ctx.args.nh_joint_max_dop_resid_hz = 0.0
+    check(nh_dop_gate_hz(ctx) == 0.0, "0: no gate")
+    check(
+        _nh_joint_vote(
+            ctx, 4, true_ph(ctx, 4, 1000), 1000, 100.0, t, dop_resid_hz=1500.0
+        )
+        is not None,
+        "...so a sideband votes",
+    )
+    ctx.args.nh_joint_max_dop_resid_hz = 100.0
+    check(nh_dop_gate_hz(ctx) == 100.0, "an explicit gate is taken as is")
+
+
+def _consensus_logged(ctx, now):
+    lines = []
+    saved = seeding._log_rl, seeding._log
+    seeding._log_rl = lambda key, msg, every_s=10.0: lines.append(msg)
+    seeding._log = lines.append
+    try:
+        return _nh_joint_consensus(ctx, now), lines
+    finally:
+        seeding._log_rl, seeding._log = saved
+
+
+def test_runner_up_margin():
+    ctx = mk_ctx(delta_true_chips=TRUE_CLK)
+    t = ctx.drp.now_w
+    for prn in (1, 3, 4):
+        _nh_joint_vote(ctx, prn, true_ph(ctx, prn, 1000), 1000, 120.0, t)
+    for prn in (6, 9):  # the 10 ms alias
+        _nh_joint_vote(ctx, prn, _sideband_ph(ctx, prn, 1000), 1000, 100.0, t)
+    c, lines = _consensus_logged(ctx, t)
+    check(c is None, "3:2 against the 10 ms alias: inside the margin, not resolved")
+    check(
+        any("runner-up -10 seg(s) weight 200, the 10-seg alias 200" in m for m in lines)
+        and any("not resolved" in m for m in lines),
+        "the log names the runner-up and why (%s)" % lines,
+    )
+    ctx.args.nh_joint_margin = 0.0
+    c, _l = _consensus_logged(ctx, t)
+    check(c is not None and abs(dev(c[0], TRUE_CLK)) < 5.0, "margin 0: it resolves")
+    ctx = mk_ctx(delta_true_chips=TRUE_CLK)
+    for prn in (1, 3, 4, 6):
+        _nh_joint_vote(ctx, prn, true_ph(ctx, prn, 1000), 1000, 100.0, t)
+    _nh_joint_vote(ctx, 9, _sideband_ph(ctx, 9, 1000), 1000, 100.0, t)
+    c, lines = _consensus_logged(ctx, t)
+    check(c is not None and abs(dev(c[0], TRUE_CLK)) < 5.0, "4:1 clears the margin")
+    check(
+        any("runner-up -10 seg(s) weight 100" in m for m in lines),
+        "...and the runner-up is logged",
+    )
+
 def main():
     for fn in (
         test_consensus_resolves,
@@ -272,6 +410,10 @@ def main():
         test_consensus_kept_when_votes_expire,
         test_no_cycle_time_does_not_kill_the_chain,
         test_model_mode_takes_the_clock_record,
+        test_sideband_votes_resolve_seg9_ungated,
+        test_sideband_votes_refused,
+        test_dop_gate_bounds,
+        test_runner_up_margin,
     ):
         print(fn.__name__)
         fn()

@@ -145,6 +145,7 @@ class CpTracking(object):
         "nh_pending",
         "rej_streak",
         "nh_votes",
+        "nh_refused",
         "nh_common",
     )
 
@@ -166,6 +167,8 @@ class CpTracking(object):
         # receiver-common overlay offset (chips mod the overlay epoch). The
         # offset is one receiver clock mod the overlay epoch that every
         # satellite votes on, not a per-satellite guess (--nh-joint)
+        self.nh_refused = {}  # prn -> (wall time, Doppler less the model's): its newest
+        # detection, refused a vote past clockhealth.nh_dop_gate_hz
         self.nh_common = (
             None  # (delta_chips, t_resolved, n_prns, weight_frac) once the votes
         )

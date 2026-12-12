@@ -1387,8 +1387,13 @@ def dr_owns_unhinted(ctx, prn):
     and re-hinting it hands it back to the search. An unlocked satellite stays hinted, so the
     search can find it and its detections keep the clock solves fresh. A chain on the
     tracker-fed clock (joint-consume clk, --joint-source trk) hands nothing over while it reads
-    another state (joint_read's mode): until then its detections are its clock."""
+    another state (joint_read's mode): until then its detections are its clock. Nor while its
+    NH joint fit (--nh-joint apply) has not resolved: its detections are the votes, and the
+    fit refuses those from a search window that missed the satellites (overlay sidebands), so
+    it needs the satellites searched again once the window is right."""
     if not getattr(ctx.args, "hint_skip_dr", False) or not dr_can_seed(ctx, prn):
+        return False
+    if getattr(ctx.args, "nh_joint", "off") == "apply" and ctx.cpt.nh_common is None:
         return False
     if "clk" in ctx.joint_consume and joint_which(ctx.args) == TRK_STATE:
         if (ctx.dr_state.get("jsrc") or {}).get("mode") != "trk":

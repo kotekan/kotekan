@@ -13,7 +13,7 @@ so the error sustains itself. See `clockbias.py`.
 """
 
 from gnss_broker.transport import _post, _log, _log_rl, axis_now, now_utc_s
-from gnss_broker.clockhealth import dr_solve_healthy
+from gnss_broker.clockhealth import dr_solve_healthy, nh_dop_gate_hz, nh_dop_resid_hz
 from gnss_broker.deadreckon import dr_owns_unhinted
 
 # A PRN no orbit source predicts (ctx.unpredicted) is searched over the whole MEO Doppler range
@@ -157,6 +157,14 @@ def stage_narrow_search(ctx):
                     ):
                         continue
                     ctx.nho.last_rh[_p] = _rh
+                    # An overlay sideband (clockhealth.nh_dop_gate_hz) teaches nothing.
+                    _b = getattr(ctx, "best", {}).get(_p) or getattr(
+                        ctx, "monitor_best", {}
+                    ).get(_p)
+                    if _b is not None and _b[3] == _rh:
+                        _gate = nh_dop_gate_hz(ctx)
+                        if _gate > 0.0 and abs(nh_dop_resid_hz(ctx, _p, _b[1])) > _gate:
+                            continue
                     _t = ctx.utc0_sample0 + _rh / ctx.args.hops_per_sec
                     ctx.nho.off_hist.append(
                         (_t, (_pred_nh(_p, _t) - _nh) % ctx.args.nh_overlay_len)

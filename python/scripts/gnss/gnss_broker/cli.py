@@ -544,6 +544,9 @@ _FROZEN = dict(
     # toward resolution. True agreement is a few chips; the bar is loose on purpose (~0.15 code
     # periods at L5) so disagreement shows in the logged spread rather than as a silent exclusion.
     nh_joint_tol_chips=1500.0,
+    # The consensus resolves only while the inliers carry at least this many times the weight of
+    # the runner-up, the heaviest group of votes whole overlay segments off it (0 = no margin).
+    nh_joint_margin=2.0,
     # Votes older than this are pruned. Pruning never expires a resolved consensus: the receiver
     # clock mod the epoch is a run constant (the F-engine axis is drift-free), so a consensus is
     # only replaced by a newer resolution.
@@ -2302,6 +2305,19 @@ def build_parser(description):
         "inliers); they may still be applied to, which is the point of the joint fit. "
         "A single-antenna search on the overlaid code (GPS_L5_Q_NH) measures the "
         "overlay directly, on a lower SNR scale. Default 60.",
+    )
+    ap.add_argument(
+        "--nh-joint-max-dop-resid-hz",
+        type=float,
+        default=None,
+        help="--nh-joint: a detection whose Doppler sits further than this from the "
+        "model's (the orbit prediction plus the bias --seed-bias-source picks) does not "
+        "vote, and teaches the nh hint nothing (--nh-hint). It is an overlay sideband: a "
+        "search window that excludes the true Doppler finds the satellite against its own "
+        "overlay shifted by whole code periods, and half the code rate off (500 Hz at L5) "
+        "NH20 half a length off correlates at 0.8, so every satellite reports a segment 10 "
+        "ms off and the votes agree. Default: a quarter of the code rate (250 Hz at L5). "
+        "0 = no gate, for an oscillator not disciplined to that.",
     )
     ap.add_argument(
         "--cp-rate-model-primary",
