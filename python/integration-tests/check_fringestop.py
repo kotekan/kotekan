@@ -17,7 +17,8 @@ Variants:
   doubled rotation loses up to all of the amplitude on the longest baselines.
 - `nofs`: fringe stopping off, bins of 240 frames.
 - `rest`: as `nofs`, with fringe stopping switched on by a POST to /fringestop_enabled
-  (`fringestop_updatable_config`) for the first bin at or after the middle of bin `SWITCH_BIN`.
+  (`fringestop_updatable_config`) halfway through the preceding bin. Check the flag and the
+  rotation in the visibilities from bin `SWITCH_BIN`.
 - `site` (CHIME): as `fs_long` with the telescope site keys of config/fengine (`inst_lat`,
   `inst_long`) instead of those of the test copy.
 
@@ -481,6 +482,8 @@ def check_n2(out_dir, var, config, variant, results):
     G = 2 * NUM_GROUPS
     step = FS_N2_DECIMATION if variant == "fs" else 1
     bins = []
+    switch_num = np.zeros(BINS[variant])
+    switch_den = np.zeros(BINS[variant])
     linearity = 0.0
     for k in range(0, BINS[variant], step):
         start = first_bin(config) + k * L
@@ -536,6 +539,11 @@ def check_n2(out_dir, var, config, variant, results):
             # The expected sign without the truncation
             ms.append(model.model(f, 1, site, truncation=False)[elements.a, elements.b])
             expect = ms[0] if enabled else ms[2]
+            if variant == "rest":
+                # Fit V = M_off + a (M_on - M_off) independently of the recorded flag.
+                delta = ms[0] - ms[2]
+                switch_num[k] += np.vdot(w * delta, vis[f] - ms[2]).real
+                switch_den[k] += np.vdot(w * delta, delta).real
             for j, m in enumerate(ms):
                 num[f, j] = complex_bincount(groups[f], w * m.conj() * vis[f], G)
                 den[f, j] = np.bincount(groups[f], w * np.abs(m) ** 2, G)
@@ -558,7 +566,38 @@ def check_n2(out_dir, var, config, variant, results):
         "linear truncation model fails",
     )
     labels = [r[0] for r in rotations] + ["+1 without truncation"]
-    return evaluate(bins, labels, variant, results, linearity, drift, groups)
+    failures = evaluate(bins, labels, results, linearity, drift, groups)
+    if variant == "rest":
+        results.append(check_switch(switch_num, switch_den))
+    return failures
+
+
+def check_switch(num, den):
+    """Check the rotation in each bin and on each side of the REST update.
+    Some arrays only resolve the change after combining several bins."""
+    require(np.all(np.isfinite(den) & (den > 0)), "rest: no measurable rotation")
+    before, after = slice(None, SWITCH_BIN), slice(SWITCH_BIN, None)
+    num = np.append(num, [num[before].sum(), num[after].sum()])
+    den = np.append(den, [den[before].sum(), den[after].sum()])
+    expected = np.arange(len(num) - 2) >= SWITCH_BIN
+    fraction = num / den
+    z = np.abs(fraction - np.append(expected, [0, 1])) * np.sqrt(den)
+    i = int(np.argmax(z))
+    where = (
+        f"bin {i}"
+        if i < len(expected)
+        else ("before" if i == len(expected) else "after")
+    )
+    require(
+        z[i] <= sigma_threshold(len(z)),
+        f"rest: {where} deviates by {z[i]:.1f}σ from a switch at bin {SWITCH_BIN}",
+    )
+    return (
+        f"rest: rotation per bin {fraction[:-2].round(3).tolist()} "
+        f"(± {max(1 / np.sqrt(den[:-2])):.3f} or less), "
+        f"before bin {SWITCH_BIN} {fraction[-2]:.3f} ± {1 / math.sqrt(den[-2]):.3f}, "
+        f"after {fraction[-1]:.3f} ± {1 / math.sqrt(den[-1]):.3f}"
+    )
 
 
 def set_gains(bins, j):
@@ -626,7 +665,7 @@ def misfit(name, enabled, g, sigma, fits):
     return "; ".join(causes) + f" (s = {best} fits). " + line
 
 
-def evaluate(bins, labels, variant, results, linearity, drift, groups):
+def evaluate(bins, labels, results, linearity, drift, groups):
     """The pass rule for the expected model of each set of bins (with and without fringe
     stopping), the exclusion of the alternatives, and the report."""
     failures = []
@@ -692,19 +731,6 @@ def evaluate(bins, labels, variant, results, linearity, drift, groups):
         if z_max(g, sigma) > threshold:
             failures.append(misfit(name, enabled, g, sigma, fits))
         failures += excluded
-    if variant == "rest":
-        best = []
-        for b in bins:
-            z = []
-            for j in range(3):
-                num = b["num"][:, j].sum(axis=0)
-                den = b["den"][:, j].sum(axis=0)
-                z.append(np.sum(np.abs(num / den - 1) ** 2 * den))
-            best.append(labels[int(np.argmin(z))])
-        results.append(
-            f"rest: best model per bin {best}; fringe stopping from bin {SWITCH_BIN} by "
-            "fringestop_enabled"
-        )
     return failures
 
 

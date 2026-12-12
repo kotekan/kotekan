@@ -86,6 +86,12 @@ per-frequency gains; the scatter agrees with the white-noise error within 1%. Th
 truncation; on `site` also s = ±1 for latitude and longitude 0) must be excluded where the
 expected model predicts it to deviate by more than twice the threshold.
 
+**REST switch.** Check the flag in every frequency and bin. Separately, fit the
+observed visibility to M_off + a (M_on − M_off) by weighted least squares. For
+Δ = M_on − M_off, the error in a is 1/√(Σ w |Δ|²). Check a = 0 before bin 5 and
+a = 1 from bin 5, both per bin and over each set of five bins. Combining bins
+matters on the pathfinder, where the change is only about 1.75σ per bin.
+
 **BB.** The coherent tone amplitude per written frame, beam and frequency in polarization 0,
 â = Σ_t J(t) exp(−2πi k_A t / T) / T, gives the tone power |â|² − 2s², s² the noise per
 component of â from the frame. The model is (β_out t)², t = G β a |Σ_d exp(2πi(ν_c n_b − ν n_A)·

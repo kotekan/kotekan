@@ -19,6 +19,7 @@ import yaml
 import check_badfeeds
 import check_beams
 import check_beamshape
+import check_fringestop
 import check_inputs
 import check_loading
 import check_longrun
@@ -478,6 +479,21 @@ class Checks(unittest.TestCase):
                 self.assertEqual(
                     factors, {1: 1, 2: 16, 4: 32, 8: 64, 16: 64, 32: 64, 64: 64}
                 )
+
+    def test_rest_rotation(self):
+        switch = check_fringestop.SWITCH_BIN
+        den = np.full(2 * switch, 100.0)
+        num = den.copy()
+        num[:switch] = 0
+        check_fringestop.check_switch(num, den)
+        num[switch] = 0
+        with self.assertRaisesRegex(kit.CheckFailed, f"bin {switch} deviates"):
+            check_fringestop.check_switch(num, den)
+        # The missing rotation is only significant across several noisy bins.
+        with self.assertRaisesRegex(kit.CheckFailed, "after deviates"):
+            check_fringestop.check_switch(np.zeros_like(num), np.full_like(den, 4))
+        with self.assertRaises(kit.CheckFailed):
+            check_fringestop.check_switch(num, np.zeros_like(den))
 
     def test_coherent_tones(self):
         # Direct convolution of four simultaneous tones in one coarse channel.
