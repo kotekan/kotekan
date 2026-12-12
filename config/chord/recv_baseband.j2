@@ -8,7 +8,7 @@
 # num_dishes: the dump frames carry all num_elements = 2 * num_dishes inputs.
 # baseband_samples_per_frame: time samples per dump frame; a frame holds one frequency.
 # Both are set in telescope.j2, where pathfinder.j2 takes them from too.
-{% from "telescope.j2" import num_dishes, baseband_samples_per_frame %}
+{% from "telescope.j2" import num_dishes, baseband_samples_per_frame, bb_num_beams, bb_dump_port %}
 
 ---
 {% include "common.j2" %}
@@ -21,7 +21,7 @@ cpu_affinity: [0,1,2,3,4,5,6,7]
 # Pools
 baseband_pool:
     kotekan_metadata_pool: BasebandMetadata
-    num_metadata_objects: 8192
+    num_metadata_objects: 2 * 8192
 
 # Dump frames from every X-engine half: int4x2_swapped_withoffset
 # [1, baseband_samples_per_frame, 2, num_elements/2] {F, T, P, D}, 512 KiB each. Shape must
@@ -65,3 +65,38 @@ write_baseband:
     in_buf: baseband_recv_buffer
     root_path: /mnt/cs00/data/baseband_raw
     samples_per_data_set: {{ baseband_samples_per_frame }}
+
+
+## Triggered dumps of the beams (bb.j2)
+
+# A request with "beamformed" gives the beams in place of the inputs: int8
+# [bb_num_beams, 2, baseband_samples_per_frame, 2] {B, P, T, C}, one frequency per frame,
+# 256 KiB each. Shape must match the X-engine's baseband_beam_buffer_<n>.
+baseband_beam_recv_buffer:
+    kotekan_buffer: ndarray
+    num_frames: 8192
+    value_type: int8
+    extents: [{{ bb_num_beams }}, 2, {{ baseband_samples_per_frame }}, 2]
+    dimnames: ["B", "P", "T", "C"]
+    metadata_pool: baseband_pool
+
+buffer_recv_baseband_beams:
+    kotekan_stage: bufferRecv
+    log_level: info
+    use_frame_desc: true
+    buf: baseband_beam_recv_buffer
+    listen_port: {{ bb_dump_port }}
+    drop_frames: false
+    connection_timeout: 600
+
+# Files as above, under beams/triggered:
+# baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data, each frame as its
+# BasebandMetadata followed by the beams. The writer takes the bytes of a time sample from
+# num_elements: 4 for each beam.
+write_baseband_beams:
+    kotekan_stage: BasebandWriter
+    log_level: info
+    in_buf: baseband_beam_recv_buffer
+    root_path: /mnt/cs00/data/beams/triggered
+    samples_per_data_set: {{ baseband_samples_per_frame }}
+    num_elements: {{ 4 * bb_num_beams }}

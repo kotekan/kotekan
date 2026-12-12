@@ -63,6 +63,8 @@
 {% set bb_power_port = 11045 -%}
 {% set bb_pointing_port = 11047 -%}
 {% set bb_fixed_power_port = 11049 -%}
+{#- Triggered dumps of the beams, to the baseband receiver -#}
+{% set bb_dump_port = 11051 -%}
 {#- Where the X-engines send: the recv node and the baseband receiver, at their addresses on
     the 25 GbE data network (10.225.0.0/16; the X-engines are 10.225.1.<node>), so that the
     frames leave a node by its 25 GbE port. Their addresses on the site network, 10.222.0.51
