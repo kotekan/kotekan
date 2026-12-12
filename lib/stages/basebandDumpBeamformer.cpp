@@ -202,8 +202,9 @@ void basebandDumpBeamformer::hold_phases() {
         it = it->second.expired() ? held_phases.erase(it) : std::next(it);
 
     const std::int64_t frame_samples = in_buf->frame_size / (2 * num_dishes);
-    // The frames from num_taken on are full or empty until the dump thread takes them
-    for (hold_next = std::max(hold_next, num_taken); hold_next < num_taken + in_buf->num_frames;
+    // The frames from num_taken on are full or empty until the dump thread takes them. A frame
+    // can be in its slot only once the dump thread has released the frame that was there.
+    for (hold_next = std::max(hold_next, num_taken); hold_next < num_released + in_buf->num_frames;
          ++hold_next) {
         const int frame_id = hold_next % in_buf->num_frames;
         if (in_buf->is_frame_empty(frame_id))
@@ -367,5 +368,10 @@ void basebandDumpBeamformer::dump_thread() {
             frame_counter.labels({"dropped"}).inc();
         }
         in_buf->mark_frame_empty(unique_name, in_frame_id);
+        {
+            // After the frame is empty, so that hold_phases does not take it for the next one
+            std::lock_guard<std::mutex> lock(history_mutex);
+            ++num_released;
+        }
     }
 }

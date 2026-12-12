@@ -183,6 +183,8 @@ private:
     /// one whose phases are not held yet
     std::int64_t num_taken = 0;
     std::int64_t hold_next = 0;
+    /// How many frames of ``in_buf`` the dump thread has marked empty
+    std::int64_t num_released = 0;
 
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& frame_counter;
 };

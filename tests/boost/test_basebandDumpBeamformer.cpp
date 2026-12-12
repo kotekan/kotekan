@@ -167,9 +167,10 @@ static void check_beams(Buffer& out, const std::vector<uint8_t>& E, int freq_idx
 }
 
 // Queue the dump of beams of an event at a frequency as basebandReadout leaves it once it
-// has copied `num_samples` samples
-static void start_dump(kotekan::basebandReadoutManager& readout, uint64_t event_id,
-                       int64_t num_samples, const std::vector<int>& dump_beams = {}) {
+// has copied `num_samples` samples. Returns the mutex of the dump's status, which the stage
+// takes to report a frame of it.
+static std::mutex& start_dump(kotekan::basebandReadoutManager& readout, uint64_t event_id,
+                              int64_t num_samples, const std::vector<int>& dump_beams = {}) {
     readout.add({event_id, 0, num_samples, "", "", true, dump_beams});
     auto next = readout.get_next_waiting_request();
     BOOST_REQUIRE(next);
@@ -177,6 +178,7 @@ static void start_dump(kotekan::basebandReadoutManager& readout, uint64_t event_
     next->first.state = kotekan::basebandDumpStatus::State::INPROGRESS;
     next->first.bytes_total = next->first.bytes_remaining = num_samples * 2 * num_dishes;
     next->first.captured = true;
+    return next->second;
 }
 
 // Wait until the dump of an event has ended, and return its status
@@ -342,10 +344,43 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     BOOST_CHECK_EQUAL(readout.find(14)->reason, "The stage does not form a beam of the request.");
     BOOST_CHECK_EQUAL(num_dropped(), 3);
 
+    // New phases come while the input is full and the stage has a frame in hand. The frame
+    // that then takes the slot of that one has its phases held as the others have, while the
+    // output is full and the stage replaces all the phases it keeps.
+    const int64_t seq7 = seq0 + 7 * lifetime;
+    const int64_t seq8 = seq0 + 8 * lifetime;
+    waiting.clear();
+    // Four frames fill the output, so the frame of event 15 waits for output frames
+    for (int i = 0; i < 4; ++i)
+        waiting.push_back(feed_dump(in, (1 + i) % 4, i % 2, seq7, frame_samples));
+    std::mutex& status_mutex = start_dump(readout, 15, 2 * frame_samples);
+    waiting.push_back(feed_dump(in, 1, 0, seq7, frame_samples, 15, seq7 + 2 * frame_samples));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    {
+        // The stage forms the frame of event 15 and stops where it reports it
+        std::lock_guard<std::mutex> lock(status_mutex);
+        check_beams(out, waiting[0], 0, seq7, frame_samples);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        for (int i = 0; i < 3; ++i)
+            waiting.push_back(feed_dump(in, (2 + i) % 4, i % 2, seq7, frame_samples));
+        feed_phases(A_buf, S_buf, num_phases++);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    waiting.push_back(feed_dump(in, 1, 1, seq8, frame_samples));
+    while (num_phases < 15)
+        feed_phases(A_buf, S_buf, num_phases++);
+    for (int i = 1; i < 4; ++i)
+        check_beams(out, waiting[i], i % 2, seq7, frame_samples);
+    check_beams(out, waiting[4], 0, seq7, frame_samples, 15);
+    for (int i = 0; i < 3; ++i)
+        check_beams(out, waiting[5 + i], i % 2, seq7, frame_samples);
+    check_beams(out, waiting[8], 1, seq8, frame_samples);
+    BOOST_CHECK_EQUAL(num_dropped(), 3);
+
     // So is one with a frame whose phases do not come within phase_wait_s
     const int64_t seq6 = seq0 + 100 * lifetime;
     start_dump(readout, 10, frame_samples);
-    feed_dump(in, 1, 0, seq6, frame_samples, 10, seq6 + frame_samples);
+    feed_dump(in, 2, 0, seq6, frame_samples, 10, seq6 + frame_samples);
     BOOST_CHECK(readout.find(10)->state == State::INPROGRESS);
     BOOST_CHECK(wait_ended(readout, 10).state == State::ERROR);
     BOOST_CHECK_EQUAL(num_dropped(), 4);
@@ -356,7 +391,7 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
 
     // A shutdown ends the wait for phases, and the frame is not counted as dropped
     start_dump(readout, 11, frame_samples);
-    feed_dump(in, 2, 0, seq6, frame_samples, 11, seq6 + frame_samples);
+    feed_dump(in, 3, 0, seq6, frame_samples, 11, seq6 + frame_samples);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto stop_time = std::chrono::steady_clock::now();
     stage.stop();
