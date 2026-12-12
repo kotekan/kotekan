@@ -1029,3 +1029,9 @@ add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)
 target_link_libraries(test_ProcessPacketMask PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                                      libexternal)
+
+# GnssN2RowsSubtract's arithmetic against assemble_epl's rows and a direct projection.
+add_executable(test_gnss_rows_subtract test_gnss_rows_subtract.cpp
+                                       ../../lib/stages/gnss/gnssEplAssemble.cpp)
+target_include_directories(test_gnss_rows_subtract PRIVATE ../../lib/stages ../../lib/stages/gnss)
+target_link_libraries(test_gnss_rows_subtract PRIVATE libexternal kotekan_core kotekan_utils)

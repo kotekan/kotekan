@@ -221,6 +221,7 @@ if(FFTW_FOUND)
                 gnss/GnssChordDequantize.cpp
                 gnss/GnssChanAlignMerge.cpp
                 gnss/GnssN2Project.cpp
+                gnss/GnssN2RowsSubtract.cpp
                 gnss/GnssProjBoardTestPub.cpp)
     if(USE_CUDA)
         # gnssPsiTable.cpp builds the Psi tables for cudaGnssPsiSynth's kernels (it includes their
