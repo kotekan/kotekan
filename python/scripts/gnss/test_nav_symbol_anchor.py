@@ -244,5 +244,103 @@ class TestLabel(unittest.TestCase):
         self.assertEqual(n, 6)
 
 
+class TestDecode(unittest.TestCase):
+    """GuoWang: a stream's anchor from its own decoded 3 s periods."""
+
+    def row(self, label_s=0.0):
+        gn = na.guowang1202_nav
+        rng = np.random.default_rng(5)
+        self.sow = 522309  # BDT second of week, a period start
+        # BDT week 1092; GPST = BDT + 14 s, BDT's epoch GPS week 1356
+        self.t_gpst = (1356 + 1092) * 604800 + self.sow + 14
+        stream = list(rng.choice([-1, 1], 137))
+        for n in range(2):
+            sow = self.sow + 3 * n
+            page = (sow // 3) % 4 + 1
+            head = [int(b) for b in format(page, "03b") + format(sow, "020b")]
+            head += list(rng.integers(0, 2, gn.PAYLOAD_BITS))
+            bits = head + [int(b) for b in format(gn.crc24q(head), "024b")]
+            stream += list(gn._preamble_symbols().astype(int))
+            stream += list(gn.conv_encode(bits))
+        stream = [-s for s in stream]  # the stream's sign: -1
+        # the first period's start arrives 5 ms (light time) after it left, labelled label_s late
+        t_first = utc_of_gpst(self.t_gpst + 0.005) + label_s
+        t0 = t_first - 137 * 0.004
+        return {
+            "prn": 203,
+            "stream_id": int(t0 * 1000),
+            "t0": t0,
+            "n_sym": len(stream),
+            "nav_obs": {
+                "utc_ref": t0,
+                "rec_dt": 0.001,
+                "br": 4,
+                "bits": [[i, int(s)] for i, s in enumerate(stream)],
+            },
+        }
+
+    def test_newest_period(self):
+        # The newest period: symbol 137 + 750, its second of week sow + 3.
+        k, sv, sign = na.decode_anchor(self.row(), 0.004)
+        self.assertEqual((k, sign), (137 + 750, -1))
+        self.assertEqual(sv, round((self.t_gpst + 3) / 0.004))
+
+    def test_label_off_by_seconds_refused(self):
+        # A host label 10 s off puts the second of week far from the receive time.
+        self.assertIsNone(na.decode_anchor(self.row(label_s=10.0), 0.004))
+
+
+class TestSbas(unittest.TestCase):
+    """SBAS L5: a stream's anchor from its DFMC messages on one lattice, on a whole GPS second."""
+
+    def row(self, label_s=0.0, n_msg=4):
+        import galileo_inav
+        import sbas_l5_predictor as P
+
+        rng = np.random.default_rng(7)
+        self.t_gpst = 1481076343.0  # message 1's start at transmit, a whole GPS second
+        bits = []
+        for pre in ((0, 1, 0, 1), (0, 0, 1, 1), (0, 1, 1, 0), (1, 0, 0, 1))[:n_msg]:
+            m = list(pre) + list(rng.integers(0, 2, P.CRC_AT - 4))
+            bits += m + P._crc_bits(m)
+        bits += list(rng.integers(0, 2, 40))
+        tx = 1 - 2 * galileo_inav.conv_encode(bits, flush=False).astype(int)
+        tx[1::2] = -tx[1::2]  # G2 as GPS CNAV sends it
+        stream = list(rng.choice([-1, 1], 37)) + list(-tx)  # the stream's sign: -1
+        # message 1 (symbol 37 + 500) leaves on the second t_gpst and arrives 0.128 s later
+        t0 = utc_of_gpst(self.t_gpst + 0.128) + label_s - (37 + 500) * 0.002
+        return {
+            "prn": 133,
+            "stream_id": 1,
+            "t0": t0,
+            "n_sym": len(stream),
+            "nav_obs": {"rec_dt": 0.001, "br": 2, "bits": [[i, int(v)] for i, v in enumerate(stream)]},
+        }
+
+    def anchor(self, row):
+        best_eph, light_time = na.ge.best_eph, na.light_time
+        na.ge.best_eph = lambda recs, t: {}
+        na.light_time = lambda e, t, rx, sysc: (0.128, 0.0)
+        try:
+            return na.sbas_anchor(row, 0.002, {}, (0.0, 0.0, 0.0), 0.0)
+        finally:
+            na.ge.best_eph, na.light_time = best_eph, light_time
+
+    def test_newest_message_on_the_lattice(self):
+        # Messages 0-2 decode (3's tail is too short): the newest, message 2, two seconds after 0.
+        k, sv, sign, resid = self.anchor(self.row())
+        self.assertEqual((k, sv, sign), (37 + 1000, round((self.t_gpst + 1) / 0.002), -1))
+        self.assertAlmostEqual(resid, 0.0, places=6)
+
+    def test_a_grid_offset_keeps_the_second(self):
+        # A grid labelling the symbols 1.4 ms late moves the edge, not the second it is on.
+        k, sv, sign, resid = self.anchor(self.row(label_s=1.4e-3))
+        self.assertEqual(sv, round((self.t_gpst + 1) / 0.002))
+        self.assertAlmostEqual(resid, 1.4e-3, places=6)
+
+    def test_too_few_messages_refused(self):
+        self.assertIsNone(self.anchor(self.row(n_msg=3)))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1404,6 +1404,24 @@ gw_symbols:
     n_prn: 70
     symbol_records: 4
     periods_per_symbol: 2
+    # To the nav-symbol feed (NSYM sig 9) once nav_symbol_anchor.py has anchored the stream on a
+    # decoded 3 s period; nothing from a slot under 8 dB.
+    out_buf: gw_navsym_buf
+    min_snr_db: 8
+
+# SBAS L5's 2 ms symbols (one SBAS_L5_I_MC code period each), decided from its own records: no
+# pilot. To the nav-symbol feed (NSYM sig 13) once nav_symbol_anchor.py has anchored the stream on
+# two decoded DFMC messages; nothing from a slot under 8 dB (the noise-probe GEOs). Five seconds of
+# decisions in get_status, so that two whole messages are always there.
+sbas_symbols:
+    kotekan_stage: GnssNavSymbols
+    data_buf: sbas_rec_buf
+    n_prn: 6
+    symbol_records: 2
+    periods_per_symbol: 1
+    symbol_export: 2500
+    out_buf: sbas_navsym_buf
+    min_snr_db: 8
 
 b3i_assemble:
     kotekan_stage: GnssGpuRecordAssemble
@@ -1779,18 +1797,27 @@ b3id_navsym_buf: *navsym_buf
 qzss_l6d_navsym_buf: *navsym_buf
 qzss_l6e_navsym_buf: *navsym_buf
 glo_navsym_buf: *navsym_buf
+sbas_navsym_buf: *navsym_buf
+gw_navsym_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 512
+    # gnss::nav_sym_frame_bytes(70), GuoWang's 70 slots
+    frame_size: 4488
 navsym_send:
     kotekan_stage: GnssNavSymbolSend
     in_bufs: [l2cm_navsym_buf, b2bi_navsym_buf, l5i_navsym_buf, e5ai_navsym_buf, b2ad_navsym_buf,
               l2p_navsym_buf, b3id_navsym_buf, qzss_l6d_navsym_buf, qzss_l6e_navsym_buf,
-              glo_navsym_buf]
-    sys: [G, C, G, E, C, R, C, J, J, R]
+              glo_navsym_buf, gw_navsym_buf, sbas_navsym_buf]
+    sys: [G, C, G, E, C, R, C, J, J, R, W, S]
     # NSYM signal codes: 1 L2C_CM, 2 B2B_I, 3 L5_I, 4 E5A_I, 6 B2A_D, 7 B3I_D1, 8 GLO_L2OF (10 ms,
     # meander-tiled), 10 GLO_L2P (anchored from geometry by nav_symbol_anchor.py, its sign from the
     # stage's frame sync), 11 QZSS_L6D, 12 QZSS_L6E (code shifts, anchored by qzss_l6 on the
-    # message preamble)
-    sig: [1, 2, 3, 4, 6, 10, 7, 11, 12, 8]
-    values: [false, false, false, false, false, false, false, true, true, false]
+    # message preamble), 9 GW_1202 (4 ms, anchored by nav_symbol_anchor.py on the decoded 3 s
+    # periods; CHORD wipes each symbol as the two 2 ms frames it spans), 13 SBAS_L5 (2 ms, anchored
+    # by nav_symbol_anchor.py on the decoded DFMC messages)
+    sig: [1, 2, 3, 4, 6, 10, 7, 11, 12, 8, 9, 13]
+    values: [false, false, false, false, false, false, false, true, true, false, false, false]
     server_ip: 127.0.0.1
     server_port: 12080
     # A stall on the path (~1 s seen 11-24) holds the send; keep the connection through it, the

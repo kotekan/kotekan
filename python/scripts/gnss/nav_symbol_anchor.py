@@ -35,6 +35,16 @@ signs, and the anchor is posted with sign +1, resolved true. The sync's satellit
 logged against SYNC_MOD: GLONASS P frames (1000 symbols, 4 s) start on the 4 s boundaries of
 UTC, which are index 500 mod 1000 on GPST (12-07 analysis, bladerf/glonass/l2p_analysis).
 
+GuoWang's 4 ms symbols (gw_symbols) carry their own time: the stream's newest CRC-checked
+3 s period (guowang1202_nav.decode_subframes on the stage's get_status decisions) starts at the
+BDT second of week it holds, and its preamble gives the stream's sign. An anchored stream is
+decoded again every DECODE_RECHECK_S. CHORD's tracker wipes one sign per 2 ms frame, so each
+symbol stands for the two frames it spans. SBAS L5's 2 ms symbols (sbas_symbols) are anchored on
+their DFMC messages likewise (sbas_anchor): the newest of at least SBAS_MIN_MESSAGES CRC-checked
+messages on one 500-symbol lattice (a pair-phase slip or the CRC's one-bit shift leaves another),
+starting on the whole GPS second nearest its transmit time (the broadcast GEO orbit's light time),
+its sign the transmitted symbols' (after the G2 inversion the decode undoes).
+
 The index (CHORD's key): floor(t / T_sym), t the satellite clock's transmit time in seconds
 since 1980-01-06 on the system's own scale (GPST, GST = GPST, BDT = GPST - 14 s; GLONASS on
 GPST, its seconds being UTC's).
@@ -68,6 +78,11 @@ import gnss_ephemeris as ge  # noqa: E402
 import gnss_fix  # noqa: E402
 import gnss_skytime  # noqa: E402
 
+sys.path.insert(0, os.path.join(HERE, "guowang"))
+import guowang1202_nav  # noqa: E402
+import sbas_l5_predictor  # noqa: E402
+from galileo_inav import viterbi_decode  # noqa: E402
+
 # symbol stage -> (sys, NSYM sig code, symbol period s, timemarks file, the marks' signal),
 # as navsym_send's inputs (config/bladerf_gnss.yaml)
 SOURCES = {
@@ -94,6 +109,20 @@ PERIOD = {
 GEO_SOURCES = {"l2p_symbols": ("R", 10, 0.004)}
 # symbol stage -> (frame length in symbols, the sync's expected satellite-time index mod it)
 SYNC_MOD = {"l2p_symbols": (1000, 500)}
+# symbol stage -> (sys, NSYM sig code, symbol period s) for streams anchored on their own decoded
+# messages (decode_anchor)
+DECODE_SOURCES = {"gw_symbols": ("W", 9, 0.004), "sbas_symbols": ("S", 13, 0.002)}
+# A decoded period this far from its receive time is not taken: a light time and the host label's
+# offset are ms, a misread second of week is seconds.
+DECODE_MAX_RESID_S = 0.5
+DECODE_MIN_SNR_DB = 6.0  # a stream under this decision SNR is not decoded (noise: ~2-5 dB)
+DECODE_RECHECK_S = 10.0  # an anchored stream is decoded again this often: a sign slip goes out <= ~15 s
+# SBAS: messages a stream's window must hold on one 500-symbol lattice, more than on any other, all
+# of one polarity (sbas_l5_predictor's lattice rule); and the largest offset of the newest one's
+# transmit time from its whole GPS second. The offset is the stream grid's: it labels symbols to
+# the 1 ms record (-1.4 ms on 12-12 02:16Z), so it only rules out a wrong second.
+SBAS_MIN_MESSAGES = 3
+SBAS_MAX_RESID_S = 0.02
 # An edge whose transmit time is this far off the symbol grid is not anchored.
 GEO_MAX_RESID_S = 1e-3
 # Nor is a stream under this decision SNR (the symbol stage's snr_db, ~2-5 dB on noise): nothing
@@ -210,6 +239,99 @@ def anchor_of(row, marks, signal, sysc, t_sym):
     return None
 
 
+def decode_anchor(row, t_sym):
+    """The anchor (k, sv, sign) of a GuoWang status row's stream from its newest CRC-valid 3 s
+    period, or None: the period's first symbol, its satellite-time index (its BDT second of week
+    in the week nearest its receive time, on GPST) and the stream's sign there."""
+    obs = row["nav_obs"]
+    buf = np.array([s for _, s in obs["bits"]], dtype=np.int8)
+    subs = guowang1202_nav.decode_subframes(buf)
+    if not subs:
+        return None
+    sf = subs[-1]
+    k = int(row["n_sym"]) - len(buf) + sf.index
+    t_rx = float(row["t0"]) + k * float(obs["br"]) * float(obs["rec_dt"])
+    t_bdt = ge.gpst_of_utc(t_rx) + ge.BDT_GPST  # BDT seconds, counted on GPST's epoch
+    t_tx = round((t_bdt - sf.sow) / 604800.0) * 604800 + sf.sow
+    if abs(t_bdt - t_tx) > DECODE_MAX_RESID_S:
+        return None
+    return k, int(round((t_tx - ge.BDT_GPST) / t_sym)), sf.sign
+
+
+def sbas_messages(bits):
+    """[(first bit, inverted)] of the CRC-valid DFMC messages with a preamble in decoded bits
+    (sbas_l5_predictor's test: a message decoded from inverted symbols is the complement)."""
+    P = sbas_l5_predictor
+    n = len(bits) - P.MSG_BITS - P.TAIL_BITS + 1 - P.WARMUP_BITS
+    if n <= 0:
+        return []
+    w = np.lib.stride_tricks.sliding_window_view(np.array(bits, dtype=np.int64), P.MSG_BITS)
+    w = w[P.WARMUP_BITS : P.WARMUP_BITS + n]
+    d = ((w[:, : P.CRC_AT] @ P._CRC_M) % 2) ^ w[:, P.CRC_AT :]
+    out = []
+    for k in np.nonzero(~d.any(axis=1) | (d == P._CRC_INV).all(axis=1))[0]:
+        inv = bool(d[k].any())
+        if tuple(int(b) for b in (w[k][:4] ^ int(inv))) in P.PREAMBLES:
+            out.append((P.WARMUP_BITS + int(k), inv))
+    return out
+
+
+def sbas_anchor(row, t_sym, recs, rx, label_s):
+    """(k, sv, sign, resid_s) for an SBAS L5 status row's stream from its DFMC messages, or None:
+    the newest message on the window's message lattice (sbas_l5_predictor's rule: at least
+    SBAS_MIN_MESSAGES messages, more than on any other lattice, one polarity), the whole GPS
+    second it left on, the sign that makes the decisions the transmitted symbols, and its transmit
+    time's offset from that second."""
+    obs = row["nav_obs"]
+    buf = np.array([s for _, s in obs["bits"]], dtype=float)
+    per = {}  # (symbol mod 500) -> [(symbol, inverted)] over both pair phases and G2 conventions
+    for ph in (0, 1):
+        for g2 in (False, True):
+            x = buf[ph : ph + 2 * ((len(buf) - ph) // 2)].copy()
+            if g2:
+                x[1::2] = -x[1::2]
+            for b, inv in sbas_messages(viterbi_decode(x, known_start=False)[: len(x) // 2]):
+                i = ph + 2 * b
+                per.setdefault(i % (2 * sbas_l5_predictor.MSG_BITS), {})[i] = inv
+    counts = sorted((len(v), lat) for lat, v in per.items())
+    if not counts or counts[-1][0] < SBAS_MIN_MESSAGES or (
+        len(counts) > 1 and counts[-2][0] == counts[-1][0]
+    ):
+        return None
+    msgs = per[counts[-1][1]]
+    if len(set(msgs.values())) != 1:
+        return None  # the polarity changed within the window
+    i = max(msgs)
+    best = (i, -1 if msgs[i] else 1)
+    k = int(row["n_sym"]) - len(buf) + best[0]
+    t_rx = ge.gpst_of_utc(float(row["t0"]) + k * t_sym) - label_s
+    e = ge.best_eph(recs.get(("S", int(row["prn"])), []), t_rx)
+    if e is None:
+        return None
+    tau, clk = light_time(e, t_rx, rx, "S")
+    t_tx = t_rx - tau + clk
+    sec = round(t_tx)
+    if abs(t_tx - sec) > SBAS_MAX_RESID_S:
+        return None
+    return k, int(sec * round(1.0 / t_sym)), best[1], t_tx - sec
+
+
+def light_time(e, t_rx, rx, sysc):
+    """(light time s, satellite clock s) from orbit e to the site rx at receive time t_rx (GPST),
+    with the Earth's turn during it."""
+    tau, clk = 0.075, 0.0
+    for _ in range(3):
+        pos, _vel, clk = ge.sat_pos_clk(e, t_rx - tau)
+        th = ge.OMEGA_E[sysc] * tau
+        p = (
+            pos[0] * math.cos(th) + pos[1] * math.sin(th),
+            -pos[0] * math.sin(th) + pos[1] * math.cos(th),
+            pos[2],
+        )
+        tau = math.dist(p, rx) / ge.C_LIGHT
+    return tau, clk
+
+
 def site_ecef(broker_yaml):
     """The receiver's ECEF position, m, from the broker's site (lat, lon, alt)."""
     with open(broker_yaml) as fh:
@@ -260,16 +382,7 @@ def geo_anchor(row, recs, rx, sysc, t_sym, label_s):
     e = ge.best_eph(recs.get((sysc, int(row["prn"])), []), t_rx)
     if e is None:
         return None
-    tau, clk = 0.075, 0.0
-    for _ in range(3):  # light time, and the Earth's turn during it
-        pos, _vel, clk = ge.sat_pos_clk(e, t_rx - tau)
-        th = ge.OMEGA_E[sysc] * tau
-        p = (
-            pos[0] * math.cos(th) + pos[1] * math.sin(th),
-            -pos[0] * math.sin(th) + pos[1] * math.cos(th),
-            pos[2],
-        )
-        tau = math.dist(p, rx) / ge.C_LIGHT
+    tau, clk = light_time(e, t_rx, rx, sysc)
     q = (t_rx - tau + clk) / t_sym
     return int(row["n_sym"]) - 1, int(round(q)), (q - round(q)) * t_sym
 
@@ -293,7 +406,12 @@ def run(a):
     unstable = set()  # streams posted unresolved for their sign flips
     t_post = 0.0
     marks_cache = {}
-    sys_of_sig = {v[1]: v[0] for v in list(SOURCES.values()) + list(GEO_SOURCES.values())}
+    sys_of_sig = {
+        v[1]: v[0]
+        for v in list(SOURCES.values())
+        + list(GEO_SOURCES.values())
+        + list(DECODE_SOURCES.values())
+    }
     held = {(x[0], int(x[1:])) for x in a.hold_sats.split(",") if x}
     if held:
         log("held unresolved on every stream: %s" % ", ".join("%s%02d" % h for h in sorted(held)))
@@ -301,17 +419,25 @@ def run(a):
     recs, t_brdc, orbits = {}, -BRDC_RELOAD_S, None
     label_logged = []  # the last label logged, once one is
     off_grid = set()  # geometry streams already logged as off the grid
+    decoded = {}  # (sig, prn, stream_id) -> when a decode source's stream was last decoded
+    label_last = None  # the host label's offset from GPS time, once measured (SBAS anchors)
+    sbas_resid = {}  # (sig, prn, stream_id) -> its newest SBAS anchor's offset from the second
+    # (stage, sys, sig, symbol period, timemarks file or None for a decode source, marks' signal)
+    sources = [(ep,) + v for ep, v in SOURCES.items()] + [
+        (ep,) + v + (None, None) for ep, v in DECODE_SOURCES.items()
+    ]
     while True:
         t = time.time()
         t_run = math.inf  # the oldest stream's start: this kotekan run is older
         post = []
-        for ep, (sysc, sig, t_sym, fname, signal) in SOURCES.items():
-            path = os.path.join(a.marks_dir, fname)
+        for ep, sysc, sig, t_sym, fname, signal in sources:
+            path = None if fname is None else os.path.join(a.marks_dir, fname)
             try:
-                mt = os.stat(path).st_mtime_ns
-                if marks_cache.get(path, (None,))[0] != mt:
-                    with open(path) as fh:
-                        marks_cache[path] = (mt, json.load(fh).get("marks", []))
+                if path is not None:
+                    mt = os.stat(path).st_mtime_ns
+                    if marks_cache.get(path, (None,))[0] != mt:
+                        with open(path) as fh:
+                            marks_cache[path] = (mt, json.load(fh).get("marks", []))
                 rows = get_json("%s/%s/get_status" % (a.rest_url, ep))
             except (OSError, ValueError) as e:
                 # a stage the running config lacks, or marks not written yet: once a minute
@@ -319,20 +445,38 @@ def run(a):
                     err_t[ep] = t
                     log("%s: %s" % (ep, e))
                 continue
-            marks = [m for m in marks_cache[path][1] if m["signal"] == signal]
+            marks = (
+                []
+                if path is None
+                else [m for m in marks_cache[path][1] if m["signal"] == signal]
+            )
             for r in rows:
                 if r.get("n_sym", 0) > 0 and "t0" in r:
                     t_run = min(t_run, float(r["t0"]))
                 if not r.get("nav_obs") or "stream_id" not in r:
                     continue
                 prn, sid = int(r["prn"]), int(r["stream_id"])
-                seen[(sig, prn, sid)] = t
-                got = anchor_of(
-                    r, [m for m in marks if m["prn"] == prn], signal, sysc, t_sym
-                )
+                key = (sig, prn, sid)
+                seen[key] = t
+                if path is None:
+                    if float(r.get("snr_db", 0.0)) < DECODE_MIN_SNR_DB or (
+                        key in anchors and t - decoded.get(key, 0.0) < DECODE_RECHECK_S
+                    ):
+                        continue
+                    decoded[key] = t
+                    if sysc == "S":
+                        got = sbas_anchor(r, t_sym, recs, rx, label_last or 0.0)
+                        if got is not None:
+                            sbas_resid[key] = got[3]
+                            got = got[:3]
+                    else:
+                        got = decode_anchor(r, t_sym)
+                else:
+                    got = anchor_of(
+                        r, [m for m in marks if m["prn"] == prn], signal, sysc, t_sym
+                    )
                 if got is None:
                     continue
-                key = (sig, prn, sid)
                 old = anchors.get(key)
                 if (
                     old is not None
@@ -342,13 +486,14 @@ def run(a):
                     continue
                 if old is not None:
                     log(
-                        "%s %s%02d stream %d: RE-ANCHORED, a mark puts symbol %d at %d sign %+d, "
+                        "%s %s%02d stream %d: RE-ANCHORED, %s puts symbol %d at %d sign %+d, "
                         "the anchor at %d sign %+d"
                         % (
                             ep,
                             sysc,
                             prn,
                             sid,
+                            "a mark" if path is not None else "a decoded period",
                             got[0],
                             got[1],
                             got[2],
@@ -359,7 +504,21 @@ def run(a):
                 else:
                     log(
                         "%s %s%02d stream %d: anchored, symbol %d = satellite-time index %d, "
-                        "sign %+d" % (ep, sysc, prn, sid, got[0], got[1], got[2])
+                        "sign %+d%s"
+                        % (
+                            ep,
+                            sysc,
+                            prn,
+                            sid,
+                            got[0],
+                            got[1],
+                            got[2],
+                            (
+                                ""
+                                if key not in sbas_resid
+                                else ", %+.3f ms from its second" % (sbas_resid[key] * 1e3)
+                            ),
+                        )
                     )
                 if old is not None and got[2] != old[2]:
                     ft = [x for x in flips.get(key, []) if t - x <= FLIP_WINDOW_S] + [t]
@@ -426,6 +585,8 @@ def run(a):
                         )
                     )
                     label_logged = [label]
+                if label is not None:
+                    label_last = label
             # Streams the stage has fixed the polarity of (sync_word): their decisions are the
             # true signs. Needs no label, so it runs before the label check below.
             for r in rows:
@@ -506,10 +667,16 @@ def run(a):
                 for (s, p, i) in post
                 for (k, sv, sg, rs) in [anchors[(s, p, i)]]
             ]
-            try:
-                get_json("%s/%s/set_anchors" % (a.rest_url, a.sender), body)
-            except (OSError, ValueError) as e:
-                log("set_anchors failed (%s)" % e)
+            # One post per signal: the sender refuses a whole post that names a signal it has no
+            # input for (a config without it), and the other signals' anchors with it.
+            for s in sorted({b["sig"] for b in body}):
+                try:
+                    get_json(
+                        "%s/%s/set_anchors" % (a.rest_url, a.sender),
+                        [b for b in body if b["sig"] == s],
+                    )
+                except (OSError, ValueError) as e:
+                    log("set_anchors failed for sig %d (%s)" % (s, e))
         time.sleep(max(0.0, a.every_s - (time.time() - t)))
 
 
