@@ -40,6 +40,7 @@ add_library(
     testRFIS012Gen.cpp
     testRFImaskGen.cpp
     testRFIFrameMaskGen.cpp
+    testSkySignal.cpp
     TestDropFrames.cpp
     testCHORDTelescope.cpp
     testXpose.cpp
@@ -55,3 +56,10 @@ add_library(
 target_include_directories(kotekan_testing PUBLIC .)
 
 target_link_libraries(kotekan_testing PRIVATE libexternal kotekan_libs)
+
+# testSkySignal uses FFTW for correlated sky noise.
+if(FFTW_FOUND)
+    target_include_directories(kotekan_testing SYSTEM PUBLIC ${FFTW_INCLUDES})
+    target_include_directories(kotekan_testing PRIVATE ../stages)
+    target_link_libraries(kotekan_testing PRIVATE ${FFTW_LIBRARIES})
+endif()

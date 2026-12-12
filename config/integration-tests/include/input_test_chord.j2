@@ -20,11 +20,21 @@
 #                   the UNIX time of FPGA sample 0 in ns (default: 2026-01-01T00:00:00Z); without
 #                   it the telescope takes the system time at startup, and fringe stopping
 #                   differs from run to run
-#     input_kind    inventVoltage input kind (default: random)
+#     input_kind    inventVoltage input kind (default: random), or `file`: the RadioTelescopeFEngine.jl
+#                   voltages <voltage_file_dir>/voltage.h5, read with hdf5FileReadSingleFile as in
+#                   config/fengine, without packet loss; first_fpga_seq_num must then be the
+#                   file's first sample (0)
+#     voltage_file_dir
+#                   for input_kind `file`: the directory of voltage.h5
 #     box_begin, box_end
 #                   for input_kind `box`: FPGA samples with a constant voltage
 #     sources, noise_rms, seed, noise_period_frames, active_inputs
 #                   for input_kind `sky`, see lib/testing/testSkySignal.hpp
+#     fengine_num_taps, fengine_window
+#                   for input_kind `sky`: the F-engine channel shape (default: none), see
+#                   lib/testing/testSkySignal.hpp
+#     noise_sources for input_kind `sky`: correlated noise sources (default: none), see
+#                   lib/testing/testSkySignal.hpp
 #     pl_box_begin, pl_box_end
 #                   lost FPGA samples (default: none)
 #     loss_rate, loss_seed, loss_boxes
@@ -47,6 +57,10 @@
 {% set input_kind = input_kind | default('random') %}
 {% set voltage_buffers = voltage_buffers | default(['host_voltage_buffer']) %}
 {% set bf_mask_orders = bf_mask_orders | default(['CHORDBeamformer', 'CHORDBeamformer']) %}
+{% if input_kind == 'file' and lost_samples_buffers is defined %}
+{% from "include/frequency_channels_chime.j2" import frequency_channels with context %}
+{% endif %}
+
 first_fpga_seq_num: {{ first_fpga_seq_num | default(0) }}
 
 gps_time:
@@ -66,6 +80,27 @@ bad_feed_seed: {{ bf_seed | default(1) }}
 
 # Stages
 
+{% if input_kind == 'file' %}
+# RadioTelescopeFEngine.jl voltages, read as config/fengine/include/input_<telescope>.j2 does
+read_voltage:
+{% if voltage_buffers | length == 1 %}
+    kotekan_stage: hdf5FileReadSingleFile
+    input_dir: {{ voltage_file_dir }}
+    file_name: voltage
+    out_buf: {{ voltage_buffers[0] }}
+{% else %}
+{% for buf in voltage_buffers %}
+    read_{{ loop.index0 }}:
+        kotekan_stage: hdf5FileReadSingleFile
+        input_dir: {{ voltage_file_dir }}
+        file_name: voltage
+        frequency_channels: [{{ frequency_channels[loop.index0] }}]
+        combine_dishes_and_polarizations: true
+        transpose_frequency_and_time: true
+        out_buf: {{ buf }}
+{% endfor %}
+{% endif %}
+{% else %}
 generate_voltage:
     kotekan_stage: inventVoltage
     voltage: {{ voltage_buffers[0] if voltage_buffers | length == 1 else voltage_buffers | tojson }}
@@ -84,12 +119,37 @@ generate_voltage:
     noise_rms: {{ noise_rms | default(0) }}
     seed: {{ seed | default(1) }}
     noise_period_frames: {{ noise_period_frames | default(4) }}
+{% if fengine_num_taps is defined %}
+    fengine_num_taps: {{ fengine_num_taps }}
+    fengine_window: {{ fengine_window | default('hamming') }}
+{% endif %}
+{% if noise_sources is defined %}
+    noise_sources: {{ noise_sources | tojson }}
+{% endif %}
 {% if active_inputs is defined %}
     active_inputs: {{ active_inputs | tojson }}
 {% endif %}
 {% else %}
     reuse_frames: true
 {% endif %}
+{% endif %}
+
+{% if lost_samples_buffers is defined and input_kind == 'file' %}
+# No packet loss: the lost samples as config/fengine/include/lost_samples_chime.j2 makes them
+{% for buf in lost_samples_buffers %}
+no_lost_samples_{{ loop.index0 }}:
+    kotekan_stage: testDataGen
+    type: ramp # to get uint8 as data type
+    value: 0
+    name: lost_samples
+    array_shape: [16384]       # num_times
+    dim_name: [T]
+    num_local_freq: 4
+    manual_freq_ids: {{ frequency_channels[4 * loop.index0 : 4 * loop.index0 + 4] | tojson }}
+    out_buf: {{ buf }}
+{% endfor %}
+{% endif %}
+
 {% if lost_samples_buffers is not defined %}
 generate_pl_mask:
     kotekan_stage: inventPLMask

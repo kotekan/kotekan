@@ -5,16 +5,19 @@
 #include "DataType.hpp"       // for int4x2_swapped_withoffset_t
 #include "kotekanLogging.hpp" // for FATAL_ERROR_NON_OO
 
-#include "json.hpp" // for json, basic_json<>::object_t, basic_json<>::value_type
-
-#include <algorithm> // for clamp, find
-#include <cmath>     // for ldexp, log, lrintf, sqrt, M_PI
-#include <complex>   // for complex, polar
-#include <cstddef>   // for ptrdiff_t, size_t
+#include <algorithm> // for find
+#include <array>     // for array
+#include <cmath>     // for ldexp
+#include <complex>   // for complex
+#include <cstddef>   // for ptrdiff_t
 #include <cstdint>   // for int64_t, uint64_t
 #include <string>    // for string
 #include <utility>   // for pair
 #include <vector>    // for vector
+
+#ifdef WITH_FFTW
+#include <fftw3.h> // for fftwf_plan
+#endif
 
 /// A 64-bit hash (the splitmix64 finalizer), for reproducible test patterns
 inline std::uint64_t splitmix64(std::uint64_t x) {
@@ -150,29 +153,89 @@ private:
  * A source with amplitude `A`, phase `φ`, direction `n = (n_x, n_y)` in the telescope grid frame
  * (the convention of the `setBBBeams` beam positions) and `k` tone cycles per frame contributes
  *
- *     E[d,p](f,t) = A w_p exp(iφ) exp(2πi k (t - t0) / T) exp(+2πi s ν_f n·r_d / c)
+ *     E[d,p](f,t) = A w_p exp(iφ) exp(2πi k (t - t0) / T) exp(-2πi ν_f τ_d)
  *
  * to dish `d`, polarization `p`, coarse channel `f` and FPGA sample `t`. Here `t0` is
  * `first_fpga_seq_num`, `T` is `num_times`, `ν_f = ν_0 ± (channel + k/T) Δν` is the tone
  * frequency, and `r_d` is the dish position, computed from `telescope.dish_inputs` (not via
  * `Telescope`). As in `Telescope`, Nyquist zone `z` (`telescope.nyquist_zone`, default 1) has
- * `ν_0 = floor(z/2) adc_frequency` and s = +1 for odd and −1 for even zones.
- * This is the convention of RadioTelescopeFEngine.jl, for which the `calcBBPhase` beam with
- * position `n_b` peaks at `n = n_b`. Dishes not listed in `dish_inputs`, or listed with
- * `type: Missing`, receive nothing.
+ * `ν_0 = floor(z/2) adc_frequency` and the sign `+` for odd and `-` for even zones. The
+ * delay is `τ_d = -z_s n·r_d / c` with `z_s = +1` in odd and `-1` in even zones: a dish
+ * displaced towards the source receives it earlier, and even zones conjugate the signal (see
+ * `Telescope::nyquist_zone`). This is the convention of RadioTelescopeFEngine.jl, for which the
+ * `calcBBPhase` beam with position `n_b` peaks at `n = n_b`. Dishes not listed in `dish_inputs`, or
+ * listed with `type: Missing`, receive nothing.
  *
- * Noise is complex Gaussian with standard deviation `noise_rms` per component,
- * independent per sample and input, and repeats every `noise_period_frames` frames. Values are
+ * Noise is complex Gaussian with standard deviation `noise_rms` per component, independent per
+ * input. It repeats every `noise_period_frames` frames; with 0 it does not repeat. Values are
  * rounded and clamped to [-7, +7]; -8 is reserved as the no-data value.
  *
+ * **F-engine channel shape** (`fengine_num_taps` > 0). The F-engine PFB has the prototype
+ * `h = pfb_prototype(num_samples_per_frame, fengine_num_taps, fengine_window)` of length
+ * `L = N M` (`N = num_samples_per_frame`, `M = fengine_num_taps`), with the channel response
+ *
+ *     H(x) = Σ_r h[r] cos(2π x (r - (L-1)/2) / N) / Σ_r h[r]
+ *
+ * at `x` channel widths from the channel centre (zero phase, `H(0) = 1`). A tone at `δ = k/T`
+ * then has the coefficient
+ *
+ *     A w_p exp(iφ) Σ_{j=-2..2} H(δ + j) exp(-2πi ν_{f+j} τ_d)
+ *
+ * in place of the one above: in channel `f` it is the sum of the tone lines at `δ` of the
+ * channels `f + j`, with their sky frequencies `ν_{f+j} = ν_0 ± (channel + j + δ) Δν`. A
+ * source's `channels` restricts its lines to the listed coarse channels; their aliases into
+ * the neighbouring channels remain. The noise is white noise filtered at the coarse sample rate
+ * with an FIR `q` of `M` taps whose autocorrelation is that of the F-engine output,
+ *
+ *     Σ_l q[l] q[l+m] = ρ[m] / ρ[0],   ρ[m] = Σ_r h[r] h[r + m N],   0 <= m < M,
+ *
+ * so that its spectrum is `P(δ) = Σ_j H(δ + j)^2`, normalized to `∫ P = 1` over a channel, and
+ * `noise_rms` is still its standard deviation. `q` is the minimum-phase factor of `ρ`, computed
+ * with Bauer's method (the rows of the Cholesky factor of the Toeplitz matrix of `ρ` converge to
+ * it). python/integration-tests/kit.py reproduces `h`, `H`, `P` and the tone coefficients.
+ *
+ * With `fengine_num_taps` > 0 or `noise_period_frames: 0` the white noise comes from tables of
+ * the Rayleigh quantiles and of phasors, indexed by hash bits, instead of Box-Muller.
+ *
+ * **Drifting tones.** A source with `track` instead of `direction` moves: its direction is
+ * interpolated linearly between the track points `[seq, n_x, n_y]` and held at the first and
+ * last point outside them. The coefficient is computed for the directions at the start and the
+ * end of each frame and interpolated linearly (as a complex number) within the frame.
+ *
+ * **Noise sources.** A noise source is the same complex Gaussian sky noise in every dish, with
+ * the geometric delay `τ_d` at every frequency, independent of the receiver noise
+ * and without repetition. Its power per component is `snr noise_rms^2` in each input, times
+ * `w_p^2`, with the spectrum of the receiver noise. It is synthesized by weighted overlap-add
+ * in blocks of `N_b = 4096` samples, a hop of 2048 samples and the window
+ * `w[n] = sin(π (n + 1/2) / N_b)`, whose squares add to 1 for overlapping blocks. Block `b`
+ * starts at sample `t0 + 2048 b`. Its spectrum in channel `f` and input `d` is
+ *
+ *     Y_d[k] = Σ_j H(δ_k + j) a(f + j, k, b) exp(-2πi ν_{f+j}(δ_k) τ_d),   |j| <= 2,
+ *
+ * with `δ_k = k / N_b` in [-1/2, 1/2), the sky frequency `ν_{f+j}(δ) = ν_0 ± (channel + j + δ)
+ * Δν`, and complex Gaussian amplitudes `a` per line, bin and block from a hash, shared by all
+ * inputs. The block is its inverse FFT times `w`. Without the channel shape only `j = 0` exists
+ * and `H = 1`. The amplitudes are scaled so that the power is exact: `E|a|^2 = 2 snr
+ * noise_rms^2 / Σ_k Σ_j H(δ_k + j)^2`. python/integration-tests/kit.py (`source_visibility`)
+ * gives the covariance between inputs. Noise sources and tracks need `noise_period_frames: 0`;
+ * noise sources need FFTW.
+ *
  * @conf sources              List of objects, each with `amplitude` (LSB), `direction`
- *                            ([n_x, n_y]), `tone_cycles_per_frame` (integer), optional `phase`
+ *                            ([n_x, n_y]) or `track` (list of [seq, n_x, n_y], increasing
+ *                            seq), `tone_cycles_per_frame` (integer), optional `phase`
  *                            (radians, default 0), optional `pol` ([w_0, w_1], default [1, 1]),
  *                            optional `window` ([begin, end), FPGA samples; default: always
- *                            on) and optional `active_inputs` (as below; default: all inputs)
+ *                            on), optional `active_inputs` (as below; default: all inputs) and
+ *                            optional `channels` (coarse channels; default: all)
+ * @conf noise_sources        List of objects, each with `snr` (power relative to the receiver
+ *                            noise), `direction` ([n_x, n_y]), optional `pol` ([w_0, w_1],
+ *                            default [1, 1]) and optional `active_inputs`. Default: none.
  * @conf noise_rms            Float. Default 0.
  * @conf seed                 Int. Noise seed. Default 1.
- * @conf noise_period_frames  Int. Default 4.
+ * @conf noise_period_frames  Int. 0: the noise does not repeat. Default 4.
+ * @conf fengine_num_taps     Int. Taps of the F-engine PFB; 0: no channel shape. Default 0.
+ * @conf fengine_window       String. Window of the F-engine PFB prototype, see
+ *                            `pfb_window_from_string`. Default hamming.
  * @conf active_inputs        List of [dish, polarization]. If set, all other inputs are zero.
  *                            A source's own `active_inputs` further restricts that source.
  * @conf first_fpga_seq_num   Int. Default 0.
@@ -183,194 +246,103 @@ public:
         float amplitude;
         double phase;
         double n_x, n_y;
+        std::vector<std::array<double, 3>> track; // [seq, n_x, n_y]; empty: fixed direction
         int tone_cycles_per_frame;
         float pol[2];
         bool windowed;
         std::int64_t window_begin, window_end;
+        std::vector<bool> active;     // [P][D]; empty: all inputs
+        std::vector<int> channels;    // coarse channels; empty: all
+        std::vector<double> response; // H(δ + j), |j| <= max_alias
+    };
+
+    struct NoiseSource {
+        float amplitude; // of the line amplitudes a per component
+        double n_x, n_y;
+        float pol[2];
         std::vector<bool> active; // [P][D]; empty: all inputs
     };
 
     testSkySignal(const kotekan::Config& config, const std::string& unique_name,
                   const int num_times, const std::vector<int>& frequency_channels,
-                  const int num_polarizations, const int num_dishes) :
-        num_times(num_times), num_frequencies(frequency_channels.size()),
-        num_elements(std::ptrdiff_t(num_frequencies) * num_polarizations * num_dishes),
-        first_fpga_seq_num(config.get_default<std::int64_t>(unique_name, "first_fpga_seq_num", 0)),
-        noise_rms(config.get_default<float>(unique_name, "noise_rms", 0)),
-        seed(config.get_default<std::uint64_t>(unique_name, "seed", 1)),
-        noise_period(config.get_default<std::int64_t>(unique_name, "noise_period_frames", 4)
-                     * num_times) {
-        if (num_polarizations > 2)
-            FATAL_ERROR_NON_OO("testSkySignal supports at most 2 polarizations");
-
-        for (const auto& s :
-             config.get_default<nlohmann::json>(unique_name, "sources", nlohmann::json::array())) {
-            Source src;
-            src.amplitude = s.at("amplitude").get<float>();
-            src.phase = s.contains("phase") ? s.at("phase").get<double>() : 0.0;
-            src.n_x = s.at("direction").at(0).get<double>();
-            src.n_y = s.at("direction").at(1).get<double>();
-            src.tone_cycles_per_frame = s.at("tone_cycles_per_frame").get<int>();
-            src.pol[0] = s.contains("pol") ? s.at("pol").at(0).get<float>() : 1.0f;
-            src.pol[1] = s.contains("pol") ? s.at("pol").at(1).get<float>() : 1.0f;
-            src.windowed = s.contains("window");
-            src.window_begin = src.windowed ? s.at("window").at(0).get<std::int64_t>() : 0;
-            src.window_end = src.windowed ? s.at("window").at(1).get<std::int64_t>() : 0;
-            if (s.contains("active_inputs"))
-                src.active = input_set(s.at("active_inputs"), num_polarizations, num_dishes);
-            if (src.n_x * src.n_x + src.n_y * src.n_y > 1)
-                FATAL_ERROR_NON_OO("testSkySignal: source direction is not on the unit sphere");
-            sources.push_back(src);
-        }
-
-        // Which inputs carry signal
-        const std::vector<bool> active =
-            config.exists(unique_name, "active_inputs")
-                ? input_set(config.get<nlohmann::json>(unique_name, "active_inputs"),
-                            num_polarizations, num_dishes)
-                : std::vector<bool>(std::size_t(num_polarizations) * num_dishes, true);
-
-        // Dish positions in the grid frame
-        const double dx = config.get<double>("/telescope", "dish_separation_x_m");
-        const double dy = config.get<double>("/telescope", "dish_separation_y_m");
-        std::vector<bool> exists(num_dishes, false);
-        std::vector<double> pos_x(num_dishes), pos_y(num_dishes), pos_z(num_dishes);
-        for (const auto& dish : config.get<nlohmann::json>("/telescope", "dish_inputs")) {
-            const int d = dish.at("dish_idx").get<int>();
-            if (d < 0 || d >= num_dishes)
-                FATAL_ERROR_NON_OO("testSkySignal: dish_idx {:d} out of range", d);
-            if (dish.at("type").get<std::string>() == "Missing")
-                continue;
-            const auto& disp = dish.at("feed_pos_disp_m");
-            exists.at(d) = true;
-            pos_x.at(d) = dx * dish.at("grid_x_idx").get<int>() + disp.at(0).get<double>();
-            pos_y.at(d) = dy * dish.at("grid_y_idx").get<int>() + disp.at(1).get<double>();
-            pos_z.at(d) = disp.at(2).get<double>();
-        }
-
-        // Per-input noise switch
-        has_noise.resize(num_elements);
-        for (std::ptrdiff_t f = 0; f < num_frequencies; ++f)
-            for (int p = 0; p < num_polarizations; ++p)
-                for (int d = 0; d < num_dishes; ++d)
-                    has_noise[(f * num_polarizations + p) * num_dishes + d] =
-                        noise_rms > 0 && exists[d] && active[p * num_dishes + d];
-
-        // Geometric phases, amplitudes and polarization weights per source and input
-        const double c0 = 299792458.0; // [m/s]
-        const double adc_frequency = config.get<double>(unique_name, "adc_frequency");
-        const int nyquist_zone = config.get_default<int>("/telescope", "nyquist_zone", 1);
-        const double freq0 = (nyquist_zone / 2) * adc_frequency;
-        const int zone_sign = nyquist_zone % 2 ? 1 : -1;
-        const double channel_width =
-            zone_sign * adc_frequency / config.get<double>(unique_name, "num_samples_per_frame");
-        geometry.resize(sources.size() * num_elements);
-        for (std::size_t s = 0; s < sources.size(); ++s) {
-            const Source& src = sources[s];
-            const double n_z = std::sqrt(1 - src.n_x * src.n_x - src.n_y * src.n_y);
-            for (std::ptrdiff_t f = 0; f < num_frequencies; ++f) {
-                const double nu =
-                    freq0
-                    + (frequency_channels[f] + double(src.tone_cycles_per_frame) / num_times)
-                          * channel_width;
-                for (int p = 0; p < num_polarizations; ++p) {
-                    for (int d = 0; d < num_dishes; ++d) {
-                        const std::ptrdiff_t e = (f * num_polarizations + p) * num_dishes + d;
-                        const bool on = exists[d] && active[p * num_dishes + d]
-                                        && (src.active.empty() || src.active[p * num_dishes + d]);
-                        const double delay =
-                            -zone_sign * (src.n_x * pos_x[d] + src.n_y * pos_y[d] + n_z * pos_z[d])
-                            / c0;
-                        geometry[s * num_elements + e] =
-                            on ? std::complex<float>(std::polar(double(src.amplitude * src.pol[p]),
-                                                                src.phase - 2 * M_PI * nu * delay))
-                               : 0.0f;
-                    }
-                }
-            }
-        }
-    }
+                  const int num_polarizations, const int num_dishes);
+    ~testSkySignal();
+    testSkySignal(const testSkySignal&) = delete;
+    testSkySignal& operator=(const testSkySignal&) = delete;
 
     const std::vector<Source>& get_sources() const {
         return sources;
     }
 
+    /// The period of the noise in FPGA samples; 0: the noise does not repeat
+    std::int64_t get_noise_period() const {
+        return noise_period;
+    }
+
     /// Fill rows [t_begin, t_end) of a [T, F, P, D] frame whose first sample is `frame_seq`.
     /// With `periodic_only`, sources with a time window are left out.
-    void fill(kotekan::int4x2_swapped_withoffset_t* const frame, const std::int64_t frame_seq,
-              const int t_begin, const int t_end, const bool periodic_only) const {
-#pragma omp parallel for
-        for (int t = t_begin; t < t_end; ++t) {
-            const std::int64_t seq = frame_seq + t;
-            const std::int64_t rel = seq - first_fpga_seq_num;
-            std::vector<std::complex<float>> phasors(sources.size());
-            std::vector<std::size_t> on;
-            for (std::size_t s = 0; s < sources.size(); ++s) {
-                const Source& src = sources[s];
-                if (src.windowed
-                    && (periodic_only || seq < src.window_begin || seq >= src.window_end))
-                    continue;
-                const std::int64_t cycle = (rel % num_times + num_times) % num_times;
-                phasors[s] = std::polar(1.0, 2 * M_PI * src.tone_cycles_per_frame * double(cycle)
-                                                 / num_times);
-                on.push_back(s);
-            }
-            const std::uint64_t noise_index =
-                std::uint64_t((rel % noise_period + noise_period) % noise_period) * num_elements;
-            kotekan::int4x2_swapped_withoffset_t* const row =
-                frame + std::ptrdiff_t(t) * num_elements;
-            for (std::ptrdiff_t e = 0; e < num_elements; ++e) {
-                std::complex<float> value = 0;
-                for (const std::size_t s : on)
-                    value += geometry[s * num_elements + e] * phasors[s];
-                if (has_noise[e])
-                    value += noise(noise_index + e);
-                // The arguments are (imaginary, real)
-                row[e] = kotekan::int4x2_swapped_withoffset_t(quantize(value.imag()),
-                                                              quantize(value.real()));
-            }
-        }
-    }
+    void fill(kotekan::int4x2_swapped_withoffset_t* frame, std::int64_t frame_seq, int t_begin,
+              int t_end, bool periodic_only) const;
 
 private:
-    // The inputs listed in `list`, a list of [dish, polarization], as flags [P][D]
-    static std::vector<bool> input_set(const nlohmann::json& list, const int num_polarizations,
-                                       const int num_dishes) {
-        std::vector<bool> set(std::size_t(num_polarizations) * num_dishes, false);
-        for (const auto& dp : list.get<std::vector<std::vector<int>>>()) {
-            if (dp.size() != 2 || dp[0] < 0 || dp[0] >= num_dishes || dp[1] < 0
-                || dp[1] >= num_polarizations)
-                FATAL_ERROR_NON_OO("testSkySignal: bad entry in `active_inputs`");
-            set.at(dp[1] * num_dishes + dp[0]) = true;
-        }
-        return set;
+    struct WolaScratch;
+
+    // The noise index of element 0 at FPGA sample `seq`
+    std::uint64_t noise_index(std::int64_t seq) const;
+
+    // The table-based noise, with `noise_filter`
+    bool table_noise() const {
+        return !noise_filter.empty();
     }
 
-    // Gaussian noise with standard deviation `noise_rms` per component (Box-Muller). The
-    // spectral kurtosis RFI flagging needs Gaussian statistics; approximations such as a sum of a
-    // few uniform variates have visibly lower kurtosis and are flagged.
-    std::complex<float> noise(const std::uint64_t index) const {
-        const std::uint64_t h = splitmix64(seed * 0x2545f4914f6cdd1dULL + index);
-        const double u1 = (double(h >> 32) + 1) / 4294967296.0;   // (0, 1]
-        const double u2 = double(h & 0xffffffffU) / 4294967296.0; // [0, 1)
-        return std::polar(float(noise_rms * std::sqrt(-2 * std::log(u1))), float(2 * M_PI * u2));
-    }
+    // Whether input (p, d) carries signal, for a source with the inputs `source_active`
+    bool input_on(const std::vector<bool>& source_active, int p, int d) const;
 
-    static std::int8_t quantize(const float x) {
-        return std::int8_t(std::clamp(long(std::lrintf(x)), -7L, +7L));
-    }
+    // The coefficient of tone `src` in input (p, d) of channel f for the direction (n_x, n_y)
+    std::complex<float> tone_coefficient(const Source& src, std::ptrdiff_t f, int p, int d,
+                                         double n_x, double n_y) const;
+
+    // The direction of a tracked source at FPGA sample `seq`
+    std::array<double, 2> track_direction(const Source& src, std::int64_t seq) const;
+
+    // The noise sources in channel f and dishes [d0, d1) for `num_rows` samples from `rel0`
+    // (relative to first_fpga_seq_num), into `scratch.rows` [P][d - d0][row]
+    void noise_source_rows(std::ptrdiff_t f, int d0, int d1, std::int64_t rel0, int num_rows,
+                           WolaScratch& scratch) const;
 
     const int num_times;
+    const std::vector<int> frequency_channels;
     const std::ptrdiff_t num_frequencies;
+    const int num_polarizations, num_dishes;
     const std::ptrdiff_t num_elements;
     const std::int64_t first_fpga_seq_num;
     const float noise_rms;
     const std::uint64_t seed;
     const std::int64_t noise_period;
 
+    // Dishes, inputs and frequencies
+    std::vector<bool> exists;                // [D]
+    std::vector<bool> active;                // [P][D]
+    std::vector<double> pos_x, pos_y, pos_z; // [D], grid frame [m]
+    double freq0, channel_width;             // [Hz]; the width is negative in even zones
+    double zone_sign;                        // +1 in odd, -1 in even Nyquist zones
+    int max_alias;                           // the lines f + j, |j| <= max_alias, in channel f
+
     std::vector<Source> sources;
-    std::vector<std::complex<float>> geometry; // [source][F][P][D]
-    std::vector<bool> has_noise;               // [F][P][D]
+    std::vector<std::complex<float>> geometry; // [source][F][P][D]; 0 for tracked sources
+    std::vector<NoiseSource> noise_sources;
+    // For noise sources: H(δ_k + j) [j][k] and the window w[n]
+    std::vector<float> wola_response;
+    std::vector<float> wola_window;
+#ifdef WITH_FFTW
+    fftwf_plan wola_plan = nullptr; // in-place inverse FFT of N_b samples
+#endif
+    std::vector<bool> has_noise; // [F][P][D]
+    // For table-based noise: the FIR applied to white noise, noise_rms q (one tap: white), and
+    // the tables of Rayleigh quantiles and of phasors
+    std::vector<float> noise_filter;
+    std::vector<float> rayleigh;
+    std::vector<std::complex<float>> phasor;
 };
 
 #endif // TEST_SKY_SIGNAL_HPP

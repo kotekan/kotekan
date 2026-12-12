@@ -96,7 +96,7 @@ class inventVoltage : public kotekan::Stage {
     // full after the voltage frame is filled, in the same order as the CHIME receiver.
     const std::vector<Buffer*> lost_samples_buffers;
 
-    // For `input_kind: sky`: the signal model, and a pool of precomputed frames holding the
+    // For `input_kind: sky`: the signal model, and an optional pool of frames holding the
     // periodic part of the signal (sources without a time window, and noise)
     std::unique_ptr<testSkySignal> sky;
     std::vector<std::vector<kotekan::int4x2_swapped_withoffset_t>> sky_pool;
@@ -444,9 +444,13 @@ private:
 
     void fill_sky(kotekan::int4x2_swapped_withoffset_t* const frame, const std::int64_t frame_seq,
                   const int frame_index) {
+        // Noise that does not repeat: compute every frame
+        if (sky->get_noise_period() == 0) {
+            sky->fill(frame, frame_seq, 0, num_times, false);
+            return;
+        }
         if (sky_pool.empty()) {
-            const int num_pool_frames =
-                config.get_default<int>(unique_name, "noise_period_frames", 4);
+            const int num_pool_frames = sky->get_noise_period() / num_times;
             INFO("Precomputing {:d} sky frames...", num_pool_frames);
             sky_pool.resize(num_pool_frames);
             for (int n = 0; n < num_pool_frames; ++n) {

@@ -6,18 +6,20 @@ X-engine integration tests
 Level 1 checks one X-engine node with synthetic inputs. It covers the N2
 correlator, upchannelizer, BB and FRB beamformers, RFI and packet-loss
 masks and, on CHIME, HFB timing. It excludes network input, network output,
-the FRB back-end and real-time performance. Run these tests by hand.
+the FRB back-end and real-time performance. Level 2 measures response,
+sensitivity and noise against quantitative models. Run both levels by hand.
 
 Running a test
 --------------
 
 Build kotekan with CUDA and the test generators. The Python checks use
-NumPy, h5py, hdf5plugin, PyYAML and Jinja2. From the repository root, run
+NumPy, h5py, hdf5plugin, PyYAML and Jinja2. Level 2 also uses Astropy
+and ERFA for tracking and FFTW for correlated sky noise. Run
 the CPU controls and an example GPU test as follows.
 
 .. code-block:: bash
 
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DWITH_TESTS=ON
+   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUSE_CUDA=ON -DWITH_TESTS=ON -DUSE_FFTW=ON
    cmake --build build -j 8
    python python/integration-tests/regressions.py
    nvidia-smi
@@ -34,7 +36,7 @@ that alone takes about 135 GiB before compression. Leave space for the
 other writers, logs and failed runs.
 
 Use ``--variant`` to select individual cases. T5, T8 and T9 always run
-all members of their comparison. The default matrix has 26 runs per
+all members of their comparison. Level 1 has 26 runs per
 telescope, including the T7 REST update. The optional short T10 run
 checks the pipeline without requiring a memory growth measurement.
 
@@ -53,6 +55,37 @@ T9         ``badfeeds``            full_reference, full, half_reference, half
 T9r        ``badfeeds_rest``       rest
 T10        ``longrun``             long
 =========  ======================  ==============================================
+
+Level 2 adds 27 runs each for the pathfinder and CHORD and 29 for CHIME.
+Run T0 first. It checks the voltages and the prediction code used by the
+other tests. The last run of T12 reads an independent F-engine simulation.
+
+=========  ======================  ====================================================
+Test       ``--test``              Runs
+=========  ======================  ====================================================
+T0         ``inputs``              noise, periodic, tones, source, track, models
+T11        ``upchan``              offsets, adjacent, edge
+T12        ``loading``             rms1.5, rms2, rms2.8, rms4, frb, bright, fengine
+T13        ``beamshape``           noise, zenith, far, shape, shape_hfb (CHIME only)
+T14        ``n2noise``             weak, strong, loss
+T15        ``fringestop``          fs, fs_long, nofs, rest, site (CHIME only)
+=========  ======================  ====================================================
+
+For ``loading --variant fengine``, place the HDF5 file from
+``RadioTelescopeFEngine.jl/bin/<telescope>.jl`` at
+``data/fengine_<telescope>_init/voltage.h5`` under the kotekan working
+directory (``--cwd``). Match the configured coarse channels, including 464
+for the pathfinder. Use the physical delay of a plane wave and conjugate
+CHIME channels in the second Nyquist zone.
+
+For T15, allow space for the N2 files and time to generate thousands of
+frames. For example, to check the REST switch alone, run
+
+.. code-block:: bash
+
+   python python/integration-tests/run.py --tel chord --test fringestop \
+       --variant rest --out /scratch/$USER/level2 --timeout 7200 \
+       --kotekan build/kotekan/kotekan
 
 Inspecting a failure
 --------------------
