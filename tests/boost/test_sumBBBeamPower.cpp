@@ -5,8 +5,11 @@
 #include "buffer.hpp"                // for Buffer
 #include "bufferContainer.hpp"       // for bufferContainer
 #include "chordMetadata.hpp"         // for get_chord_metadata
+#include "configUpdater.hpp"         // for configUpdater
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
 #include "metadataFactory.hpp"       // for metadataFactory
+#include "restClient.hpp"            // for restClient
+#include "restServer.hpp"            // for restServer
 #include "sumBBBeamPower.hpp"        // for sumBBBeamPower
 
 #include "json.hpp" // for json
@@ -67,24 +70,30 @@ struct Harness {
     // The input frames [Tbp][B][F][4] by frame number
     std::map<int64_t, std::vector<int16_t>> frames;
 
-    static Config make_config(const json& outputs) {
+    // With `updatable`, the stage takes its outputs from an updatable block
+    static Config make_config(const json& outputs, bool updatable) {
         json cfg;
         cfg["type"] = "config";
         cfg["log_level"] = "ERROR";
         cfg["cpu_affinity"] = std::vector<int>{0};
         cfg["chord_pool"] = {{"kotekan_metadata_pool", "chordMetadata"},
                              {"num_metadata_objects", 64}};
-        cfg["sum"] = {{"kotekan_stage", "sumBBBeamPower"},
-                      {"in_buf", "power"},
-                      {"out_buf", "beam_power"},
-                      {"beam_outputs", outputs.at("beam_outputs")}};
+        cfg["sum"] = {
+            {"kotekan_stage", "sumBBBeamPower"}, {"in_buf", "power"}, {"out_buf", "beam_power"}};
+        if (updatable) {
+            cfg["updatable_config"]["bb_beam_outputs"] = outputs;
+            cfg["updatable_config"]["bb_beam_outputs"]["kotekan_update_endpoint"] = "json";
+            cfg["sum"]["updatable_config"]["beam_outputs"] = "/updatable_config/bb_beam_outputs";
+        } else {
+            cfg["sum"]["beam_outputs"] = outputs.at("beam_outputs");
+        }
         Config config;
         config.update_config(cfg);
         return config;
     }
 
-    Harness(const json& outputs) :
-        config(make_config(outputs)), mfac(config), pools(mfac.build_pools()),
+    Harness(const json& outputs, bool updatable = false) :
+        config(make_config(outputs, updatable)), mfac(config), pools(mfac.build_pools()),
         in(8, num_times * num_beams * num_freq * 4 * 2, pools["chord_pool"], "power", "standard", 0,
            false, false, std::vector<int>{}, true),
         out(16, num_times * num_freq * 4 * 4, pools["chord_pool"], "beam_power", "standard", 0,
@@ -99,7 +108,8 @@ struct Harness {
     }
 
     // Feed input frame `frame_number`. About one bin in `zero_one_in` has no valid sample.
-    void feed(int64_t frame_number, int zero_one_in = 0) {
+    // With `largest`, every value is the largest the input can have.
+    void feed(int64_t frame_number, int zero_one_in = 0, bool largest = false) {
         std::vector<int16_t> values(num_times * num_beams * num_freq * 4);
         for (std::size_t i = 0; i < values.size(); i += 4) {
             const bool zero = zero_one_in && random_int(1, zero_one_in) == 1;
@@ -107,6 +117,10 @@ struct Harness {
             values[i + 1] = zero ? 0 : random_int(2000, 4000);
             values[i + 2] = zero ? 0 : random_int(-3000, 3000);
             values[i + 3] = zero ? 0 : random_int(-3000, 3000);
+            if (largest) {
+                values[i] = values[i + 1] = values[i + 2] = 32767;
+                values[i + 3] = -32767;
+            }
         }
         frames[frame_number] = values;
         const int id = in_id++ % in.num_frames;
@@ -268,4 +282,49 @@ BOOST_AUTO_TEST_CASE(test_sum) {
     BOOST_CHECK(!stage.update_beam_outputs(negative));
     json missing = beam_outputs({{{"write", true}}, beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(missing));
+}
+
+BOOST_AUTO_TEST_CASE(test_longest_sum) {
+    // An output sample of 65536 bins is 16384 input frames, and an output frame 65536
+    const int64_t k = 65536;
+    Harness h(beam_outputs({beam(true, k), beam(false, 1), beam(false, 1)}));
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    // The few input frames there are stand for the others: the first output sample, the
+    // second with the largest values, which gives the largest sums an int32 holds, and the
+    // last. The third has no input.
+    h.feed(k);
+    h.feed(k + 16384, 0, true);
+    BOOST_CHECK(h.no_output());
+    h.feed(2 * k - 1);
+    h.check(0, k, 1);
+}
+
+BOOST_AUTO_TEST_CASE(test_updatable_config) {
+    Harness h(beam_outputs({beam(true, 1), beam(false, 1), beam(false, 1)}), true);
+    kotekan::configUpdater::instance().apply_config(h.config);
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    // The outputs of the config
+    h.feed(10);
+    h.check(0, 1, 10);
+    BOOST_CHECK(h.no_output());
+
+    // A POST changes them, and the config keeps it
+    h.wait_taken();
+    const json update = beam_outputs({beam(false, 1), beam(true, 1), beam(false, 1)});
+    kotekan::restServer::instance().start("127.0.0.1", 0);
+    const auto reply = restClient::instance().make_request_blocking(
+        "/updatable_config/bb_beam_outputs", update, "127.0.0.1",
+        kotekan::restServer::instance().port());
+    BOOST_REQUIRE_MESSAGE(reply.first, reply.second);
+    BOOST_CHECK(h.config.get<json>("/updatable_config/bb_beam_outputs", "beam_outputs")
+                == update["beam_outputs"]);
+    h.feed(11);
+    h.check(1, 1, 11);
+    BOOST_CHECK(h.no_output());
 }
