@@ -87,6 +87,8 @@ public:
      *     The number of bytes that has been saved so far
      *   - reason : str
      *     Description of the error (only present if it occurred).
+     *   - beamformed : bool
+     *     True for a dump of baseband beams (only present then).
      *
      * @note This function is never called directly.
      *
@@ -113,6 +115,8 @@ public:
      *     The number of bytes that has been saved so far
      *   - reason : str
      *     Description of the error (only present if it occurred).
+     *   - beamformed : bool
+     *     True for a dump of baseband beams (only present then).
      *
      * @note This function is never called directly.
      *
@@ -144,9 +148,11 @@ public:
      *   - file_path : string
      *     the path relative to the archiver root where the baseband files should be saved
      *   - beamformed : boolean, optional, default false
-     *     Dump the beams that `basebandDumpBeamformer` forms from the inputs, not the inputs
+     *     Dump the baseband beams that `basebandBeamReadout` keeps, not the inputs. A second
+     *     beamformed request with an `event_id` is refused.
      *   - beams : array of int, optional
-     *     With `beamformed`, the beams to dump. Default all that the stage forms.
+     *     With `beamformed`, the beams to dump. Default all. A request with beams and
+     *     without `beamformed` is refused.
      *
      * On successful completion, sends over `conn` a JSON dictionary with keys
      * frequency indexes handled on the node, with the values another dictionary
@@ -179,12 +185,15 @@ public:
     register_readout_stage(const std::vector<uint32_t>& freq_ids);
 
     /**
-     * @brief The readout manager of a frequency
+     * @brief Register the frequencies of a stage that reads out baseband beams
      *
-     * @param freq_id the frequency
-     * @return the manager, or nullptr if no readout stage registered the frequency
+     * As `register_readout_stage`, for the requests with `beamformed`.
+     *
+     * @param freq_ids the frequencies the stage reads out
+     * @return the readout manager of each of `freq_ids`, in the same order
      */
-    basebandReadoutManager* find_readout_manager(uint32_t freq_id);
+    std::vector<basebandReadoutManager*>
+    register_beam_readout_stage(const std::vector<uint32_t>& freq_ids);
 
 private:
     /// Constructor, not used directly
@@ -239,7 +248,6 @@ private:
         iterator begin() noexcept;
         iterator end() noexcept;
         basebandReadoutManager& operator[](const uint32_t& key);
-        iterator find(const uint32_t& key);
 
     private:
         std::mutex map_lock;
@@ -248,6 +256,9 @@ private:
 
     /// Map of registered readout stages, indexed by `freq_id`
     basebandReadoutRegistry readout_registry;
+
+    /// Map of registered beam readout stages, indexed by `freq_id`
+    basebandReadoutRegistry beam_readout_registry;
 
     prometheus::Counter& request_counter;
 };
