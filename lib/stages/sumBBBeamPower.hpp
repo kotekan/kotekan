@@ -17,7 +17,7 @@
 #include "json.hpp" // for json
 
 #include <cstddef> // for ptrdiff_t
-#include <cstdint> // for int32_t, int64_t, uint16_t
+#include <cstdint> // for int16_t, int32_t, int64_t
 #include <memory>  // for shared_ptr
 #include <mutex>   // for mutex
 #include <string>  // for string
@@ -45,8 +45,8 @@
  * samples per output time sample, and `beam_id` the beam's index in the input. A change of a
  * beam's settings ends its frame in the making, which is sent as it is, and the next input
  * frame starts another: the two can have the same `fpga_seq_num`, each 0 where the other has
- * values. The scaling of the time
- * axis in the array description is that of the input, whatever k is.
+ * values. The scaling of the time axis in the array description is that of the input,
+ * whatever k is.
  *
  * A value is the sum of the k input bins. An input bin with |J_X|^2 and |J_Y|^2 both 0 has no
  * valid sample; it and an input frame that did not arrive are left out, and the sum of the
