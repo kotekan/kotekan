@@ -1,16 +1,18 @@
 #include "basebandDumpBeamformer.hpp"
 
-#include "BasebandMetadata.hpp" // for BasebandMetadata
-#include "StageFactory.hpp"     // for REGISTER_KOTEKAN_STAGE, StageMakerTemplate
-#include "chordMetadata.hpp"    // for get_chord_metadata
-#include "kotekanLogging.hpp"   // for WARN, FATAL_ERROR
+#include "BasebandMetadata.hpp"   // for BasebandMetadata
+#include "StageFactory.hpp"       // for REGISTER_KOTEKAN_STAGE, StageMakerTemplate
+#include "basebandApiManager.hpp" // for basebandApiManager
+#include "chordMetadata.hpp"      // for get_chord_metadata
+#include "kotekanLogging.hpp"     // for WARN, FATAL_ERROR
 
 #include "fmt.hpp" // for format, fmt
 
-#include <algorithm>  // for clamp, copy_n, min
+#include <algorithm>  // for clamp, copy_n, fill_n, find, max, min
 #include <chrono>     // for duration
 #include <cstddef>    // for size_t
 #include <functional> // for bind
+#include <iterator>   // for next
 #include <memory>     // for static_pointer_cast
 #include <numeric>    // for iota
 #include <stdexcept>  // for runtime_error
@@ -73,6 +75,7 @@ basebandDumpBeamformer::basebandDumpBeamformer(Config& config, const std::string
     S_buffer->register_consumer(unique_name);
     out_buf->register_producer(unique_name);
 
+    held.resize(in_buf->num_frames);
     history_seq.assign(num_phase_frames, -1);
     history_A.resize(num_phase_frames * num_local_freq * 2 * beams.size() * num_dishes * 2);
     history_S.resize(num_phase_frames * num_local_freq * 2 * beams.size());
@@ -122,6 +125,8 @@ void basebandDumpBeamformer::keep_phases() {
                     FATAL_ERROR("The phases have {:d} frequencies, expected {:d}",
                                 frequency_channels.size(), num_local_freq);
             }
+            // The phases that a waiting frame needs, before they are replaced
+            hold_phases();
             const std::size_t slot = (seq / bb_phase_lifetime_in_samples) % num_phase_frames;
             const std::size_t A_stride = num_dishes * 2;
             std::int8_t* const A_slot =
@@ -145,18 +150,11 @@ void basebandDumpBeamformer::keep_phases() {
     }
 }
 
-std::int64_t basebandDumpBeamformer::get_phases(const std::int64_t seq, const std::uint32_t freq_id,
-                                                std::vector<std::int8_t>& A,
-                                                std::vector<std::int32_t>& S) {
-    std::unique_lock<std::mutex> lock(history_mutex);
-    history_cv.wait_for(lock, std::chrono::duration<double>(phase_wait_s),
-                        [&] { return stop_thread || seq < history_end; });
-    if (stop_thread || seq >= history_end)
-        return -1;
-
+std::shared_ptr<const basebandDumpBeamformer::Phases>
+basebandDumpBeamformer::copy_phases(const std::int64_t seq, const std::uint32_t freq_id) {
     const auto freq = std::find(frequency_channels.begin(), frequency_channels.end(), int(freq_id));
     if (freq == frequency_channels.end())
-        return -1;
+        return nullptr;
     const std::size_t f = freq - frequency_channels.begin();
 
     // The phase matrices need not start at a multiple of their lifetime
@@ -165,16 +163,63 @@ std::int64_t basebandDumpBeamformer::get_phases(const std::int64_t seq, const st
         const std::size_t slot = k % num_phase_frames;
         const std::int64_t slot_seq = history_seq[slot];
         if (slot_seq >= 0 && slot_seq <= seq && seq < slot_seq + bb_phase_lifetime_in_samples) {
+            // Frames of one frequency and time share their phases
+            std::weak_ptr<const Phases>& shared = held_phases[{slot_seq, f}];
+            if (auto phases = shared.lock())
+                return phases;
             const std::size_t num = 2 * beams.size();
             const std::size_t A_stride = num_dishes * 2;
-            A.assign(&history_A[(slot * num_local_freq + f) * num * A_stride],
-                     &history_A[(slot * num_local_freq + f) * num * A_stride] + num * A_stride);
-            S.assign(&history_S[(slot * num_local_freq + f) * num],
-                     &history_S[(slot * num_local_freq + f) * num] + num);
-            return slot_seq + bb_phase_lifetime_in_samples;
+            auto phases = std::make_shared<Phases>();
+            phases->seq = slot_seq;
+            phases->A.assign(&history_A[(slot * num_local_freq + f) * num * A_stride],
+                             &history_A[(slot * num_local_freq + f) * num * A_stride]
+                                 + num * A_stride);
+            phases->S.assign(&history_S[(slot * num_local_freq + f) * num],
+                             &history_S[(slot * num_local_freq + f) * num] + num);
+            shared = phases;
+            return phases;
         }
     }
-    return -1;
+    return nullptr;
+}
+
+std::shared_ptr<const basebandDumpBeamformer::Phases>
+basebandDumpBeamformer::get_phases(const std::int64_t seq, const std::uint32_t freq_id) {
+    std::unique_lock<std::mutex> lock(history_mutex);
+    history_cv.wait_for(lock, std::chrono::duration<double>(phase_wait_s),
+                        [&] { return stop_thread || seq < history_end; });
+    if (stop_thread || seq >= history_end)
+        return nullptr;
+    return copy_phases(seq, freq_id);
+}
+
+void basebandDumpBeamformer::hold_phases() {
+    for (auto it = held_phases.begin(); it != held_phases.end();)
+        it = it->second.expired() ? held_phases.erase(it) : std::next(it);
+
+    const std::int64_t frame_samples = in_buf->frame_size / (2 * num_dishes);
+    // The frames from num_taken on are full or empty until the dump thread takes them
+    for (hold_next = std::max(hold_next, num_taken); hold_next < num_taken + in_buf->num_frames;
+         ++hold_next) {
+        const int frame_id = hold_next % in_buf->num_frames;
+        if (in_buf->is_frame_empty(frame_id))
+            return;
+        const auto meta =
+            std::static_pointer_cast<BasebandMetadata>(in_buf->get_metadata(frame_id));
+        const std::int64_t end =
+            meta->frame_fpga_seq + std::clamp<std::int64_t>(meta->valid_to, 0, frame_samples);
+        // A frame that ends past the newest phases is held when they are there
+        if (end > history_end)
+            return;
+        held[frame_id].clear();
+        for (std::int64_t seq = meta->frame_fpga_seq; seq < end;) {
+            const auto phases = copy_phases(seq, meta->freq_id);
+            if (!phases)
+                break;
+            held[frame_id].push_back(phases);
+            seq = phases->seq + bb_phase_lifetime_in_samples;
+        }
+    }
 }
 
 void basebandDumpBeamformer::form_beams(const std::uint8_t* const E, const std::int8_t* const A,
@@ -217,9 +262,6 @@ void basebandDumpBeamformer::form_beams(const std::uint8_t* const E, const std::
 void basebandDumpBeamformer::dump_thread() {
     const int num_beams = beams.size();
     const std::int64_t frame_samples = in_buf->frame_size / (2 * num_dishes);
-    std::vector<std::int8_t> A;
-    std::vector<std::int32_t> S;
-
     int out_frame_id = 0;
     for (int in_frame_id = 0; !stop_thread; in_frame_id = (in_frame_id + 1) % in_buf->num_frames) {
         const std::uint8_t* const in_frame = in_buf->wait_for_full_frame(unique_name, in_frame_id);
@@ -228,24 +270,53 @@ void basebandDumpBeamformer::dump_thread() {
         const auto in_meta =
             std::static_pointer_cast<BasebandMetadata>(in_buf->get_metadata(in_frame_id));
 
+        // The phases of the frame are held while it waits here
         std::int8_t* const out_frame =
             (std::int8_t*)out_buf->wait_for_empty_frame(unique_name, out_frame_id);
         if (!out_frame)
             break;
+        std::vector<std::shared_ptr<const Phases>> frame_phases;
+        {
+            std::lock_guard<std::mutex> lock(history_mutex);
+            frame_phases.swap(held[in_frame_id]);
+            ++num_taken;
+        }
 
-        // The samples past valid_to are padding, 0 + 0i, and give beams of 0
+        // The samples past valid_to are padding, and their beams are 0
+        const std::int64_t num_valid =
+            std::clamp<std::int64_t>(in_meta->valid_to, 0, frame_samples);
         bool have_phases = true;
-        for (std::int64_t t = 0; t < frame_samples && have_phases;) {
+        for (std::int64_t t = 0; t < num_valid;) {
             const std::int64_t seq = in_meta->frame_fpga_seq + t;
-            const std::int64_t end = get_phases(seq, in_meta->freq_id, A, S);
-            if (end < 0) {
+            std::shared_ptr<const Phases> phases;
+            for (const auto& held_for_frame : frame_phases)
+                if (held_for_frame->seq <= seq
+                    && seq < held_for_frame->seq + bb_phase_lifetime_in_samples)
+                    phases = held_for_frame;
+            if (!phases)
+                phases = get_phases(seq, in_meta->freq_id);
+            if (!phases) {
                 have_phases = false;
                 break;
             }
-            const std::int64_t num = std::min(end - seq, frame_samples - t);
-            form_beams(in_frame + t * 2 * num_dishes, A.data(), S.data(), out_frame, num, num_beams,
-                       num_dishes, frame_samples, t);
+            const std::int64_t num =
+                std::min(phases->seq + bb_phase_lifetime_in_samples - seq, num_valid - t);
+            form_beams(in_frame + t * 2 * num_dishes, phases->A.data(), phases->S.data(), out_frame,
+                       num, num_beams, num_dishes, frame_samples, t);
             t += num;
+        }
+        for (int bp = 0; bp < num_beams * 2; ++bp)
+            std::fill_n(out_frame + (bp * frame_samples + num_valid) * 2,
+                        (frame_samples - num_valid) * 2, 0);
+
+        if (!stop_thread) {
+            auto* const readout =
+                kotekan::basebandApiManager::instance().find_readout_manager(in_meta->freq_id);
+            if (readout)
+                readout->beam_frame_done(in_meta->event_id, num_valid * 2 * num_dishes,
+                                         in_meta->frame_fpga_seq + num_valid
+                                             >= std::int64_t(in_meta->event_end_fpga),
+                                         have_phases ? "" : "No phases to form the beams with.");
         }
 
         if (have_phases) {

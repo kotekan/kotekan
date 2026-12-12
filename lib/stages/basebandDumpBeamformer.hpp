@@ -13,9 +13,13 @@
 #include "prometheusMetrics.hpp" // for MetricFamily, Counter
 
 #include <condition_variable> // for condition_variable
+#include <cstddef>            // for size_t
 #include <cstdint>            // for int64_t, int8_t, int32_t
+#include <map>                // for map
+#include <memory>             // for shared_ptr, weak_ptr
 #include <mutex>              // for mutex
 #include <string>             // for string
+#include <utility>            // for pair
 #include <vector>             // for vector
 
 /**
@@ -30,8 +34,13 @@
  * gains and bad inputs.
  *
  * A dump frame that arrives before the phases of its time waits for them, up to
- * ``phase_wait_s``. A frame whose phases are not there, or whose frequency calcBBPhase does
+ * ``phase_wait_s``. The phases of a frame that waits in ``in_buf`` are held for it, however
+ * long it waits. A frame whose phases are not there, or whose frequency calcBBPhase does
  * not make phases for, is dropped.
+ *
+ * The stage reports each frame to the readout manager of its frequency: the dump of a
+ * frequency is done when the beams of its last frame are formed, and is an error if a frame
+ * was dropped.
  *
  * @par Buffers
  * @buffer in_buf Dump frames from basebandReadout's ``beam_buf``
@@ -52,11 +61,9 @@
  * @conf bb_num_beams                 Int. Number of beams in the phases.
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
  * @conf num_phase_frames             Int. How many phase matrices to keep. This must cover
- *                                    the baseband ring and the time a dump frame waits in
- *                                    ``in_buf``, which is up to the time this stage takes
- *                                    for a whole dump: a frame older than the kept phases
- *                                    is dropped, with a warning, after basebandReadout has
- *                                    reported the dump as done.
+ *                                    the baseband ring and the time basebandReadout takes
+ *                                    to copy a dump out of it: a frame that reaches
+ *                                    ``in_buf`` after its phases were replaced is dropped.
  * @conf beams                        Array of int, default all. The beams to form.
  * @conf phase_wait_s                 Float, default 10. How long a dump frame waits for
  *                                    phases that calcBBPhase has not made yet.
@@ -99,17 +106,32 @@ private:
     /// Forms the beams of the dump frames
     void dump_thread();
 
+    /// The phases and scales of one frequency from one phase matrix
+    struct Phases {
+        /// The first FPGA sample they cover
+        std::int64_t seq;
+        /// The phases, [P][B][D][C] of the beams of ``beams``
+        std::vector<std::int8_t> A;
+        /// The scales, [P][B]
+        std::vector<std::int32_t> S;
+    };
+
     /**
      * @brief Copy the phases and scales of one frequency at one time out of the history.
      *
+     * Call it with the history locked.
+     *
      * @param seq the FPGA sample
      * @param freq_id the frequency channel
-     * @param A the phases, [P][B][D][C] of the beams of ``beams``
-     * @param S the scales, [P][B]
-     * @return The first FPGA sample after the ones these phases cover, or -1 without phases
+     * @return The phases, or nullptr if the history does not have them
      */
-    std::int64_t get_phases(std::int64_t seq, std::uint32_t freq_id, std::vector<std::int8_t>& A,
-                            std::vector<std::int32_t>& S);
+    std::shared_ptr<const Phases> copy_phases(std::int64_t seq, std::uint32_t freq_id);
+
+    /// As copy_phases, after a wait of up to ``phase_wait_s`` for phases not made yet
+    std::shared_ptr<const Phases> get_phases(std::int64_t seq, std::uint32_t freq_id);
+
+    /// Hold the phases of the frames that wait in ``in_buf``. Call it with the history locked.
+    void hold_phases();
 
     const int num_dishes;
     const int num_local_freq;
@@ -136,6 +158,14 @@ private:
     std::int64_t history_end = -1;
     /// The frequency channel of each frequency of the phases
     std::vector<int> frequency_channels;
+    /// The phases held for each frame of ``in_buf``
+    std::vector<std::vector<std::shared_ptr<const Phases>>> held;
+    /// The held phases by first FPGA sample and frequency, which frames share
+    std::map<std::pair<std::int64_t, std::size_t>, std::weak_ptr<const Phases>> held_phases;
+    /// How many frames of ``in_buf`` the dump thread has taken, and the count of the first
+    /// one whose phases are not held yet
+    std::int64_t num_taken = 0;
+    std::int64_t hold_next = 0;
 
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& frame_counter;
 };
