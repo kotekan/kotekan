@@ -362,8 +362,9 @@ send_bb_pointing:
 {% endfor %}
 
 ## Triggered dumps of the beams ##
-# A POST /baseband request with "beamformed": true gives the beams of the dump's samples in
-# place of the inputs. basebandReadout copies the dump into a staging buffer,
+# A POST /baseband request with "beamformed": true gives beams of the dump's samples in
+# place of the inputs: the beams of its "beams" list, e.g. [3], or all 16 without one. A dump
+# of all 16 takes 6 min and 17.5 GiB a node, a dump of one beam a sixteenth of that. basebandReadout copies the dump into a staging buffer,
 # basebandDumpBeamformer forms the beams on one core per half with the phases and scales the
 # GPU had at the time of each sample, and bufferSend sends them to the baseband receiver
 # (recv_baseband.j2), which writes them under beams/triggered. The pointings of that time are
@@ -385,14 +386,14 @@ baseband_beam_staging_buffer{{ n.sfx }}:
     numa_node: {{ n.id }}
 {%- endif %}
 
-# int8 [bb_num_beams, 2, baseband_samples_per_frame, 2] {B, P, T, C}, one frequency per
-# frame with the BasebandMetadata of its dump frame. The samples past valid_to are 0.
+# int8 [2, baseband_samples_per_frame, 2] {P, T, C}, one beam of one frequency per frame,
+# with the BasebandMetadata of its dump frame and the beam. The samples past valid_to are 0.
 baseband_beam_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
-    num_frames: num_local_freq
+    num_frames: {{ bb_num_beams }} * num_local_freq
     value_type: int8
-    extents: [{{ bb_num_beams }}, 2, {{ baseband_samples_per_frame }}, 2]
-    dimnames: ["B", "P", "T", "C"]
+    extents: [2, {{ baseband_samples_per_frame }}, 2]
+    dimnames: ["P", "T", "C"]
     metadata_pool: baseband_pool
 {%- if n.id %}
     numa_node: {{ n.id }}

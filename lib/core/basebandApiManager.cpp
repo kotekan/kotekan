@@ -242,6 +242,10 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         const double dm = request["dm"];
         const double dm_error = request["dm_error"];
         const bool beamformed = request.value("beamformed", false);
+        const std::vector<int> beams = request.value("beams", std::vector<int>{});
+        for (const int beam : beams)
+            if (beam < 0)
+                throw std::runtime_error("a beam of the request is negative");
 
         json response = json::object({});
         auto registry_lock = readout_registry.lock();
@@ -255,7 +259,7 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
             const auto readout_slice =
                 translate_trigger(start_fpga, duration_fpga, dm, dm_error, freq_id);
             readout_entry.add({event_id, readout_slice.start_fpga, readout_slice.length_fpga,
-                               file_path, readout_file_name, beamformed, now});
+                               file_path, readout_file_name, beamformed, beams, now});
             response[std::to_string(freq_id)] = json{{"file_name", readout_file_name},
                                                      {"start_fpga", readout_slice.start_fpga},
                                                      {"length_fpga", readout_slice.length_fpga}};

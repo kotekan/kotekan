@@ -180,7 +180,7 @@ baseband_pool:
     kotekan_metadata_pool: BasebandMetadata
     # With the beams, also for the staging buffer of a dump of the beams and for the beams
     # (bb.j2)
-    num_metadata_objects: 2 * {{ baseband_output_buffer_depth }}{% if bb_enabled %} + 2 * {{ num_local_freq * ((baseband_max_dump_samples - 1) // baseband_samples_per_frame + 2) }}{% endif %}
+    num_metadata_objects: 2 * {{ baseband_output_buffer_depth }}{% if bb_enabled %} + 2 * {{ num_local_freq * ((baseband_max_dump_samples - 1) // baseband_samples_per_frame + 1 + bb_num_beams) }}{% endif %}
 
 n2_pool:
     kotekan_metadata_pool: N2Metadata

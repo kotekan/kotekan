@@ -41,6 +41,8 @@ struct basebandRequest {
     std::string file_name;
     /// Dump the beams formed from the inputs, not the inputs
     bool beamformed = false;
+    /// The beams to dump, all that basebandDumpBeamformer forms if empty
+    std::vector<int> beams = {};
     /// Time when the request was received
     std::chrono::system_clock::time_point received = std::chrono::system_clock::now();
 };
