@@ -105,10 +105,16 @@ static std::vector<uint8_t> feed_dump(Buffer& in, int id, int freq_idx, int64_t 
     return E;
 }
 
-// Wait for the next output frame and compare it with the beams of `E`, worked out sample by
-// sample with complex numbers
-static void check_beams(Buffer& out, int id, const std::vector<uint8_t>& E, int freq_idx,
-                        int64_t seq, int64_t valid_to, uint64_t event_id = 7) {
+// The next output frame
+static int next_out = 0;
+// Over all the frames compared
+static int num_saturated = 0, num_nonzero = 0;
+
+// Wait for the next output frame and compare it with the beam `beam` of `E`, worked out sample
+// by sample with complex numbers
+static void check_beam(Buffer& out, int beam, const std::vector<uint8_t>& E, int freq_idx,
+                       int64_t seq, int64_t valid_to, uint64_t event_id) {
+    const int id = next_out++ % out.num_frames;
     timespec timeout;
     clock_gettime(CLOCK_REALTIME, &timeout);
     timeout.tv_sec += 5;
@@ -119,14 +125,15 @@ static void check_beams(Buffer& out, int id, const std::vector<uint8_t>& E, int 
     BOOST_CHECK_EQUAL(int(meta->freq_id), freq_ids[freq_idx]);
     BOOST_CHECK_EQUAL(meta->frame_fpga_seq, seq);
     BOOST_CHECK_EQUAL(meta->valid_to, valid_to);
+    BOOST_CHECK_EQUAL(meta->beam, beam);
 
-    int num_wrong = 0, num_saturated = 0, num_nonzero = 0;
-    for (int b = 0; b < int(beams.size()); ++b) {
+    int num_wrong = 0;
+    {
         for (int p = 0; p < 2; ++p) {
             for (int64_t t = 0; t < frame_samples; ++t) {
                 const int phase_index = (seq + t - seq0) / lifetime;
                 const auto& A = all_A.at(phase_index);
-                const int fpb = (freq_idx * 2 + p) * num_beams + beams[b];
+                const int fpb = (freq_idx * 2 + p) * num_beams + beam;
                 std::complex<double> sum = 0;
                 for (int d = 0; d < num_dishes; ++d) {
                     const uint8_t e = E[(t * 2 + p) * num_dishes + d];
@@ -138,7 +145,7 @@ static void check_beams(Buffer& out, int id, const std::vector<uint8_t>& E, int 
                 const double scale = all_S.at(phase_index)[fpb] / 16777216.;
                 const double re = std::clamp(std::floor(sum.real() * scale + 0.5), -127., 127.);
                 const double im = std::clamp(std::floor(sum.imag() * scale + 0.5), -127., 127.);
-                const int8_t* j = J + ((b * 2 + p) * frame_samples + t) * 2;
+                const int8_t* j = J + (p * frame_samples + t) * 2;
                 num_wrong += j[0] != re || j[1] != im;
                 num_saturated += std::abs(re) == 127;
                 num_nonzero += re != 0;
@@ -148,17 +155,22 @@ static void check_beams(Buffer& out, int id, const std::vector<uint8_t>& E, int 
         }
     }
     BOOST_CHECK_EQUAL(num_wrong, 0);
-    // The comparison covers saturated and unsaturated samples
-    BOOST_CHECK_GT(num_saturated, 0);
-    BOOST_CHECK_GT(num_nonzero, 2 * num_saturated);
     out.mark_frame_empty("test", id);
+}
+
+// The output frames of one dump frame: one for each beam of `dump_beams`, in that order
+static void check_beams(Buffer& out, const std::vector<uint8_t>& E, int freq_idx, int64_t seq,
+                        int64_t valid_to, uint64_t event_id = 7,
+                        const std::vector<int>& dump_beams = beams) {
+    for (const int beam : dump_beams)
+        check_beam(out, beam, E, freq_idx, seq, valid_to, event_id);
 }
 
 // Queue the dump of beams of an event at a frequency as basebandReadout leaves it once it
 // has copied `num_samples` samples
 static void start_dump(kotekan::basebandReadoutManager& readout, uint64_t event_id,
-                       int64_t num_samples) {
-    readout.add({event_id, 0, num_samples, "", "", true});
+                       int64_t num_samples, const std::vector<int>& dump_beams = {}) {
+    readout.add({event_id, 0, num_samples, "", "", true, dump_beams});
     auto next = readout.get_next_waiting_request();
     BOOST_REQUIRE(next);
     std::lock_guard<std::mutex> lock(next->second);
@@ -227,8 +239,8 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
                  "standard", 0, false, false, std::vector<int>{}, true);
     Buffer S_buf(2, num_freq * 2 * num_beams * 4, pools["chord_pool"], "scale", "standard", 0,
                  false, false, std::vector<int>{}, true);
-    Buffer out(4, frame_samples * beams.size() * 4, pools["baseband_pool"], "beams", "standard", 0,
-               false, false, std::vector<int>{}, true);
+    Buffer out(8, frame_samples * 4, pools["baseband_pool"], "beams", "standard", 0, false, false,
+               std::vector<int>{}, true);
     in.register_producer("test");
     A_buf.register_producer("test");
     S_buf.register_producer("test");
@@ -250,7 +262,7 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     // A frame over three phase matrices, with padding at its end
     const int64_t seq1 = seq0 + 40;
     auto E = feed_dump(in, 0, 1, seq1, 90);
-    check_beams(out, 0, E, 1, seq1, 90);
+    check_beams(out, E, 1, seq1, 90);
 
     // A frame that ends past the newest phases waits for them
     const int64_t seq2 = seq0 + 3 * lifetime - 10;
@@ -260,17 +272,17 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     timeout.tv_nsec += 200000000;
     timeout.tv_sec += timeout.tv_nsec / 1000000000;
     timeout.tv_nsec %= 1000000000;
-    BOOST_CHECK_NE(out.wait_for_full_frame_timeout("test", 1, timeout), 0);
+    BOOST_CHECK_NE(out.wait_for_full_frame_timeout("test", next_out, timeout), 0);
     while (num_phases < 5)
         feed_phases(A_buf, S_buf, num_phases++);
-    check_beams(out, 1, E, 0, seq2, frame_samples);
+    check_beams(out, E, 0, seq2, frame_samples);
 
     // The stage keeps four phase matrices: a frame from before them is dropped. The frame
     // after it comes out.
     feed_dump(in, 2, 0, seq0, frame_samples);
     const int64_t seq3 = seq0 + 2 * lifetime;
     E = feed_dump(in, 3, 0, seq3, frame_samples);
-    check_beams(out, 2, E, 0, seq3, frame_samples);
+    check_beams(out, E, 0, seq3, frame_samples);
     BOOST_CHECK_EQUAL(num_dropped(), 1);
 
     // Four frames fill the output, so the two after them wait in the input. Their phases
@@ -284,7 +296,7 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     while (num_phases < 10)
         feed_phases(A_buf, S_buf, num_phases++);
     for (int i = 0; i < 6; ++i)
-        check_beams(out, (3 + i) % 4, waiting[i], i % 2, i < 4 ? seq3 : seq4, frame_samples);
+        check_beams(out, waiting[i], i % 2, i < 4 ? seq3 : seq4, frame_samples);
 
     // The dump of a frequency is done when the beams of its last frame are formed
     auto& readout =
@@ -294,12 +306,12 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     const int64_t last_samples = 50;
     start_dump(readout, 8, frame_samples + last_samples);
     E = feed_dump(in, 2, 0, seq5, frame_samples, 8, seq5 + frame_samples + last_samples);
-    check_beams(out, 1, E, 0, seq5, frame_samples, 8);
+    check_beams(out, E, 0, seq5, frame_samples, 8);
     BOOST_CHECK(readout.find(8)->state == State::INPROGRESS);
     BOOST_CHECK_EQUAL(readout.find(8)->bytes_remaining, last_samples * 2 * num_dishes);
     E = feed_dump(in, 3, 0, seq5 + frame_samples, last_samples, 8,
                   seq5 + frame_samples + last_samples);
-    check_beams(out, 2, E, 0, seq5 + frame_samples, last_samples, 8);
+    check_beams(out, E, 0, seq5 + frame_samples, last_samples, 8);
     BOOST_CHECK(readout.find(8)->state == State::DONE);
     BOOST_CHECK_EQUAL(readout.find(8)->bytes_remaining, 0);
     BOOST_CHECK(readout.find(8)->finished != nullptr);
@@ -311,21 +323,40 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     BOOST_CHECK(wait_ended(readout, 9).state == State::ERROR);
     BOOST_CHECK_EQUAL(readout.find(9)->reason, "No phases to form the beams with.");
     E = feed_dump(in, 1, 0, seq5, frame_samples, 9, seq5 + frame_samples);
-    check_beams(out, 3, E, 0, seq5, frame_samples, 9);
+    check_beams(out, E, 0, seq5, frame_samples, 9);
     BOOST_CHECK(readout.find(9)->state == State::ERROR);
     BOOST_CHECK_EQUAL(num_dropped(), 2);
+
+    // A request can name its beams: one frame for each, in its order. A beam the stage does
+    // not form is an error.
+    start_dump(readout, 12, 2 * frame_samples, {0});
+    E = feed_dump(in, 2, 0, seq5, frame_samples, 12, seq5 + 2 * frame_samples);
+    check_beams(out, E, 0, seq5, frame_samples, 12, {0});
+    start_dump(readout, 13, frame_samples, {0, 2});
+    E = feed_dump(in, 3, 0, seq5, frame_samples, 13, seq5 + frame_samples);
+    check_beams(out, E, 0, seq5, frame_samples, 13, {0, 2});
+    BOOST_CHECK(wait_ended(readout, 13).state == State::DONE);
+    start_dump(readout, 14, frame_samples, {1});
+    feed_dump(in, 0, 0, seq5, frame_samples, 14, seq5 + frame_samples);
+    BOOST_CHECK(wait_ended(readout, 14).state == State::ERROR);
+    BOOST_CHECK_EQUAL(readout.find(14)->reason, "The stage does not form a beam of the request.");
+    BOOST_CHECK_EQUAL(num_dropped(), 3);
 
     // So is one with a frame whose phases do not come within phase_wait_s
     const int64_t seq6 = seq0 + 100 * lifetime;
     start_dump(readout, 10, frame_samples);
-    feed_dump(in, 2, 0, seq6, frame_samples, 10, seq6 + frame_samples);
+    feed_dump(in, 1, 0, seq6, frame_samples, 10, seq6 + frame_samples);
     BOOST_CHECK(readout.find(10)->state == State::INPROGRESS);
     BOOST_CHECK(wait_ended(readout, 10).state == State::ERROR);
-    BOOST_CHECK_EQUAL(num_dropped(), 3);
+    BOOST_CHECK_EQUAL(num_dropped(), 4);
+
+    // The comparisons covered saturated and unsaturated samples
+    BOOST_CHECK_GT(num_saturated, 0);
+    BOOST_CHECK_GT(num_nonzero, 2 * num_saturated);
 
     // A shutdown ends the wait for phases, and the frame is not counted as dropped
     start_dump(readout, 11, frame_samples);
-    feed_dump(in, 3, 0, seq6, frame_samples, 11, seq6 + frame_samples);
+    feed_dump(in, 2, 0, seq6, frame_samples, 11, seq6 + frame_samples);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto stop_time = std::chrono::steady_clock::now();
     stage.stop();
@@ -335,5 +366,5 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     BOOST_CHECK_LT(
         std::chrono::duration<double>(std::chrono::steady_clock::now() - stop_time).count(), 0.5);
     BOOST_CHECK(readout.find(11)->state == State::INPROGRESS);
-    BOOST_CHECK_EQUAL(num_dropped(), 3);
+    BOOST_CHECK_EQUAL(num_dropped(), 4);
 }

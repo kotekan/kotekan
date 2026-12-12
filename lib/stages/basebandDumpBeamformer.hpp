@@ -52,9 +52,11 @@
  * @buffer bb_scale The scales from calcBBPhase
  *         @buffer_format int32 [Tbb=1][F][P][B]
  *         @buffer_metadata chordMetadata
- * @buffer out_buf The beams of ``beams``, in that order, for the samples of one input frame
- *         @buffer_format int8 [B][P][T][C], C = (real, imaginary)
- *         @buffer_metadata BasebandMetadata, copied from the input frame
+ * @buffer out_buf One beam for the samples of one input frame. An input frame gives a frame
+ *         for each beam of its request, in the request's order, or for each of ``beams`` if
+ *         the request names none. A request for a beam that is not in ``beams`` is an error.
+ *         @buffer_format int8 [P][T][C], C = (real, imaginary)
+ *         @buffer_metadata BasebandMetadata, copied from the input frame, with the beam
  *
  * @conf num_elements                 Int. Number of inputs, dishes times polarizations.
  * @conf num_local_freq               Int. Number of frequencies in the phases.
@@ -64,7 +66,8 @@
  *                                    the baseband ring and the time basebandReadout takes
  *                                    to copy a dump out of it: a frame that reaches
  *                                    ``in_buf`` after its phases were replaced is dropped.
- * @conf beams                        Array of int, default all. The beams to form.
+ * @conf beams                        Array of int, default all. The beams that can be
+ *                                    formed: the stage keeps the phases of these.
  * @conf phase_wait_s                 Float, default 10. How long a dump frame waits for
  *                                    phases that calcBBPhase has not made yet.
  *
@@ -82,22 +85,23 @@ public:
     void main_thread() override;
 
     /**
-     * @brief Form beams from the samples of one frequency.
+     * @brief Form a beam from the samples of one frequency.
      *
      * @param E the samples, int4x2_swapped_withoffset [T][P][D]
      * @param A the phases of that frequency, int8 [P][B][D][C]
      * @param S the scales of that frequency, [P][B]
-     * @param J the beams, int8 [B][P][T][C] with ``frame_samples`` on the T axis; only the
+     * @param J the beam, int8 [P][T][C] with ``frame_samples`` on the T axis; only the
      *          samples from ``sample0`` on are written
      * @param num_samples   the length of the T axis of E
      * @param num_beams     the length of the B axes
+     * @param beam          the beam to form, an index on the B axes
      * @param num_dishes    the length of the D axes
      * @param frame_samples the length of the T axis of J
      * @param sample0       where on the T axis of J the samples of E go
      */
     static void form_beams(const std::uint8_t* E, const std::int8_t* A, const std::int32_t* S,
-                           std::int8_t* J, std::int64_t num_samples, int num_beams, int num_dishes,
-                           std::int64_t frame_samples, std::int64_t sample0);
+                           std::int8_t* J, std::int64_t num_samples, int num_beams, int beam,
+                           int num_dishes, std::int64_t frame_samples, std::int64_t sample0);
 
 private:
     /// Keeps the phases and scales as they come, until shutdown
