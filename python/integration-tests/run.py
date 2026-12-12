@@ -2,8 +2,8 @@
 """Run one X-engine integration test: run kotekan with the test's jinja variables, then check
 the written output. See docs/sphinx/dev/dev_integration_tests.rst.
 
-A test module defines either `VARIANTS`, each run and checked on its own, or `RUNS`,
-which are all run before one check compares them.
+A test module defines `VARIANTS` or `variants(config)` for independent runs.
+For a comparison it defines `RUNS`, which all run before one check compares them.
 A variant can also POST to kotekan's REST server while it runs: `posts(tel, config, variant)`
 returns a list of (delay, endpoint, payload), each posted `delay` seconds after the server
 answers. If the module defines `MEMORY_INTERVAL`, kotekan's
@@ -16,6 +16,7 @@ Example:
 """
 
 import argparse
+import glob
 import importlib
 import json
 import math
@@ -208,9 +209,23 @@ def main():
         if args.variant:
             parser.error(f"--variant: check_{args.test} compares all of its runs")
         return 0 if run_compared(args, test) else 1
-    all_variants = args.variant or test.VARIANTS
+    if hasattr(test, "variants"):
+        if args.check_only:
+            prefix = os.path.join(args.out, f"{args.tel}_{args.test}_")
+            pattern = glob.escape(args.variant[0]) if args.variant else "*"
+            saved = sorted(glob.glob(glob.escape(prefix) + pattern + ".yaml"))
+            if not saved:
+                parser.error(f"no saved config for {args.tel} {args.test}")
+            with open(saved[0]) as f:
+                config = yaml.safe_load(f)
+        else:
+            config = render_config(args.tel, {})
+        variants = test.variants(config)
+    else:
+        variants = test.VARIANTS
+    all_variants = args.variant or variants
     for variant in all_variants:
-        if variant not in test.VARIANTS and not (
+        if variant not in variants and not (
             args.test == "longrun" and variant == "short"
         ):
             parser.error(f"unknown {args.test} variant {variant}")

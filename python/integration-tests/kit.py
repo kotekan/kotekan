@@ -590,6 +590,23 @@ def geometric_phases(config, direction, frequencies):
     return np.exp(-2j * np.pi * np.outer(frequencies, delay)) * exists
 
 
+def array_factor(config, directions, beam_direction, frequencies, weights=None):
+    """The response AF = Σ_d w_d exp(2πi ν (τ_d(n_b) - τ_d(n))) [F, N] of a beam steered at
+    `beam_direction` n_b (calcBBPhase) to a unit tone from each of `directions` [N, 2] at
+    `frequencies` [F] (Hz), with the delays of `geometric_delay`. The weights w_d [D] default to
+    1; Missing dishes get 0."""
+    pos, exists = dish_positions(config)
+    w = exists * (1.0 if weights is None else np.asarray(weights))
+    n = np.array([direction_vector(d) for d in np.atleast_2d(directions)])  # [N, 3]
+    delay = geometric_delay(
+        config, direction_vector(beam_direction), pos
+    ) - geometric_delay(
+        config, n, pos
+    )  # [N, D]
+    nus = np.atleast_1d(np.asarray(frequencies, dtype=float))
+    return np.array([np.exp(2j * np.pi * nu * delay) @ w for nu in nus])
+
+
 def grid_beam_direction(config, prefix, bx, by):
     """The position of beam (bx, by) of a `grid_degrees` beam grid (setBBBeams, setFRBBeams)
     with `<prefix>_num_beams_x`, `<prefix>_beam_separation_x` etc."""
@@ -637,6 +654,64 @@ def fine_channels(config, schedule=None):
     return slots
 
 
+def frb2_frequencies(config, schedule=None):
+    """Sky frequency at each output bin centre, in baseband order."""
+    return np.array(
+        [
+            sky_frequency(config, chan, (u + 0.5) / U - 0.5)
+            for chan, U, u in fine_channels(config, schedule)
+        ],
+        dtype=np.float32,
+    )
+
+
+def frb2_ufunc(M, theta):
+    """U(p, M, θ) [..., 2M] (float32) for p = 0..2M-1 and θ [...] (float32) as
+    cudaCalcFRB2WeightsKernel.cu computes it: (1/M) Σ_{s=0..M} A_s cos(π (2θ - p) s / M) with
+    A_0 = A_M = 1/2 and A_s = 1 otherwise, by the cosine recurrence in float32 (fmaf emulated in
+    float64)."""
+    f32 = np.float32
+    x = (
+        f32(2) * np.asarray(theta, f32)[..., None] - np.arange(2 * M, dtype=f32)
+    ) / f32(M)
+    c1 = np.cos(np.pi * x.astype(float)).astype(f32)
+    two_c1 = (2 * c1).astype(float)
+    cprev, ccur = np.ones_like(c1), c1
+    acc = np.full_like(c1, 0.5)
+    for _ in range(1, M):
+        acc = acc + ccur
+        cprev, ccur = ccur, (two_c1 * ccur - cprev).astype(f32)
+    return (acc + f32(0.5) * ccur) / f32(M)
+
+
+def frb2_weights(config, beam_positions, frequencies):
+    """The FRB2 weights W2 [F, R, Q, P] (float16) of cudaCalcFRB2Weights for beams at
+    `beam_positions` [R, 2] and `frequencies` [F] (Hz): W2 = U(p, M, θ_M) U(q, N, θ_N) with
+    θ_M = M (n·σ_M) ν / c (float32), σ_M the dish separation along M (grid x, or grid y with
+    `frb1_swap_MN`) times -zone_sign, and U (`frb2_ufunc`) as the kernel computes it. The result has F R P Q
+    elements: pass subsets of the beams or frequencies for large arrays."""
+    tel = config["telescope"]
+    sep = [
+        np.float32(-zone_sign(config) * tel["dish_separation_x_m"]),
+        np.float32(-zone_sign(config) * tel["dish_separation_y_m"]),
+    ]
+    num = [value(config, "num_dishes_x"), value(config, "num_dishes_y")]
+    axis_M, axis_N = (1, 0) if frb1_swap_MN(config) else (0, 1)
+    positions = np.asarray(beam_positions, dtype=np.float32)
+    wavelength = np.float32(C0) / np.asarray(frequencies, dtype=np.float32)  # [F]
+
+    def u_func(axis):
+        theta = (
+            np.float32(num[axis])
+            * (positions[:, axis] * sep[axis])
+            / wavelength[:, None]
+        )
+        return frb2_ufunc(num[axis], theta)  # [F, R, 2M]
+
+    up, uq = u_func(axis_M), u_func(axis_N)
+    return (uq[..., :, None] * up[..., None, :]).astype(np.float16)
+
+
 def frb1_cells(config):
     """The dish at every FRB1 grid cell [N, M], placed as setFRB1Phase places them
     (kotekan::frb_dish_index_at_location): ArrayDishes at their grid indices, the other dishes
@@ -660,6 +735,62 @@ def frb1_cells(config):
         "frb1 cells: dishes missing",
     )
     return cell.T if frb1_swap_MN(config) else cell
+
+
+def frb1_grid(config):
+    """The cell positions g [N, M, 3] that the FRB1 and FRB2 beamformers assume (m σ_M + n σ_N
+    in the grid frame), and which cells hold an existing dish [N, M]."""
+    tel = config["telescope"]
+    cell = frb1_cells(config)
+    pos, exists = dish_positions(config)
+    valid = cell < len(exists)
+    valid[valid] = exists[cell[valid]]
+    sep = np.diag(
+        [float(tel["dish_separation_x_m"]), float(tel["dish_separation_y_m"]), 0]
+    )
+    sigma_M, sigma_N = (sep[1], sep[0]) if frb1_swap_MN(config) else (sep[0], sep[1])
+    n, m = np.indices(cell.shape)
+    return m[..., None] * sigma_M + n[..., None] * sigma_N, valid
+
+
+def frb1_field(config, frequencies, directions):
+    """The FRB1 beam voltages F [L, Q, P] for unit plane waves from `directions` [L, 2] (or one
+    direction) at `frequencies` [L] (Hz) in every existing dish, with unit weights W: the
+    spatial FFT of the FRB1 kernels, F[q, p] = Σ_{n,m} exp(iπ (p m / M + q n / N))
+    exp(-2πi ν τ_d), τ_d the delay (`geometric_delay`) of the dish in cell (n, m)
+    (`frb1_cells`). Beam p peaks at -zone_sign 2θ_M mod 2M (check_phases)."""
+    cell = frb1_cells(config)
+    pos, _ = dish_positions(config)
+    _, valid = frb1_grid(config)
+    N, M = cell.shape
+    nus = np.atleast_1d(np.asarray(frequencies, dtype=float))
+    n = np.array([direction_vector(d) for d in np.atleast_2d(directions)])
+    delay = np.zeros((len(n), N, M))
+    delay[:, valid] = geometric_delay(config, n, pos[cell[valid]])
+    field = valid * np.exp(-2j * np.pi * nus[:, None, None] * delay)  # [L, N, M]
+    return np.fft.ifft2(field, s=(2 * N, 2 * M)) * (4 * M * N)
+
+
+def frb2_response(config, beam_positions, beam_frequencies, directions, frequencies):
+    """The response |AF|² [F, R] of FRB2 beams at `beam_positions` [R, 2] to unit plane waves
+    from `directions` [F, 2] (or one direction) at `frequencies` [F] (Hz) in every existing
+    dish: a beam steered at n_b on the FRB1 grid with unit weights,
+    AF = Σ_cells exp(2πi (ν_b n_b·g - ν n·r_d) / c), g the cell position (`frb1_grid`), r_d the
+    dish position, ν_b `beam_frequencies` [F], the frequencies the FRB2 weights use. FRB2
+    interpolates FRB1 exactly up to the float16 weights, so this is its response."""
+    cell = frb1_cells(config)
+    pos, _ = dish_positions(config)
+    grid, valid = frb1_grid(config)
+    beams = np.array([direction_vector(b) for b in np.atleast_2d(beam_positions)])
+    steer = beams @ grid[valid].T / C0  # [R, C]
+    nus = np.atleast_1d(np.asarray(frequencies, dtype=float))
+    n = np.array([direction_vector(d) for d in np.atleast_2d(directions)])
+    source = np.broadcast_to(n @ pos[cell[valid]].T / C0, (len(nus), steer.shape[1]))
+    out = []
+    for nu_b, nu, tau in zip(np.atleast_1d(beam_frequencies), nus, source):
+        phase = np.exp(2j * np.pi * (nu_b * steer - nu * tau))
+        out.append(np.abs(phase.sum(axis=1)) ** 2)
+    return np.array(out)
 
 
 def grid_point(lo, hi, n, i):
@@ -911,3 +1042,351 @@ def rounded_gaussian(sigma):
     rounded to the nearest integer and clamped to [-7, 7]."""
     p = rounding_probabilities(sigma)
     return math.sqrt((p * np.arange(-7, 8) ** 2).sum()), p[7], p[0] + p[-1]
+
+
+# The rounding thresholds of int4 quantization to [-7, 7]
+INT4_THRESHOLDS = np.arange(-6.5, 7)
+
+
+def normal_pdf(u):
+    return np.exp(-0.5 * np.square(u)) / math.sqrt(2 * math.pi)
+
+
+def normal_cdf(u):
+    return 0.5 * (1 + np.vectorize(math.erf)(np.asarray(u) / math.sqrt(2)))
+
+
+def tone_gain(amplitude, sigma):
+    """The coherent gain β of int4 rounding (to [-7, 7]) for a sinusoid of `amplitude` in
+    Gaussian noise with standard deviation `sigma`, per component: the expected output is
+    m(y) = E[Q(y + x)] = -7 + Σ_θ Φ((y - θ)/σ) over the thresholds θ, and
+    β = (1/(π c)) ∫ m(c cos ψ) cos ψ dψ for c = `amplitude`. For c -> 0 this is Bussgang's gain
+    Σ_θ φ(θ/σ)/σ."""
+    amplitude = np.atleast_1d(np.asarray(amplitude, dtype=float))
+    psi = 2 * np.pi * np.arange(256) / 256
+    y = np.multiply.outer(amplitude, np.cos(psi))  # [A, ψ]
+    m = -7 + normal_cdf(np.subtract.outer(y, INT4_THRESHOLDS) / sigma).sum(axis=-1)
+    small = normal_pdf(INT4_THRESHOLDS / sigma).sum() / sigma
+    with np.errstate(invalid="ignore", divide="ignore"):
+        beta = 2 * (m * np.cos(psi)).mean(axis=1) / amplitude
+    return np.where(amplitude > 0, beta, small)
+
+
+def int4_hermite(sigma, terms, power=1):
+    """The Hermite coefficients a_n = E[Q(σu)^power He_n(u)], n < `terms`, of int4 rounding Q (to
+    [-7, 7]) of a Gaussian with standard deviation `sigma`, for `power` 1 or 2. Q^power is a step
+    function that jumps by J_θ (1 for Q, 2θ for Q²) at the thresholds θ, so by parts
+    a_n = Σ_θ J_θ He_{n-1}(θ/σ) φ(θ/σ) for n >= 1; a_0 = E[Q^power]."""
+    u = INT4_THRESHOLDS / sigma
+    jumps = np.ones_like(u) if power == 1 else 2 * INT4_THRESHOLDS
+    he = [np.ones_like(u), u]  # He_0, He_1
+    for n in range(2, terms):
+        he.append(u * he[n - 1] - (n - 1) * he[n - 2])
+    mean = (rounding_probabilities(sigma) * np.arange(-7, 8) ** power).sum()
+    return np.array(
+        [mean] + [(jumps * he[n - 1] * normal_pdf(u)).sum() for n in range(1, terms)]
+    )
+
+
+def mehler(a, b, r):
+    """Σ_n a_n b_n r^n / n!: E[f(x) g(y)] for Gaussian x, y of correlation `r` and the Hermite
+    coefficients a_n of f, b_n of g (`int4_hermite`)."""
+    factorial = np.array([math.factorial(n) for n in range(len(a))], dtype=float)
+    return np.polynomial.polynomial.polyval(r, np.multiply(a, b) / factorial)
+
+
+def quantized_correlation(sigma, r, terms=41, sigma_b=None):
+    """E[Q(x) Q(y)] for int4 rounding Q (to [-7, 7]) of Gaussian x and y with standard deviations
+    `sigma` and `sigma_b` (default: `sigma`) and correlation `r` (Mehler's expansion):
+    Σ_{n odd} a_n(σ_x) a_n(σ_y) r^n / n!, with a_n(σ) = E[Q(σu) He_n(u)] = Σ_θ He_{n-1}(θ/σ)
+    φ(θ/σ) over the thresholds θ (`int4_hermite`). Converges quickly for |r| well below 1.
+    """
+    a = int4_hermite(sigma, terms)
+    a[0] = 0  # Q is odd
+    b = a if sigma_b is None else int4_hermite(sigma_b, terms)
+    b[0] = 0
+    return mehler(a, b, r)
+
+
+def quantized_product_moments(sigma_a, sigma_b, r_re, r_im, terms=41):
+    """E[(Re z)²] and E[(Im z)²] of the product z = Q(x_a) Q(x_b)* of circular complex Gaussian
+    inputs with standard deviations σ_a and σ_b per component and E[x_a x_b*] =
+    2 σ_a σ_b (r_re + i r_im), each component rounded to int4 (Q). With x = r + i i, the pairs
+    (r_a, r_b) and (i_a, i_b) have the correlation r_re, (i_a, r_b) r_im and (r_a, i_b) -r_im, so
+
+        E[(Re z)²] = 2 M(r_re) + 2 T,   E[(Im z)²] = 2 M(r_im) - 2 T,
+
+    with M(r) = E[Q(x)² Q(y)²] (`mehler` of the coefficients of Q²) and T = E[Q(r_a) Q(r_b) Q(i_a)
+    Q(i_b)], the expansion over the cycle r_a - r_b - i_a - i_b - r_a of correlations:
+
+        T = Σ a_{k1+k4} b_{k1+k2} a_{k2+k3} b_{k3+k4} r_re^{k1+k3} r_im^{k2} (-r_im)^{k4}
+            / (k1! k2! k3! k4!)
+
+    (a, b the coefficients of Q for σ_a and σ_b), summed to the total degree `terms` - 1.
+    `r_re` and `r_im` broadcast; converges for |r| well below 1."""
+    a, b = int4_hermite(sigma_a, terms), int4_hermite(sigma_b, terms)
+    a[0] = b[0] = 0
+    deg = terms - 1
+    k1, k2, k3, k4 = (k.ravel() for k in np.indices((terms,) * 4))
+    keep = k1 + k2 + k3 + k4 <= deg
+    k1, k2, k3, k4 = k1[keep], k2[keep], k3[keep], k4[keep]
+    inv_fact = 1 / np.array([math.factorial(k) for k in range(terms)], dtype=float)
+    coeff = (
+        a[k1 + k4]
+        * b[k1 + k2]
+        * a[k2 + k3]
+        * b[k3 + k4]
+        * (-1.0) ** k4
+        * inv_fact[k1]
+        * inv_fact[k2]
+        * inv_fact[k3]
+        * inv_fact[k4]
+    )
+    poly = np.zeros((terms, terms))  # [degree in r_re, degree in r_im]
+    np.add.at(poly, (k1 + k3, k2 + k4), coeff)
+    t = np.polynomial.polynomial.polyval2d(r_re, r_im, poly)
+    c = int4_hermite(sigma_a, terms, power=2)
+    d = int4_hermite(sigma_b, terms, power=2)
+    return 2 * mehler(c, d, r_re) + 2 * t, 2 * mehler(c, d, r_im) - 2 * t
+
+
+def sigma_threshold(num_values):
+    """The threshold in standard deviations for `num_values` compared values: the probability
+    that any of them exceeds it by chance is that of a single value beyond 3σ (two-sided).
+    """
+    p = math.erfc(3 / math.sqrt(2)) / num_values
+    lo, hi = 0.0, 40.0
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if math.erfc(mid / math.sqrt(2)) > p else (lo, mid)
+    return lo
+
+
+def fengine_prototype(num_chan, num_taps, window="hamming"):
+    """The F-engine PFB prototype, as `pfb_prototype` (lib/utils/pfbPrototype.cpp): a sinc with
+    its cutoff at the channel spacing times `window`, scaled to sum to `num_chan`, as float32.
+    """
+    length = num_chan * num_taps
+    r = np.arange(length)
+    t = r / (length - 1)
+    windows = {
+        "rect": np.ones(length),
+        "hann": 0.5 - 0.5 * np.cos(2 * np.pi * t),
+        "hamming": 0.54 - 0.46 * np.cos(2 * np.pi * t),
+        "blackman": 0.42 - 0.5 * np.cos(2 * np.pi * t) + 0.08 * np.cos(4 * np.pi * t),
+    }
+    h = np.sinc((r - (length - 1) / 2) / num_chan) * windows[window]
+    return (h * num_chan / h.sum()).astype(np.float32)
+
+
+def fengine_shape(config):
+    """The F-engine prototype and channel count that `inventVoltage` uses (`fengine_num_taps`,
+    `fengine_window`, `num_samples_per_frame`), or None without the channel shape."""
+    gen = config["generate_voltage"]
+    num_taps = gen.get("fengine_num_taps", 0)
+    if num_taps == 0:
+        return None
+    num_chan = value(config, "num_samples_per_frame")
+    window = gen.get("fengine_window", "hamming")
+    return fengine_prototype(num_chan, num_taps, window), num_chan
+
+
+def fengine_response(shape, x):
+    """The channel response H(x) of the PFB `shape` (prototype h of length L, N channels; see
+    `fengine_shape`) at `x` channel widths from the channel centre, without the prototype's
+    delay: H(x) = Σ_r h[r] cos(2π x (r - (L-1)/2) / N) / Σ_r h[r], so H(0) = 1."""
+    h, num_chan = shape
+    h = np.asarray(h, dtype=np.float64)
+    r = np.arange(len(h)) - (len(h) - 1) / 2
+    return np.cos(2 * np.pi * np.multiply.outer(x, r) / num_chan) @ h / h.sum()
+
+
+def fengine_autocorrelation(shape):
+    """ρ[m] / ρ[0] with ρ[m] = Σ_r h[r] h[r + m N] for 0 <= m < taps: the autocorrelation of
+    the F-engine output noise at a lag of m coarse samples."""
+    h, num_chan = shape
+    h = np.asarray(h, dtype=np.float64)
+    rho = [
+        np.dot(h[: len(h) - shift], h[shift:]) for shift in range(0, len(h), num_chan)
+    ]
+    return np.array(rho) / rho[0]
+
+
+def fengine_spectrum(shape, delta):
+    """The noise spectrum P(δ) = Σ_j H(δ + j)² of the F-engine output at δ channel widths from
+    the channel centre, normalized to ∫ P = 1 over a channel: Σ_m ρ̂[m] exp(2πi m δ)."""
+    rho = fengine_autocorrelation(shape)
+    m = np.arange(1, len(rho))
+    return rho[0] + 2 * np.cos(2 * np.pi * np.multiply.outer(delta, m)) @ rho[1:]
+
+
+def active_inputs(config, inputs):
+    """[P, D] flags of the inputs listed as [dish, polarization] in `inputs`, or all if None."""
+    flags = np.zeros(
+        (value(config, "num_polarizations"), value(config, "num_dishes")), bool
+    )
+    if inputs is None:
+        flags[:] = True
+    for d, p in inputs or []:
+        flags[p, d] = True
+    return flags
+
+
+def tone_coefficient(config, source):
+    """The coefficient [F, P, D] of a tone `source` (an entry of `sources`) in every input, as
+    lib/testing/testSkySignal.hpp computes it: A w_p exp(iφ) exp(-2πi ν_f τ_d), or with the
+    F-engine channel shape A w_p exp(iφ) Σ_{|j|<=2} H(δ + j) exp(-2πi ν_{f+j} τ_d) (τ_d from
+    `geometric_delay`),
+    where δ = k / T and ν_{f+j} is the sky frequency of offset δ in coarse channel f + j. With
+    `channels`, only the lines in the listed coarse channels exist. Missing dishes and inputs
+    that are not active get 0."""
+    gen = config["generate_voltage"]
+    shape = fengine_shape(config)
+    channels = np.array(value(config, "frequency_channels"))
+    delta = source["tone_cycles_per_frame"] / value(config, "num_times")
+    pos, exists = dish_positions(config)
+    delay = geometric_delay(config, direction_vector(source["direction"]), pos)  # [D]
+    coeff = np.zeros((len(channels), len(delay)), complex)
+    max_alias = 0 if shape is None else 2
+    for j in range(-max_alias, max_alias + 1):
+        lines = channels + j
+        listed = np.isin(lines, source.get("channels", lines))
+        response = 1 if shape is None else fengine_response(shape, delta + j)
+        nu = sky_frequency(config, lines, delta)
+        coeff += listed[:, None] * response * np.exp(-2j * np.pi * np.outer(nu, delay))
+    pol = np.array(source.get("pol", [1, 1]), dtype=float)
+    on = exists & active_inputs(config, gen.get("active_inputs"))
+    on &= active_inputs(config, source.get("active_inputs"))
+    phase = np.exp(1j * source.get("phase", 0))
+    return (
+        source["amplitude"] * phase * pol[None, :, None] * coeff[:, None, :] * on[None]
+    )
+
+
+def track_direction(track, seq):
+    """The direction [n_x, n_y] of a `track` (list of [seq, n_x, n_y]) at FPGA sample `seq`:
+    linear between the points, held at the first and the last point outside them."""
+    track = np.asarray(track, dtype=float)
+    return [float(np.interp(seq, track[:, 0], track[:, i])) for i in (1, 2)]
+
+
+def track_coefficient(config, source, seq):
+    """The coefficient [F, P, D] of a tone `source` with a `track` at FPGA sample `seq`, as
+    testSkySignal computes it: `tone_coefficient` for the directions at the start and the end of
+    the frame that holds `seq`, interpolated linearly."""
+    num_times = value(config, "num_times")
+    first = value(config, "first_fpga_seq_num")
+    start = first + (seq - first) // num_times * num_times
+    g0, g1 = (
+        tone_coefficient(
+            config, dict(source, direction=track_direction(source["track"], s))
+        )
+        for s in (start, start + num_times)
+    )
+    return g0 + (seq - start) / num_times * (g1 - g0)
+
+
+def telescope_site(config):
+    """The latitude and longitude (degrees) that the telescope uses: `origin_itrs_lat_deg` and
+    `origin_itrs_lon_deg` (CHORDTelescope), or `inst_lat` and `inst_long` (CHIMETelescope and
+    ICETelescope); 0 if absent, as in kotekan."""
+    tel = config["telescope"]
+    if tel["name"] in ["CHIMETelescope", "ICETelescope"]:
+        return tel.get("inst_lat", 0.0), tel.get("inst_long", 0.0)
+    return tel.get("origin_itrs_lat_deg", 0.0), tel.get("origin_itrs_lon_deg", 0.0)
+
+
+def grid_frame(config, seqs, site=None):
+    """The rotations [S, 3, 3] from CIRS to the grid frame (rows: `grid_x_axis`, `grid_y_axis`
+    and their cross product, given in the topocentric (east, north, up) frame) at the FPGA
+    samples `seqs` [S], computed with erfa: UT1 = UTC and no polar motion, as kotekan without
+    an EOP table. Sample s is at the UNIX time `gps_time.frame0_nano` + s Δt; the site is
+    `site` (latitude, longitude in degrees, default `telescope_site`)."""
+    import erfa
+    from astropy.time import Time
+
+    tel = config["telescope"]
+    lat, lon = np.radians(telescope_site(config) if site is None else site)
+    dt_ns = round(
+        1e9 * value(config, "num_samples_per_frame") / value(config, "adc_frequency")
+    )
+    t_ns = (
+        int(config["gps_time"]["frame0_nano"])
+        + np.asarray(seqs, dtype=np.int64) * dt_ns
+    )
+    t = Time(t_ns // 10**9, (t_ns % 10**9) * 1e-9, format="unix", scale="utc")
+    # CIRS to ITRS: the Earth rotation angle only, no polar motion
+    rc2t = erfa.c2tcio(np.eye(3), erfa.era00(t.jd1, t.jd2), np.eye(3))  # [S, 3, 3]
+    east = [-np.sin(lon), np.cos(lon), 0]
+    north = [-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)]
+    up = [np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)]
+    x, y = (np.array(tel[k], dtype=float) for k in ["grid_x_axis", "grid_y_axis"])
+    axes = np.array([x, y, np.cross(x, y)])
+    return axes @ np.array([east, north, up]) @ rc2t
+
+
+def grid_track(config, ra_deg, dec_deg, seqs, site=None):
+    """The grid-frame direction [S, 2] (n_x, n_y) of the CIRS position (`ra_deg`, `dec_deg`) at
+    the FPGA samples `seqs` [S] (`grid_frame`)."""
+    ra, dec = np.radians(ra_deg), np.radians(dec_deg)
+    n_cirs = [np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)]
+    return (grid_frame(config, seqs, site) @ n_cirs)[..., :2]
+
+
+def cirs_position(config, direction, seq, site=None):
+    """The CIRS RA and Dec (degrees) of the grid direction `direction` [n_x, n_y] at FPGA
+    sample `seq`: the inverse of `grid_track`."""
+    n = grid_frame(config, [seq], site)[0].T @ direction_vector(direction)
+    return math.degrees(math.atan2(n[1], n[0])) % 360, math.degrees(math.asin(n[2]))
+
+
+WOLA_SIZE = 4096  # the block size of testSkySignal's noise sources
+
+
+def wola_frequencies():
+    """The frequencies δ_k of the bins of a noise source block, in channel widths, in
+    [-1/2, 1/2)."""
+    k = np.arange(WOLA_SIZE)
+    return np.where(k < WOLA_SIZE // 2, k, k - WOLA_SIZE) / WOLA_SIZE
+
+
+def source_visibility(config, source, dishes=None, lag=0):
+    """The covariance E[x_a[t] x_b[t + lag]*] [F, P, D', P, D'] of noise source `source` (an
+    entry of `noise_sources`) between all inputs of the dishes `dishes` (default: all), as
+    lib/testing/testSkySignal.hpp generates it:
+
+        2 snr σ² w_pa w_pb Σ_k Σ_j H(δ_k + j)² exp(-2πi ν_{f+j}(δ_k) (τ_a - τ_b) - 2πi δ_k lag)
+            / Σ_k Σ_j H(δ_k + j)²
+
+    over the bins δ_k of a block and the lines |j| <= 2 (only j = 0 and H = 1 without the
+    channel shape), with σ = `noise_rms` and τ_d from `geometric_delay`. The overlap-add window changes
+    this by less than 3e-6 for lags up to 3. Missing dishes and inputs that are not active get
+    0. The receiver noise is not included."""
+    gen = config["generate_voltage"]
+    shape = fengine_shape(config)
+    channels = np.array(value(config, "frequency_channels"))
+    pos, exists = dish_positions(config)
+    dishes = np.arange(len(exists)) if dishes is None else np.asarray(dishes)
+    delay = geometric_delay(
+        config, direction_vector(source["direction"]), pos[dishes]
+    )  # [D']
+    delta = wola_frequencies()
+    lines = range(-2, 3) if shape else [0]
+    if shape is None:
+        response = np.ones((1, WOLA_SIZE))
+    else:
+        response = np.array([fengine_response(shape, delta + j) for j in lines])
+    weight = response.astype(np.float32).astype(float) ** 2  # [J, K]
+    power = (response**2).sum()
+    weight = weight * np.exp(-2j * np.pi * delta * lag)
+    vis = np.zeros((len(channels), len(dishes), len(dishes)), complex)
+    for f, chan in enumerate(channels):
+        nu = np.array([sky_frequency(config, chan + j, delta) for j in lines])  # [J, K]
+        phase = np.exp(-2j * np.pi * nu[:, :, None] * delay).reshape(-1, len(dishes))
+        vis[f] = (phase * weight.reshape(-1, 1)).T @ phase.conj()
+    pol = np.array(source.get("pol", [1, 1]), dtype=float)
+    on = exists[dishes] & active_inputs(config, gen.get("active_inputs"))[:, dishes]
+    on &= active_inputs(config, source.get("active_inputs"))[:, dishes]
+    w = pol[:, None] * on  # [P, D']
+    vis *= 2 * source["snr"] * gen["noise_rms"] ** 2 / power
+    return vis[:, None, :, None, :] * w[None, :, :, None, None] * w[None, None, None]
