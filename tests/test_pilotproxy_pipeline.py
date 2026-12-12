@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
+import subprocess
 import sys
 from unittest.mock import Mock
 
@@ -135,7 +136,7 @@ def test_truncated_frames_or_missing_timing_are_rejected(tmp_path, data):
 @pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
 @pytest.mark.parametrize(
     "fault",
-    [None, "mask", "powers", "timing", "missing", "uncalibrated", "no_receiver"],
+    [None, "mask", "stat", "timing", "missing", "uncalibrated", "no_receiver"],
 )
 def test_verifier_cli_checks_capture_products(
     tmp_path, monkeypatch, capsys, channel_key, fault
@@ -145,8 +146,9 @@ def test_verifier_cli_checks_capture_products(
     reference = Mock(
         return_value=(
             np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
-            np.zeros((verifier.NUM_FREQ, 3), dtype=np.uint64),
+            np.zeros((verifier.NUM_FREQ, 2), dtype=np.uint64),
             np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
+            np.zeros((verifier.NUM_FREQ, 3, 256), dtype=np.uint64),
         )
     )
     if fault == "uncalibrated":
@@ -177,20 +179,20 @@ def test_verifier_cli_checks_capture_products(
         raw_frame(payload=bytes([0x88]) * voltage_size)
     )
     masks = bytearray(verifier.NUM_FREQ)
-    powers = bytearray(verifier.NUM_FREQ * 3 * 8)
+    stats = bytearray(verifier.NUM_FREQ * 2 * 8)
     if fault == "mask":
         masks[0] = 1
-    if fault == "powers":
-        powers[0] = 1
+    if fault == "stat":
+        stats[0] = 1
     (tmp_path / "dtv_mask_0.raw").write_bytes(
         raw_frame(downsampling=4 * verifier.BLOCK_SAMPLES, payload=masks)
     )
     if fault != "missing":
-        (tmp_path / "dtv_powers_0.raw").write_bytes(
+        (tmp_path / "dtv_stat_0.raw").write_bytes(
             raw_frame(
                 sequence=0 if fault == "timing" else 557056,
                 downsampling=4 * verifier.BLOCK_SAMPLES,
-                payload=powers,
+                payload=stats,
             )
         )
     monkeypatch.setattr(
@@ -244,32 +246,25 @@ def test_default_chord_template_leaves_detector_disabled():
     config = yaml.safe_load(env.get_template("chord.j2").render())
     assert "run_dtv_detector" not in config
     assert "host_dtv_mask_buffer" not in config
-    assert "host_dtv_powers_buffer" not in config
+    assert "host_dtv_stat_buffer" not in config
 
 
-@pytest.mark.parametrize("calibration", [False, True])
-def test_pathfinder_sends_what_recv_expects(calibration):
+def test_pathfinder_sends_what_recv_expects():
     jinja2 = pytest.importorskip("jinja2")
     yaml = pytest.importorskip("yaml")
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
-    config = yaml.safe_load(
-        env.get_template("pathfinder.j2").render(dtv_calibration_mode=calibration)
-    )
-    recv = yaml.safe_load(
-        env.get_template("recv.j2").render(dtv_calibration_mode=calibration)
-    )
-    # the fine_decision_v3 statistic is sent with the mask in both modes
+    config = yaml.safe_load(env.get_template("pathfinder.j2").render())
+    recv = yaml.safe_load(env.get_template("recv.j2").render())
+    # the fine_decision_v3 statistic is sent with the mask
     products = ["mask", "stat"]
-    if calibration:
-        products += ["powers", "fine_support", "fine_powers"]
     assert sorted(recv["buffer_recv_dtv"]) == sorted(products)
     assert sorted(recv["write_dtv"]) == sorted(products)
     assert sorted(k[: -len("_0")] for k in config["send_dtv"] if k.endswith("_0")) == (
         sorted(products)
     )
     detector = config["run_dtv_detector"]["gpu_0"]["commands"][0]
-    assert ("dtv_fine_powers_name" in detector) is calibration
-    # DtvRfiMask reads the fine support and the statistic in both modes.
+    assert "dtv_fine_powers_name" not in detector
+    # DtvRfiMask reads the fine support and the statistic.
     assert "host_dtv_fine_support_buffer_0" in config
     merge = config["merge_dtv_mask"]["half_0"]
     assert merge["stat_buf"] == "host_dtv_stat_buffer_0"
@@ -343,7 +338,7 @@ def test_dtv_diagnostics_preserve_per_frame_metadata(apply_mask):
             dtv_enabled=not apply_mask, dtv_apply_mask=apply_mask
         )
     )
-    for name in ("write_dtv_mask", "write_dtv_powers"):
+    for name in ("write_dtv_mask", "write_dtv_stat"):
         assert config["write_data"][name]["create_single_file"] is False
 
 
@@ -362,7 +357,7 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
     assert detector["num_cuda_streams"] == 5
     commands = [(c["name"], c["cuda_stream"]) for c in detector["commands"]]
     assert commands[:2] == [("cudaPilotProxyDetector", 3), ("cudaSyncOutput", 4)]
-    assert commands[2:] == [("cudaOutputData", 4)] * 4
+    assert commands[2:] == [("cudaOutputData", 4)] * 3
 
     # Every other stage keeps the default streams 0 to 2, so 3 and 4 are free.
     def stream_keys(node, path=""):
@@ -377,3 +372,56 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
         return found
 
     assert stream_keys(on) == stream_keys(off) == []
+
+
+# A first relay run: channel 29's keep bit from its pilot node to one other node by
+# unicast, for one sister bin of 29 there.
+RELAY_UNICAST = {
+    "dtv_gate": True,
+    "dtv_relay": True,
+    "dtv_relay_bundle_hash": "84303834080af931",
+    "dtv_relay_multicast": False,
+    "dtv_relay_fanout": {"29": ["10.10.0.2"]},
+    "dtv_relay_sister_freq_ids": [2870],
+}
+
+
+def test_pathfinder_relay_unicast():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
+    template = env.get_template("pathfinder.j2")
+    # without the two keys the relay is multicast
+    multicast = dict(RELAY_UNICAST)
+    del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
+    multicast = yaml.safe_load(template.render(**multicast))
+    for half in multicast["send_dtv_relay"].values():
+        assert "relay_multicast" not in half and "relay_fanout" not in half
+    assert "relay_multicast" not in multicast["receive_dtv_relay"]["half_0"]
+
+    config = yaml.safe_load(template.render(**RELAY_UNICAST))
+    for n in ("half_0", "half_1"):
+        sender = config["send_dtv_relay"][n]
+        assert sender["relay_multicast"] is False
+        assert sender["relay_fanout"] == {"29": ["10.10.0.2"]}
+        receiver = config["receive_dtv_relay"][n]
+        assert receiver["relay_multicast"] is False
+        assert receiver["relay_sister_freq_ids"] == [2870]
+        assert "relay_fanout" not in receiver
+
+
+def test_pathfinder_relay_unicast_check_config():
+    pytest.importorskip("jinja2")
+    from kotekan import runner
+
+    binary = runner.KotekanRunner.kotekan_binary()
+    if not binary or not Path(binary).exists():
+        pytest.skip("no kotekan binary")
+    stages = runner.KotekanRunner.kotekan_config().get("available_stages", [])
+    if not {"dpdkCore", "cudaProcess"} <= set(stages):
+        pytest.skip("the Pathfinder config needs a build with DPDK and CUDA")
+    template = ROOT / "config/chord/pathfinder.j2"
+    command = [binary, "--check-config", "-c", str(template)]
+    command += ["-e", json.dumps(RELAY_UNICAST)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr

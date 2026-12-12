@@ -112,7 +112,7 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * The mean is V = sum_accepted corr / N, and the output conjugates the lower-triangular
  * input into upper-triangular order.
  *
- * The five input streams must agree on coarse frequencies and on the correlation period, which
+ * The input streams must agree on coarse frequencies and on the correlation period, which
  * must equal sub_integration_ntime; correlation frames must be consecutive and start on a frame
  * boundary; the valid count plus packet loss, and the RFI count, must not exceed
  * sub_integration_ntime.
@@ -156,6 +156,14 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * mask sample covering exactly one correlation frame. Without this input the flags are
  * all good.
  *         @buffer_format   NDArray int8 [1, num_polarizations, num_dishes]
+ *         @buffer_metadata chordMetadata
+ * @buffer  in_dtv_gate_buf  Optional DTV gate, 1 to keep and 0 to skip each correlation
+ * sample of a frequency. Consumed 1:1 with the correlation frames and checked against them
+ * like the RFI frame mask. A pair is skipped when either sample is 0: it adds nothing to the
+ * visibilities, the variance or the valid count. Its received ticks are left out of
+ * n_rfi_only_fpga_ticks and reported only in the metrics below. A pair the RFI frame mask also
+ * skips is counted as RFI. Without this input every pair is kept.
+ *         @buffer_format   NDArray uint8 [num_integrations, num_freq]
  *         @buffer_metadata chordMetadata
  * @buffer  out_buf         The accumulated and tagged data. The metadata carries k, in either
  * variance mode, as n_usable_variance_pairs.
@@ -207,6 +215,19 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *                                          time; 0, or a time already passed, applies from
  *                                          the next whole 5 s at least 1 s ahead, as in
  *                                          DtvRfiMask.
+ *
+ * @par Metrics
+ * The DTV metrics and the dtv reason exist only with in_dtv_gate_buf.
+ * @metric  kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv
+ *      Fraction of each output frame's ticks received but skipped by the DTV gate, by freq_id.
+ * @metric  kotekan_N2accumulate_skipped_frames
+ *      Fraction of the sample pairs skipped in the last output frame, by freq_id and reason
+ *      (rfi, dtv).
+ * @metric  kotekan_N2accumulate_dtv_gate_full_frames
+ *      Full DTV gate frames when a correlation frame is taken.
+ * @metric  kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total
+ *      Correlation frames for which the correlation buffer was full after the wait for the
+ *      DTV gate; a rising count means the gate holds back the GPU.
  */
 class N2Accumulate : public kotekan::Stage {
 public:
@@ -293,6 +314,7 @@ private:
     Buffer* in_plcounts_buf;      /// Buffer containing input plcounts
     Buffer* in_rfiframemask_buf;  /// Buffer containing input rfiframemask
     Buffer* in_bad_feed_mask_buf; /// Optional buffer containing the bad feed mask; may be null
+    Buffer* in_dtv_gate_buf;      /// Optional buffer containing the DTV gate; may be null
     Buffer* out_buf;              /// Output for the main vis dataset only
 
     // Parameters saved from the config files
@@ -372,6 +394,8 @@ private:
     std::vector<int32_t> _n_usable_variance_pairs; ///< Accepted pairs with samples in both frames
     std::vector<uint64_t> _n_rfi_samples_in_vis;
     std::vector<uint64_t> _n_pl_samples_in_vis;
+    /// Received ticks of the pairs skipped by the DTV gate
+    std::vector<uint64_t> _n_dtv_samples_in_vis;
     /// Bad feed mask folded (AND) over the current accumulation bin (1 == good), input order
     std::vector<uint8_t> _accum_bad_feed_mask;
     /// AND a bad feed mask frame (@c _num_elements bytes, input order) into @c _accum_bad_feed_mask
@@ -403,6 +427,8 @@ private:
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& n_pl_gauge;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& n_rfi_gauge;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& n_rfi_only_gauge;
+    /// Fraction of ticks received but skipped by the DTV gate; only with in_dtv_gate_buf
+    kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>* n_dtv_gauge = nullptr;
 };
 
 #endif

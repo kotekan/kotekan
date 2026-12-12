@@ -5,8 +5,8 @@ and PILOTPROXY_TEST_BUNDLE. PILOTPROXY_SOAK_FRAMES (at least 8) also enables
 the full-size CHORD and CHIME cases described in dev_pilotproxy_testing.rst.
 
 Those cases repeat four voltage frames with two polarizations and full-rate
-fine support. Every mask, power, and support output is checked against its
-CPU reference. The timeout of each pipeline is 1800 seconds unless
+fine support. Every mask, statistic, fine power, and support output is checked
+against its CPU reference. The timeout of each pipeline is 1800 seconds unless
 PILOTPROXY_SOAK_TIMEOUT_SECONDS is set. The calibration is synthetic and applies
 only to these tests.
 """
@@ -105,6 +105,12 @@ class Pipeline:
     def calibrate(self):
         reference.synthetic_calibration(self.bundle)
 
+    def bind_three(self):
+        """Bind three profiles of the synthetic calibration, with one frequency unbound."""
+        ids = [row["receiver_channel_id"] for row in self.bundle["profiles"]]
+        unbound = self.generator["manual_freq_ids"][1]
+        self.generator["manual_freq_ids"] = [ids[1], unbound, ids[2], ids[3]]
+
     def run(self, timeout=60, seal=True):
         if seal:
             reference.seal_bundle(self.directory / "bundle", self.bundle)
@@ -123,6 +129,7 @@ class Pipeline:
         return result.returncode, output
 
     def verify(self, *, repeated_seeds=False, fine_support=False):
+        """Compare every output with the CPU reference. Needs add_fine_powers() before the run."""
         config = self.config
         block_samples = self.block_samples
         freq_ids = self.generator["manual_freq_ids"]
@@ -140,11 +147,16 @@ class Pipeline:
         masks = reference.read_raw_frames(
             str(self.directory / "out/dtv_mask_*.raw"), num_freq
         )
-        powers = reference.read_raw_frames(
-            str(self.directory / "out/dtv_powers_*.raw"), num_freq * 3 * 8
+        stats = reference.read_raw_frames(
+            str(self.directory / "out/dtv_stat_*.raw"), num_freq * 2 * 8
         )
-        assert (len(voltage), len(masks), len(powers)) == (
+        bound = bound_indices(self)
+        fines = reference.read_raw_frames(
+            str(self.directory / "out/dtv_fine_powers_*.raw"), len(bound) * 3 * 256 * 8
+        )
+        assert (len(voltage), len(masks), len(stats), len(fines)) == (
             seed_count,
+            num_blocks,
             num_blocks,
             num_blocks,
         )
@@ -153,7 +165,8 @@ class Pipeline:
         products = [
             (voltage, downsample, num_times),
             (masks, block_samples * downsample, block_samples),
-            (powers, block_samples * downsample, block_samples),
+            (stats, block_samples * downsample, block_samples),
+            (fines, block_samples * downsample, block_samples),
         ]
         if fine_support:
             support = reference.read_raw_frames(
@@ -179,15 +192,20 @@ class Pipeline:
             )
             for block in blocks
         ]
-        for index, (mask, power) in enumerate(zip(masks, powers)):
+        for index, (mask, stat) in enumerate(zip(masks, stats)):
             want = expected[index % len(expected)]
-            want_mask, want_power = want[:2]
+            want_mask, want_stat = want[:2]
             np.testing.assert_array_equal(
                 mask.payload, want_mask, err_msg=f"block {index} mask"
             )
-            got_power = power.payload.view("<u8").reshape(num_freq, 3)
+            got_stat = stat.payload.view("<u8").reshape(num_freq, 2)
             np.testing.assert_array_equal(
-                got_power, want_power, err_msg=f"block {index} powers"
+                got_stat, want_stat, err_msg=f"block {index} stat"
+            )
+            # row i holds bound channel i
+            got_fine = fines[index].payload.view("<u8").reshape(len(bound), 3, 256)
+            np.testing.assert_array_equal(
+                got_fine, want[3][bound], err_msg=f"block {index} fine powers"
             )
             if fine_support:
                 got_support = support[index].payload.view("<i4").reshape(num_freq, 2)
@@ -206,7 +224,7 @@ def add_output(pipeline, product, frame_size):
     """Add an optional detector output and a raw writer for it."""
     config = pipeline.config
     name = f"dtv_{product}"
-    config[f"host_{name}_buffer"] = copy.deepcopy(config["host_dtv_powers_buffer"])
+    config[f"host_{name}_buffer"] = copy.deepcopy(config["host_dtv_stat_buffer"])
     config[f"host_{name}_buffer"]["frame_size"] = frame_size
     gpu = config["run_dtv_detector"]["gpu_0"]
     gpu["out_buffers"][f"host_{name}"] = f"host_{name}_buffer"
@@ -229,61 +247,19 @@ def bound_indices(pipeline):
     return [f for f, freq in enumerate(ids) if freq in bound]
 
 
-# The production setting: the control is recorded and not masked
-@pytest.mark.parametrize("mask_control", [False])
-def test_control_channel_is_recorded_and_masked_only_with_mask_control(
-    pipeline, mask_control
-):
-    pipeline.calibrate()
-    pipeline.detector["mask_control"] = mask_control
-    profiles = pipeline.bundle["profiles"]
-    for profile in profiles:
-        profile["fine_calibration"]["cfar_multiplier_q16"] = 1
-    for profile in profiles[1:]:
-        # a bundle with its own control row gives that row the channel of profile 0
-        if profile["physical_channel"] == 37:
-            profile["physical_channel"] = profiles[0]["physical_channel"]
-            profile["fine_calibration"]["status"] = "calibrated"
-    profiles[0]["fine_calibration"]["status"] = "control"
-    profiles[0]["physical_channel"] = 37
-    ids = pipeline.generator["manual_freq_ids"]
-    num_freq = len(ids)
-    add_output(pipeline, "fine_support", num_freq * 2 * 4)
-    code, output = pipeline.run()
-    assert code == 0, output[-12000:]
-    out = pipeline.directory / "out"
-    masks = reference.read_raw_frames(str(out / "dtv_mask_*.raw"), num_freq)
-    powers = reference.read_raw_frames(str(out / "dtv_powers_*.raw"), num_freq * 24)
-    supports = reference.read_raw_frames(
-        str(out / "dtv_fine_support_*.raw"), num_freq * 8
-    )
-    mask = np.array([frame.payload.view("i1") for frame in masks])
-    power = np.array([frame.payload.view("<u8") for frame in powers])
-    power = power.reshape(len(powers), num_freq, 3)
-    support = np.array([frame.payload.view("<i4") for frame in supports])
-    support = support.reshape(len(supports), num_freq, 2)
-    control = ids.index(profiles[0]["receiver_channel_id"])
-    others = [
-        ids.index(p["receiver_channel_id"])
-        for p in profiles[1:]
-        if p["receiver_channel_id"] in ids
-    ]
-    assert power[:, control].any()
-    if mask_control:
-        # at multiplier 1 the control fires and gets rank support, as the pilots do
-        assert mask[:, control].any()
-        assert (support[:, control, 0] >= 0).all()
-    else:
-        assert not mask[:, control].any()
-        # DtvRfiMask clears a frequency with support (0, n), so the control row has none
-        assert (support[:, control] == -1).all()
-    assert (support[:, others, 0] >= 0).all()
-    assert mask[:, others].any()
+def add_fine_powers(pipeline):
+    """Add the fine-power output, one row for each bound channel, and return the row count."""
+    rows = len(bound_indices(pipeline))
+    add_output(pipeline, "fine_powers", rows * 3 * 256 * 8)
+    pipeline.detector["dtv_fine_powers_rows"] = rows
+    return rows
 
 
 @pytest.mark.parametrize("lifetime_blocks", [2])
 def test_bad_feed_mask_zeroes_flagged_inputs(pipeline, lifetime_blocks):
     pipeline.calibrate()
+    pipeline.bind_three()
+    add_fine_powers(pipeline)
     config = pipeline.config
     num_dishes = config["num_dishes"]
     lifetime = lifetime_blocks * pipeline.block_samples
@@ -306,7 +282,7 @@ def test_bad_feed_mask_zeroes_flagged_inputs(pipeline, lifetime_blocks):
         "ring_buffer_size": "buffer_depth * num_polarizations * num_dishes",
         "metadata_pool": "main_pool",
     }
-    # elements alternate between all good and all bad, so a stale element shows in the powers
+    # elements alternate between all good and all bad, so a stale element shows in the fine powers
     config["gen_bf_mask"] = {
         "kotekan_stage": "testDataGen",
         "out_buf": "host_bf_mask_buffer",
@@ -353,11 +329,9 @@ def test_bad_feed_mask_zeroes_flagged_inputs(pipeline, lifetime_blocks):
         profile["fine_calibration"]["provenance"]["summed_inputs"] = inputs
     code, output = pipeline.run()
     assert code == 0, output[-12000:]
-    # the all-bad elements are logged against the calibrated count, and the all-good ones clear it
-    assert f"0 inputs are summed but the bundle was calibrated with {inputs}" in output
-    assert (
-        f"{inputs} inputs are summed, within 10% of the calibrated {inputs}" in output
-    )
+    # the all-bad elements are logged against the words' count, and the all-good ones clear it
+    assert f"0 inputs are summed but the words were set for {inputs}" in output
+    assert f"{inputs} inputs are summed, within 10% of the words' {inputs}" in output
 
     masks = reference.read_raw_frames(
         str(pipeline.directory / "out/bf_mask_*.raw"), 2 * num_dishes
@@ -416,7 +390,8 @@ def test_production_geometry_soak(
     # at least one unbound channel in each. CHORD fits all 23 in either geometry.
     ids = pilot_ids[pilot_start : pilot_start + num_freq - 1]
     bound_profiles = len(ids)
-    assert bound_profiles > 0
+    if not ids:
+        pytest.skip("the bundle has no pilots in this batch")
     unbound = range(1024) if namespace == "chime_freq_id" else range(1600, 2400)
     ids += [freq for freq in unbound if freq not in pilot_ids][: num_freq - len(ids)]
     assert len(ids) == num_freq and len(set(ids)) == num_freq
@@ -433,11 +408,11 @@ def test_production_geometry_soak(
         meta_time_downsample_factor=1,
     )
     pipeline.config["dump_voltage"]["exit_after_n_files"] = 4
-    for product in ("mask", "powers"):
+    for product in ("mask", "stat"):
         pipeline.config[f"dump_dtv_{product}"]["exit_after_n_files"] = frames
     config = pipeline.config
     config["host_dtv_fine_support_buffer"] = copy.deepcopy(
-        config["host_dtv_powers_buffer"]
+        config["host_dtv_stat_buffer"]
     )
     config["host_dtv_fine_support_buffer"]["frame_size"] = num_freq * 2 * 4
     gpu = config["run_dtv_detector"]["gpu_0"]
@@ -455,6 +430,7 @@ def test_production_geometry_soak(
     config["dump_dtv_fine_support"].update(
         in_buf="host_dtv_fine_support_buffer", file_name="dtv_fine_support"
     )
+    add_fine_powers(pipeline)
     timeout = float(os.environ.get("PILOTPROXY_SOAK_TIMEOUT_SECONDS", "1800"))
     assert np.isfinite(timeout) and timeout > 0
     code, output = pipeline.run(timeout=timeout)
@@ -485,6 +461,7 @@ def test_production_geometry_soak(
 def test_receiver_geometry_against_cpu(pipeline, reverse, frame_blocks):
     """Check either compiled geometry against independent integer references, with ring reuse."""
     pipeline.calibrate()
+    pipeline.bind_three()
     pipeline.bundle["input_preprocessing"][
         "time_reverse_detector_windows_before_kernel"
     ] = reverse
@@ -493,10 +470,10 @@ def test_receiver_geometry_against_cpu(pipeline, reverse, frame_blocks):
     config["num_times"] = samples
     pipeline.generator["array_shape"][0] = samples
     blocks = config["num_gen_frames"] * samples // pipeline.block_samples
-    for product in ("mask", "powers"):
+    for product in ("mask", "stat"):
         config[f"dump_dtv_{product}"]["exit_after_n_files"] = blocks
     config["host_dtv_fine_support_buffer"] = copy.deepcopy(
-        config["host_dtv_powers_buffer"]
+        config["host_dtv_stat_buffer"]
     )
     config["host_dtv_fine_support_buffer"]["frame_size"] = config["num_local_freq"] * 8
     gpu = config["run_dtv_detector"]["gpu_0"]
@@ -514,30 +491,31 @@ def test_receiver_geometry_against_cpu(pipeline, reverse, frame_blocks):
     config["dump_dtv_fine_support"].update(
         in_buf="host_dtv_fine_support_buffer", file_name="dtv_fine_support"
     )
+    add_fine_powers(pipeline)
     code, output = pipeline.run()
     assert code == 0, output[-12000:]
     pipeline.verify(fine_support=True)
 
 
-def test_v3_statistic_matches_the_reference(pipeline):
-    """A fine_decision_v3 bundle writes [n_peak, d_rho] and leaves the decision to DtvRfiMask."""
+def test_statistic_of_pilots_and_control_matches_the_reference(pipeline):
+    """The stage writes [n_peak, d_rho] of every bound channel, the control too, and decides nothing."""
     from pilot_proxy.fine_decision import fine_stat_v3
 
     pipeline.calibrate()
-    for profile in pipeline.bundle["profiles"]:
-        calibration = profile["fine_calibration"]
-        calibration["decision_version"] = "fine_decision_v3"
-        calibration.pop("bulk_mask_words_hex", None)
-        calibration.pop("cfar_rank", None)
-        calibration.pop("anchor_bin", None)
-        calibration.pop("designated_half_width", None)
-    num_freq = len(pipeline.generator["manual_freq_ids"])
+    profiles = pipeline.bundle["profiles"]
+    for profile in profiles[1:]:
+        # a bundle with its own control row gives that row the channel of profile 0
+        if profile["physical_channel"] == 37:
+            profile["physical_channel"] = profiles[0]["physical_channel"]
+            profile["fine_calibration"]["status"] = "calibrated"
+    profiles[0]["fine_calibration"]["status"] = "control"
+    profiles[0]["physical_channel"] = 37
+    ids = pipeline.generator["manual_freq_ids"]
+    num_freq = len(ids)
     bound = bound_indices(pipeline)
-    rows = len(bound)
-    add_output(pipeline, "stat", num_freq * 2 * 8)
+    assert ids.index(profiles[0]["receiver_channel_id"]) in bound
     add_output(pipeline, "fine_support", num_freq * 2 * 4)
-    add_output(pipeline, "fine_powers", rows * 3 * 256 * 8)
-    pipeline.detector["dtv_fine_powers_rows"] = rows
+    rows = add_fine_powers(pipeline)
     code, output = pipeline.run()
     assert code == 0, output[-12000:]
     out = pipeline.directory / "out"
@@ -558,8 +536,29 @@ def test_v3_statistic_matches_the_reference(pipeline):
                 # not evaluated: every word keeps it
                 assert pairs[f].tolist() == [0, 2**64 - 1], f
                 continue
+            assert fine[bound.index(f)].any(), f
             want = fine_stat_v3(np.ascontiguousarray(fine[bound.index(f)]))
             assert pairs[f].tolist() == [want.n_peak, want.d_rho], f
-        # v3 makes no decision in the stage
+        # the decision is made in DtvRfiMask
         assert not mask.payload.any()
         assert (support.payload.view("<i4") == -1).all()
+
+
+@pytest.mark.parametrize(
+    "calibration",
+    [
+        {"decision_version": "fine_decision_v2"},
+        {"decision_version": "fine_decision_v1"},
+        {"cfar_rank": 10},
+    ],
+    ids=["v2", "v1", "v1-field"],
+)
+def test_only_v3_bundles_load(pipeline, calibration):
+    pipeline.calibrate()
+    pipeline.bundle["profiles"][1]["fine_calibration"].update(calibration)
+    code, output = pipeline.run()
+    assert code != 0
+    if "decision_version" in calibration:
+        assert "only fine_decision_v3 bundles are supported" in output
+    else:
+        assert "fine_decision_v3 takes no cfar_rank" in output

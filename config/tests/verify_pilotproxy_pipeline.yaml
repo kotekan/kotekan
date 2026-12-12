@@ -59,10 +59,10 @@ host_dtv_mask_buffer:
     frame_size: num_local_freq
     metadata_pool: main_pool
 
-host_dtv_powers_buffer:
+host_dtv_stat_buffer:
     kotekan_buffer: standard
     num_frames: buffer_depth
-    frame_size: num_local_freq * 3 * 8
+    frame_size: num_local_freq * 2 * 8
     metadata_pool: main_pool
 
 # Stages
@@ -124,14 +124,14 @@ run_dtv_detector:
             host_voltage_ringbuffer: host_voltage_ringbuffer
         out_buffers:
             host_dtv_mask: host_dtv_mask_buffer
-            host_dtv_powers: host_dtv_powers_buffer
+            host_dtv_stat: host_dtv_stat_buffer
         commands:
             - name: cudaPilotProxyDetector
               cuda_stream: 3
               voltage_name: voltage
               detector_window_samples: 64
               dtv_mask_name: dtv_mask
-              dtv_powers_name: dtv_powers
+              dtv_stat_name: dtv_stat
               num_frequencies: num_local_freq
               # pilot_profiles_path / weights_path inherited from the top level
             - name: cudaSyncOutput
@@ -142,13 +142,13 @@ run_dtv_detector:
               out_buf: host_dtv_mask
             - name: cudaOutputData
               cuda_stream: 4
-              gpu_mem: dtv_powers_buffer
-              out_buf: host_dtv_powers
+              gpu_mem: dtv_stat_buffer
+              out_buf: host_dtv_stat
 
-dump_dtv_powers:
+dump_dtv_stat:
     kotekan_stage: rawFileWrite
-    in_buf: host_dtv_powers_buffer
-    file_name: "dtv_powers"
+    in_buf: host_dtv_stat_buffer
+    file_name: "dtv_stat"
     file_ext: "raw"
     prefix_hostname: false
     num_frames_per_file: 1
@@ -168,6 +168,6 @@ dump_dtv_mask:
     # bytes are written.
     allow_ndarray: true
     # All three dumpers carry exit_after_n_files, so kotekan exits cleanly
-    # only once every dump (8 voltage + 8 powers + 8 mask files) is on disk.
+    # only once every dump (8 voltage + 8 stat + 8 mask files) is on disk.
     exit_after_n_files: 8           # = num_gen_frames
 log_config_usage: fatal_error

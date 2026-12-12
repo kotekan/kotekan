@@ -23,17 +23,16 @@
  *     // (detector_rows_per_block must be a multiple of `windows`).
  *     InputType* d_input;  // row-major [detector_rows_per_block x detector_window_samples]
  *     unsigned long long* d_fine;    // [num_weight_terms x fine_bins] fine powers S_r[f]
- *     unsigned long long* d_powers;  // [num_weight_terms] frame powers P_r = sum_f S_r[f]
+ *     unsigned long long* d_stat;    // [2] the fine decision v3 pair (n_peak, d_rho)
  *     cudaMalloc(
  *         &d_input,
  *         detector_rows_per_block * detector_window_samples * sizeof(InputType));
  *     cudaMalloc(&d_fine, num_weight_terms * fine_bins * sizeof(unsigned long long));
- *     cudaMalloc(&d_powers, num_weight_terms * sizeof(unsigned long long));
+ *     cudaMalloc(&d_stat, 2 * sizeof(unsigned long long));
  *
  *     void* handle = PilotProxy_Create(d_input, detector_rows_per_block);
- *     PilotProxy_Compute_FusedFine_U64(handle, host_weights, d_fine, d_powers, NULL);
- *     // The host forms F = 2 * P[0] / (P[1] + P[2]) from d_powers. The
- *     // deployed mask bit comes from PilotProxy_Compute_FusedFineMask_U64.
+ *     PilotProxy_Compute_FineStatV3_U64(handle, host_weights, d_fine, d_stat, NULL);
+ *     // The consumer decides from d_stat with pilotproxy_v3_keep().
  *     PilotProxy_Destroy(handle);
  * @endcode
  *
@@ -87,11 +86,9 @@
  *
  * @section refbins Reference Bin Contract
  * The locked detector uses two reference bins, one lower and one upper. With
- * three weight terms, the raw power ratio is
- * F = 2 * P_target / (P_ref1 + P_ref2), where each P_r is the frame power of
- * that term. The frame power is the exact uint64 sum over the 256 fine bins
- * of the frozen fxfft256 power spectrum S_r[f] (kernel core 3.0.0). The
- * transform length cancels in the ratio.
+ * three weight terms, each fine bin compares 2 * S_target[f] with
+ * S_ref1[f] + S_ref2[f], where S_r[f] is the exact uint64 fxfft256 power
+ * spectrum of term r. The kernel forms no frame powers.
  *
  * @section execution Execution Policy
  * Handles are device-affine. All device work for a handle (uploads, memsets,
@@ -304,8 +301,7 @@ void PilotProxy_SetStream(void* handle, cudaStream_t stream);
  *
  * Values are exact integers, so they are bit-reproducible, and
  * |component| <= 14336 for the locked 4-bit path. This buffer is the input
- * of PilotProxy_Compute_FinePowers_U64, and the frame powers are the sums
- * over all bins of that stage's output.
+ * of PilotProxy_Compute_FinePowers_U64.
  *
  * @param handle          Handle from PilotProxy_Create / PilotProxy_Create_Batch
  * @param w_in            Host weight pointer [num_weight_terms x
@@ -350,11 +346,9 @@ int PilotProxy_Supports_RowSums(void);
  *   - for kernel row sums (|component| <= 14336), every feed sum fits
  *     uint64 for any stream count up to the launch capacity
  *
- * This entry applies no decision policy. The fine statistic
- * F2[bin] = 2*S_target/(S_ref1+S_ref2), the CFAR estimate, and the
- * designated-set decision are formed downstream from these exact sums
- * (docs/DESIGN_DECISIONS.md, "The deployed decision is the fine
- * designated-set CFAR in the kernel").
+ * This entry applies no decision policy. The statistic of fine decision v3
+ * is formed downstream from these exact sums
+ * (PilotProxy_Compute_FineStatV3_U64 and src/pilot_proxy/fine_decision.py).
  *
  * windows_per_stream must equal 128, the frozen transform length, and
  * num_weight_terms must equal the compiled weight-term count. The output
@@ -377,7 +371,7 @@ int PilotProxy_Supports_FinePowers(void);
 
 /**
  * @brief Compute the exact fine power sums from packed samples in one fused
- *        launch, and their frame powers.
+ *        launch.
  *
  * This entry is the fused form of the deployed datapath
  * (docs/DESIGN_DECISIONS.md, "one solid kernel"). Each block computes the
@@ -385,39 +379,26 @@ int PilotProxy_Supports_FinePowers(void);
  * the frozen fxfft256 v1 transform in place with cooperative butterflies.
  * The arithmetic and stage order are identical to the reference, and the
  * butterflies of one stage write disjoint pairs, so the result is
- * bit-identical for any thread schedule. A second launch, ordered on the
- * same stream, then reduces the finalized fine sums to the frame powers.
+ * bit-identical for any thread schedule.
  *
  * Outputs:
  *   d_fine_power_out : [batch x num_weight_terms x 256] uint64, required and
  *                      zeroed by this call. These are S_r[f], with the same
  *                      layout and bits as PilotProxy_Compute_FinePowers_U64
  *                      over the row sums.
- *   d_power_out      : [batch x num_weight_terms] uint64, required. These
- *                      are the frame powers P_r, the sum over the 256 fine
- *                      bins of d_fine_power_out[b][r][:], written after the
- *                      fused launch. The host forms F = 2 P_0 / (P_1 + P_2)
- *                      from them. This sum is the definition of P_r. The
- *                      Parseval value, 256 times the sum of |z|^2 over rows,
- *                      agrees with it only up to the fixed-point rounding of
- *                      the frozen transform.
  *   d_row_sums_out   : optional debug tap, NULL in production. When bound,
  *                      it receives the same layout and bits as
  *                      PilotProxy_Compute_RowSums_I32. With the tap unbound,
  *                      the row sums never touch global memory.
  *
  * detector_rows_per_block must be a multiple of the frozen window count
- * (128). The acceptance tests are bit-equality with the composed path and
- * d_power_out equal to the host sum over bins of d_fine_power_out
- * (tests/kernel/test_fused_fine_gpu.py). It applies no decision policy, and
- * the fine statistic, the CFAR estimate, and the designated-set decision are
- * formed downstream.
+ * (128). The acceptance test is bit-equality with the composed path
+ * (tests/kernel/test_fused_fine_gpu.py). It applies no decision policy.
  */
 void PilotProxy_Compute_FusedFine_U64(
     void* handle,
     const InputType* w_in,
     unsigned long long* d_fine_power_out,
-    unsigned long long* d_power_out,
     int* d_row_sums_out);
 
 /**
@@ -426,156 +407,13 @@ void PilotProxy_Compute_FusedFine_U64(
 int PilotProxy_Supports_FusedFine(void);
 
 /**
- * @brief Compute one mask bit per aligned frame from packed samples and the
- *        per-channel bundle constants, with the fused fine kernel and its
- *        decision epilogue.
- *
- * This entry is the deployed form of the fine designated-set CFAR
- * (docs/DESIGN_DECISIONS.md). It runs the fused datapath of
- * PilotProxy_Compute_FusedFine_U64 and then a last-block epilogue, with a
- * completion counter for each batch entry and a fence before the atomic for
- * visibility. The epilogue forms the frozen fine decision v1 over the
- * finalized exact fine power sums:
- *
- *   F2[bin] = 2 S_target[bin] / (S_ref_lo[bin] + S_ref_up[bin]),
- *   bulk    = { bin : bulk_mask bit set and denominator > 0 },
- *   F2_r    = value of rank cfar_rank in the ascending exact ordering
- *             of the bulk F2 values (order-statistic CFAR estimate),
- *   mask    = 1  iff some designated bin (anchor_bin +/-
- *             designated_half_width, modulo 256) satisfies
- *             F2[bin] > (multiplier_q16 / 2^16) * F2_r.
- *
- * All ratios are compared in exact 128-bit or 192-bit integer arithmetic,
- * so the decision is bit-identical to src/pilot_proxy/fine_decision.py by
- * construction. A bin with a zero denominator never fires (zero reference
- * forced to 0, per bin). A frame whose usable bulk has cfar_rank or fewer
- * bins writes mask = 0 (invalid). The calibration inputs are passed in at
- * run time from the bundle. They are the anchor, the width, the 256-bit
- * bulk mask as 4 uint64 words in bulk_mask_words[0..3] with bin b at word
- * b/64 bit b%64, the rank, and the positive Q16 multiplier in
- * [1, 2^64 - 1].
- *
- * The outputs are d_mask_out ([batch] int32, 1 = reject) and
- * d_fine_power_out, and both are zeroed by this call. d_mask_out doubles as
- * the completion counter, and d_fine_power_out is the required working
- * accumulator, identical to that of PilotProxy_Compute_FusedFine_U64.
- * d_power_out and d_row_sums_out are optional taps, NULL in production.
- * When bound, d_power_out receives the frame powers P_r, the sum over the
- * 256 fine bins of d_fine_power_out[b][r][:], reduced after the fused
- * launch. These are the same values PilotProxy_Compute_FusedFine_U64
- * writes. When bound, d_row_sums_out receives the exact row sums, as in
- * PilotProxy_Compute_FusedFine_U64. The decision never reads the frame
- * powers. The acceptance test is bit-equality of the mask with the Python
- * reference over the same exact powers (tests/kernel/test_fused_mask_gpu.py).
- */
-void PilotProxy_Compute_FusedFineMask_U64(
-    void* handle,
-    const InputType* w_in,
-    int anchor_bin,
-    int designated_half_width,
-    const unsigned long long* bulk_mask_words,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
-    unsigned long long* d_fine_power_out,
-    int* d_mask_out,
-    unsigned long long* d_power_out,
-    int* d_row_sums_out);
-
-/**
- * @brief Return 1 when the mask epilogue entry point is available.
- */
-int PilotProxy_Supports_FusedFineMask(void);
-
-/**
- * @brief Form fine decision v1 with explicit rank-support outputs for every
- *        batch entry.
- *
- * The mask and power arithmetic are the same as
- * PilotProxy_Compute_FusedFineMask_U64. The required device int32[batch]
- * outputs d_rank_valid_out and d_n_bulk_out receive (1, usable bulk count)
- * when count > cfar_rank and (0, count) otherwise. A frame with invalid rank
- * support still has a mask of zero, so consumers must check the validity
- * output before treating a zero mask as a valid keep. These outputs describe
- * only the rank support of positive denominators. They do not report input
- * packet loss, feed health, or physical calibration, and no support rule is
- * applied to the designated bins. The outputs are set to -1 before a
- * successful launch. All output regions must be distinct and stay live until
- * the stream completes.
- */
-void PilotProxy_Compute_FusedFineMaskWithSupport_U64(
-    void* handle,
-    const InputType* w_in,
-    int anchor_bin,
-    int designated_half_width,
-    const unsigned long long* bulk_mask_words,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
-    unsigned long long* d_fine_power_out,
-    int* d_mask_out,
-    int* d_rank_valid_out,
-    int* d_n_bulk_out,
-    unsigned long long* d_power_out,
-    int* d_row_sums_out);
-
-/** @brief Return 1 when the rank-support entry point is available. */
-int PilotProxy_Supports_FusedFineMaskWithSupport(void);
-
-/**
- * @brief Form fine decision v2 for every batch entry.
- *
- * The datapath, arguments and outputs are those of
- * PilotProxy_Compute_FusedFineMask_U64. Only the decision differs. The
- * reference is the reference power den[b] = S_lo[b] + S_up[b] of zero-based
- * rank cfar_rank over the bulk bins with den[b] > 0, and a designated bin
- * fires when
- *
- *     2 S_target[bin] * 2^16 > multiplier_q16 * den_r.
- *
- * The acceptance test is bit-equality of the mask with
- * pilot_proxy.fine_decision.fine_mask_decision_v2 over the same exact powers
- * (tests/kernel/test_fused_mask_median_reference_gpu.py).
- */
-void PilotProxy_Compute_FusedFineMaskV2_U64(
-    void* handle,
-    const InputType* w_in,
-    int anchor_bin,
-    int designated_half_width,
-    const unsigned long long* bulk_mask_words,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
-    unsigned long long* d_fine_power_out,
-    int* d_mask_out,
-    unsigned long long* d_power_out,
-    int* d_row_sums_out);
-
-/**
- * @brief Form fine decision v2 with the rank-support outputs of
- *        PilotProxy_Compute_FusedFineMaskWithSupport_U64.
- */
-void PilotProxy_Compute_FusedFineMaskV2WithSupport_U64(
-    void* handle,
-    const InputType* w_in,
-    int anchor_bin,
-    int designated_half_width,
-    const unsigned long long* bulk_mask_words,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
-    unsigned long long* d_fine_power_out,
-    int* d_mask_out,
-    int* d_rank_valid_out,
-    int* d_n_bulk_out,
-    unsigned long long* d_power_out,
-    int* d_row_sums_out);
-
-/** @brief Return 1 when the fine decision v2 entry points are available. */
-int PilotProxy_Supports_FusedFineMaskV2(void);
-
-/**
  * @brief Form the statistic of fine decision v3 for every batch entry.
  *
  * The datapath and the fine powers are those of
- * PilotProxy_Compute_FusedFineMask_U64. In place of a mask, each batch entry
- * gets the pair d_stat_out[2 b] = n_peak and d_stat_out[2 b + 1] = d_rho, with
+ * PilotProxy_Compute_FusedFine_U64, followed by a last-block epilogue with a
+ * completion counter for each batch entry and a fence before the atomic for
+ * visibility. Each batch entry gets the pair d_stat_out[2 b] = n_peak and
+ * d_stat_out[2 b + 1] = d_rho, with
  * num[bin] = 2 S_target[bin] and den[bin] = S_lo[bin] + S_up[bin]:
  *
  *     n_peak = max of num[bin] over all 256 bins
@@ -597,7 +435,6 @@ void PilotProxy_Compute_FineStatV3_U64(
     const InputType* w_in,
     unsigned long long* d_fine_power_out,
     unsigned long long* d_stat_out,
-    unsigned long long* d_power_out,
     int* d_row_sums_out);
 
 /** @brief Return 1 when the fine decision v3 entry point is available. */

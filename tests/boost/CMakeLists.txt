@@ -535,6 +535,28 @@ add_executable(
 target_link_libraries(test_dtv_mask_enabled PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                                     libexternal pilotproxy_decision)
 
+add_executable(test_dtv_gate test_dtv_gate.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRfiMask.cpp
+                             ${KOTEKAN_SOURCE_DIR}/lib/stages/N2Accumulate.cpp)
+target_link_libraries(test_dtv_gate PRIVATE kotekan_core kotekan_metadata kotekan_utils libexternal
+                                            pilotproxy_decision)
+
+add_executable(
+    test_dtv_relay
+    test_dtv_relay.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelayMessages.cpp
+    ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelayReceiver.cpp
+    ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelaySender.cpp)
+target_link_libraries(test_dtv_relay PRIVATE kotekan_core kotekan_metadata kotekan_utils
+                                             libexternal pilotproxy_decision)
+target_include_directories(test_dtv_relay PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
+if(OPENSSL_CRYPTO_LIBRARY)
+    target_link_libraries(test_dtv_relay PRIVATE ${OPENSSL_CRYPTO_LIBRARY})
+endif()
+
+add_executable(test_n2accumulate_gate test_n2accumulate_gate.cpp
+                                      ${KOTEKAN_SOURCE_DIR}/lib/stages/N2Accumulate.cpp)
+target_link_libraries(test_n2accumulate_gate PRIVATE kotekan_core kotekan_metadata kotekan_utils
+                                                     libexternal)
+
 add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)
 target_link_libraries(test_ProcessPacketMask PRIVATE kotekan_core kotekan_metadata kotekan_utils

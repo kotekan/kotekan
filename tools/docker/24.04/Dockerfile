@@ -120,7 +120,7 @@ RUN python3 -m pip install --upgrade \
 # (tests/ci-scripts/pilotproxy). Keep the commit equal to upstream_commit in
 # external/pilotproxy/VENDOR.json; the tests check it.
 RUN python3 -m pip install \
-        "pilot-proxy @ https://github.com/WVURAIL/pilotproxy/archive/0c4f613a22d4fc9f5109b4bed738828a1234ffa1.tar.gz"
+        "pilot-proxy @ https://github.com/WVURAIL/pilotproxy/archive/0017dd7599e609f94b6ba2404a7151f75d44c515.tar.gz"
 
 # Uncomment this to check what version got installed
 # RUN python3 -m pip show <package>
