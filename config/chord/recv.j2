@@ -327,7 +327,7 @@ write_incoherent_cutouts:
     kotekan_stage: hdf5FileWrite
     log_level: warn
     in_buf: incoherent_cutout_buffer
-    base_dir: /mnt/cs00/data/incoherent_beam_search/cutouts
+    base_dir: /mnt/cs00/data/beams/incoherent_search/cutouts
     acq_dir: true
     file_name: cutout
     time_in_file_name: true
@@ -378,8 +378,8 @@ incoherent_beam_search:
         - [1010, 1130]      # aircraft: DME, secondary radar, ADS-B
         - [1135, 1315]      # navigation, GNSS, the 23 cm amateur band
         - [1559, 1610]      # GNSS L1
-    candidate_file: /mnt/cs00/data/incoherent_beam_search/candidates.jsonl
-    dm_file: /mnt/cs00/data/incoherent_beam_search/trial_dms.json
+    candidate_file: /mnt/cs00/data/beams/incoherent_search/candidates.jsonl
+    dm_file: /mnt/cs00/data/beams/incoherent_search/trial_dms.json
 {%- if incoherent_write_sums | default(false) %}
     out_buf: incoherent_sums_buffer
 
@@ -401,7 +401,7 @@ write_incoherent_sums:
     kotekan_stage: hdf5FileWrite
     log_level: warn
     in_buf: incoherent_sums_buffer
-    base_dir: /mnt/cs00/data/incoherent_beam_search
+    base_dir: /mnt/cs00/data/beams/incoherent_search/sums
     acq_dir: true
     file_name: incoherent_sums
     prefix_hostname: false
