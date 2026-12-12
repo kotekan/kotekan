@@ -54,6 +54,8 @@ basebandReadout::basebandReadout(Config& config, const std::string& unique_name,
     _max_dump_samples(config.get_default<uint64_t>(unique_name, "max_dump_samples", 1 << 30)),
     in_buf(get_buffer("in_buf")), next_frame(0), oldest_frame(-1), frame_locks(_num_frames_buffer),
     out_buf(get_buffer("out_buf")), out_frame_id(out_buf),
+    beam_buf(config.exists(unique_name, "beam_buf") ? get_buffer("beam_buf") : nullptr),
+    beam_frame_id(beam_buf ? beam_buf : out_buf),
     readout_counter(kotekan::prometheus::Metrics::instance().add_counter(
         "kotekan_baseband_readout_total", unique_name, {"freq_id", "status"})),
     readout_sent_frame_counter(kotekan::prometheus::Metrics::instance().add_counter(
@@ -80,6 +82,8 @@ basebandReadout::basebandReadout(Config& config, const std::string& unique_name,
     in_buf->register_consumer(unique_name);
 
     out_buf->register_producer(unique_name);
+    if (beam_buf)
+        beam_buf->register_producer(unique_name);
 
     // Ensure input buffer is long enough.
     if (in_buf->num_frames <= _num_frames_buffer) {
@@ -194,16 +198,28 @@ void basebandReadout::readout_thread(const std::vector<uint32_t>& freq_ids,
                     start_fpga += (length_fpga - _max_dump_samples) / 2;
                 length_fpga = _max_dump_samples;
             }
-            auto data =
-                wait_for_data(request.event_id, freq_id, stream_freq_idx, start_fpga, length_fpga);
-            basebandDumpData::Status status = data.status;
+            {
+                std::lock_guard<std::mutex> lock(request_mtx);
+                dump_status.bytes_total = length_fpga * _num_elements;
+                dump_status.bytes_remaining = dump_status.bytes_total;
+            }
+            basebandDumpData::Status status = basebandDumpData::Status::NoBeams;
+            int64_t num_samples = 0;
+            if (!request.beamformed || beam_buf) {
+                auto data = wait_for_data(request.event_id, freq_id, stream_freq_idx, start_fpga,
+                                          length_fpga);
+                status = data.status;
 
-            if (status == basebandDumpData::Status::Ok) {
-                status = extract_data(data);
+                if (status == basebandDumpData::Status::Ok) {
+                    if (request.beamformed)
+                        status = extract_data(data, beam_buf, beam_frame_id, num_samples);
+                    else
+                        status = extract_data(data, out_buf, out_frame_id, num_samples);
+                }
             }
             readout_in_progress_metric.labels({std::to_string(freq_id)}).set(0);
 
-            end_processing(status, freq_id, dump_status, request_mtx);
+            end_processing(status, freq_id, dump_status, request_mtx, length_fpga, num_samples);
         }
     }
 }
@@ -228,11 +244,15 @@ void basebandReadout::start_processing(basebandDumpStatus& dump_status, std::mut
 }
 
 void basebandReadout::end_processing(basebandDumpData::Status status, const uint32_t freq_id,
-                                     basebandDumpStatus& dump_status, std::mutex& request_mtx) {
+                                     basebandDumpStatus& dump_status, std::mutex& request_mtx,
+                                     const int64_t length_fpga, const int64_t num_samples) {
     // At this point we know how much of the requested data we managed to read from the
     // buffer (which may be nothing if the request as received too late).
     {
         std::lock_guard<std::mutex> lock(request_mtx);
+        // The stage that forms the beams counts the samples of a dump of beams
+        if (!dump_status.request.beamformed)
+            dump_status.bytes_remaining = (length_fpga - num_samples) * _num_elements;
         if (status != basebandDumpData::Status::Ok) {
             INFO("Captured no data for event {:d} and freq {:d}.", dump_status.request.event_id,
                  freq_id);
@@ -256,6 +276,10 @@ void basebandReadout::end_processing(basebandDumpData::Status status, const uint
                     dump_status.reason = "No free space in the baseband buffer";
                     readout_counter.labels({std::to_string(freq_id), "error"}).inc();
                     break;
+                case basebandDumpData::Status::NoBeams:
+                    dump_status.reason = "This kotekan forms no beams from dumps.";
+                    readout_counter.labels({std::to_string(freq_id), "error"}).inc();
+                    break;
                 case basebandDumpData::Status::Cancelled:
                     dump_status.reason = "Kotekan exiting.";
                     readout_counter.labels({std::to_string(freq_id), "error"}).inc();
@@ -266,8 +290,20 @@ void basebandReadout::end_processing(basebandDumpData::Status status, const uint
                         "Unhandled basebandDumpData::Status case in a switch statement.");
             }
         } else {
-            dump_status.state = basebandDumpStatus::State::DONE;
+            if (num_samples < length_fpga) {
+                dump_status.warning =
+                    fmt::format(fmt("{:d} of {:d} samples captured: the others had left the "
+                                    "baseband buffer."),
+                                num_samples, length_fpga);
+                WARN("Event {:d}, freq {:d}: {:s}", dump_status.request.event_id, freq_id,
+                     dump_status.warning);
+            }
             readout_counter.labels({std::to_string(freq_id), "done"}).inc();
+            dump_status.captured = true;
+            // A dump of beams is done when they are formed
+            if (dump_status.request.beamformed && !dump_status.beams_formed)
+                return;
+            dump_status.state = basebandDumpStatus::State::DONE;
         }
         dump_status.finished = std::make_shared<std::chrono::system_clock::time_point>(
             std::chrono::system_clock::now());
@@ -401,7 +437,10 @@ basebandDumpData basebandReadout::wait_for_data(const uint64_t event_id, const u
     }
 }
 
-basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data) {
+basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data, Buffer* out_buf,
+                                                       frameID& out_frame_id,
+                                                       int64_t& num_samples) {
+    num_samples = 0;
     DEBUG("Ready to copy samples into the baseband readout buffer");
     assert(data.dump_start_frame < data.dump_end_frame);
 
@@ -519,7 +558,7 @@ basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data) {
                 out_metadata->frame_fpga_seq = frame_fpga_seq + in_start;
                 out_metadata->valid_to = 0; // gets adjusted as we copy the data
                 out_metadata->num_elements = _num_elements;
-                out_metadata->reserved = -1;
+                out_metadata->beam = -1;
             }
 
             // copy the data
@@ -544,6 +583,7 @@ basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data) {
                        copy_len * _num_elements);
             }
             in_start += copy_len;
+            num_samples += copy_len;
             out_start += copy_len;
             out_metadata->valid_to = out_start;
             out_remaining -= copy_len;

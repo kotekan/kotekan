@@ -60,8 +60,9 @@ public:
     /// Number of inputs per sample
     int32_t num_elements;
 
-    /// Future expansion+padding
-    int32_t reserved;
+    /// The beam of a frame of basebandDumpBeamformer, -1 for a frame of inputs. The byte
+    /// format has it plus 1, so that the 0 of a file from before it reads as inputs.
+    int32_t beam;
 };
 
 void to_json(nlohmann::json& j, const BasebandMetadata& m);

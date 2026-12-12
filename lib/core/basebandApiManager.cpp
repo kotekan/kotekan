@@ -51,6 +51,11 @@ basebandApiManager::basebandReadoutRegistry::operator[](const uint32_t& key) { /
     return readout_map[key];
 }
 
+basebandApiManager::basebandReadoutRegistry::iterator
+basebandApiManager::basebandReadoutRegistry::find(const uint32_t& key) {
+    return readout_map.find(key);
+}
+
 std::unique_lock<std::mutex> basebandApiManager::basebandReadoutRegistry::lock() {
     return std::unique_lock<std::mutex>(map_lock);
 }
@@ -88,6 +93,10 @@ void to_json(json& j, const basebandDumpStatus& d) {
         default:
             j["status"] = "error";
             j["reason"] = "Internal: Unknown status code";
+    }
+
+    if (!d.warning.empty()) {
+        j["warning"] = d.warning;
     }
 
     if (d.started) {
@@ -232,6 +241,13 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         }
         const double dm = request["dm"];
         const double dm_error = request["dm_error"];
+        const bool beamformed = request.value("beamformed", false);
+        const std::vector<int> beams = request.value("beams", std::vector<int>{});
+        if (!beamformed && !beams.empty())
+            throw std::runtime_error("the request has beams but is not beamformed");
+        for (const int beam : beams)
+            if (beam < 0)
+                throw std::runtime_error("a beam of the request is negative");
 
         json response = json::object({});
         auto registry_lock = readout_registry.lock();
@@ -245,7 +261,7 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
             const auto readout_slice =
                 translate_trigger(start_fpga, duration_fpga, dm, dm_error, freq_id);
             readout_entry.add({event_id, readout_slice.start_fpga, readout_slice.length_fpga,
-                               file_path, readout_file_name, now});
+                               file_path, readout_file_name, beamformed, beams, now});
             response[std::to_string(freq_id)] = json{{"file_name", readout_file_name},
                                                      {"start_fpga", readout_slice.start_fpga},
                                                      {"length_fpga", readout_slice.length_fpga}};
@@ -268,6 +284,12 @@ basebandApiManager::register_readout_stage(const std::vector<uint32_t>& freq_ids
     for (uint32_t freq_id : freq_ids)
         mgrs.push_back(&readout_registry[freq_id]);
     return mgrs;
+}
+
+basebandReadoutManager* basebandApiManager::find_readout_manager(const uint32_t freq_id) {
+    auto registry_lock = readout_registry.lock();
+    auto it = readout_registry.find(freq_id);
+    return it == readout_registry.end() ? nullptr : &it->second;
 }
 
 } // namespace kotekan

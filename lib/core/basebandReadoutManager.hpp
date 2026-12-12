@@ -39,6 +39,10 @@ struct basebandRequest {
     std::string file_path;
     /// destination file (relative to ``file_path``)
     std::string file_name;
+    /// Dump the beams formed from the inputs, not the inputs
+    bool beamformed = false;
+    /// The beams to dump, all that basebandDumpBeamformer forms if empty
+    std::vector<int> beams = {};
     /// Time when the request was received
     std::chrono::system_clock::time_point received = std::chrono::system_clock::now();
 };
@@ -57,17 +61,24 @@ struct basebandDumpStatus {
 
     /// The request that is being tracked
     const basebandRequest request;
-    /**
-     * Amount of the data to dump, in bytes. It can change once the writer
-     * thread gets the actual buffer data locked.
-     */
+    /// Size of the baseband samples of the request, in bytes
     size_t bytes_total = 0;
-    /// Remaining data to write, in bytes
+    /**
+     * Size of the baseband samples that were not read out or, for a dump of
+     * beams, not formed into beams, in bytes. A dump that is DONE with
+     * samples remaining is shorter than the request.
+     */
     size_t bytes_remaining = bytes_total;
     /// Current state of the request
     basebandDumpStatus::State state = State::WAITING;
     /// Description of the failure, when the state is ERROR
     std::string reason = "";
+    /// What a dump that did not fail lacks
+    std::string warning = "";
+    /// The samples of a dump of beams were read out
+    bool captured = false;
+    /// The last beams of a dump of beams were formed
+    bool beams_formed = false;
     /// Time when the processing started (null if ``state`` is still WAITING)
     std::shared_ptr<std::chrono::system_clock::time_point> started = nullptr;
     /// Time when the processing finished (null if ``state`` is not DONE or ERROR)
@@ -87,7 +98,7 @@ struct basebandDumpStatus {
  */
 struct basebandDumpData {
     /// Indicates the reason why data could not be read, if it is not `Ok`
-    enum class Status { Ok, TooLong, Late, TooEarly, ReserveFailed, Cancelled };
+    enum class Status { Ok, TooLong, Late, TooEarly, ReserveFailed, Cancelled, NoBeams };
 
     /// Constructor used to indicate error
     basebandDumpData(Status);
@@ -200,6 +211,19 @@ public:
 
     /// Returns a copy of all event statuses known to this readout manager
     std::vector<basebandDumpStatus> all();
+
+    /**
+     * @brief Record what became of a frame of a dump of beams.
+     *
+     * The dump is DONE once its samples were read out and the beams of its
+     * last frame were formed.
+     *
+     * @param event_id the event of the dump
+     * @param bytes the size of the frame's baseband samples
+     * @param last this is the last frame of the dump
+     * @param error why no beams were formed, which makes the dump an ERROR; empty if they were
+     */
+    void beam_frame_done(uint64_t event_id, size_t bytes, bool last, const std::string& error);
 
 private:
     /**

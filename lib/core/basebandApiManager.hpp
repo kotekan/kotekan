@@ -143,6 +143,11 @@ public:
      *     Uncertainty on dispersion measure, in pc cm-3.
      *   - file_path : string
      *     the path relative to the archiver root where the baseband files should be saved
+     *   - beamformed : boolean, optional, default false
+     *     Dump the beams that `basebandDumpBeamformer` forms from the inputs, not the inputs
+     *   - beams : array of int, optional
+     *     With `beamformed`, the beams to dump. Default all that the stage forms. A request
+     *     with beams and without `beamformed` is refused.
      *
      * On successful completion, sends over `conn` a JSON dictionary with keys
      * frequency indexes handled on the node, with the values another dictionary
@@ -173,6 +178,14 @@ public:
      */
     std::vector<basebandReadoutManager*>
     register_readout_stage(const std::vector<uint32_t>& freq_ids);
+
+    /**
+     * @brief The readout manager of a frequency
+     *
+     * @param freq_id the frequency
+     * @return the manager, or nullptr if no readout stage registered the frequency
+     */
+    basebandReadoutManager* find_readout_manager(uint32_t freq_id);
 
 private:
     /// Constructor, not used directly
@@ -227,6 +240,7 @@ private:
         iterator begin() noexcept;
         iterator end() noexcept;
         basebandReadoutManager& operator[](const uint32_t& key);
+        iterator find(const uint32_t& key);
 
     private:
         std::mutex map_lock;
