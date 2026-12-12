@@ -534,6 +534,7 @@ class Family:
     def on_confirmed(self, now, cand, o):
         if self.fam == "gw":
             self.out.census(now, cand)
+            cand["status"], cand["t_status"] = "reported", now
             self.st["found"][str(cand["catnum"])] = dict(codes=[cand["code"]], t=now, action="census")
             if self.st["target"] == cand["catnum"]:
                 self.end_sweep(now, "found")
@@ -830,11 +831,16 @@ class Family:
 # --------------------------------------------------------------------------- outputs
 
 
-class Out:
-    """discoveries.jsonl, the census inbox and state.json."""
+# The records the viewer lists for a week (state.json "recent").
+RECENT_KINDS = ("noticed", "confirmed", "applied", "paired", "single", "unpaired")
 
-    def __init__(self, out_dir, census_inbox):
-        self.dir, self.inbox = out_dir, census_inbox
+
+class Out:
+    """discoveries.jsonl and the census inbox; `recent` keeps the RECENT_KINDS records for
+    state.json."""
+
+    def __init__(self, out_dir, census_inbox, recent):
+        self.dir, self.inbox, self.recent = out_dir, census_inbox, recent
         os.makedirs(out_dir, exist_ok=True)
 
     def record(self, now, fam, kind, o, **kw):
@@ -842,6 +848,8 @@ class Out:
         line.update({k: v for k, v in kw.items() if v is not None})
         with open(os.path.join(self.dir, "discoveries.jsonl"), "a") as fh:
             fh.write(json.dumps(line) + "\n")
+        if kind in RECENT_KINDS:
+            self.recent.append(dict(line, unix=now))
 
     def census(self, now, cand):
         """A confirmed GuoWang code, for the census (gw_census.py site_discover_evidence)."""
@@ -865,13 +873,13 @@ class Out:
 class Daemon:
     def __init__(self, a, stages=None, clock=time.time):
         self.a, self.clock = a, clock
-        self.out = Out(a.out_dir, a.census_inbox)
         self.state_path = os.path.join(a.out_dir, "state.json")
+        os.makedirs(a.out_dir, exist_ok=True)
         st = read_json(self.state_path, {}) or {}
-        st.setdefault("v", 1)
-        st.setdefault("seen", {})
-        st.setdefault("fam", {})
+        for k, v in dict(v=1, seen={}, fam={}, recent=[]).items():
+            st.setdefault(k, v)
         self.st = st
+        self.out = Out(a.out_dir, a.census_inbox, st["recent"])
         self.fams = {}
         for f in a.families:
             stage = (stages or {}).get(f) or StageClient(a.rest, FAMILIES[f]["stage"])
@@ -926,6 +934,8 @@ class Daemon:
                            rechecks="%d/%d" % (sum(1 for r in c["results"] if r[1]), len(c["results"])))
                       for c in s["cands"] if c["status"] in ("open", "confirmed")],
                 last_pass=s.get("pass_"))
+        self.st["recent"][:] = [r for r in self.st["recent"] if now - r["unix"] < 7 * 86400]
+        snap["recent"] = self.st["recent"]
         self.st["public"] = snap
         # closed candidates are kept 8 days; a found object is a target again after found_keep_s
         # unless its library has its code by then

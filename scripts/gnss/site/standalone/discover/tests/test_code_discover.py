@@ -252,10 +252,12 @@ class TestRule(Base):
         c = self.cand(f, results)
         f.st["cands"].append(c)
         f.judge(T_GW + 300, c)
-        return c["status"]
+        # a confirmed GuoWang code goes to the census at once and is closed as reported
+        return {"reported": "confirmed"}.get(c["status"], c["status"])
 
     def test_two_of_three(self):
         self.assertEqual(self.judge([True, True]), "confirmed")
+        self.assertEqual(len(os.listdir(self.inbox)), 1)
         self.assertEqual(self.judge([True, False, True]), "confirmed")
         self.assertEqual(self.judge([False, False]), "rejected")
         self.assertEqual(self.judge([True, False, False]), "rejected")

@@ -897,15 +897,17 @@ class Payload:
 class Health:
     """The receiver's health for the viewer's health menu: the bladeRF front end (its config and
     ADC statistics), kotekan's frame and drop counters, the services' states, GPU and CPU load,
-    and the clock (the broker's newest gps_l5 clock-frequency bias, the chains' time-base
-    flags, the system clock's NTP offset). Each part is cached for its own period."""
+    the clock (the broker's newest gps_l5 clock-frequency bias, the chains' time-base flags, the
+    system clock's NTP offset), and the code discovery's targets and week of findings. Each part
+    is cached for its own period."""
 
     # Without a stack target to read (FALLBACK_UNITS): the gx10's names.
     FALLBACK_UNITS = ("gnss-kotekan", "gnss-broker", "gnss-gw-csk", "gnss-gw-nav-table", "gnss-obs")
 
-    def __init__(self, rest, broker, units_target=None):
+    def __init__(self, rest, broker, units_target=None, discover_dir=None):
         self.rest = rest.rstrip("/") if rest else None
         self.broker = broker
+        self.discover_dir = discover_dir
         # The stack's systemd target, whose services the health menu lists: given, or this
         # server's own unit with "sky.service" replaced by ".target" (gnss-sky.service ->
         # gnss.target on the gx10, sa-sky.service -> sa.target on a site node).
@@ -950,6 +952,18 @@ class Health:
             "units": self._cached("units", 15, self.units),
             "compute": self._cached("compute", 5, self.compute),
             "clock": self._cached("clock", 10, self.clock),
+            "discover": self._cached("discover", 10, self.discover) if self.discover_dir else None,
+        }
+
+    def discover(self):
+        """The code discovery (discover/code_discover.py state.json): each family's target and
+        open candidates, and the new catalogue objects and codes found in the last 7 days."""
+        with open(os.path.join(self.discover_dir, "state.json")) as fh:
+            pub = json.load(fh).get("public") or {}
+        return {
+            "age_s": rnd(time.time() - pub["unix"], 0) if pub.get("unix") else None,
+            "families": pub.get("families", {}),
+            "recent": sorted(pub.get("recent", []), key=lambda r: r.get("unix", 0), reverse=True)[:40],
         }
 
     def frontend(self):
@@ -2368,6 +2382,11 @@ def main():
     )
     ap.add_argument("--decode-health-dir")
     ap.add_argument(
+        "--discover-dir",
+        help="the code discovery's output (code_discover.py --out-dir), for the health menu's "
+        "New objects",
+    )
+    ap.add_argument(
         "--bar-key",
         choices=("auto", "on", "off"),
         default="auto",
@@ -2519,6 +2538,7 @@ def main():
             args.kotekan_rest,
             args.broker.rstrip("/") if args.broker else None,
             args.units_target,
+            args.discover_dir,
         ),
         "position": Position(
             args.obs_glob,

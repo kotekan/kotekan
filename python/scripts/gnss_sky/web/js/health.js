@@ -1,6 +1,7 @@
-// The receiver-health menu (top left): front end and band, ADC levels, frame flow, clock, compute
-// and services, each line marked good / warn / bad, or note for a setting with no right value; the
-// button's dot is the worst of them, notes left out. Polled every 5 s, every 2 s while open.
+// The receiver-health menu (top left): front end and band, ADC levels, frame flow, clock, compute,
+// new objects (the code discovery) and services, each line marked good / warn / bad, or note for a
+// setting with no right value; the button's dot is the worst of them, notes left out. Polled every
+// 5 s, every 2 s while open.
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
@@ -76,10 +77,48 @@ function sections(d, app) {
         ["GPU", `${fmt(cp.gpu_util)} % busy · ${fmt(cp.gpu_temp_c)} °C · ${fmt(cp.gpu_power_w, 0)} W`, cp.gpu_util == null ? "warn" : cp.gpu_util < 80 ? "good" : cp.gpu_util < 95 ? "warn" : "bad"],
         ["CPU", `${fmt(cp.cpu_util)} % of ${fmt(cp.cpus)} cores`, cp.cpu_util == null ? "good" : cp.cpu_util < 75 ? "good" : "warn"],
     ]]);
+    if (d.discover) out.push(["New objects", discoverRows(d.discover)]);
     out.push(["Services", (d.units || []).map(u => [u.label || u.name.replace(/^gnss-/, ""),
         u.state === "done" ? "ran, exited cleanly" : `${esc(u.state)} · up ${dur(u.up_s)}`,
         u.state === "active" || u.state === "done" ? "good" : u.state === "activating" ? "warn" : "bad"])]);
     return out;
+}
+
+// The code discovery (code_discover.py): each family's object being swept and its candidates, then
+// the last week's new catalogue objects and codes found, newest first.
+function discoverRows(dc) {
+    if (dc.error) return [["code discovery", "no state", "warn", dc.error]];
+    const rows = [], stale = dc.age_s == null || dc.age_s > 120;
+    const chance = p => p == null ? "–" : Number(p).toExponential(0);
+    for (const x of Object.values(dc.families || {})) {
+        const t = x.target;
+        const what = t ? `${esc(t.name)} (${t.catnum}) · ${fmt(t.tried)} of 2047 codes` +
+                         (t.best ? ` · best SNR ${fmt(t.best[0], 1)}, PRN ${t.best[1]}` : "")
+                       : "idle: no uncoded object high enough";
+        rows.push([`${x.label} sweep`, `${what} · ${fmt(x.uncoded)} uncoded`, stale || !x.stage_ok ? "warn" : "note",
+                   stale ? `the discovery has not written its state for ${dur(dc.age_s)}`
+                         : !x.stage_ok ? "its kotekan stage does not answer" : "the uncoded object whose codes are being swept"]);
+        for (const c of x.open || [])
+            rows.push(["candidate", `${esc(c.name)} · PRN ${c.code} · ${esc(c.status)} · re-checks ${esc(c.rechecks)}`, "note",
+                       "a hit being re-checked about a minute apart: two re-checks at its Doppler make it a code"]);
+    }
+    for (const r of dc.recent || []) {
+        const when = (r.t || "").slice(5, 16).replace("T", " ") + "Z";
+        const fam = r.family === "gw" ? "GuoWang" : "CentiSpace";
+        if (r.kind === "noticed")
+            rows.push([`new object ${when}`, `${fam} ${esc(r.name)} (${r.catnum}${r.cospar ? ", " + esc(r.cospar) : ""})`, "note",
+                       "first seen in the catalogue"]);
+        else if (r.kind === "confirmed")
+            rows.push([`code found ${when}`, `${esc(r.name)} · PRN ${r.prn} (G2 ${r.g2_phase}) · re-checks ${esc(r.rechecks)} · ` +
+                       `chance ${chance(r.chance_p)}${r.family === "gw" ? " · to the census" : ""}`, "good",
+                       "confirmed by re-checks; the chance is that of noise passing the rule"]);
+        else if (r.kind === "applied" || r.kind === "paired")
+            rows.push([`pair ${r.kind === "applied" ? "added" : "found"} ${when}`, `${esc(r.name)} · pilot PRN ${r.pilot_prn} · ` +
+                       `data PRN ${r.data_prn} · ${r.kind === "applied" ? "in cs_db as " + esc(r.group) : "not applied"}`, "good", r.note]);
+        else
+            rows.push([`code ${r.kind} ${when}`, `${esc(r.name)} · PRN ${r.prn} · not applied`, "note", r.note]);
+    }
+    return rows;
 }
 
 // The band the front end covers, with each tracked signal's carrier marked.

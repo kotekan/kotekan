@@ -37,6 +37,7 @@ ExecStart=/usr/bin/python3 -u server/sky_server.py --port 8090 --name "gx10 blad
     --csk-log-dir /home/lwlab/gnss/bladerf/gw/csk \
     --cs-tle /home/lwlab/gnss/bladerf/cs/cs05.tle \
     --cs-db /home/lwlab/gnss/bladerf/cs/cs_db.json \
+    --discover-dir /home/lwlab/gnss/bladerf/discover \
     --obs-glob "/home/lwlab/gnss/bladerf/obs/*_20[0-9]*.jsonl"
 StandardOutput=append:/home/lwlab/gnss/bladerf/runs/live/gnss_sky.log
 StandardError=inherit
