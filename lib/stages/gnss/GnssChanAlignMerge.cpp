@@ -98,12 +98,13 @@ void GnssChanAlignMerge::main_thread() {
                                    0); // declared absent; join/leave logs once per transition
     struct timespec ts_timeout;
 
-    // Controller-reset guard. The alignment below advances every input to the maximum sequence
-    // held, which is right for a lagging sender but stalls after an F-engine restart:
-    // fpga_seq_num restarts near 0, so a feed still delivering pre-reset frames pins `target`
-    // where the post-reset feeds never reach it. The loop cannot tell that from a slow sender,
-    // so acquire() warns on both signs of it: one feed going backwards, and a spread across
-    // feeds too large to be sender lag.
+    // Controller-reset guard. An F-engine restart moves frame0 and restarts fpga_seq_num near 0.
+    // The alignment below advances every input to the maximum sequence held, so a feed still
+    // delivering pre-reset frames pins `target` where the post-reset feeds never reach it, and
+    // the search downstream places its snapshots by sample_seq, so it takes none until the new
+    // count passes the old one while it keeps serving detections on the old axis. acquire()
+    // exits on one feed going backwards, so the daemon restarts the instance on the new axis,
+    // and warns on a spread across feeds too large to be sender lag.
     std::vector<int64_t> last_seq(n_in, -1);
     const auto now_s = [] {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -165,17 +166,18 @@ void GnssChanAlignMerge::main_thread() {
         }
         seqs[i] = (int64_t)get_gnss_chan_metadata(in_bufs[i], in_ids[i])->sample_seq;
 
-        // (a) This feed went backwards. A restarted sender resumes ahead of where it left off;
-        // a controller reset drops the counter by orders of magnitude. Any backward step warns.
-        if (last_seq[i] >= 0 && seqs[i] < last_seq[i])
-            warn_rate_limited(fmt::format(
-                "input {:d} sample_seq went BACKWARDS {:d} -> {:d} ({:+.3g} samples). The "
-                "F-engine controller has restarted. This stage aligns to the MAXIMUM sequence "
-                "held, so feeds still delivering pre-reset frames will pin the target where the "
-                "post-reset feeds can never reach it and the merge will stall silently. Restart "
-                "the aggregator (and any node still on the old epoch).",
-                i, last_seq[i], seqs[i], (double)(seqs[i] - last_seq[i])));
-        last_seq[i] = seqs[i];
+        // (a) This feed went backwards. A restarted sender resumes ahead of where it left off,
+        // so a backward step is a controller reset. Frames with no sample_seq (-1) are not
+        // compared.
+        if (seqs[i] >= 0 && last_seq[i] >= 0 && seqs[i] < last_seq[i]) {
+            FATAL_ERROR("GnssChanAlignMerge[{:s}]: input {:d} sample_seq went BACKWARDS {:d} -> "
+                        "{:d} ({:+.3g} samples): the F-engine controller has restarted. "
+                        "Exiting so the instance restarts on the new sample_seq axis.",
+                        unique_name, i, last_seq[i], seqs[i], (double)(seqs[i] - last_seq[i]));
+            return false;
+        }
+        if (seqs[i] >= 0)
+            last_seq[i] = seqs[i];
 
         // (b) The feeds disagree by more than lag can explain. A slow sender is behind by
         // frames; a straddled reset puts feeds about an F-engine uptime apart. 2^40 samples is
