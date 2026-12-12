@@ -19,6 +19,19 @@ C_LIGHT = 299792458.0  # m/s
 # the collapse bridge, and the wait after a failed refresh before the next attempt.
 _SKY_REFRESH_S = 900.0
 _SKY_BRIDGE_REFRESH_S = 60.0
+# How often brdc_predict looks for a newer cached file than the parsed set (os.stat each).
+_SKY_NEWFILE_CHECK_S = 30.0
+
+
+def _newest_mtime(files):
+    """The newest mtime of `files` (unix s), 0.0 for none or none readable."""
+    out = 0.0
+    for f in files or ():
+        try:
+            out = max(out, os.path.getmtime(f))
+        except OSError:
+            pass
+    return out
 _SKY_RETRY_S = 600.0
 
 # How far from its toe a GPS, Galileo or BeiDou record may predict the sky brdc_predict serves
@@ -125,6 +138,16 @@ def brdc_predict(
     # the collapse guard's early re-parse reads the cached files and fetch_brdc only starts
     # the download, so the files it lands are picked up at the next look.
     gate = _SKY_BRIDGE_REFRESH_S if "bridge_since" in sc else _SKY_REFRESH_S
+    # And as soon as there is something new: a BKG publication has landed since the last parse
+    # (the refresh it starts fetches it on a thread), or a file that refresh wrote is newer than
+    # the parsed set (checked every _SKY_NEWFILE_CHECK_S), so a record reaches the sky within a
+    # cycle or two of the fetch rather than at the next 15-min parse.
+    _fresh = False
+    if state.get("eph") is not None and sysc not in TLE_SYS:
+        _fresh = _supply.bkg_published(now) > state.get("eph_t", 0.0)
+        if not _fresh and now - state.get("eph_check_t", 0.0) >= _SKY_NEWFILE_CHECK_S:
+            state["eph_check_t"] = now
+            _fresh = _newest_mtime(state.get("eph_files")) > state.get("eph_src_t", 0.0)
     # One chain refreshes the shared store at a time; the others predict on the set in hand
     # rather than parse the same files again. Only a store with no set yet waits for the lock.
     lock = state.setdefault("lock", threading.Lock())
@@ -133,7 +156,8 @@ def brdc_predict(
             if sysc in TLE_SYS:
                 gw_refresh(state, now)
             elif state["eph"] is None or (
-                now - state["eph_t"] > gate and now >= state.get("eph_retry_t", 0.0)
+                (now - state["eph_t"] > gate or _fresh)
+                and now >= state.get("eph_retry_t", 0.0)
             ):
                 _eph_refresh(state, ge, now, t_utc)
         finally:
@@ -283,8 +307,11 @@ def _eph_refresh(state, ge, now, t_utc):
         _old_eph = state["eph"]
         # block only while there is no sky at all; with one in hand the fetch must not
         # stall the pass (gnss_brdc_supply: the refresh runs on a thread).
-        state["eph"] = ge.parse_rinex_nav(ge.fetch_brdc(t_utc, block=_old_eph is None))
+        _files = ge.fetch_brdc(t_utc, block=_old_eph is None)
+        state["eph"] = ge.parse_rinex_nav(_files)
         state["eph_t"] = now
+        state["eph_files"] = list(_files)
+        state["eph_src_t"] = _newest_mtime(_files)
         _n = len(state["eph"])
         # Log only when the count changed: a line every 15 min regardless would bury a
         # real thinning.

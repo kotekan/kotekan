@@ -23,8 +23,10 @@ import re
 import threading
 import sys
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
+import email.utils
 from datetime import datetime, timezone, timedelta
 
 CACHE = os.path.join(os.path.expanduser("~"), ".cache", "kotekan_gps")
@@ -147,7 +149,7 @@ _HOURLY_TARGET = {"G": (1, 20), "E": (1, 18), "C": (19, 20), "R": (1, 16)}
 _HOURLY_MAX_FETCH = (
     12  # a budget of ~1.5 MB and a few seconds, spent on the widest stations first
 )
-_HOURLY_TTL_S = 1800.0  # reuse a merge that met its target for half an hour
+_HOURLY_TTL_S = 900.0  # reuse a merge that met its target for 15 min (KV 12-12: 15-min cadence)
 # A below-target merge is retried sooner: the usual cause is merging early in the hour, before
 # the slow stations upload the hour that just closed, and they are usually there minutes later.
 _HOURLY_THIN_TTL_S = (
@@ -581,6 +583,87 @@ def _fetch_station_hourly(when, cache_dir, token):
 # new file) stays under the cap. A previous-day daily is final; _fetch_brdc_merged reuses it
 # at any age.
 _DAILY_TTL_S = 3600.0
+# BKG rewrites its current-day dailies from the IGS real-time streams (the header's "Ephemeris
+# from Data Streams updated every 15min"); on 2026-12-12 the S variant changed at 15:38:25 and
+# 16:08:40 but not at 16:23:40, the R variant at 15:10:49 and 16:10:51. A current-day daily is
+# looked at again once a 15-min slot (:08:40 + 15 k min) has had _BKG_MARGIN_S to land
+# (bkg_published), so a change is fetched within ~4 min of BKG's whatever its cadence; the look
+# is a HEAD first (_get_daily: BKG ignores If-Modified-Since), so an unchanged file costs no body.
+# _DAILY_TTL_S stays the outer bound. A changed file is ~1 MB (S) or ~0.3 MB (R).
+_BKG_PERIOD_S = 900.0
+_BKG_OFFSET_S = 8 * 60 + 40.0
+_BKG_MARGIN_S = 240.0
+
+
+def bkg_published(t=None):
+    """The newest BKG publication time (unix s) whose _BKG_MARGIN_S has passed at `t` (now)."""
+    t = time.time() if t is None else float(t)
+    u = t - _BKG_MARGIN_S - _BKG_OFFSET_S
+    return (u // _BKG_PERIOD_S) * _BKG_PERIOD_S + _BKG_OFFSET_S
+
+
+def _get_daily(url, headers, local):
+    """Fetch one daily mirror into `local`, conditionally on a cached copy: a HEAD whose
+    Last-Modified is no newer than the copy's mtime, or a 304 to If-Modified-Since, is an
+    unchanged file and moves no body. Either way the copy's mtime becomes
+    the newest landed publication (bkg_published), or the file's own Last-Modified when later,
+    so _daily_fresh holds it current until the next slot and the next If-Modified-Since asks
+    about exactly what has not been seen. True when `local` holds the mirror's current file,
+    False for a reply that is not a BRDC (not gzip: a login or error page); a network error
+    raises."""
+    h = dict(headers)
+    if os.path.exists(local):
+        h["If-Modified-Since"] = email.utils.formatdate(os.path.getmtime(local), usegmt=True)
+        # BKG answers If-Modified-Since with the whole file (200, 2026-12-12), but a HEAD
+        # carries its Last-Modified: no newer than the copy is unchanged, with no body moved.
+        try:
+            req = urllib.request.Request(url, headers=dict(headers), method="HEAD")
+            with urllib.request.urlopen(req, timeout=30) as r:
+                hdr = getattr(r, "headers", None)
+                v = hdr.get("Last-Modified") if hdr is not None else None
+            if v:
+                lm = email.utils.parsedate_to_datetime(v).timestamp()
+                if lm <= os.path.getmtime(local):
+                    t = max(bkg_published(), lm)
+                    os.utime(local, (t, t))
+                    return True
+        except Exception:
+            pass  # no HEAD answer: the GET below decides
+    lm = None
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=30) as r:
+            data = r.read()
+            hdr = getattr(r, "headers", None)
+            v = hdr.get("Last-Modified") if hdr is not None else None
+            if v:
+                lm = email.utils.parsedate_to_datetime(v).timestamp()
+    except urllib.error.HTTPError as e:
+        if e.code != 304 or not os.path.exists(local):
+            raise
+    else:
+        if data[:2] != b"\x1f\x8b":
+            return False
+        _atomic_write_bytes(local, data)
+    t = max(bkg_published(), lm or 0.0)
+    os.utime(local, (t, t))
+    return True
+
+
+def _daily_fresh(local):
+    """Whether a cached current-day daily is still current: fetched after the newest landed BKG
+    publication (bkg_published) and less than _DAILY_TTL_S ago."""
+    m = os.path.getmtime(local)
+    return m >= bkg_published() and time.time() - m < _DAILY_TTL_S
+# The previous UTC day's dailies stay among the sources this long into the day: best_eph's 4 h
+# window still reaches their last records, and the new day's file holds only the satellites
+# that have broadcast since midnight.
+_PREV_DAY_S = 14400.0
+
+
+def _keep_prev_day(when):
+    """Whether the previous UTC day's dailies are still sources at `when` (_PREV_DAY_S)."""
+    midnight = when.replace(hour=0, minute=0, second=0, microsecond=0)
+    return (when - midnight).total_seconds() < _PREV_DAY_S
 
 
 def _try_refresh_daily(kind, year, doy, cache_dir, tok):
@@ -591,20 +674,16 @@ def _try_refresh_daily(kind, year, doy, cache_dir, tok):
     while the other does not)."""
     name = "BRDC00WRD_%s_%04d%03d0000_01D_MN.rnx.gz" % (kind, year, doy)
     local = os.path.join(cache_dir, name)
-    if os.path.exists(local) and time.time() - os.path.getmtime(local) < _DAILY_TTL_S:
+    if os.path.exists(local) and _daily_fresh(local):
         return local
     for url, headers in _brdc_sources(kind, year, doy):
         if _src_skip(url):
             continue  # known dead, still cooling down -- do not pay for it
         try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=30) as r:
-                data = r.read()
-            if data[:2] != b"\x1f\x8b":
+            if not _get_daily(url, headers, local):
                 _src_failed(url)  # login/error/404 page: this mirror is not serving
                 continue
             _src_ok(url)
-            _atomic_write_bytes(local, data)
             return local
         except Exception as e:
             _src_failed(url, exc=e)
@@ -726,8 +805,8 @@ _REFRESH = {"thread": None, "lock": threading.Lock()}
 
 def _cached_sources(when, cache_dir):
     """The cached files fetch_brdc hands out without touching the network: the daily variants
-    on disk for `when`'s day (the previous day's only when this day has none, as in
-    _fetch_brdc_merged), then the station-hourly merge. With neither, the newest daily of any
+    on disk for `when`'s day, then the previous day's (in its first _PREV_DAY_S, or when this
+    day has none, as in _fetch_brdc_merged), then the station-hourly merge. With neither, the newest daily of any
     day: after days offline it still predicts the sky the search hints from
     (sky.HINT_MAX_AGE_S). [] when nothing is cached.
     parse_rinex_nav merges per PRN by toe, so the order only breaks identical-toe ties."""
@@ -742,7 +821,7 @@ def _cached_sources(when, cache_dir):
             )
             if os.path.exists(p):
                 out.append(p)
-        if out:
+        if out and not _keep_prev_day(when):
             break
     hourly = os.path.join(cache_dir, "hourly_MN.rnx.gz")
     if os.path.exists(hourly):
@@ -884,6 +963,16 @@ def _fetch_brdc_now(when=None, cache_dir=CACHE):
         p = _try_refresh_daily(kind, when.year, doy, cache_dir, tok)
         if p and p not in srcs:
             srcs.append(p)
+    if _keep_prev_day(when):
+        y = when - timedelta(days=1)
+        for kind in ("S", "R"):
+            p = os.path.join(
+                cache_dir,
+                "BRDC00WRD_%s_%04d%03d0000_01D_MN.rnx.gz"
+                % (kind, y.year, y.timetuple().tm_yday),
+            )
+            if os.path.exists(p) and p not in srcs:
+                srcs.append(p)
     hourly = _fetch_station_hourly(when, cache_dir, tok)
     if hourly and hourly not in srcs:
         srcs.append(hourly)
@@ -922,12 +1011,10 @@ def _fetch_brdc_merged(when=None, cache_dir=CACHE):
             )
             for kind in ("S", "R")
         ]
-        # 1) a fresh current-day cache (< _DAILY_TTL_S) or any cached previous-day file (final)
+        # 1) a current current-day cache (_daily_fresh) or any cached previous-day file (final)
         #    is usable as-is, no network needed.
         for _kind, local in locals_:
-            if os.path.exists(local) and (
-                back == 1 or time.time() - os.path.getmtime(local) < _DAILY_TTL_S
-            ):
+            if os.path.exists(local) and (back == 1 or _daily_fresh(local)):
                 return local
         # 2) (re-)download this day (current-day files grow through the day, so refresh a stale
         #    cache to pull the newest toes). Try each mirror (BKG, then CDDIS if a token exists);
@@ -939,14 +1026,10 @@ def _fetch_brdc_merged(when=None, cache_dir=CACHE):
                 if _src_skip(url):
                     continue
                 try:
-                    req = urllib.request.Request(url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=30) as r:
-                        data = r.read()
-                    if data[:2] != b"\x1f\x8b":
+                    if not _get_daily(url, headers, local):
                         _src_failed(url)
                         continue  # not gzip (login/error page) -> try the next mirror
                     _src_ok(url)
-                    _atomic_write_bytes(local, data)
                     return local
                 except Exception as e:
                     _src_failed(url, exc=e)

@@ -25,6 +25,7 @@ docs/CHORD_PEER_COMPARISON_PURGE.md, appendix).
 @author Keith Vanderlinde
 """
 
+import email.utils
 import gzip
 import os
 import shutil
@@ -952,7 +953,7 @@ def test_current_day_daily_ttl():
     from gnss_broker import sky
     from gnss_ephemeris import GLONASS_MAX_AGE_S
 
-    print("\nthe current-day daily is re-fetched hourly (GLONASS's fallback supply)")
+    print("\nthe current-day daily is re-fetched after each BKG publication (15 min)")
     body = gzip.compress(b"a fresh daily")
     dials = []
 
@@ -985,7 +986,12 @@ def test_current_day_daily_ttl():
         sup._earthdata_token = lambda: None
         urllib.request.urlopen = fake_urlopen
         sup._src_dead.clear()
-        for age_min, want in ((50, False), (70, True)):
+        pub = sup.bkg_published()
+        for what, t, want in (
+            ("fetched after the latest landed publication", pub + 30.0, False),
+            ("fetched before the latest landed publication", pub - 60.0, True),
+            ("70 min old", time.time() - 70 * 60.0, True),
+        ):
             for who, call in (
                 ("_try_refresh_daily", via_variant),
                 ("_fetch_brdc_merged", via_merged),
@@ -994,7 +1000,6 @@ def test_current_day_daily_ttl():
                     p = os.path.join(d, name)
                     with open(p, "wb") as f:
                         f.write(gzip.compress(b"an old daily"))
-                    t = time.time() - age_min * 60.0
                     os.utime(p, (t, t))
                     del dials[:]
                     got = call(d)
@@ -1002,14 +1007,80 @@ def test_current_day_daily_ttl():
                         now_body = f.read()
                     check(
                         got == p and bool(dials) == want and (now_body == body) == want,
-                        "%s: a %d min old current-day daily is %s"
-                        % (who, age_min, "re-fetched" if want else "reused, no dial"),
+                        "%s: a current-day daily %s is %s"
+                        % (who, what, "re-fetched" if want else "reused, no dial"),
                     )
+        # An unchanged file at a mirror with no HEAD: the GET is conditional and answers 304 with
+        # no body; the copy stays, becomes current until the next slot, and nothing is written.
+        asked = []
+
+        def fake_304(req, **kw):
+            if req.get_method() == "HEAD":
+                raise urllib.error.URLError("this mirror serves no HEAD")
+            asked.append(req.get_header("If-modified-since"))
+            raise urllib.error.HTTPError(req.full_url, 304, "Not Modified", {}, None)
+
+        urllib.request.urlopen = fake_304
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, name)
+            with open(p, "wb") as f:
+                f.write(gzip.compress(b"an old daily"))
+            t = pub - 60.0
+            os.utime(p, (t, t))
+            got = via_variant(d)
+            with open(p, "rb") as f:
+                kept = gzip.decompress(f.read())
+            check(
+                got == p and kept == b"an old daily" and bool(asked) and asked[0]
+                and os.path.getmtime(p) >= pub and sup._daily_fresh(p),
+                "an unchanged daily: a conditional look (If-Modified-Since), 304, the copy kept "
+                "and current until the next slot",
+            )
+        # BKG ignores If-Modified-Since but a HEAD carries Last-Modified: one no newer than the
+        # copy is an unchanged file, and no GET follows.
+        methods = []
+
+        class _Head(object):
+            headers = {"Last-Modified": email.utils.formatdate(pub - 300.0, usegmt=True)}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_head(req, **kw):
+            methods.append(req.get_method())
+            if req.get_method() == "HEAD":
+                return _Head()
+            raise AssertionError("a GET after an unchanged HEAD")
+
+        urllib.request.urlopen = fake_head
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, name)
+            with open(p, "wb") as f:
+                f.write(gzip.compress(b"an old daily"))
+            t = pub - 60.0
+            os.utime(p, (t, t))
+            got = via_variant(d)
+            check(
+                got == p and methods == ["HEAD"] and sup._daily_fresh(p),
+                "an unchanged daily by its HEAD's Last-Modified: no GET, current until the next slot",
+            )
     finally:
         sup._src_dead.clear()
         sup._src_dead.update(saved[0])
         sup._earthdata_token, urllib.request.urlopen = saved[1], saved[2]
 
+    # BKG's slots are :08:40 + 15 k min; a slot counts four minutes later.
+    day = datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp()
+    for hms, want in (("16:12:39", "15:53:40"), ("16:12:41", "16:08:40"), ("00:05:00", "23:53:40")):
+        h, m, sec = (int(x) for x in hms.split(":"))
+        got = sup.bkg_published(day + h * 3600 + m * 60 + sec)
+        check(
+            time.strftime("%H:%M:%S", time.gmtime(got)) == want,
+            "bkg_published(%s) = %s (the newest slot four minutes old)" % (hms, want),
+        )
     lag = 25 * 60.0
     check(
         sup._DAILY_TTL_S + lag + 2 * sky._SKY_REFRESH_S <= GLONASS_MAX_AGE_S,
@@ -1163,6 +1234,34 @@ def test_cache_falls_back_to_the_newest_daily():
         got = [os.path.basename(x) for x in sup._cached_sources(when, d)]
         check(got == ["hourly_MN.rnx.gz"], "the hourly merge, when there, as before")
     check(sup._cached_sources(when, "/nonexistent/cache") == [], "no cache directory")
+
+
+def test_cache_keeps_the_previous_day_after_midnight():
+    """In the first 4 h of a UTC day the previous day's dailies stay among the cached sources,
+    after this day's: the new day's file starts with only the satellites that broadcast since
+    midnight (2026-11-28 00:31Z: eight Galileo satellites missing). Later, this day's alone."""
+    import gnss_brdc_supply as sup
+    from datetime import datetime, timezone
+
+    print("\n_cached_sources: the day roll")
+    names = (
+        "BRDC00WRD_S_20263310000_01D_MN.rnx.gz",
+        "BRDC00WRD_R_20263310000_01D_MN.rnx.gz",
+        "BRDC00WRD_S_20263320000_01D_MN.rnx.gz",
+        "hourly_MN.rnx.gz",
+    )
+    with tempfile.TemporaryDirectory() as d:
+        for n in names:
+            open(os.path.join(d, n), "wb").close()
+        early = datetime(2026, 11, 28, 0, 34, tzinfo=timezone.utc)
+        got = [os.path.basename(x) for x in sup._cached_sources(early, d)]
+        check(
+            got == [names[2], names[0], names[1], names[3]],
+            "00:34Z: this day's, then the previous day's, then the hourly (%s)" % got,
+        )
+        late = datetime(2026, 11, 28, 4, 1, tzinfo=timezone.utc)
+        got = [os.path.basename(x) for x in sup._cached_sources(late, d)]
+        check(got == [names[2], names[3]], "04:01Z: this day's alone (%s)" % got)
 
 
 def test_decoded_orbits_before_stale_brdc():
@@ -1358,6 +1457,7 @@ def main():
     test_fetch_brdc_off_the_loop()
     test_hint_sky_outlives_the_seed_window()
     test_cache_falls_back_to_the_newest_daily()
+    test_cache_keeps_the_previous_day_after_midnight()
     test_decoded_orbits_before_stale_brdc()
     test_warm_search_only_while_unlisted()
     test_fdma_channels_from_the_almanacs()
