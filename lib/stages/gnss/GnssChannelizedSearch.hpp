@@ -112,6 +112,10 @@ private:
     void search_worker();
     void search_snapshot();
     void get_detections_callback(kotekan::connectionInstance& conn);
+    /// Fill slot @p p's rows of the head/tail bank (@c _repl_head, @c _repl_tail) on the
+    /// covering channels, from the slot's current code in @c _replica. Worker thread only.
+    void build_head_tail(int p, const std::vector<int>& cov_local,
+                         const std::vector<int>& cov_global);
     // ---- Slot membership (docs/CHORD_LIVE_PRN_RECONFIG.md) ----
 
     /// POST: the whole slot -> PRN map in slot order, as @c {"prns": [...]} (the payload
@@ -283,7 +287,8 @@ private:
     ///     A: nav_bit = +1            -> A[m] = head[m] + tail[m]
     ///     B: nav_bit = (-1)^period   -> B[m] = (-1)^k0[m] * (head[m] - tail[m])
     /// The split assumes every chip of hop m lies in period k0[m] or k0[m] + 1. Only covering
-    /// rows are filled. Built once per covering set (and cached on disk); worker thread only.
+    /// rows are filled. Built once per covering set (and cached on disk), and a slot's rows again
+    /// when a swap gives it a new PRN; worker thread only.
     std::vector<std::vector<std::vector<std::complex<float>>>> _repl_head; ///< [prn][chan][hop]
     std::vector<std::vector<std::vector<std::complex<float>>>> _repl_tail;
     std::vector<long long> _repl_k0; ///< [hop] period index at sample anchor + m*fft_len

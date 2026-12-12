@@ -265,6 +265,35 @@ GnssChannelizedSearch::~GnssChannelizedSearch() {
         _worker.join();
 }
 
+void GnssChannelizedSearch::build_head_tail(int p, const std::vector<int>& cov_local,
+                                            const std::vector<int>& cov_global) {
+    const int Mp = _replica->repl_period_hops();
+    const long long anchor = (long long)Mp * _fft_len;
+    const long Lc = _replica->eff_code_length();
+    // A: no overlay -> head + tail.   B: (-1)^period -> (-1)^k0 * (head - tail).
+    const auto A = _replica->channels_hoprate(p, anchor, 0.0, 0.0, Mp, cov_global, {}, -1);
+    const auto B = _replica->channels_hoprate(
+        p, anchor, 0.0, 0.0, Mp, cov_global,
+        [Lc](long long chip) {
+            const long long k = (long long)std::floor((double)chip / (double)Lc);
+            return ((k % 2 + 2) % 2 == 0) ? 1.0f : -1.0f;
+        },
+        -1);
+    _repl_head[(size_t)p].assign((size_t)_n_chan, {});
+    _repl_tail[(size_t)p].assign((size_t)_n_chan, {});
+    for (size_t i = 0; i < cov_local.size(); ++i) {
+        const size_t lc = (size_t)cov_local[i];
+        _repl_head[(size_t)p][lc].assign((size_t)Mp, cf(0.0f, 0.0f));
+        _repl_tail[(size_t)p][lc].assign((size_t)Mp, cf(0.0f, 0.0f));
+        for (int m = 0; m < Mp; ++m) {
+            const float sgn = ((_repl_k0[(size_t)m] % 2 + 2) % 2 == 0) ? 1.0f : -1.0f;
+            const cf d = B[i][(size_t)m] * sgn; // = head - tail
+            _repl_head[(size_t)p][lc][(size_t)m] = 0.5f * (A[i][(size_t)m] + d);
+            _repl_tail[(size_t)p][lc][(size_t)m] = 0.5f * (A[i][(size_t)m] - d);
+        }
+    }
+}
+
 void GnssChannelizedSearch::search_snapshot() {
     const int n_prn = (int)_prns.size();
     const int Mp = _replica->repl_period_hops();
@@ -419,31 +448,8 @@ void GnssChannelizedSearch::search_snapshot() {
         if (!from_cache) {
             _repl_head.assign((size_t)n_prn, {});
             _repl_tail.assign((size_t)n_prn, {});
-            for (int p = 0; p < n_prn; ++p) {
-                // A: no overlay -> head + tail.   B: (-1)^period -> (-1)^k0 * (head - tail).
-                const auto A =
-                    _replica->channels_hoprate(p, anchor, 0.0, 0.0, Mp, cov_global, {}, -1);
-                const auto B = _replica->channels_hoprate(
-                    p, anchor, 0.0, 0.0, Mp, cov_global,
-                    [Lc](long long chip) {
-                        const long long k = (long long)std::floor((double)chip / (double)Lc);
-                        return ((k % 2 + 2) % 2 == 0) ? 1.0f : -1.0f;
-                    },
-                    -1);
-                _repl_head[(size_t)p].assign((size_t)_n_chan, {});
-                _repl_tail[(size_t)p].assign((size_t)_n_chan, {});
-                for (size_t i = 0; i < cov_local.size(); ++i) {
-                    const size_t lc = (size_t)cov_local[i];
-                    _repl_head[(size_t)p][lc].assign((size_t)Mp, cf(0.0f, 0.0f));
-                    _repl_tail[(size_t)p][lc].assign((size_t)Mp, cf(0.0f, 0.0f));
-                    for (int m = 0; m < Mp; ++m) {
-                        const float sgn = ((_repl_k0[(size_t)m] % 2 + 2) % 2 == 0) ? 1.0f : -1.0f;
-                        const cf d = B[i][(size_t)m] * sgn; // = head - tail
-                        _repl_head[(size_t)p][lc][(size_t)m] = 0.5f * (A[i][(size_t)m] + d);
-                        _repl_tail[(size_t)p][lc][(size_t)m] = 0.5f * (A[i][(size_t)m] - d);
-                    }
-                }
-            }
+            for (int p = 0; p < n_prn; ++p)
+                build_head_tail(p, cov_local, cov_global);
         }
         if (!from_cache) { // a partial file fails the size check above
             if (FILE* fp = std::fopen(cpath, "wb")) {
@@ -1106,8 +1112,16 @@ void GnssChannelizedSearch::apply_prn_swaps() {
     }
     if (changed.empty())
         return;
+    // The acquire's head/tail bank is built for the covering set on the first pass; once it
+    // exists each new PRN's rows are rebuilt here, or the slot would keep correlating against
+    // the old PRN's code.
+    std::vector<int> cov_local;
+    for (int c : _repl0_cover)
+        cov_local.push_back(local_of_global(c));
     for (const auto& c : changed) {
         const size_t p = (size_t)c.first;
+        if (!_repl0_cover.empty())
+            build_head_tail((int)p, cov_local, _repl0_cover);
 #ifdef GNSS_CUDA
         // Every refine engine holds its own device copy of the code table over the shared
         // bank (see GnssCudaDespread::set_prn).
@@ -1117,9 +1131,6 @@ void GnssChannelizedSearch::apply_prn_swaps() {
 #endif
         if (!_sync_sec.empty())
             _sync_sec[p] = gnss::prn_secondary(_signal, _prns[p]);
-        // The head/tail bank the acquire uses (_repl_head, _repl_tail) is not rebuilt here: it
-        // is rebuilt only when the covering set changes, so the acquire keeps the old PRN's
-        // code for this slot.
         {
             std::lock_guard<std::mutex> lk(_det_mtx);
             _detections[p] = Detection{};
@@ -1133,8 +1144,8 @@ void GnssChannelizedSearch::apply_prn_swaps() {
             _snap_hints[p] = DopHint{};
             _nh_snap_hints[p] = NhHint{};
         }
-        WARN("GnssChannelizedSearch[{:s}]: slot {:d} PRN {:d} -> {:d}; refine code tables, "
-             "detection and hints all cleared for that slot.",
+        WARN("GnssChannelizedSearch[{:s}]: slot {:d} PRN {:d} -> {:d}; acquire replica and "
+             "refine code tables rebuilt, detection and hints cleared for that slot.",
              unique_name, c.first, c.second, _prns[p]);
     }
 }
