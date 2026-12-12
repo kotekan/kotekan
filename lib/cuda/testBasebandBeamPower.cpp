@@ -82,6 +82,14 @@ public:
         return out_cpu;
     }
 
+    // Stop with an error unless the first values of `out` are those of `want`
+    void expect(const char* const what, const std::vector<std::int16_t>& out,
+                const std::vector<int>& want) {
+        for (std::size_t i = 0; i < want.size(); ++i)
+            if (out[i] != want[i])
+                FATAL_ERROR("{:s}: value {:d} is {:d}, expected {:d}", what, i, out[i], want[i]);
+    }
+
     void main_thread() override {
         using std::ptrdiff_t;
 
@@ -119,13 +127,6 @@ public:
                             const int im) {
             J[2 * i] = std::int8_t(re);
             J[2 * i + 1] = std::int8_t(im);
-        };
-        const auto expect = [this](const char* const what, const std::vector<std::int16_t>& out,
-                                   const std::vector<int>& want) {
-            for (std::size_t i = 0; i < want.size(); ++i)
-                if (out[i] != want[i])
-                    FATAL_ERROR("{:s}: value {:d} is {:d}, expected {:d}", what, i, out[i],
-                                want[i]);
         };
         {
             // Three bins. First: X = 3 + 4i, Y = 1 - 2i, so X conj(Y) = -5 + 10i. Second: the

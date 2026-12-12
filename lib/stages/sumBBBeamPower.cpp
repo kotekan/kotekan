@@ -16,7 +16,7 @@ using kotekan::Stage;
 
 REGISTER_KOTEKAN_STAGE(sumBBBeamPower);
 
-// The products per beam, frequency and time
+// The products per beam, frequency and time: cudaBasebandBeamPower's bb_power_num_products
 static const int num_products = 4;
 // The sum of this many int16 fits an int32
 static const int64_t max_num_times_per_output = 65536;
