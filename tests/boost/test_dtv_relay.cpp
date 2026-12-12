@@ -1075,6 +1075,22 @@ BOOST_AUTO_TEST_CASE(stage_shadow_runs_the_rules_and_passes_the_local_gate) {
                            + "channel=\"18\",code=\"dtv\"} 1\n"));
 }
 
+BOOST_AUTO_TEST_CASE(stage_shadow_runs_the_rules_while_the_switch_is_off) {
+    StagePipeline p({{"relay_mode", "shadow"}}, false);
+    p.stage->start();
+    p.fill(0, {0, 1, 1, 1});
+    p.send(0, 29, FLAG);
+    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
+    p.fill(1, {1, 1, 1, 1}); // no packet: 29 times out
+    BOOST_CHECK(*p.gate(1) == (std::vector<int>{1, 1, 1, 1}));
+    const std::string stage = "{stage_name=\"/relay\",";
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"29\",code=\"dtv\"} 1\n"));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
+                           + "channel=\"29\",code=\"timeout\"} 1\n"));
+    BOOST_CHECK(!has_metric("code=\"off\"}"));
+}
+
 namespace {
 
 /// A record file read back with numpy, NaN as null.

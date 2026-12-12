@@ -207,7 +207,8 @@ private:
  *
  * Under /dtv_mask_enabled off (the pass mode), a frame written while off gets the local gate
  * unchanged. In the shadow mode (relay_mode: shadow) the rules run and are counted and recorded,
- * but every frame gets the local gate unchanged.
+ * but every frame gets the local gate unchanged. The shadow mode changes no gate, so it does not
+ * follow the switch: its rules run while /dtv_mask_enabled is off.
  *
  * With record_dir, the stage records each released frame for the dtv-relay analysis
  * (analysis/records.py): an .npz of record_frames frames at a time, named
@@ -260,7 +261,7 @@ private:
  * @conf alarm_s                 Float. Seconds of link-down before the alarm (default 1).
  * @conf enabled_updatable_config Optional path to the /dtv_mask_enabled block. On: the rules;
  *       off: pass. A POST applies from the first frame at or after valid_at_time_ns, as in
- *       DtvRfiMask. Without it the rules always apply.
+ *       DtvRfiMask. Without it the rules always apply. Not followed in the shadow mode.
  * @conf relay_mode              String. apply (the default) or shadow.
  * @conf record_dir              String. Directory of the records; empty (the default) is off.
  * @conf record_name             String. Name of the records (default: the stage name, with

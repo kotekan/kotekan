@@ -770,9 +770,11 @@ void DtvRelayReceiver::take_frame(int frame_id, int stat_id, double now) {
             enabled = next_enabled;
             next_enabled_valid_at_seq = std::numeric_limits<int64_t>::max();
         }
-        if (enabled != (receiver->mode() == dtv_relay::Mode::wait)) {
-            INFO("DTV relay {:s} from seq {:d}", enabled ? "on" : "off", seq);
-            receiver->set_mode(enabled ? dtv_relay::Mode::wait : dtv_relay::Mode::pass, now);
+        // the shadow mode never changes the gate, so its rules run whatever the switch says
+        const bool on = enabled || shadow;
+        if (on != (receiver->mode() == dtv_relay::Mode::wait)) {
+            INFO("DTV relay {:s} from seq {:d}", on ? "on" : "off", seq);
+            receiver->set_mode(on ? dtv_relay::Mode::wait : dtv_relay::Mode::pass, now);
         }
     }
     const uint8_t* data = in_buf->frames[frame_id];

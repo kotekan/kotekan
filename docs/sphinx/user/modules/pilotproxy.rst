@@ -324,7 +324,9 @@ gets the local gate unchanged. The metrics are
 ``kotekan_dtvrelayreceiver_waiting_frames``.
 
 ``relay_mode: shadow`` (``dtv_relay_mode``) runs the rules and counts and records
-their codes, but every frame gets the local gate unchanged. With ``record_dir``
+their codes, but every frame gets the local gate unchanged. It changes no gate, so
+it does not follow ``/dtv_mask_enabled``: a shadow run records with the switch off
+and no bin is masked. With ``record_dir``
 (``dtv_relay_record_dir``) the receiver writes what it releases for the
 dtv-relay analysis (``analysis/records.py``): one ``.npz`` per
 ``record_frames`` frames (default 8192), named
