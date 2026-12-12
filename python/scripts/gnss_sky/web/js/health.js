@@ -53,7 +53,8 @@ function sections(d, app) {
     out.push(["Frames", [
         ["frame rate", `${fmt(p.frames_per_s, 2)} of ${fmt(p.frames_expected, 1)} per s`, p.frames_per_s == null ? "warn"
             : p.frames_per_s > p.frames_expected - 1 ? "good" : "bad", "16 ms frames reaching the GPU"],
-        ["frames dropped", `${fmt(p.valve_dropped)} since kotekan started`, p.valve_dropped ? "warn" : "good", "the valve drops a frame when the GPU falls behind"],
+        ["frames dropped", `${fmt(p.valve_dropped)} since kotekan started` +
+            Object.entries(p.other_valves_dropped || {}).map(([k, v]) => ` · ${esc(k)} ${fmt(v)}`).join(""), p.valve_dropped ? "warn" : "good", "the valve drops a frame when the GPU falls behind"],
         ["telemetry dropped", telemRate == null ? `${fmt(p.telem_dropped)} since start` : `${fmt(telemRate, 1)} per s now · ${fmt(p.telem_dropped)} since start`,
          telemRate == null ? (p.telem_dropped ? "warn" : "good") : telemRate < 0.5 ? "good" : "warn", "tracker records the broker could not take in time"],
     ]]);
@@ -75,8 +76,9 @@ function sections(d, app) {
         ["GPU", `${fmt(cp.gpu_util)} % busy · ${fmt(cp.gpu_temp_c)} °C · ${fmt(cp.gpu_power_w, 0)} W`, cp.gpu_util == null ? "warn" : cp.gpu_util < 80 ? "good" : cp.gpu_util < 95 ? "warn" : "bad"],
         ["CPU", `${fmt(cp.cpu_util)} % of ${fmt(cp.cpus)} cores`, cp.cpu_util == null ? "good" : cp.cpu_util < 75 ? "good" : "warn"],
     ]]);
-    out.push(["Services", (d.units || []).map(u => [u.name.replace(/^gnss-/, ""), `${esc(u.state)} · up ${dur(u.up_s)}`,
-        u.state === "active" ? "good" : u.state === "activating" ? "warn" : "bad"])]);
+    out.push(["Services", (d.units || []).map(u => [u.label || u.name.replace(/^gnss-/, ""),
+        u.state === "done" ? "ran, exited cleanly" : `${esc(u.state)} · up ${dur(u.up_s)}`,
+        u.state === "active" || u.state === "done" ? "good" : u.state === "activating" ? "warn" : "bad"])]);
     return out;
 }
 

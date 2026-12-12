@@ -900,11 +900,27 @@ class Health:
     and the clock (the broker's newest gps_l5 clock-frequency bias, the chains' time-base
     flags, the system clock's NTP offset). Each part is cached for its own period."""
 
-    UNITS = ("gnss-kotekan", "gnss-broker", "gnss-gw-csk", "gw-nav-table", "gnss-obs")
+    # Without a stack target to read (FALLBACK_UNITS): the gx10's names.
+    FALLBACK_UNITS = ("gnss-kotekan", "gnss-broker", "gnss-gw-csk", "gnss-gw-nav-table", "gnss-obs")
 
-    def __init__(self, rest, broker):
+    def __init__(self, rest, broker, units_target=None):
         self.rest = rest.rstrip("/") if rest else None
         self.broker = broker
+        # The stack's systemd target, whose services the health menu lists: given, or this
+        # server's own unit with "sky.service" replaced by ".target" (gnss-sky.service ->
+        # gnss.target on the gx10, sa-sky.service -> sa.target on a site node).
+        self.prefix = "gnss-"
+        self.target = units_target
+        if not self.target:
+            try:
+                unit = open("/proc/self/cgroup").read().strip().rsplit("/", 1)[-1]
+                if unit.endswith("sky.service"):
+                    self.prefix = unit[: -len("sky.service")]
+                    self.target = self.prefix.rstrip("-") + ".target"
+            except OSError:
+                pass
+        elif self.target.endswith(".target"):
+            self.prefix = self.target[: -len(".target")] + "-"
         self.cache = {}  # part -> (t, value)
         self.frames = None  # (t, valve frames passed)
         self.cpu = None  # (busy, total) jiffies
@@ -957,14 +973,23 @@ class Health:
         with urllib.request.urlopen(self.rest + "/metrics", timeout=2) as r:
             text = r.read().decode()
         m = {}
+        valves = {}  # stage -> {passed, dropped}: /valve feeds the GPU, /pw_valve the P-code despread
         for ln in text.splitlines():
             if ln.startswith("#") or " " not in ln:
                 continue
             k, v = ln.rsplit(" ", 1)
             name = k.split("{")[0]
             m[name] = m.get(name, 0.0) + float(v)
+            if name in ("kotekan_valve_passed_frames_total", "kotekan_valve_dropped_frames_total"):
+                st = re.search(r'stage_name="([^"]*)"', k)
+                st = st.group(1) if st else ""
+                valves.setdefault(st, {})[name.split("_")[2]] = float(v)
+        main = valves.get("/valve") or {
+            "passed": m.get("kotekan_valve_passed_frames_total", 0.0),
+            "dropped": m.get("kotekan_valve_dropped_frames_total", 0.0),
+        }
         now = time.time()
-        passed = m.get("kotekan_valve_passed_frames_total", 0.0)
+        passed = main.get("passed", 0.0)
         rate = None
         if self.frames and now > self.frames[0] and passed >= self.frames[1]:
             rate = (passed - self.frames[1]) / (now - self.frames[0])
@@ -972,7 +997,10 @@ class Health:
         return {
             "frames_per_s": rnd(rate, 2),
             "frames_expected": 62.5,
-            "valve_dropped": m.get("kotekan_valve_dropped_frames_total", 0.0),
+            "valve_dropped": main.get("dropped", 0.0),
+            "other_valves_dropped": {
+                st.lstrip("/"): v.get("dropped", 0.0) for st, v in valves.items() if st != "/valve"
+            },
             "telem_dropped": m.get("kotekan_gnss_telem_dropped_frames_total", 0.0),
             "running": bool(m.get("kotekan_running")),
         }
@@ -980,34 +1008,28 @@ class Health:
     def units(self):
         import subprocess
 
-        names = list(self.UNITS)
-        out = subprocess.run(
-            [
-                "systemctl",
-                "--user",
-                "list-units",
-                "--no-legend",
-                "--plain",
-                "gnss-nav-decode@*",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        ).stdout
-        names += [
-            ln.split()[0].replace(".service", "")
-            for ln in out.splitlines()
-            if ln.strip()
-        ]
-        out = subprocess.run(
-            [
-                "systemctl",
-                "--user",
-                "show",
-                "-p",
-                "Id,ActiveState,ActiveEnterTimestampMonotonic",
+        names = []
+        if self.target:
+            out = subprocess.run(
+                ["systemctl", "--user", "show", "-p", "Wants", "--value", self.target],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+            names = sorted(n for n in out.split() if n.endswith(".service"))
+        if not names:
+            out = subprocess.run(
+                ["systemctl", "--user", "list-units", "--no-legend", "--plain", "gnss-nav-decode@*"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+            names = [n + ".service" for n in self.FALLBACK_UNITS] + [
+                ln.split()[0] for ln in out.splitlines() if ln.strip()
             ]
-            + [n + ".service" for n in names],
+        out = subprocess.run(
+            ["systemctl", "--user", "show", "-p", "Id,ActiveState,ActiveEnterTimestampMonotonic,Type,Result"]
+            + names,
             capture_output=True,
             text=True,
             timeout=5,
@@ -1016,11 +1038,17 @@ class Health:
         units = []
         for block in out.strip().split("\n\n"):
             kv = dict(ln.split("=", 1) for ln in block.splitlines() if "=" in ln)
+            name = kv.get("Id", "").replace(".service", "")
+            state = kv.get("ActiveState")
+            # A oneshot that ran and exited cleanly is done, not down.
+            if kv.get("Type") == "oneshot" and state == "inactive" and kv.get("Result") == "success":
+                state = "done"
             t0 = int(kv.get("ActiveEnterTimestampMonotonic") or 0) / 1e6
             units.append(
                 {
-                    "name": kv.get("Id", "").replace(".service", ""),
-                    "state": kv.get("ActiveState"),
+                    "name": name,
+                    "label": name[len(self.prefix):] if name.startswith(self.prefix) else name,
+                    "state": state,
                     "up_s": round(mono - t0) if t0 else None,
                 }
             )
@@ -1092,7 +1120,7 @@ class Health:
                     "journalctl",
                     "--user",
                     "-u",
-                    "gnss-broker.service",
+                    self.prefix + "broker.service",
                     "--since",
                     "-60s",
                     "-o",
@@ -2333,6 +2361,11 @@ def main():
         help="kotekan's python/scripts (gnss/gps_beamtrack, gnss/gnss_ephemeris)",
     )
     ap.add_argument("--broker", help="broker publisher, e.g. http://localhost:12060")
+    ap.add_argument(
+        "--units-target",
+        help="the systemd target whose services the health menu lists (default: this server's own "
+        "unit's, e.g. sa.target for sa-sky.service)",
+    )
     ap.add_argument("--decode-health-dir")
     ap.add_argument(
         "--bar-key",
@@ -2483,7 +2516,9 @@ def main():
         "symbols": Symbols(args.nav_sources, args.symbols_source, args.csk_url),
         "payload": Payload(args.payload_dir, args.gw_decoded_log, args.csk_log_dir),
         "health": Health(
-            args.kotekan_rest, args.broker.rstrip("/") if args.broker else None
+            args.kotekan_rest,
+            args.broker.rstrip("/") if args.broker else None,
+            args.units_target,
         ),
         "position": Position(
             args.obs_glob,
