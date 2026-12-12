@@ -80,7 +80,22 @@ basebandDumpBeamformer::basebandDumpBeamformer(Config& config, const std::string
 
 void basebandDumpBeamformer::main_thread() {
     std::thread dump(&basebandDumpBeamformer::dump_thread, this);
+    try {
+        keep_phases();
+    } catch (...) {
+        // A FATAL_ERROR has started the shutdown, which ends the dump thread
+        dump.join();
+        throw;
+    }
+    {
+        // With the mutex, so that a dump thread about to wait does not miss this
+        std::lock_guard<std::mutex> lock(history_mutex);
+    }
+    history_cv.notify_all();
+    dump.join();
+}
 
+void basebandDumpBeamformer::keep_phases() {
     const std::size_t num_beams = beams.size();
     for (std::int64_t frame_index = 0; !stop_thread; ++frame_index) {
         const int A_frame_id = frame_index % A_buffer->num_frames;
@@ -96,20 +111,16 @@ void basebandDumpBeamformer::main_thread() {
 
         const auto A_meta = get_chord_metadata(A_buffer, A_frame_id);
         const std::int64_t seq = A_meta->get_fpga_seq_num();
-        if (std::int64_t(get_chord_metadata(S_buffer, S_frame_id)->get_fpga_seq_num()) != seq) {
+        if (std::int64_t(get_chord_metadata(S_buffer, S_frame_id)->get_fpga_seq_num()) != seq)
             FATAL_ERROR("The phases are of FPGA sample {:d} and the scales of another", seq);
-            break;
-        }
 
         {
             std::lock_guard<std::mutex> lock(history_mutex);
             if (frequency_channels.empty()) {
                 frequency_channels = A_meta->get_coarse_freq();
-                if (int(frequency_channels.size()) != num_local_freq) {
+                if (int(frequency_channels.size()) != num_local_freq)
                     FATAL_ERROR("The phases have {:d} frequencies, expected {:d}",
                                 frequency_channels.size(), num_local_freq);
-                    break;
-                }
             }
             const std::size_t slot = (seq / bb_phase_lifetime_in_samples) % num_phase_frames;
             const std::size_t A_stride = num_dishes * 2;
@@ -132,9 +143,6 @@ void basebandDumpBeamformer::main_thread() {
         A_buffer->mark_frame_empty(unique_name, A_frame_id);
         S_buffer->mark_frame_empty(unique_name, S_frame_id);
     }
-
-    history_cv.notify_all();
-    dump.join();
 }
 
 std::int64_t basebandDumpBeamformer::get_phases(const std::int64_t seq, const std::uint32_t freq_id,

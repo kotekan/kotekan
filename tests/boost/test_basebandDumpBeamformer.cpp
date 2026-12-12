@@ -54,7 +54,7 @@ static void feed_phases(Buffer& A_buf, Buffer& S_buf, int index) {
     std::vector<int8_t> A(num_freq * 2 * num_beams * num_dishes * 2);
     std::vector<int32_t> S(num_freq * 2 * num_beams);
     for (auto& a : A)
-        a = random_int(-127, 127);
+        a = random_int(-128, 127);
     // Some scales are large enough to saturate the beams
     for (auto& s : S)
         s = random_int(0, 3) ? random_int(1 << 13, 1 << 18) : random_int(1 << 20, 1 << 23);
@@ -81,7 +81,7 @@ static std::vector<uint8_t> feed_dump(Buffer& in, int id, int freq_idx, int64_t 
                                       int64_t valid_to) {
     std::vector<uint8_t> E(frame_samples * 2 * num_dishes, 0x88);
     for (int64_t i = 0; i < valid_to * 2 * num_dishes; ++i)
-        E[i] = ((random_int(-7, 7) + 8) << 4) | (random_int(-7, 7) + 8);
+        E[i] = ((random_int(-8, 7) + 8) << 4) | (random_int(-8, 7) + 8);
     uint8_t* frame = in.wait_for_empty_frame("test", id);
     BOOST_REQUIRE(frame != nullptr);
     std::copy(E.begin(), E.end(), frame);

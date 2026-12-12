@@ -82,11 +82,8 @@ basebandReadout::basebandReadout(Config& config, const std::string& unique_name,
     in_buf->register_consumer(unique_name);
 
     out_buf->register_producer(unique_name);
-    if (beam_buf) {
+    if (beam_buf)
         beam_buf->register_producer(unique_name);
-        if (beam_buf->frame_size != out_buf->frame_size)
-            throw std::runtime_error("beam_buf and out_buf must have frames of the same size");
-    }
 
     // Ensure input buffer is long enough.
     if (in_buf->num_frames <= _num_frames_buffer) {
