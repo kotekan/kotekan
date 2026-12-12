@@ -38,6 +38,13 @@ static bool valid_position(const TrackingBBBeam& b) {
                          && std::fabs(b.dec_cirs_deg) <= 90;
 }
 
+// The unit vector in the topocentric frame (East, North, Up) at an azimuth and elevation
+static vec3d_t topo_vector(const double az_deg, const double el_deg) {
+    const double az = deg2rad * az_deg;
+    const double el = deg2rad * el_deg;
+    return {sin(az) * cos(el), cos(az) * cos(el), sin(el)};
+}
+
 setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
                        bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&setBBBeams::main_thread, this)),
@@ -292,10 +299,8 @@ void setBBBeams::main_thread() {
             // Get the pointing vector in the grid frame for this beam, from its RA and DEC or
             // from its fixed azimuth and elevation.
             const TrackingBBBeam& beam = tracking.at(b);
-            const double az = deg2rad * beam.az_deg;
-            const double el = deg2rad * beam.el_deg;
             const vec3d_t n_grid =
-                beam.fixed ? tel.vec_topo_to_grid({sin(az) * cos(el), cos(az) * cos(el), sin(el)})
+                beam.fixed ? tel.vec_topo_to_grid(topo_vector(beam.az_deg, beam.el_deg))
                            : tel.vec_cirs_ra_dec_to_grid(beam.ra_cirs_deg, beam.dec_cirs_deg, eop);
             // The position has no z component, so a target below the horizon cannot be given
             const bool on = beam.active && n_grid[2] > 0;

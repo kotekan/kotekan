@@ -65,9 +65,10 @@ struct TrackingBBBeam {
     /// True if the beam points at a fixed azimuth and elevation and not at a target on the
     /// sky. In JSON such a beam has `az_deg` and `el_deg` in place of the RA and Dec.
     bool fixed = false;
-    double az_deg =
-        0; /// Azimuth of a fixed pointing, from geodetic North through East, in degrees.
-    double el_deg = 0; /// Elevation of a fixed pointing above the geodetic horizon, in degrees.
+    /// Azimuth of a fixed pointing, from geodetic North through East, in degrees.
+    double az_deg = 0;
+    /// Elevation of a fixed pointing above the geodetic horizon, in degrees.
+    double el_deg = 0;
 };
 
 /**

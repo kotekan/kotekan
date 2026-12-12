@@ -283,6 +283,9 @@ private:
 /**
  * @brief Fill with an ideal point source, with very simple beam model and noise.
  *
+ * In an even Nyquist zone the source's visibilities are conjugated, as the sampling conjugates the
+ * voltages (see Telescope::nyquist_zone).
+ *
  * @conf    ra          double, CIRS Right Ascension in degrees for the source.
  * @conf    dec         double, CIRS Declination in degrees for the source.
  * @conf    stokes_I    double, Stokes I parameter for the source (intensity) at

@@ -57,11 +57,14 @@ public:
     /// The time of FPGA frame=0
     uint64_t fpga0_ns;
 
-    /// Number of inputs per sample
+    /// Number of inputs per sample, which is the bytes per sample. For a frame of a beam, 4:
+    /// the real and imaginary parts of the two polarizations.
     int32_t num_elements;
 
-    /// Future expansion+padding
-    int32_t reserved;
+    /// The beam of a frame of basebandBeamReadout, -1 for a frame of inputs. The byte
+    /// format has it plus 1, so that the 0 of a file from before it reads as inputs. Files
+    /// from before the format set its padding to 0 can have any value here.
+    int32_t beam;
 };
 
 void to_json(nlohmann::json& j, const BasebandMetadata& m);

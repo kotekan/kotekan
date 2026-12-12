@@ -13,12 +13,12 @@ namespace {
 
 constexpr int threads_per_block = 256;
 
-// The sums of the four products over the samples of `x` and `y` (real part in the low byte,
-// imaginary part in the high byte)
+// The sums of the four products over some samples
 struct products {
     std::int32_t v[bb_power_num_products];
 };
 
+// Add the products of one sample, X = xr + i xi and Y = yr + i yi
 __host__ __device__ inline void add_products(products& sum, const int xr, const int xi,
                                              const int yr, const int yi) {
     sum.v[0] += xr * xr + xi * xi;

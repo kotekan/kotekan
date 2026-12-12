@@ -331,7 +331,8 @@ BOOST_AUTO_TEST_CASE(test_update_pointing) {
         for (int i = 0; i < 3; ++i)
             BOOST_CHECK_SMALL(n[i] - m[i], 1e-9);
     }
-    BOOST_CHECK(h.stage->update_tracking_beams(update = tracking({0, 90, true, true})));
+    update = tracking({0, 90, true, true});
+    BOOST_CHECK(h.stage->update_tracking_beams(update));
     record = h.await_record(south, {0, 90, true, true});
     BOOST_CHECK_EQUAL(record.on, 2);
 
@@ -346,7 +347,8 @@ BOOST_AUTO_TEST_CASE(test_update_pointing) {
     BOOST_CHECK(!h.stage->update_tracking_beams(half));
 
     // And back to a target
-    BOOST_CHECK(h.stage->update_tracking_beams(update = tracking(t.second)));
+    update = tracking(t.second);
+    BOOST_CHECK(h.stage->update_tracking_beams(update));
     record = h.await_record({0, 90, true, true}, t.second);
     BOOST_CHECK_EQUAL(record.on, 1);
 }

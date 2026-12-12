@@ -137,6 +137,23 @@ host_bb_power_buffer{{ n.sfx }}:
     numa_node: {{ n.id }}
 {%- endif %}
 
+# The beams themselves, and the ring that a triggered dump of the beams is read from (see
+# "Triggered dumps of the beams" below and bb_beam_ring_depth in pathfinder.j2):
+# basebandBeamReadout holds its frames long after the GPU copy has filled them.
+host_bb_beams_buffer{{ n.sfx }}:
+    kotekan_buffer: ndarray
+    num_frames: {{ bb_beam_ring_depth }}
+    value_type: int8
+    extents: [1, {{ bb_num_beams }}, num_local_freq, num_polarizations, samples_per_data_set, 2]
+    quantity_name: "J"
+    dimnames: ["Thi", "B", "F", "P", "T", "C"]
+    dimscalings: [samples_per_data_set, 1, 1, 1, 1, 1]
+    metadata_pool: main_pool
+    use_hugepages: true
+{%- if n.id %}
+    numa_node: {{ n.id }}
+{%- endif %}
+
 # One beam per frame. The time samples are those of a power frame at any cadence; the
 # metadata's time_downsampling_fpga has the FPGA samples of one.
 host_bb_beam_power_buffer{{ n.sfx }}:
@@ -275,6 +292,7 @@ run_bb:
             host_bb_pl_mask_ringbuffer: host_bb_pl_mask_ringbuffer{{ n.sfx }}
         out_buffers:
             host_bb_power_buffer: host_bb_power_buffer{{ n.sfx }}
+            host_bb_beams_buffer: host_bb_beams_buffer{{ n.sfx }}
         commands:
         - name: cudaBasebandBeamformer_pathfinder
           voltage_name: voltage
@@ -292,6 +310,9 @@ run_bb:
         - name: cudaOutputData
           gpu_mem: bb_power_buffer
           out_buf: host_bb_power_buffer
+        - name: cudaOutputData
+          gpu_mem: bb_beams_buffer
+          out_buf: host_bb_beams_buffer
 {% endfor %}
 
 # A beam is sent, and so written on the recv node, only while its output has write on. choco's
@@ -362,57 +383,41 @@ send_bb_pointing:
 {% endfor %}
 
 ## Triggered dumps of the beams ##
-# A POST /baseband request with "beamformed": true gives the beams of the dump's samples in
-# place of the inputs. basebandReadout copies the dump into a staging buffer,
-# basebandDumpBeamformer forms the beams on one core per half with the phases and scales the
-# GPU had at the time of each sample, and bufferSend sends them to the baseband receiver
+# A POST /baseband request with "beamformed": true gives the beams in place of the inputs:
+# the beams of its "beams" list, e.g. [3], or all 16 without one. cudaOutputData (run_bb
+# above) copies every frame of the GPU's beams to host_bb_beams_buffer_<n>, basebandBeamReadout
+# keeps the last 472 of them (19.8 s) and copies the samples of each request to
+# baseband_beam_buffer_<n>, and bufferSend sends them to the baseband receiver
 # (recv_baseband.j2), which writes them under beams/triggered. The pointings of that time are
 # in the recv node's pointing record (beams/pointing).
-# The staging buffer holds one dump of the longest length at every frequency (16 GiB of
-# ordinary memory per half). A second request that finds it full loses frames, and its dump
-# ends in an error.
-{% set bb_dump_staging_depth =
-    num_local_freq * ((baseband_max_dump_samples - 1) // baseband_samples_per_frame + 1) %}
+# Requests can overlap in time and in beams. A second beamformed request with an event_id is
+# refused. The readout waits while baseband_beam_buffer_<n> is full, and the ring moves on:
+# a frequency whose samples leave the ring before they are read ends in an error.
 {% for n in numa_halves %}
-baseband_beam_staging_buffer{{ n.sfx }}:
-    kotekan_buffer: ndarray
-    num_frames: {{ bb_dump_staging_depth }}
-    value_type: int4x2_swapped_withoffset
-    extents: [1, {{ baseband_samples_per_frame }}, 2, num_elements / 2]
-    dimnames: ["F", "T", "P", "D"]
-    metadata_pool: baseband_pool
-{%- if n.id %}
-    numa_node: {{ n.id }}
-{%- endif %}
-
-# int8 [bb_num_beams, 2, baseband_samples_per_frame, 2] {B, P, T, C}, one frequency per
-# frame with the BasebandMetadata of its dump frame. The samples past valid_to are 0.
+# int8 [2, bb_dump_samples_per_frame, 2] {P, T, C}, one beam of one frequency for the samples
+# of one frame of the ring, with BasebandMetadata that names the beam. The samples past
+# valid_to are 0.
 baseband_beam_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
-    num_frames: num_local_freq
+    num_frames: {{ bb_dump_buffer_depth }}
     value_type: int8
-    extents: [{{ bb_num_beams }}, 2, {{ baseband_samples_per_frame }}, 2]
-    dimnames: ["B", "P", "T", "C"]
+    extents: [2, {{ bb_dump_samples_per_frame }}, 2]
+    dimnames: ["P", "T", "C"]
     metadata_pool: baseband_pool
 {%- if n.id %}
     numa_node: {{ n.id }}
 {%- endif %}
 {% endfor %}
 
-# num_phase_frames: a dump frame needs the phases of its time when it reaches the staging
-# buffer. That is up to the length of the baseband ring after the samples were taken, plus the
-# time the readout takes to copy the dump out of the ring (512 frames are 21 s). 2 GB per 1000
-# frames and half.
-baseband_dump_beamformer:
+baseband_beam_readout:
 {% for n in numa_halves %}
     beams_{{ n.id }}:
-        kotekan_stage: basebandDumpBeamformer
+        kotekan_stage: basebandBeamReadout
         cpu_affinity: {{ n.other_cpus }}
         bb_num_beams: {{ bb_num_beams }}
-        num_phase_frames: {{ baseband_buffer_depth + 512 }}
-        in_buf: baseband_beam_staging_buffer{{ n.sfx }}
-        bb_phase: host_bb_phase_buffer{{ n.sfx }}
-        bb_scale: host_bb_scale_buffer{{ n.sfx }}
+        num_frames_buffer: {{ bb_beam_ring_depth - bb_beam_ring_margin }}
+        max_dump_samples: {{ baseband_max_dump_samples }}
+        in_buf: host_bb_beams_buffer{{ n.sfx }}
         out_buf: baseband_beam_buffer{{ n.sfx }}
 {% endfor %}
 
