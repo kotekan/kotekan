@@ -21,11 +21,49 @@ seeds ride is each satellite's residual carrier. On a receiver whose LO is locke
 reference the true offset is ~0, so seeding the solve commands its noise and nothing else.
 'zero' keeps the solve for centring and widening the search and seeds 0 Hz.
 
+A solve is a measurement only if its satellites agree: the bias is common to all of them, so
+each real residual sits within the search's Doppler quantum of the median, and a noise detection
+or an overlay sideband does not. A solve whose satellites disagree (bias_agreement) is refused:
+it moves nothing and no other chain is offered it. On 12-12 20:25Z the site's qzss_l5 solved
++1166 Hz from PRN 196 (+2321 Hz, a false detection) and 201 (+12 Hz); every chain adopted it,
+and the narrow hints it centred excluded every true Doppler.
+
+An adopted bias narrows the search only once confirmed (`unconfirmed` is None): by
+bias_confirm_sats agreeing satellites, the donor's and this chain's own, by the joint state's
+clock rate, or by lying within bias_agree_hz of a value any chain so confirmed within
+bias_stale_s (Receiver.freq_bias_confirmed). Until then the hints keep the wide margin, and this
+chain's own agreeing solve replaces it outright.
+
 @author Keith Vanderlinde
 """
 
 
 import statistics
+
+
+def bias_agreement(resid, tol_hz, min_sats):
+    """Do a solve's satellites agree on one receiver bias?
+
+    resid: the satellites' (measured - predicted) Doppler, Hz. Returns (median, n_agree,
+    spread_hz, ok): n_agree counts the residuals within tol_hz of the median, spread_hz is the
+    largest |resid - median|, and ok says the agreeing ones are at least min_sats and a strict
+    majority. Two satellites agree when they sit within 2 tol_hz of each other; three or more
+    may carry an outlier, whose median is still the majority's. tol_hz <= 0 (or None) counts
+    every satellite as agreeing."""
+    med = statistics.median(resid)
+    dev = [abs(r - med) for r in resid]
+    if tol_hz is None or tol_hz <= 0:
+        n_agree = len(dev)
+    else:
+        n_agree = sum(1 for d in dev if d <= tol_hz)
+    ok = n_agree >= max(min_sats, len(dev) // 2 + 1)
+    return med, n_agree, max(dev, default=0.0), ok
+
+
+def bias_narrow_ok(cb):
+    """May the search hints take the narrow margin about this bias? Only a bias that is solved,
+    not stale and not an unconfirmed adoption (ClockBias.unconfirmed)."""
+    return cb.ema is not None and not cb.stale and getattr(cb, "unconfirmed", None) is None
 
 
 class ClockBias(object):
@@ -42,6 +80,7 @@ class ClockBias(object):
         "code_ema",
         "code_hold",
         "code_repin_n",
+        "unconfirmed",
     )
 
     def __init__(self, value=0.0, ema=None, cal=None, meas_t=0.0):
@@ -80,6 +119,9 @@ class ClockBias(object):
         # (update_code_rate).
         self.code_hold = None
         self.code_repin_n = 0
+        # None, or why the bias in hand is an unconfirmed adoption (a sibling's solve on too few
+        # agreeing satellites): while set, the hints keep the wide margin (bias_narrow_ok).
+        self.unconfirmed = None
 
     def update_code_rate(
         self, samples, rejected, near, min_sats, max_frac, alpha, tol_frac, repin_cycles

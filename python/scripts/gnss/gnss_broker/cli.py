@@ -370,6 +370,17 @@ _FROZEN = dict(
     # mismapped TLE, a cross-correlation on a non-transmitting satellite) would become the bias and
     # push every other hint out of the narrow window, a deadlock no second satellite can break.
     bias_min_sats=2,
+    # A satellite agrees with a clock-frequency bias solve when its residual is within this (Hz)
+    # of the solve's median; a solve whose agreeing satellites are not a majority of at least
+    # bias_min_sats is refused (clockbias.bias_agreement). Real solves sit within 14 Hz (the
+    # site's 50 Hz grid) and 71 Hz (CHORD, 1100 solves of 4-9 satellites, 12-12) of their
+    # median; a pair holding a noise detection or an overlay sideband (250 Hz or more off at
+    # L5) sits 125 Hz or more from it.
+    bias_agree_hz=100.0,
+    # Agreeing satellites that confirm a bias for the chains that adopt it: until then an
+    # adopter's hints keep the wide margin (almanac.adopt_freq_bias). Its own detections
+    # within bias_agree_hz of the adopted bias count too.
+    bias_confirm_sats=3,
     # Multiplies the predicted Doppler; -1 if the receiver's convention is inverted.
     doppler_sign=1.0,
     # TLE file or URL for the TLE almanac (--almanac-source tle, and the fallback when BRDC is

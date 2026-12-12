@@ -82,6 +82,7 @@ class Receiver(object):
         self._code = {}  # (band, chain) -> _Shared (dimensionless l-a)
         self._dr = {}  # (band, chain) -> _Shared (chips, + drift in extra)
         self._freq = {}  # chain -> _Shared (oscillator fractional frequency error)
+        self._freq_conf = None  # (fractional frequency error, t): the last confirmed one
         self._clkmod = {}  # chain -> _Shared (the receiver clock in seconds,
         # known mod extra["epoch_s"], e.g. the NH joint
         # fit's clock mod 20 ms): what extends a
@@ -347,18 +348,34 @@ class Receiver(object):
         """
         return self._best(self._code, exclude, max_age_s, t_now, key2=None)
 
-    def contribute_freq_bias(self, chain, frac, n_sats, t):
+    def contribute_freq_bias(self, chain, frac, n_sats, t, n_agree=None):
         """Publish the oscillator's fractional frequency error: a chain's solved clock-frequency
         bias over its carrier. Receiver-wide, like (l-a). freq_bias gives it to a chain with no
         detections of its own, which on a free-running oscillator has no other way to know
-        its seeds' Doppler offset or its clock's drift."""
+        its seeds' Doppler offset or its clock's drift. Its weight is the number of satellites
+        that agree on it (clockbias.bias_agreement), n_sats when not given."""
         if frac is None:
             return
+        w = n_sats if n_agree is None else n_agree
         with self._lock:
-            self._freq[chain] = _Shared(float(frac), chain, int(n_sats or 0), t)
+            self._freq[chain] = _Shared(float(frac), chain, int(w or 0), t)
 
     def freq_bias(self, exclude=None, max_age_s=120.0, t_now=None):
         return self._best(self._freq, exclude, max_age_s, t_now, key2=None)
+
+    def confirm_freq_bias(self, frac, t):
+        """Record a fractional frequency error confirmed at t: solved from enough agreeing
+        satellites, or the joint state's clock rate (almanac.adopt_freq_bias)."""
+        with self._lock:
+            self._freq_conf = (float(frac), t)
+
+    def freq_bias_confirmed(self, frac, tol_frac, max_age_s, t_now):
+        """Is `frac` within tol_frac of the error last confirmed, no more than max_age_s ago? A
+        donor whose satellites drop from three to two keeps a bias confirmed a minute ago; one
+        that jumps does not."""
+        with self._lock:
+            c = self._freq_conf
+        return c is not None and t_now - c[1] <= max_age_s and abs(frac - c[0]) <= tol_frac
 
     def contribute_dr_clock(
         self,

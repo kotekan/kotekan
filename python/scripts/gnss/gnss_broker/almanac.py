@@ -21,6 +21,7 @@ from gnss_broker import deadreckon
 from gnss_broker import timebase
 from gnss_broker import prnmap
 from gnss_broker import signals
+from gnss_broker.clockbias import bias_agreement
 
 # The geometry post's cadence (--post-sat-geometry). A GNSS satellite takes many minutes to
 # cross the assemblers' 4-8 deg transit cones (elem_proj_deg, elem_sum_shared_freeze_deg, the
@@ -122,7 +123,7 @@ def _refresh_fdma(ctx):
         )
 
 
-def adopt_freq_bias(ctx, adopt_fb):
+def adopt_freq_bias(ctx, adopt_fb, resid=()):
     """The clock-frequency bias of a chain that did not solve its own this cycle. Returns
     True when it came from the joint state.
 
@@ -132,7 +133,13 @@ def adopt_freq_bias(ctx, adopt_fb):
     the search detects nothing, no chain solves the bias, it goes stale (bias_stale_s) and
     each unlocked satellite is searched over the wide margin. Otherwise, a free-running
     oscillator (--dr-drift-source bias) or --freq-bias-adopt takes another chain's solved
-    bias, scaled to its own carrier."""
+    bias, scaled to its own carrier.
+
+    The joint state's rate is confirmed. Another chain's solve is confirmed by
+    bias_confirm_sats agreeing satellites, its own (the Receiver's weight) plus those of this
+    chain's residuals `resid` within bias_agree_hz of it, or by lying within bias_agree_hz of
+    a value any chain confirmed within bias_stale_s (Receiver.freq_bias_confirmed); otherwise
+    the hints keep the wide margin (clockbias.bias_narrow_ok)."""
     a = ctx.args
     jla = None
     if getattr(a, "freq_bias_joint", False):
@@ -141,6 +148,8 @@ def adopt_freq_bias(ctx, adopt_fb):
         ctx.cb.ema = ctx.cb.value = jla * a.carrier_hz
         ctx.cb.meas_t = ctx.t0
         ctx.cb.update_seed(a.seed_bias_source)
+        ctx.cb.unconfirmed = None
+        ctx.rx.confirm_freq_bias(jla, ctx.t0)
         _log_rl(
             "clkbias-joint",
             "clock-freq bias %+.2f Hz from the joint state's clock rate (%+.5f ppm)"
@@ -155,10 +164,42 @@ def adopt_freq_bias(ctx, adopt_fb):
         ctx.cb.ema = ctx.cb.value = fb.value * a.carrier_hz
         ctx.cb.meas_t = ctx.t0
         ctx.cb.update_seed(a.seed_bias_source)
+        tol = getattr(a, "bias_agree_hz", 100.0)
+        need = getattr(a, "bias_confirm_sats", 3)
+        own = sum(1 for r in resid if abs(r - ctx.cb.value) <= tol) if tol > 0 else 0
+        if fb.weight + own >= need:
+            ctx.cb.unconfirmed = None
+            ctx.rx.confirm_freq_bias(fb.value, ctx.t0)
+        elif ctx.rx.freq_bias_confirmed(
+            fb.value,
+            tol / a.carrier_hz,
+            getattr(a, "bias_stale_s", 300.0) or 300.0,
+            ctx.t0,
+        ):
+            ctx.cb.unconfirmed = None
+        else:
+            ctx.cb.unconfirmed = "adopted from '%s', %d+%d of %d sats" % (
+                fb.src,
+                fb.weight,
+                own,
+                need,
+            )
+            _log_rl(
+                "clkbias-unconf",
+                "clock-freq bias %+.1f Hz from '%s' UNCONFIRMED: %d sat(s) agree there and "
+                "%d here, %d needed -- the hints keep the wide margin"
+                % (ctx.cb.value, fb.src, fb.weight, own, need),
+            )
         _log_rl(
             "clkbias-adopt",
-            "clock-freq bias %+.1f Hz ADOPTED from '%s' (%d sats, %+.4f ppm)"
-            % (ctx.cb.ema, fb.src, fb.weight, fb.value * 1e6),
+            "clock-freq bias %+.1f Hz ADOPTED from '%s' (%d sats, %+.4f ppm)%s"
+            % (
+                ctx.cb.ema,
+                fb.src,
+                fb.weight,
+                fb.value * 1e6,
+                "; UNCONFIRMED, wide" if ctx.cb.unconfirmed else "",
+            ),
             every_s=60.0,
         )
     return False
@@ -334,8 +375,8 @@ def stage_almanac_predict(ctx):
         # reads as a clock bias the seeds then chase. --bias-min-snr gates too: the median is
         # a common-mode estimate with uncertainty (per-satellite Doppler error)/sqrt(N), so
         # one satellite whose Doppler is noise does real damage when N is small.
-        resid = [
-            ctx.best[p][1] - ctx.pred[p][0]
+        _bias_prns = [
+            p
             for p in ctx.best
             if p in ctx.pred
             and p not in ctx.unhealthy
@@ -343,6 +384,7 @@ def stage_almanac_predict(ctx):
             < ctx.args.bias_det_fresh_s
             and ctx.best[p][0] >= ctx.args.bias_min_snr
         ]
+        resid = [ctx.best[p][1] - ctx.pred[p][0] for p in _bias_prns]
         # Time base: the same residuals, read for their spread rather than their median. A
         # spread that one epoch shift explains is a stale sample-0 epoch on the nodes
         # (gnss_broker/timebase.py).
@@ -350,6 +392,33 @@ def stage_almanac_predict(ctx):
         # --freq-bias-adopt: the bias is the receiver's, taken from the chain that solves it.
         _adopt_fb = getattr(ctx.args, "freq_bias_adopt", False)
         _local_ok = len(resid) >= ctx.args.bias_min_sats and not _adopt_fb
+        # A solve whose satellites disagree (clockbias.bias_agreement) is refused: it neither
+        # moves this chain's bias nor is offered to the others, and the cycle goes on as one
+        # with too few satellites.
+        _refused = False
+        if _local_ok:
+            _tol = getattr(ctx.args, "bias_agree_hz", 100.0)
+            _, _n_agree, _spread, _local_ok = bias_agreement(
+                resid, _tol, ctx.args.bias_min_sats
+            )
+            _refused = not _local_ok
+            if _refused:
+                _log_rl(
+                    "clkbias-refused",
+                    "clock-freq bias solve REFUSED: %d of %d sats within %.0f Hz of the "
+                    "median %+.0f (spread %.0f Hz; %s) -- the satellites disagree, so it "
+                    "is not a bias: not used, not offered to the other chains"
+                    % (
+                        _n_agree,
+                        len(resid),
+                        _tol,
+                        statistics.median(resid),
+                        _spread,
+                        " ".join(
+                            "%d:%+.0f" % (p, r) for p, r in zip(_bias_prns, resid)
+                        ),
+                    ),
+                )
         if _local_ok:
             # The per-cycle median is quantized to the search's Doppler grid and jumps as the
             # detected set changes, while the true bias is a slow oscillator drift. The EMA
@@ -360,9 +429,17 @@ def stage_almanac_predict(ctx):
             # its last multi-satellite value, or stays unsolved with the margins wide, which
             # is what lets more satellites in.
             raw_bias = statistics.median(resid)
+            # An unconfirmed adoption is replaced outright, as a stale bias is: crawling from it
+            # would keep the hints about it after this chain's own satellites placed the bias.
+            _unconf = getattr(ctx.cb, "unconfirmed", None)
             _cb_snap = (
-                ctx.cb.ema is None or ctx.cb.stale
+                ctx.cb.ema is None or ctx.cb.stale or _unconf is not None
             )  # captured before the branch clears it
+            if _unconf is not None and not ctx.cb.stale:
+                _log(
+                    "clock-freq bias: own solve %+.1f Hz (%d sats) replaces the unconfirmed "
+                    "%+.1f Hz (%s)" % (raw_bias, len(resid), ctx.cb.ema, _unconf)
+                )
             if _cb_snap:
                 # First solve, or a stale-rescue re-solve: snap to the fresh median. An EMA
                 # crawl (bias_alpha) from a value latched far from truth would spend minutes
@@ -414,8 +491,17 @@ def stage_almanac_predict(ctx):
             ctx.cb.value = ctx.cb.ema
             # The seed consumers' bias; ClockBias.update_seed has the invariant.
             ctx.cb.update_seed(ctx.args.seed_bias_source)
+            # Its own agreeing satellites narrow this chain's hints; bias_confirm_sats of them
+            # also confirm the value for the chains that adopt it.
+            ctx.cb.unconfirmed = None
+            if _n_agree >= getattr(ctx.args, "bias_confirm_sats", 3):
+                ctx.rx.confirm_freq_bias(ctx.cb.ema / ctx.args.carrier_hz, ctx.t0)
             ctx.rx.contribute_freq_bias(
-                ctx.chain_id, ctx.cb.ema / ctx.args.carrier_hz, len(resid), ctx.t0
+                ctx.chain_id,
+                ctx.cb.ema / ctx.args.carrier_hz,
+                len(resid),
+                ctx.t0,
+                n_agree=_n_agree,
             )
             # Drift alarm on a satellite-scaled bar: the median's noise goes as 1/sqrt(n), so
             # the bar widens by sqrt(5/n) below 5 satellites. A real event (GPSDO unlock,
@@ -463,19 +549,22 @@ def stage_almanac_predict(ctx):
                 ),
             )
         else:
-            _joint = adopt_freq_bias(ctx, _adopt_fb)
+            _joint = adopt_freq_bias(ctx, _adopt_fb, resid)
             # Log both counts, so a held or unsolved bias reads as too few satellites rather
             # than a clock or front-end fault. An adopted bias has its own line.
             if not _adopt_fb and not _joint:
                 _log_rl(
                     "clkbias",
-                    "clock-freq bias %s (%d sats < bias_min_sats %d: residual not "
-                    "trusted)"
+                    "clock-freq bias %s (%s)"
                     % (
                         "held %+.0f Hz" % ctx.cb.value
                         if ctx.cb.ema is not None
                         else "UNSOLVED (wide margins)",
-                        len(resid),
-                        ctx.args.bias_min_sats,
+                        (
+                            "solve of %d sats refused: they disagree" % len(resid)
+                            if _refused
+                            else "%d sats < bias_min_sats %d: residual not trusted"
+                            % (len(resid), ctx.args.bias_min_sats)
+                        ),
                     ),
                 )

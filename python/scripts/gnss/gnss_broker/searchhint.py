@@ -13,6 +13,7 @@ so the error sustains itself. See `clockbias.py`.
 """
 
 from gnss_broker.transport import _post, _log, _log_rl, axis_now, now_utc_s
+from gnss_broker.clockbias import bias_narrow_ok
 from gnss_broker.clockhealth import dr_solve_healthy, nh_dop_gate_hz, nh_dop_resid_hz
 from gnss_broker.deadreckon import dr_owns_unhinted
 
@@ -60,7 +61,8 @@ def stage_narrow_search(ctx):
     the detectors.
 
     Doppler hints cover every up, capable PRN, with the narrow margin once the clock bias is
-    solved and not stale and the wide margin otherwise (see the module docstring). With
+    solved, not stale and not an unconfirmed adoption (clockbias.bias_narrow_ok), and the wide
+    margin otherwise (see the module docstring). With
     --hint-skip-dr a locked PRN this chain can dead-reckon gets none
     (deadreckon.dr_owns_unhinted). With --warm-search-prns the PRNs no orbit source predicts
     are hinted too (_warm_hints).
@@ -68,7 +70,7 @@ def stage_narrow_search(ctx):
     if ctx.args.narrow_search and ctx.args.almanac and (ctx.pred or ctx.unpredicted):
         margin = (
             ctx.args.search_margin_hz
-            if ctx.cb.ema is not None and not ctx.cb.stale
+            if bias_narrow_ok(ctx.cb)
             else ctx.args.search_margin_wide_hz
         )
         only = getattr(ctx.args, "detectors_prns", None)
@@ -261,10 +263,12 @@ def stage_narrow_search(ctx):
                 int(margin),
                 (
                     "bias solved"
-                    if ctx.cb.ema is not None and not ctx.cb.stale
-                    else "bias STALE, wide re-solve"
-                    if ctx.cb.ema is not None
+                    if bias_narrow_ok(ctx.cb)
                     else "pre-solve wide"
+                    if ctx.cb.ema is None
+                    else "bias STALE, wide re-solve"
+                    if ctx.cb.stale
+                    else "bias UNCONFIRMED, wide"
                 ),
                 pushed,
                 len(ctx.detectors),
