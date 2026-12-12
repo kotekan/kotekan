@@ -46,6 +46,7 @@ struct FleetLane {
     double power = 0.0;                    ///< the source row's EMA power
     std::vector<std::pair<int, int>> fids; ///< target freq_id ranges, inclusive
     std::vector<cd> q;                     ///< [n_elem]
+    bool apply = true; ///< GnssN2Project lane_model: false = measured only, not projected
 
     bool covers(int fid) const {
         for (const auto& r : fids)

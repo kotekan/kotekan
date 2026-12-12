@@ -75,8 +75,8 @@ empty clears them. Targets outside this GPU's live channels are ignored.
 
 `get_lanes` reply: `{"ready", "n", "lanes": [{"owner", "freq_id", "t_utc", "los",
 "los_rate", "coh", "power", "q"}]}` (`ready` false, and no lanes, until the first frame has
-labelled the channels); `get_lane_inst`: `{"warm", "weight", "rms_ns", "df_hz",
-"delay_ns": [<n>]}`.
+labelled the channels), plus `"model"` with `lane_model_measure_every` (below);
+`get_lane_inst`: `{"warm", "weight", "rms_ns", "df_hz", "delay_ns": [<n>]}`.
 
 Gauges: `kotekan_gnss_n2project_fleet_lanes` (held), `..._fleet_lane_age_s` (oldest held),
 `..._fleet_lane_k{freq_id}` (fleet lanes in the basis this frame).
@@ -291,6 +291,19 @@ protected source's (geometry, then u(f)), times `g` per element where given
 transfers (`xfer` 1, `src` 2 in the lane dump, owner `model/<name>`), so they take no other
 lane's place in the budget or the duplicate test, and `lane_inchannel` measures them where they
 are detected. Gauge: `kotekan_gnss_n2project_lane_model_k{freq_id}`.
+
+An entry posted with `"apply": false` (default true) is measured but never enters the basis. With
+`lane_model_measure_every` M > 0 (needs `lane_inchannel`) each live channel is measured on
+integration 0 of one frame in M, the channels in turn: every listed source's direction, applied or
+not, gets z = |a^H Rs b| / sigma outside the basis' other lanes (`gnss_n2proj::xhand_z_outside`).
+a and b are the direction's X and Y halves, each projected off the board's, relay's and plan's
+lanes as applied (not the model lanes); Rs is the block less the noise model; sigma is the thermal
+rms of a^H Rs b, so z^2 is ~1 on noise. A satellite whose lane is in the basis adds nothing to a
+pointer near it, where the in-channel gate's z, taken on the bare pointer, reads its sidelobe.
+`get_lanes` then also returns `"model": [{"name", "n", "z2"}]`: per source of the list last taken,
+the channel measurements and the sum of their z^2 since it was taken (a new list restarts them).
+The relay sums them over the fleet and decides per source, not per channel or node, whether to
+post it with `apply` true. Phase `model_measure` in `kotekan_gnss_n2project_phase_ms` is the cost.
 
 `g` is the emitter's per-element response relative to that lane, learned along its track: on a
 past pass, the 21 s bin's top eigenvector of the projected N^2 times the conjugate of the model

@@ -353,8 +353,18 @@
  * g where given (n_elem entries, tracker element order; a response learned along the source's
  * track, gnssFleetLane.hpp model_direction). The lanes go after all others as transfers, so they
  * take no other lane's place and lane_inchannel measures them where detected. lane_model_k per
- * freq_id counts those in the basis.
+ * freq_id counts those in the basis. A source posted with "apply": false is measured (below) but
+ * never enters the basis.
+ * With lane_model_measure_every, each source is also measured on its channels: on integration 0
+ * of one frame in every lane_model_measure_every, staggered by channel, its direction's
+ * cross-hand statistic outside the basis' other lanes (gnssN2ProjectMath.hpp xhand_z_outside:
+ * the board's, fleet's and plan's lanes as applied, not the model lanes), on the block less the
+ * noise model. z^2 is ~1 on noise. get_lanes reports, per source posted, the channel
+ * measurements n and the sum of z^2 since the list was taken ("model": [{"name", "n", "z2"}]):
+ * the relay sums them over the fleet and decides per source whether it is projected.
  * @conf lane_model            Bool (false). Needs fleet_lanes and lane_inst_phase.
+ * @conf lane_model_measure_every Int (0: off). Frames per measurement of each channel. Needs
+ *                             lane_model and lane_inchannel.
  *
  * @buffer basis_buf  Optional. The basis record, one frame per input frame, no metadata.
  *
@@ -464,6 +474,7 @@ private:
         PH_STEP,      ///< step: the gate statistics and the measured lanes
         PH_PROTECT,   ///< protect
         PH_REORTH,    ///< reorth: the basis from the measured lanes
+        PH_MODEL,     ///< model_measure: lane_model_measure_every's statistics
         PH_RECORD,    ///< record: rounding, the dump slot, the basis slot
         PH_PROJECT,   ///< project: the CPU path's projection and write-back
         PH_EIGEN,     ///< eigen: the eigen path
@@ -472,8 +483,9 @@ private:
         N_PHASE
     };
     static constexpr const char* PHASE_NAME[N_PHASE] = {
-        "extract", "rank",   "board",  "select",  "gram_schmidt", "xhand_blocks",    "step",
-        "protect", "reorth", "record", "project", "eigen",        "projected_block", "null"};
+        "extract",      "rank",    "board",   "select",          "gram_schmidt",
+        "xhand_blocks", "step",    "protect", "reorth",          "model_measure",
+        "record",       "project", "eigen",   "projected_block", "null"};
     /// One worker's scratch for the channel loop, and its counts for the frame.
     struct Scratch {
         std::vector<cd> V, W, M, q, X, Y;
@@ -495,6 +507,8 @@ private:
         gnss_n2proj::XhandSuccFull xsf; ///< ... with whole-vector deflation
         std::vector<cd> xw, xa; ///< lane_protect: the sources' directions; protect_dirs' result
         std::vector<double> xo; ///< orth_rows scratch
+        int k_lead = 0;         ///< the basis' rows ahead of its model lanes (they come last)
+        std::vector<cd> xz;     ///< xhand_z_outside scratch
         uint64_t lane_dup = 0, lane_used = 0, proj = 0, inch = 0;
         uint64_t plan_replaced = 0; ///< board lanes the plan's lane took the place of
         /// Since the last gauge update: the thread's time in each phase of the channel loop and
@@ -680,6 +694,16 @@ private:
     bool model_on = false;   ///< lane_model and the list is fresh this frame
     std::vector<std::vector<std::vector<cd>>> model_v; ///< [source][channel][stations]; empty
                                                        ///< where not evaluated
+    const int lane_model_measure_every;
+    std::vector<double> model_z2_ch; ///< [channel][source]: sum of z^2 this frame (its worker's)
+    std::vector<int> model_n_ch;     ///< ... and the measurements
+    std::mutex model_stat_mtx;       ///< guards the totals between main_thread and get_lanes
+    std::vector<std::string> model_stat_name; ///< per source of the list taken: its name
+    std::vector<double> model_stat_z2;        ///< ... sum of z^2 since it was taken
+    std::vector<int64_t> model_stat_n;        ///< ... and the measurements
+    /// lane_model_measure_every: measure each model source on channel @p f, the block @p V less
+    /// the noise model as applied (w.nd, w.ns), outside the first w.k_lead rows of w.lanes.
+    void measure_models(Scratch& w, int f, const cd* V);
     /// lane_inchannel: measure the transfers in the basis build_lanes left in @p w for channel
     /// @p f from the block @p V less the noise model as applied (w.nd, w.ns), and rebuild it.
     void inchannel_lanes(Scratch& w, int f, const cd* V);

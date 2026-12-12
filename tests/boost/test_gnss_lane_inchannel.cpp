@@ -647,3 +647,181 @@ BOOST_AUTO_TEST_CASE(protect_leaves_the_source_untouched) {
         q0x.q[a] /= std::sqrt(e);
     BOOST_CHECK_EQUAL(gnss_n2proj::protect_dirs(n, 1, q0x.q.data(), 1, w2.data(), xi, yi, ar), 1);
 }
+
+namespace {
+
+// A satellite seen on n = 2h stations: X half random, the Y half the X half turned by 90 degrees.
+std::vector<cd> model_satellite(int h, std::mt19937& rng) {
+    std::normal_distribution<double> g(0.0, 1.0);
+    std::vector<cd> s((size_t)2 * h);
+    double e = 0.0;
+    for (int a = 0; a < h; ++a) {
+        s[(size_t)a] = cd(g(rng), g(rng));
+        s[(size_t)(h + a)] = cd(0.0, 1.0) * s[(size_t)a];
+        e += 2.0 * std::norm(s[(size_t)a]);
+    }
+    for (cd& x : s)
+        x /= std::sqrt(e);
+    return s;
+}
+
+// A pointer near @p s: overlap^2 ~ 1 / (1 + mix^2)
+std::vector<cd> model_near(const std::vector<cd>& s, double mix, std::mt19937& rng) {
+    std::normal_distribution<double> g(0.0, 1.0);
+    const int h = (int)s.size() / 2;
+    std::vector<cd> v(s.size());
+    double e = 0.0;
+    for (int a = 0; a < h; ++a) {
+        const cd x = s[(size_t)a] + mix * cd(g(rng), g(rng)) / std::sqrt(2.0 * h);
+        v[(size_t)a] = x;
+        v[(size_t)(h + a)] = cd(0.0, 1.0) * x;
+        e += 2.0 * std::norm(x);
+    }
+    for (cd& x : v)
+        x /= std::sqrt(e);
+    return v;
+}
+
+} // namespace
+
+// With no lanes the statistic is xhand_z's, the noise model's pair products included.
+BOOST_AUTO_TEST_CASE(outside_statistic_is_xhand_z_without_lanes) {
+    const int h = 12, n = 2 * h;
+    std::mt19937 rng(1212);
+    std::normal_distribution<double> g(0.0, 1.0);
+    const std::vector<cd> sa = model_satellite(h, rng), sb = model_satellite(h, rng);
+    std::vector<cd> V((size_t)n * n);
+    for (int i = 0; i < n; ++i)
+        for (int j = i; j < n; ++j) {
+            const cd x = 3.0 * sa[(size_t)i] * std::conj(sa[(size_t)j])
+                         + 40.0 * sb[(size_t)i] * std::conj(sb[(size_t)j])
+                         + (i == j ? cd(1.5, 0.0) : 0.01 * cd(g(rng), g(rng)));
+            V[(size_t)i * n + j] = x;
+            V[(size_t)j * n + i] = std::conj(x);
+        }
+    std::vector<double> d((size_t)n);
+    for (double& x : d)
+        x = 1.0 + 0.3 * std::fabs(g(rng));
+    // each dish's X and Y inputs, with a small correlated noise product
+    std::vector<int32_t> pairs;
+    std::vector<cd> s;
+    for (int a = 0; a < h; ++a) {
+        pairs.push_back(a);
+        pairs.push_back(h + a);
+        s.push_back(0.05 * cd(g(rng), g(rng)));
+    }
+    gnss_n2proj::XhandBlocks B;
+    for (int a = 0; a < n; ++a)
+        (a < h ? B.xi : B.yi).push_back(a);
+    B.ns = 8192;
+    gnss_n2proj::xhand_blocks(n, V.data(), d.data(), h, pairs.data(), s.data(), B);
+    gnss_n2proj::XhandLane L;
+    std::vector<cd> t;
+    for (const std::vector<cd>* v : {&sa, &sb}) {
+        const double z0 = gnss_n2proj::xhand_z(B, v->data(), L);
+        const double z1 =
+            gnss_n2proj::xhand_z_outside(n, V.data(), d.data(), h, pairs.data(), s.data(), B.xi,
+                                         B.yi, B.ns, 0, nullptr, v->data(), t);
+        BOOST_CHECK_CLOSE(z1, z0, 1e-9);
+    }
+}
+
+// A bright satellite with its lane in the basis adds nothing to a silent pointer near it, which
+// xhand_z alone reads as a detection. A faint satellite with no lane reads as it would alone,
+// where xhand_z on its pointer reads mostly the bright one.
+BOOST_AUTO_TEST_CASE(outside_statistic_leaves_a_laned_satellite_out) {
+    const int h = 12, n = 2 * h;
+    std::mt19937 rng(1213);
+    const std::vector<cd> sb = model_satellite(h, rng);  // bright, laned
+    const std::vector<cd> sa = model_satellite(h, rng);  // faint, no lane
+    const std::vector<cd> vc = model_near(sb, 1.0, rng); // a silent satellite's pointer near B
+    auto block = [&](double lam_a, double lam_b) {
+        std::vector<cd> V((size_t)n * n);
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                V[(size_t)i * n + j] = lam_a * sa[(size_t)i] * std::conj(sa[(size_t)j])
+                                       + lam_b * sb[(size_t)i] * std::conj(sb[(size_t)j])
+                                       + (i == j ? cd(1.0, 0.0) : cd());
+        return V;
+    };
+    const std::vector<cd> Vb = block(0.0, 1000.0), Vab = block(1.0, 1000.0), Va = block(1.0, 0.0);
+    const std::vector<double> d((size_t)n, 1.0);
+    std::vector<int> xi, yi;
+    for (int a = 0; a < n; ++a)
+        (a < h ? xi : yi).push_back(a);
+    const double ns = 8192;
+    std::vector<cd> t;
+    auto z = [&](const std::vector<cd>& V, int k, const std::vector<cd>& v) {
+        return gnss_n2proj::xhand_z_outside(n, V.data(), d.data(), 0, nullptr, nullptr, xi, yi, ns,
+                                            k, sb.data(), v.data(), t);
+    };
+    const double zc_raw = z(Vb, 0, vc), zc = z(Vb, 1, vc);
+    const double za_alone = z(Va, 0, sa), za_raw = z(Vab, 0, sa), za = z(Vab, 1, sa);
+    BOOST_TEST_MESSAGE("silent pointer near B: z " << zc_raw << " -> " << zc << "; faint A alone "
+                                                   << za_alone << ", beside B " << za_raw << " -> "
+                                                   << za);
+    BOOST_CHECK_GT(zc_raw, 1000.0);
+    BOOST_CHECK_LT(zc, 1e-8 * zc_raw);
+    BOOST_CHECK_GT(za_raw, 10.0 * za_alone);
+    BOOST_CHECK_CLOSE(za, za_alone, 20.0);
+}
+
+// On sampled noise z^2 averages 1 for a silent pointer near a bright laned satellite, and a faint
+// satellite with no lane stands well above it.
+BOOST_AUTO_TEST_CASE(outside_statistic_is_thermal) {
+    const int h = 12, n = 2 * h, ns = 400, trials = 300;
+    std::mt19937 rng(1214);
+    std::normal_distribution<double> g(0.0, std::sqrt(0.5)); // unit complex variance
+    const std::vector<cd> sb = model_satellite(h, rng), sa = model_satellite(h, rng);
+    const std::vector<cd> vc = model_near(sb, 1.0, rng);
+    const double lam_b = 50.0, lam_a = 0.3;
+    const std::vector<double> d((size_t)n, 1.0);
+    std::vector<int> xi, yi;
+    for (int a = 0; a < n; ++a)
+        (a < h ? xi : yi).push_back(a);
+    std::vector<cd> V((size_t)n * n), x((size_t)n), t;
+    double zc2 = 0.0, za2 = 0.0;
+    for (int r = 0; r < trials; ++r) {
+        std::fill(V.begin(), V.end(), cd());
+        for (int k = 0; k < ns; ++k) {
+            const cd gb(g(rng), g(rng)), ga(g(rng), g(rng));
+            for (int i = 0; i < n; ++i)
+                x[(size_t)i] = cd(g(rng), g(rng)) + std::sqrt(lam_b) * gb * sb[(size_t)i]
+                               + std::sqrt(lam_a) * ga * sa[(size_t)i];
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; j < n; ++j)
+                    V[(size_t)i * n + j] += x[(size_t)i] * std::conj(x[(size_t)j]) / (double)ns;
+        }
+        const double zc = gnss_n2proj::xhand_z_outside(n, V.data(), d.data(), 0, nullptr, nullptr,
+                                                       xi, yi, ns, 1, sb.data(), vc.data(), t);
+        const double za = gnss_n2proj::xhand_z_outside(n, V.data(), d.data(), 0, nullptr, nullptr,
+                                                       xi, yi, ns, 1, sb.data(), sa.data(), t);
+        zc2 += zc * zc / trials;
+        za2 += za * za / trials;
+    }
+    BOOST_TEST_MESSAGE("mean z^2: silent pointer near B " << zc2 << ", faint A " << za2);
+    BOOST_CHECK_GT(zc2, 0.8);
+    BOOST_CHECK_LT(zc2, 1.25); // +- ~4 sigma of the mean of 300
+    BOOST_CHECK_GT(za2, 4.0);
+}
+
+// orth_rows reports the rows kept from its leading rows.
+BOOST_AUTO_TEST_CASE(orth_rows_counts_the_leading_rows) {
+    const int n = 8;
+    std::mt19937 rng(1215);
+    std::normal_distribution<double> g(0.0, 1.0);
+    std::vector<cd> v((size_t)5 * n);
+    for (cd& x : v)
+        x = cd(g(rng), g(rng));
+    // row 1 repeats row 0: dropped
+    std::copy(v.begin(), v.begin() + n, v.begin() + n);
+    std::vector<cd> q((size_t)5 * n);
+    std::vector<double> W;
+    int m_lead = -1;
+    BOOST_CHECK_EQUAL(gnss_n2proj::orth_rows(n, 5, v.data(), 0.01, q.data(), W, 3, &m_lead), 4);
+    BOOST_CHECK_EQUAL(m_lead, 2);
+    BOOST_CHECK_EQUAL(gnss_n2proj::orth_rows(n, 5, v.data(), 0.01, q.data(), W, 5, &m_lead), 4);
+    BOOST_CHECK_EQUAL(m_lead, 4);
+    BOOST_CHECK_EQUAL(gnss_n2proj::orth_rows(n, 5, v.data(), 0.01, q.data(), W, 0, &m_lead), 4);
+    BOOST_CHECK_EQUAL(m_lead, 0);
+}

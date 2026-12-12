@@ -1180,8 +1180,10 @@ inline int xhand_successive_full(const XhandBlocks& B, double anchor, double z_m
 /// Orthonormalise the @p k rows of @p v ([k][n]) in order into @p q ([k][n]), Gram-Schmidt
 /// (deflate_rows); a row with less than @p min_frac of its energy outside the rows kept before it
 /// is dropped (ProjBasis::add's test). Returns the rows kept. The work is done on real and
-/// imaginary parts held apart in @p W, padded to whole blocks of eight.
-inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vector<double>& W) {
+/// imaginary parts held apart in @p W, padded to whole blocks of eight. With @p m_lead, the rows
+/// kept from the first @p k_lead rows of @p v: they are the first rows of @p q.
+inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vector<double>& W,
+                     int k_lead = 0, int* m_lead = nullptr) {
     constexpr int B = 8;
     const int np = (n + B - 1) / B * B;
     W.assign((size_t)2 * (k + 1) * np, 0.0); // the pads past n stay zero
@@ -1191,6 +1193,8 @@ inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vec
     double* qi = qr + (size_t)k * np;
     int m = 0;
     for (int j = 0; j < k; ++j) {
+        if (m_lead && j == k_lead)
+            *m_lead = m;
         double e_in = 0.0;
         for (int i = 0; i < n; ++i) {
             rr[i] = v[(size_t)j * n + i].real();
@@ -1213,7 +1217,66 @@ inline int orth_rows(int n, int k, const cd* v, double min_frac, cd* q, std::vec
         }
         ++m;
     }
+    if (m_lead && k_lead >= k)
+        *m_lead = m;
     return m;
+}
+
+/// lane_model_measure_every: the cross-hand statistic of direction @p v ([n], stations axis)
+/// outside the first @p k rows of @p q ([k][n], orthonormal). z = |a^H Rs b| / sigma, with a and
+/// b the X (@p xi) and Y (@p yi) halves of v, zero elsewhere, each projected off those rows;
+/// Rs = V - N, N the noise model (autos @p d, pair products @p s as xhand_blocks takes them);
+/// sigma^2 = (a^H D a)(b^H D b) / @p ns, D the autos, the thermal variance of a^H Rs b. A
+/// satellite whose lane is in those rows is out of both a and b, so it adds nothing to z, unlike
+/// xhand_z on a pointer near it. -1 if a or b vanishes. @p t is scratch.
+inline double xhand_z_outside(int n, const cd* V, const double* d, int n_pairs,
+                              const int32_t* pairs, const cd* s, const std::vector<int>& xi,
+                              const std::vector<int>& yi, double ns, int k, const cd* q,
+                              const cd* v, std::vector<cd>& t) {
+    t.assign((size_t)3 * n, cd(0.0, 0.0));
+    cd* a = t.data();
+    cd* b = a + n;
+    cd* rb = b + n;
+    for (const int i : xi)
+        a[i] = v[i];
+    for (const int i : yi)
+        b[i] = v[i];
+    for (int l = 0; l < k; ++l) {
+        const cd* ql = q + (size_t)l * n;
+        cd ca(0.0, 0.0), cb(0.0, 0.0);
+        for (int i = 0; i < n; ++i) {
+            ca += std::conj(ql[i]) * a[i];
+            cb += std::conj(ql[i]) * b[i];
+        }
+        for (int i = 0; i < n; ++i) {
+            a[i] -= ca * ql[i];
+            b[i] -= cb * ql[i];
+        }
+    }
+    double sa = 0.0, sb = 0.0;
+    for (int i = 0; i < n; ++i) {
+        sa += std::fabs(d[i]) * std::norm(a[i]);
+        sb += std::fabs(d[i]) * std::norm(b[i]);
+    }
+    if (!(sa > 0.0 && sb > 0.0))
+        return -1.0;
+    // rb = (V - N) b
+    for (int i = 0; i < n; ++i) {
+        const cd* Vi = V + (size_t)i * n;
+        cd acc(0.0, 0.0);
+        for (int c = 0; c < n; ++c)
+            acc += Vi[c] * b[c];
+        rb[i] = acc - d[i] * b[i];
+    }
+    for (int p = 0; p < n_pairs; ++p) {
+        const int pa = pairs[2 * p], pb = pairs[2 * p + 1];
+        rb[pa] -= s[p] * b[pb];
+        rb[pb] -= std::conj(s[p]) * b[pa];
+    }
+    cd x(0.0, 0.0);
+    for (int i = 0; i < n; ++i)
+        x += std::conj(a[i]) * rb[i];
+    return std::abs(x) / std::sqrt(sa * sb / ns);
 }
 
 /// A channel's lane basis, built a candidate at a time by gnss::ProjBasis::add's rule, on

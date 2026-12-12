@@ -118,7 +118,8 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     lane_inchannel_full_deflate(
         config.get_default<bool>(unique_name, "lane_inchannel_full_deflate", false)),
     lane_protect(config.get_default<bool>(unique_name, "lane_protect", false)),
-    lane_model(config.get_default<bool>(unique_name, "lane_model", false)) {
+    lane_model(config.get_default<bool>(unique_name, "lane_model", false)),
+    lane_model_measure_every(config.get_default<int>(unique_name, "lane_model_measure_every", 0)) {
     if (source != "eigen" && source != "lanes" && source != "lanes+residual")
         FATAL_ERROR("GnssN2Project: source '{:s}' must be eigen, lanes or lanes+residual", source);
     eigen_channels = config.get_default<std::string>(unique_name, "eigen_channels", "all");
@@ -442,6 +443,16 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
                     "arrive at set_lanes, and a direction needs the instrumental phases");
     if (lane_model)
         model_k.assign(num_local_freq, 0);
+    if (lane_model_measure_every < 0)
+        FATAL_ERROR("GnssN2Project: lane_model_measure_every {:d} must be >= 0",
+                    lane_model_measure_every);
+    if (lane_model_measure_every > 0 && !(lane_model && lane_inchannel))
+        FATAL_ERROR("GnssN2Project: lane_model_measure_every needs lane_model and lane_inchannel: "
+                    "the sources arrive with lane_model, and are measured on lane_inchannel's "
+                    "block less the noise model");
+    if (lane_model_measure_every > 0)
+        INFO("GnssN2Project: model sources measured on each channel every {:d} frames",
+             lane_model_measure_every);
     xtab = gnss_n2proj::extract_table(layout, stations);
     work.resize((size_t)num_workers);
     for (Scratch& w : work) {
@@ -609,7 +620,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
     if (model_on)
         for (size_t s = 0; s < model_v.size(); ++s) {
             const std::vector<cd>& v = model_v[s][(size_t)f];
-            if (v.empty())
+            if (v.empty() || !model_src[s].apply)
                 continue;
             cand.emplace_back();
             LaneCand& c = cand.back();
@@ -632,6 +643,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
         fleet_k[f] = held_k[f] = 0;
         if (lane_model)
             model_k[f] = 0;
+        w.k_lead = 0;
         if (probe)
             lane_sats[f] = lane_demand[f] = lane_sats_cut[f] = 0;
         lap(w, PH_SELECT);
@@ -708,6 +720,8 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
     held_k[f] = kh;
     if (lane_model)
         model_k[f] = km;
+    // The model lanes were the last candidates, so they are the basis' last rows.
+    w.k_lead = lanes.k - km;
     if (probe)
         probe_lanes(w, f, i_cut);
     lap(w, PH_ORTH);
@@ -742,10 +756,11 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
     w.xv.resize((size_t)k * n);
     w.xup.assign((size_t)k, 0);
     w.xf.assign((size_t)k, 0);
-    int j = 0, nu = 0;
+    int j = 0, nu = 0, j_model = 0;
     for (const LaneCand& c : w.cand) {
         if (c.verdict != 1 || j >= k)
             continue;
+        j_model += c.src == 2;
         cd* v = &w.xv[(size_t)j * n];
         double e = 0.0;
         for (int i = 0; i < n; ++i)
@@ -792,8 +807,30 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
         lap(w, PH_PROTECT);
     }
     lanes.k = gnss_n2proj::orth_rows(n, k, w.xv.data(), gnss_n2proj::XHAND_ORTH_MIN, lanes.q.data(),
-                                     w.xo);
+                                     w.xo, j - j_model, &w.k_lead);
     lap(w, PH_REORTH);
+}
+
+void GnssN2Project::measure_models(Scratch& w, int f, const cd* V) {
+    const int n = (int)stations.size();
+    const size_t n_src = model_src.size();
+    if (model_v.size() != n_src || model_z2_ch.size() != n_src * (size_t)num_local_freq)
+        return;
+    double* z2 = &model_z2_ch[(size_t)f * n_src];
+    int* nz = &model_n_ch[(size_t)f * n_src];
+    for (size_t s = 0; s < n_src; ++s) {
+        const std::vector<std::vector<cd>>& vf = model_v[s];
+        if (vf.size() <= (size_t)f || vf[(size_t)f].empty())
+            continue;
+        const double z = gnss_n2proj::xhand_z_outside(n, V, w.nd.data(), nm_n, nm_pairs.data(),
+                                                      w.ns.data(), pol_x, pol_y, w.xb.ns, w.k_lead,
+                                                      w.lanes.q.data(), vf[(size_t)f].data(), w.xz);
+        if (z >= 0.0) {
+            z2[s] += z * z;
+            ++nz[s];
+        }
+    }
+    lap(w, PH_MODEL);
 }
 
 void GnssN2Project::dump_channel(uint8_t* slot, const Scratch& w, int f, const cd* V) const {
@@ -869,6 +906,17 @@ void GnssN2Project::take_fleet(double now_s) {
         model_t_rx = now_s;
         if (lane_model)
             fleet_t_built = 0.0;
+        if (lane_model_measure_every > 0) {
+            const size_t ns = model_src.size();
+            model_z2_ch.assign(ns * num_local_freq, 0.0);
+            model_n_ch.assign(ns * num_local_freq, 0);
+            std::lock_guard<std::mutex> ls(model_stat_mtx);
+            model_stat_name.resize(ns);
+            for (size_t s = 0; s < ns; ++s)
+                model_stat_name[s] = model_src[s].id;
+            model_stat_z2.assign(ns, 0.0);
+            model_stat_n.assign(ns, 0);
+        }
     }
     if (inst_pending_set) {
         inst_delay_s.swap(inst_pending);
@@ -1283,6 +1331,14 @@ void GnssN2Project::get_lanes_callback(kotekan::connectionInstance& conn) {
         }
     }
     out["lanes"] = lanes_j;
+    if (lane_model_measure_every > 0) {
+        nlohmann::json model_j = nlohmann::json::array();
+        std::lock_guard<std::mutex> ls(model_stat_mtx);
+        for (size_t s = 0; s < model_stat_name.size(); ++s)
+            model_j.push_back(
+                {{"name", model_stat_name[s]}, {"n", model_stat_n[s]}, {"z2", model_stat_z2[s]}});
+        out["model"] = model_j;
+    }
     conn.send_json_reply(out);
 }
 
@@ -1378,6 +1434,7 @@ void GnssN2Project::set_lanes_callback(kotekan::connectionInstance& conn, nlohma
                 gnss::FleetLane S;
                 S.id = j.value("name", std::string());
                 S.t_utc = j.value("t_utc", 0.0);
+                S.apply = j.value("apply", true);
                 auto& los = j.at("los");
                 auto& rate = j.at("los_rate");
                 if (!los.is_array() || los.size() != 3 || !rate.is_array() || rate.size() != 3)
@@ -1939,6 +1996,10 @@ void GnssN2Project::main_thread() {
                             kl = w.lanes.k;
                         }
                     }
+                    // Each channel on one frame in lane_model_measure_every, the channels in turn
+                    if (lane_model_measure_every > 0 && model_on && nm_warm && t == 0
+                        && (frame_count + (uint64_t)f) % (uint64_t)lane_model_measure_every == 0)
+                        measure_models(w, f, w.V.data());
                     // The record's precision, so the record is the basis applied, on either path.
                     gnss_n2proj::round_to_float(w.lanes.q.data(), (size_t)kl * n);
                     if (dump_f)
@@ -2091,6 +2152,20 @@ void GnssN2Project::main_thread() {
                 c_plan_replaced.inc((double)w.plan_replaced);
             }
             w.lane_used = w.lane_dup = w.proj = w.inch = w.plan_replaced = 0;
+        }
+        if (lane_model_measure_every > 0) {
+            const size_t n_src = model_src.size();
+            std::lock_guard<std::mutex> ls(model_stat_mtx);
+            if (model_z2_ch.size() == n_src * (size_t)num_local_freq
+                && model_stat_z2.size() == n_src)
+                for (int f = 0; f < num_local_freq; ++f)
+                    for (size_t s = 0; s < n_src; ++s) {
+                        const size_t i = (size_t)f * n_src + s;
+                        model_stat_z2[s] += model_z2_ch[i];
+                        model_stat_n[s] += model_n_ch[i];
+                        model_z2_ch[i] = 0.0;
+                        model_n_ch[i] = 0;
+                    }
         }
         if (dump) {
             std::memcpy(dump + 24, &live_slots, sizeof(live_slots));
