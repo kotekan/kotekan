@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SBAS (S) records in a RINEX 3 mixed-nav file: parsed, keyed by PRN (S31 -> 131), propagated from
-the MT9 state vector as a two-body orbit, and seen from DRAO where the WAAS GEOs stand (#190
+the MT9 state vector with J2 and the Sun and the Moon (or as a two-body orbit), and seen from DRAO where the WAAS GEOs stand (#190
 coverage).
 
 Why each check exists: the key (a two-digit RINEX number is not a PRN); the geometry (a WAAS GEO
@@ -27,6 +27,8 @@ FIX = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts", "gnss", "fixtures",
     "brdc_sbas_20261018.rnx",
 )
+# Four hours of the WAAS GEOs' records from the BKG daily BRDC of 2026-12-12 (09:00-13:00Z).
+FIX_1212 = os.path.join(os.path.dirname(FIX), "brdc_sbas_20261212.rnx")
 GM = ge.MU["S"]
 W = ge.OMEGA_E["S"]
 R_GEO = (GM / W ** 2) ** (1.0 / 3.0)  # the geostationary radius of the module's constants
@@ -174,18 +176,52 @@ class TestSBAS(unittest.TestCase):
             _dist(ge.sbas_state(e, t, model="twobody")[0], ge.sbas_state(e, t, model="constaccel")[0]), 1.0
         )
 
-    def test_default_model_is_two_body_and_switchable(self):
-        """sat_pos_clk (what predict_all uses) follows SBAS_MODEL: two-body unless switched."""
+    def test_default_model_is_perturbed_and_switchable(self):
+        """sat_pos_clk (what predict_all uses) follows SBAS_MODEL: perturbed unless switched."""
         e = self.recs[("S", 131)][0]
         t = e["toe_gpst"] + 3600.0
-        self.assertEqual(ge.SBAS_MODEL, "twobody")
-        self.assertEqual(ge.sat_pos_clk(e, t)[0], ge.sbas_state(e, t, model="twobody")[0])
+        self.assertEqual(ge.SBAS_MODEL, "perturbed")
+        self.assertEqual(ge.sat_pos_clk(e, t)[0], ge.sbas_state(e, t, model="perturbed")[0])
         old = ge.SBAS_MODEL
         try:
-            ge.SBAS_MODEL = "constaccel"
-            self.assertEqual(ge.sat_pos_clk(e, t)[0], ge.sbas_state(e, t, model="constaccel")[0])
+            for m in ("twobody", "constaccel"):
+                ge.SBAS_MODEL = m
+                self.assertEqual(ge.sat_pos_clk(e, t)[0], ge.sbas_state(e, t, model=m)[0])
         finally:
             ge.SBAS_MODEL = old
+
+    def test_perturbations_hold_a_geo_on_its_records(self):
+        """Each GEO's first records of 2026-12-12 09:00-13:00Z carried 60-110 min onto its later
+        records: J2 and the Sun and the Moon hold the median under an L5 chip (29.3 m; 13-21 m),
+        where the point mass alone drifts 67-73 m. Without the perturbations the fleet trim
+        (+-1.47 chips) railed every 40-60 min that day."""
+        recs12 = ge.parse_rinex_nav([FIX_1212])
+        for prn in (131, 133, 135):
+            recs = recs12[("S", prn)]
+            err = {"perturbed": [], "twobody": []}
+            for a in recs[:12]:
+                for b in recs:
+                    if 3600.0 <= b["toe_gpst"] - a["toe_gpst"] < 6600.0:
+                        for m in err:
+                            err[m].append(_dist(ge.sbas_state(a, b["toe_gpst"], model=m)[0], b["pos"]))
+            self.assertGreater(len(err["perturbed"]), 20, prn)
+            med = {m: sorted(v)[len(v) // 2] for m, v in err.items()}
+            self.assertLess(med["perturbed"], 29.3, (prn, med))
+            self.assertLess(med["perturbed"], 0.4 * med["twobody"], (prn, med))
+
+    def test_sun_and_moon_where_they_belong(self):
+        """The low-precision Sun and Moon at 2026-12-12 12:00 UTC: the Sun near the December
+        solstice (declination ~ -23 deg, ~0.984 au), the Moon at its distance (356,000-407,000 km);
+        and the sidereal angle turns 360.9856 deg a day."""
+        t = (datetime(2026, 12, 12, 12, tzinfo=timezone.utc).timestamp() - 315964800.0) + 18.0
+        sx, sy, sz = ge._sun_eci(t)
+        rs = math.sqrt(sx * sx + sy * sy + sz * sz)
+        self.assertAlmostEqual(math.degrees(math.asin(sz / rs)), -23.0, delta=0.5)
+        self.assertAlmostEqual(rs / 1.495978707e11, 0.9846, delta=0.002)
+        rm = math.sqrt(sum(c * c for c in ge._moon_eci(t)))
+        self.assertTrue(3.56e8 < rm < 4.07e8, rm)
+        dg = math.degrees(ge._gmst_rad(t + 86400.0) - ge._gmst_rad(t)) % 360.0
+        self.assertAlmostEqual(dg, 0.9856, delta=1e-3)
 
     def test_epoch_returns_the_record(self):
         e = self.recs[("S", 131)][0]

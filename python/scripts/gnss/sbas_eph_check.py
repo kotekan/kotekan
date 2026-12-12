@@ -7,7 +7,7 @@ is 0.08 m, the records come every 256 s).
 Every S record of the chosen PRNs is propagated with both models to every later record of the
 same PRN within --max-age-min; the 3-D position error is binned by age and the count, median
 and max printed per bin and model, with the age at which each model's median (in --fine-min
-bins) first crosses half an L5 chip (146.5 m, the tracker's pull-in). Read-only on the files.
+bins) first crosses half an L5 chip (14.65 m, the tracker's pull-in). Read-only on the files.
 Run it off the production VM:
 
     ssh cf06 'nice -n 19 ~/gnss/venv/bin/python <repo>/python/scripts/gnss/sbas_eph_check.py'
@@ -25,9 +25,9 @@ import warnings
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gnss_ephemeris as ge  # noqa: E402
 
-MODELS = ("twobody", "constaccel")
+MODELS = ("perturbed", "twobody", "constaccel")
 BINS_MIN = ((0, 15), (15, 30), (30, 60), (60, 90), (90, 120), (120, 240))
-HALF_CHIP_M = 0.5 * ge.C_LIGHT / 1.023e6  # L5 (and SBAS L5): 146.5 m
+HALF_CHIP_M = 0.5 * ge.C_LIGHT / 10.23e6  # L5 (and SBAS L5) at 10.23 Mcps: 14.65 m
 DEFAULT_FILES = tuple(
     os.path.expanduser("~/.cache/kotekan_gps/BRDC00WRD_R_2026%d0000_01D_MN.rnx.gz" % doy)
     for doy in (294, 295)

@@ -80,15 +80,28 @@ GLONASS_INTENDED_S = 900.0  # a record is meant for +-15 min about its epoch tb
 # the default 4 h; 2.5 h keeps a seed inside the spectrum fit's capture while leaving the
 # hourly merge's 35-95 min record age nearly an hour of slack.
 GLONASS_MAX_AGE_S = 9000.0
-# A GEO's MT9 state vector (RINEX S record, 256 s cadence in the BRDC) propagated as a two-body
-# orbit (sbas_state) errs ~85 m median against the next records at 60-90 min of age, ~160 m at
-# 90-120 min and ~210 m (0.7 L5 chip) at 2 h; a chain seeds from a record 1-2 h old.
+# A GEO's MT9 state vector (RINEX S record, 256 s cadence in the BRDC) propagated with J2 and the
+# Sun and the Moon (sbas_state "perturbed") errs a median 6-8 m against the later records at
+# 30-60 min of age, 13-14 m at 60-90 min and 19-23 m at 90-120 min (WAAS 131/133/135,
+# 2026-12-12); an L5 chip is 29.3 m and a chain seeds from a record 0.3-1.5 h old.
 SBAS_MAX_AGE_S = 7200.0
-SBAS_STEP_S = 60.0  # RK4 step of the two-body propagation (sbas_state), as GLONASS's
-# How sbas_state carries an S record away from its epoch: "twobody" integrates the state vector
-# as a point-mass orbit, "constaccel" is the MT9 polynomial pos + vel t + acc t^2 / 2 (the only
-# model before 2026-10-23, kept for comparison). The function's `model` keyword overrides.
-SBAS_MODEL = "twobody"
+SBAS_STEP_S = 60.0  # RK4 step of the SBAS propagation (sbas_state), as GLONASS's
+# How sbas_state carries an S record away from its epoch: "perturbed" integrates the state
+# vector with J2 and the Sun and the Moon as point masses, "twobody" as a point-mass orbit (the
+# default from 2026-10-23 to 12-12), "constaccel" is the MT9 polynomial pos + vel t + acc t^2 / 2
+# (the first model). The function's `model` keyword overrides.
+SBAS_MODEL = "perturbed"
+# The perturbations of the "perturbed" model at the geostationary radius: Earth's oblateness
+# ~8e-6 m/s^2, the Moon ~7e-6, the Sun ~3e-6. The two-body orbit leaves them out, ~65 m of
+# drift an hour.
+J2_WGS84 = 1.08262668e-3
+RE_WGS84 = 6378137.0
+MU_SUN = 1.32712440018e20
+MU_MOON = 4.9028e12
+# GPST - UTC (18 s since 2017) and TT - UTC: they only place the Sun and the Moon, where a
+# minute moves the Moon by 0.01 deg.
+_GPST_UTC_S = 18.0
+_TT_UTC_S = 69.184
 # GLONASS L3OC per-satellite timing against the FDMA broadcast clock (#210). The broadcast
 # clock (-tau_n) is fitted to the FDMA L1/L2 signals; some satellites transmit the CDMA L3OC
 # code with a large, stable offset from it: the two GLONASS-K2 (SVN 803, 804) ~135-138 m EARLY,
@@ -372,8 +385,8 @@ def _parse_rinex_nav_file(path):
 def _sbas_record(prn, af, orb, toe_gpst):
     """SBAS S record -> eph dict: ECEF (WGS84) position, velocity and acceleration in metres at
     the record epoch (GPS time), the clock aGf0 + aGf1 (t - toc). PRNs are the RINEX S number
-    + 100 (S31 = PRN 131, WAAS). A GEO's state carried by sbas_state is good to half an L5 chip
-    for ~100 min from its epoch; SBAS_MAX_AGE_S bounds it."""
+    + 100 (S31 = PRN 131, WAAS). A GEO's state carried by sbas_state ("perturbed") is good to
+    ~20 m, two thirds of an L5 chip, for 2 h from its epoch; SBAS_MAX_AGE_S bounds it."""
     # RINEX writes the state in km, km/s, km/s^2. The rapid BRDC (BRDC00WRD_R) carries the
     # GAGAN records (S27, S28) in metres, 1000x too far, which a horizon test then passes
     # (2026-10-20: the broker listed PRNs 127/128 as up from DRAO). A geocentric radius above
@@ -411,26 +424,119 @@ def _twobody_deriv(s):
     return (vx, vy, vz, g * x, g * y, g * z)
 
 
+def _jd_utc(t_gpst):
+    """Julian date (UTC) of GPS time t_gpst."""
+    return (t_gpst + 315964800.0 - _GPST_UTC_S) / 86400.0 + 2440587.5
+
+
+def _gmst_rad(t_gpst):
+    """Greenwich mean sidereal angle (IAU 1982, UT1 ~ UTC), radians."""
+    d = _jd_utc(t_gpst) - 2451545.0
+    t = d / 36525.0
+    g = 280.46061837 + 360.98564736629 * d + 0.000387933 * t * t
+    return math.radians(g % 360.0)
+
+
+def _ecl_to_equ(r, lon, lat):
+    """Ecliptic (of date) spherical -> equatorial Cartesian, metres."""
+    eps = math.radians(23.43929111)
+    x = r * math.cos(lon) * math.cos(lat)
+    y = r * math.sin(lon) * math.cos(lat)
+    z = r * math.sin(lat)
+    return (x, y * math.cos(eps) - z * math.sin(eps), y * math.sin(eps) + z * math.cos(eps))
+
+
+def _sun_eci(t_gpst):
+    """The Sun in the equatorial frame of date, metres: the low-precision series of Montenbruck
+    and Gill (Satellite Orbits, 3.3.2), ~0.1 deg, ample for a perturbation of 3e-6 m/s^2."""
+    t = (_jd_utc(t_gpst) + _TT_UTC_S / 86400.0 - 2451545.0) / 36525.0
+    m = math.radians(357.5256 + 35999.049 * t)
+    lon = math.radians(282.9400 + 1.3972 * t) + m + math.radians(
+        (6892.0 * math.sin(m) + 72.0 * math.sin(2.0 * m)) / 3600.0
+    )
+    r = (149.619 - 2.499 * math.cos(m) - 0.021 * math.cos(2.0 * m)) * 1e9
+    return _ecl_to_equ(r, lon, 0.0)
+
+
+def _moon_eci(t_gpst):
+    """The Moon in the equatorial frame of date, metres: Montenbruck and Gill's low-precision
+    series (3.3.2), a few arcminutes and ~500 km."""
+    t = (_jd_utc(t_gpst) + _TT_UTC_S / 86400.0 - 2451545.0) / 36525.0
+    rad = math.radians
+    l0 = rad((218.31617 + 481267.88088 * t) % 360.0)
+    l = rad((134.96292 + 477198.86753 * t) % 360.0)
+    lp = rad((357.52543 + 35999.04944 * t) % 360.0)
+    f = rad((93.27283 + 483202.01873 * t) % 360.0)
+    d = rad((297.85027 + 445267.11135 * t) % 360.0)
+    sn = math.sin
+    lon = l0 + rad(
+        (
+            22640 * sn(l) + 769 * sn(2 * l) - 4586 * sn(l - 2 * d) + 2370 * sn(2 * d)
+            - 668 * sn(lp) - 412 * sn(2 * f) - 212 * sn(2 * l - 2 * d)
+            - 206 * sn(l + lp - 2 * d) + 192 * sn(l + 2 * d) - 165 * sn(lp - 2 * d)
+            + 148 * sn(l - lp) - 125 * sn(d) - 110 * sn(l + lp) - 55 * sn(2 * f - 2 * d)
+        )
+        / 3600.0
+    )
+    lat = rad(
+        (
+            18520 * sn(f + lon - l0 + rad((412 * sn(2 * f) + 541 * sn(lp)) / 3600.0))
+            - 526 * sn(f - 2 * d) + 44 * sn(l + f - 2 * d) - 31 * sn(-l + f - 2 * d)
+            - 25 * sn(-2 * l + f) - 23 * sn(lp + f - 2 * d) + 21 * sn(-l + f)
+            + 11 * sn(-lp + f - 2 * d)
+        )
+        / 3600.0
+    )
+    cs = math.cos
+    r = (
+        385000.0 - 20905 * cs(l) - 3699 * cs(2 * d - l) - 2956 * cs(2 * d) - 570 * cs(2 * l)
+        + 246 * cs(2 * l - 2 * d) - 205 * cs(lp - 2 * d) - 171 * cs(l + 2 * d)
+        - 152 * cs(l + lp - 2 * d)
+    ) * 1e3
+    return _ecl_to_equ(r, lon, lat)
+
+
+def _perturbed_deriv(s, bodies):
+    """d/dt of the state (x, y, z, vx, vy, vz) in the inertial frame of sbas_state: the point
+    mass, J2 (the frame's z is Earth's axis) and each of `bodies` ((GM, position) in the same
+    frame) as a third body, the satellite's acceleration less Earth's."""
+    x, y, z, vx, vy, vz = s
+    r2 = x * x + y * y + z * z
+    rn = math.sqrt(r2)
+    g = -MU["S"] / (r2 * rn)
+    k = 1.5 * J2_WGS84 * MU["S"] * RE_WGS84 * RE_WGS84 / (r2 * r2 * rn)
+    zz = 5.0 * z * z / r2
+    ax = g * x + k * x * (zz - 1.0)
+    ay = g * y + k * y * (zz - 1.0)
+    az = g * z + k * z * (zz - 3.0)
+    for mu_b, (bx, by, bz) in bodies:
+        dx, dy, dz = bx - x, by - y, bz - z
+        d3 = (dx * dx + dy * dy + dz * dz) ** 1.5
+        b3 = (bx * bx + by * by + bz * bz) ** 1.5
+        ax += mu_b * (dx / d3 - bx / b3)
+        ay += mu_b * (dy / d3 - by / b3)
+        az += mu_b * (dz / d3 - bz / b3)
+    return (vx, vy, vz, ax, ay, az)
+
+
 def sbas_state(e, t_gpst, model=None):
     """ECEF (WGS84) position (m) and velocity (m/s) of an SBAS GEO at t_gpst from its MT9 state
     vector (RINEX S record), by `model` (SBAS_MODEL when None).
 
-    "twobody": the record's (position, velocity) is taken into an inertial frame whose axes
-    coincide with ECEF at the record epoch (the velocity gains omega x r), integrated as a
-    point-mass orbit r'' = -GM r / |r|^3 by 4th-order Runge-Kutta at SBAS_STEP_S or finer, and
-    rotated back to ECEF by the Earth rotation over the elapsed time. The record's acceleration
-    is unused: it is the ECEF acceleration at MT9's 1.25e-5 m/s^2 LSB (DO-229), so its rounding
-    alone moves the quadratic term by up to 0.5 * 6.25e-6 * dt^2 = 40 m per axis at 1 h and
-    160 m at 2 h, while the orbit's own acceleration follows from (r, v) and GM to the 0.0004 m/s
-    LSB of the velocity. What the point mass leaves out (J2, the Moon and the Sun, ~1e-5 m/s^2
-    at GEO) is the remainder. Against the later records of the WAAS GEOs (sbas_eph_check.py,
-    the rapid BRDCs of 2026-10-21/22, 5418 record pairs): median position error 85 m (per PRN
-    82-88) at 60-90 min of age and 163 m (159-180) at 90-120 min, where the polynomial errs
-    195 m (160-246) and 411 m (320-556); the median reaches half an L5 chip (146 m) at ~100 min
-    against ~67 min. Under ~15 min the polynomial is the slightly better model (1.2 m median
-    against 1.6: its acceleration carries the J2 and lunisolar terms); the hourly BRDC lands
-    about an hour late, so 1-2 h of age is the norm for the sbas_l5 seed, one L5 chip is
-    293 m and the tracker pulls in +-0.5 chip.
+    "perturbed" (the default): the record's (position, velocity) is taken into an inertial frame
+    whose axes coincide with ECEF at the record epoch (the velocity gains omega x r), integrated
+    by 4th-order Runge-Kutta at SBAS_STEP_S or finer under the point mass, J2 and the Sun and the
+    Moon (_sun_eci, _moon_eci, placed once per step at its midpoint and turned into the frame by
+    the Greenwich sidereal angle at the epoch), and rotated back to ECEF by the Earth rotation
+    over the elapsed time. Against the later records of the WAAS GEOs (the BRDC of 2026-12-12,
+    each record propagated to every later one): median position error 6-8 m at 30-60 min of age,
+    13-14 m at 60-90 min and 19-23 m at 90-120 min, against 32-37, 83-108 and 157-226 m for
+    "twobody". An L5 chip is 29.3 m, the trackers pull in +-0.5 chip and the fleet trim reaches
+    +-1.47; the BRDC lands about hourly and 15-20 min late, so 0.3-1.5 h of age is the norm.
+
+    "twobody": the same integration under the point mass alone. The record's acceleration is
+    unused by both: it is the ECEF acceleration at MT9's 1.25e-5 m/s^2 LSB (DO-229), coarser than
+    the perturbations themselves.
 
     "constaccel": the MT9 polynomial pos + vel dt + acc dt^2 / 2, the ICD's extrapolation for
     minutes about the epoch.
@@ -449,7 +555,7 @@ def sbas_state(e, t_gpst, model=None):
         )
         vel = tuple(e["vel"][i] + e["acc"][i] * dt for i in range(3))
         return pos, vel
-    if model != "twobody":
+    if model not in ("twobody", "perturbed"):
         raise ValueError("sbas_state: unknown model %r" % (model,))
     w = OMEGA_E["S"]
     x, y, z = e["pos"]
@@ -459,11 +565,24 @@ def sbas_state(e, t_gpst, model=None):
     s = [x, y, z, vx - w * y, vy + w * x, vz]
     n = max(1, int(math.ceil(abs(dt) / SBAS_STEP_S)))
     h = dt / n
-    for _ in range(n):
-        k1 = _twobody_deriv(s)
-        k2 = _twobody_deriv([s[i] + 0.5 * h * k1[i] for i in range(6)])
-        k3 = _twobody_deriv([s[i] + 0.5 * h * k2[i] for i in range(6)])
-        k4 = _twobody_deriv([s[i] + h * k3[i] for i in range(6)])
+    if model == "twobody":
+        deriv = lambda st, bodies: _twobody_deriv(st)  # noqa: E731
+    else:
+        deriv = _perturbed_deriv
+        g0 = _gmst_rad(e["toe_gpst"])
+        c0, s0 = math.cos(g0), math.sin(g0)
+    for step in range(n):
+        bodies = ()
+        if model == "perturbed":
+            tm = e["toe_gpst"] + (step + 0.5) * h
+            bodies = tuple(
+                (mu_b, (c0 * px + s0 * py, c0 * py - s0 * px, pz))
+                for mu_b, (px, py, pz) in ((MU_SUN, _sun_eci(tm)), (MU_MOON, _moon_eci(tm)))
+            )
+        k1 = deriv(s, bodies)
+        k2 = deriv([s[i] + 0.5 * h * k1[i] for i in range(6)], bodies)
+        k3 = deriv([s[i] + 0.5 * h * k2[i] for i in range(6)], bodies)
+        k4 = deriv([s[i] + h * k3[i] for i in range(6)], bodies)
         s = [
             s[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i])
             for i in range(6)
