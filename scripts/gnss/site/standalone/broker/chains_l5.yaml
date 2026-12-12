@@ -372,6 +372,12 @@ chains:
         # their own bias the slew drags each locked seed back onto the model and off the GEO.
         joint-trk-feed: true
         joint-source: trk
+        # The tracker-fed joint clock is the level, as on every other tracker-fed chain. This
+        # chain's own clock is a search median over three GEOs on a 50 Hz Doppler grid: it wanders
+        # tens of chips, and under the 5-chip bound against it the joint clock was refused 54 %
+        # of the time (12-11/12). On the joint clock the chain lost a GEO for a second or more
+        # 0-2 times in 10 min; refused, 40-90 times.
+        joint-clk-primary: true
         joint-consume: clk,rate,slew
         seed-phase-transport: true
     # QZSS L5-Q (bladerf_gnss.yaml qzss track, QZSS_L5_Q_NH on gps_l5's channels), added on the
