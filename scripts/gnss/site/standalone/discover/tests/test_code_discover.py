@@ -236,6 +236,7 @@ class TestTargetsAttribution(Base):
         i = f.cat.by_cat[DIGUI_126]
         dop_true = float(f.cat.sky.curve(i, [T_GW + 4.0])[1][0])
         self.assertAlmostEqual(f.shift(i, T_GW, dop_true), 4.0, delta=0.05)
+        self.assertIsNone(f.shift(i, T_GW, 45000.0))  # beyond the curve: a constant offset only
 
 
 class TestRule(Base):

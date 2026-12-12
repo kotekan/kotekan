@@ -448,21 +448,18 @@ class Family:
 
     # ---------------- candidates
     def shift(self, i, t, dop):
-        """Along-track time shift dt with pred(t + dt) = dop within max_shift_s, or None."""
+        """The along-track time shift dt nearest zero with pred(t + dt) = dop, within max_shift_s;
+        None when the Doppler curve does not cross dop there (a constant offset only)."""
         dts = np.arange(-self.a.max_shift_s, self.a.max_shift_s + 0.5, 1.0)
         _, d = self.cat.sky.curve(i, t + dts)
         if not np.isfinite(d).all():
             return None
-        k = int(np.argmin(np.abs(d - dop)))
-        if abs(d[k] - dop) > self.cfg["step"]:
-            return None  # the curve never reaches it: a constant offset instead
-        # nearest solution to zero shift among the grid's crossings
         cross = np.where(np.diff(np.sign(d - dop)) != 0)[0]
-        if len(cross):
-            j = cross[np.argmin(np.abs(dts[cross]))]
-            f = (dop - d[j]) / (d[j + 1] - d[j]) if d[j + 1] != d[j] else 0.0
-            return float(dts[j] + f)
-        return float(dts[k])
+        if not len(cross):
+            return None
+        j = cross[np.argmin(np.abs(dts[cross]))]
+        f = (dop - d[j]) / (d[j + 1] - d[j]) if d[j + 1] != d[j] else 0.0
+        return float(dts[j] + f)
 
     def expected(self, cand, t):
         """A candidate's expected Dopplers at t from its hit's offset from prediction: as an
@@ -781,8 +778,9 @@ class Family:
             gp = self.stage.get_pass()
         except urllib.error.HTTPError as e:
             if self.stage_ok:
-                log("%s: %s/get_pass answers %d -- is the %s stage in kotekan's config? retrying every 30 s"
-                    % (self.fam, self.cfg["stage"], e.code, self.cfg["stage"]))
+                log("%s: %s/get_pass answers HTTP %d%s; retrying every 30 s" % (
+                    self.fam, self.cfg["stage"], e.code,
+                    " (no such stage in kotekan's config, or a kotekan without get_pass)" if e.code == 404 else ""))
             self.stage_ok, self.t_retry = False, now + 30.0
             return
         except (urllib.error.URLError, OSError, ValueError) as e:
