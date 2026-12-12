@@ -33,7 +33,7 @@
 # 8192-sample blocks per half. telescope.j2 holds the shapes and ports for both sides, and
 # dtv_enabled false leaves the DTV buffers and stages out.
 {% from "telescope.j2" import num_local_freq, dtv_enabled, dtv_blocks_per_frame, dtv_sent with context %}
-{% from "telescope.j2" import bb_enabled, bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port with context %}
+{% from "telescope.j2" import bb_enabled, bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port with context %}
 
 ---
 {% include "common.j2" %}
@@ -248,12 +248,48 @@ write_bb_power:
     kotekan_stage: hdf5FileWrite
     log_level: warn
     in_buf: bb_power_buffer
-    base_dir: /mnt/cs00/data/bb_power
+    base_dir: /mnt/cs00/data/beams/tracking
     # One acq_<start time> directory per run, so a restart keeps the previous files.
     acq_dir: true
     file_name: bb_power
     prefix_hostname: false
     # 0.97 GB before compression: 10.7 s of one beam at every bin
+    frames_per_file: 4096
+    record_per_frame_metadata: true
+
+# The beams' second output (bb_fixed_outputs in pathfinder.j2, a second sumBBBeamPower in
+# bb.j2): frames of the same kind on their own port, written to their own directory. The beams
+# with a fixed pointing, written all the time, come this way, so that their files and those of
+# the tracking windows can be kept for different times.
+bb_fixed_power_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 2100
+
+bb_fixed_power_buffer:
+    kotekan_buffer: ndarray
+    # 0.49 GB: 5 min of 16 beams at one sample per 1.3 s
+    num_frames: 2048
+    value_type: int32
+    extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ num_local_freq }}, 4]
+    quantity_name: "bb_beam_power"
+    dimnames: ["Tbp", "F", "PP"]
+    dimscalings: [{{ bb_num_times_per_output }}, 1, 1]
+    metadata_pool: bb_fixed_power_pool
+
+buffer_recv_bb_fixed_power:
+    kotekan_stage: bufferRecv
+    use_frame_desc: true
+    buf: bb_fixed_power_buffer
+    listen_port: {{ bb_fixed_power_port }}
+
+write_bb_fixed_power:
+    kotekan_stage: hdf5FileWrite
+    log_level: warn
+    in_buf: bb_fixed_power_buffer
+    base_dir: /mnt/cs00/data/beams/fixed
+    acq_dir: true
+    file_name: bb_power
+    prefix_hostname: false
     frames_per_file: 4096
     record_per_frame_metadata: true
 
@@ -282,7 +318,7 @@ write_bb_pointing:
     kotekan_stage: hdf5FileWrite
     log_level: warn
     in_buf: bb_pointing_buffer
-    base_dir: /mnt/cs00/data/bb_power
+    base_dir: /mnt/cs00/data/beams/pointing
     acq_dir: true
     file_name: bb_pointing
     prefix_hostname: false
@@ -371,7 +407,7 @@ write_incoherent_cutouts:
     kotekan_stage: hdf5FileWrite
     log_level: warn
     in_buf: incoherent_cutout_buffer
-    base_dir: /mnt/cs00/data/incoherent_beam_search/cutouts
+    base_dir: /mnt/cs00/data/beams/incoherent_search/cutouts
     acq_dir: true
     file_name: cutout
     time_in_file_name: true
@@ -428,8 +464,8 @@ incoherent_beam_search:
         - [1010, 1130]      # aircraft: DME, secondary radar, ADS-B
         - [1135, 1315]      # navigation, GNSS, the 23 cm amateur band
         - [1559, 1610]      # GNSS L1
-    candidate_file: /mnt/cs00/data/incoherent_beam_search/candidates.jsonl
-    dm_file: /mnt/cs00/data/incoherent_beam_search/trial_dms.json
+    candidate_file: /mnt/cs00/data/beams/incoherent_search/candidates.jsonl
+    dm_file: /mnt/cs00/data/beams/incoherent_search/trial_dms.json
 {%- if incoherent_write_power | default(false) %}
     power_buf: incoherent_power_record_buffer
 {%- endif %}
@@ -454,7 +490,7 @@ write_incoherent_sums:
     kotekan_stage: hdf5FileWrite
     log_level: warn
     in_buf: incoherent_sums_buffer
-    base_dir: /mnt/cs00/data/incoherent_beam_search
+    base_dir: /mnt/cs00/data/beams/incoherent_search/sums
     acq_dir: true
     file_name: incoherent_sums
     prefix_hostname: false
@@ -488,7 +524,7 @@ write_incoherent_power:
     kotekan_stage: hdf5FileWrite
     log_level: warn
     in_buf: incoherent_power_record_buffer
-    base_dir: /mnt/cs00/data/incoherent_beam_search/power
+    base_dir: /mnt/cs00/data/beams/incoherent_search/power
     acq_dir: true
     file_name: power
     time_in_file_name: true

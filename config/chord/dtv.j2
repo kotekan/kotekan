@@ -14,7 +14,7 @@
   Every bound channel must be calibrated; halves without matches emit zero masks/powers.
   See docs/sphinx/user/modules/pilotproxy.rst for bundle setup and runtime controls.
 -#}
-{% from "telescope.j2" import dtv_blocks_per_frame, dtv_products, dtv_sent with context %}
+{% from "telescope.j2" import dtv_blocks_per_frame, dtv_products, dtv_sent, recv_ip with context %}
 {#- make install puts the bundles under <prefix>/etc/kotekan/chord/dtv_bundles; a run may name another. #}
 {% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chord/dtv_bundles/pathfinder-commissioning-e2e90219") %}
 
@@ -151,7 +151,7 @@ send_dtv:
         cpu_affinity: {{ n.other_cpus }}
         use_frame_desc: true
         buf: host_dtv_{{ p[0] }}_send_buffer{{ n.sfx }}
-        server_ip: 10.222.0.51
+        server_ip: {{ recv_ip }}
         server_port: {{ p[5] }}
         reconnect_time: 10
         drop_frames: true
