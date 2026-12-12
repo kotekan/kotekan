@@ -11,6 +11,9 @@ kotekan itself runs `config/bladerf_gnss.yaml` from this branch.
   and the symbol logger. The timers rebuild the GuoWang and CentiSpace tables every 10 min and
   the CentiSpace prior hourly.
 - `broker/chains_l5.yaml`: the broker config, with the antenna position left blank.
+- `discover/code_discover.py` (`gnss-code-discover.service`): the code discovery, which sweeps the
+  codes of uncoded GuoWang and CentiSpace objects with kotekan's `gw_discover` and `cs_discover`
+  and reports what it confirms (the census inbox, cs_db.json, `discover/discoveries.jsonl`).
 - `run_obs.sh`, `run_viewer.sh`: the observables loggers and the js_viewer, both taking the
   position from the broker yaml.
 - `cs/`: the CentiSpace per-pass feed (`feed/cs_pass_feed.py`), the hourly prior
