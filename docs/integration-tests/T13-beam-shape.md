@@ -79,15 +79,23 @@ intensity of beam k in fine channel u is
 with unit weights and D the number of cells with a dish (Parseval makes the mean over beams
 1). The fitted factor of x_u per U is the measured source correlation over the T12 chain; the
 source power over the noise power in a beam is x B / D / (1 − x), D·S/SEFD·η for a beam on
-the source. For a tone, FRB1 = A |F|² + N with A and N fitted per fine channel (weights from a
-model of the variance over the beams, a + b × tone power, so that they do not correlate with
-the measured values).
+the source.
+
+**Simultaneous tones.** Every tone in one coarse channel advances by the same phase
+from one PFB window to the next. Even small sidelobes of the PFB therefore interfere
+coherently. In bin b, sum R_b(δ_j) exp(2πi δ_j w) F_j over the tones j before squaring,
+where w is the first window start relative to the first input sample (T11). Sum the
+powers of the bins in each output channel with the squared PFB gains, and normalize
+by the response to its own tone alone. Call this power |F|². Fit A |F|² + N per
+channel. Both the fit and the residuals use the variance a + b |F|² fitted across
+beams. This estimates the noise floor from many beams instead of a single short
+time series.
 
 **FRB2 and HFB2.** FRB2 = Σ W2 I1, with W2 from `kit.frb2_weights`, which computes U(p) and
 U(q) with the kernel's float32 cosine recurrence. The model applies W2 at the sky
 frequencies of the fine channels (`kit.frb2_frequencies`) to the FRB1 model:
 1 + x(B/D − 1) for the source, A |F|² + N for a tone (N Σ W2 for the noise floor). This equals
-the beam steered at the FRB2 position, |AF(n_s − n_b, ν)|² (`kit.frb2_response`), up to the
+for an isolated tone the beam steered at the FRB2 position, |AF(n_s − n_b, ν)|² (`kit.frb2_response`), up to the
 float16 weights. In even Nyquist zones the sky frequency decreases with fine-channel
 index. The fit reports the shift of the steered beam relative to zero, with errors
 from the time segments. It also reports the deviations of the tones at least a quarter beam from every FRB1 grid point;

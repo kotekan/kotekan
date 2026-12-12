@@ -24,7 +24,9 @@ Variants:
 - `shape`: weak tones in noise, one per FRB2 fine channel (`channels`), at a grid of positions
   around one FRB2 beam far from zenith (`FAR`), in units of the FRB1 beam spacing at the tone
   frequency, and midway between this beam and its neighbours. FRB1: A |F|² + N per fine channel
-  (A and N fitted, F kit.frb1_field). FRB2: A (W2 |F|²) + N Σ W2, without free parameters. Reported: the peak position per fine channel (the shift of the steered beam,
+  (A and N fitted, F from kit.frb1_field with the PFB response to all tones in the channel).
+  FRB2: A (W2 |F|²) + N Σ W2, without free parameters. Reported: the peak position per fine
+  channel (the shift of the steered beam,
   kit.frb2_response, that fits the FRB2 beams), the deviation between FRB1 grid points, and the
   response midway between production FRB2 beams.
 - `shape_hfb` (CHIME): as `shape` for HFB1 and HFB2 around one production HFB2 beam, with tones
@@ -60,6 +62,7 @@ from check_upchan import (
 )
 from kit import (
     C0,
+    NUM_TAPS,
     CheckFailed,
     audit,
     decode_bb,
@@ -89,6 +92,7 @@ from kit import (
     rounded_gaussian,
     rounding_probabilities,
     sky_frequency,
+    upchan_response,
     upchan_t_star,
     upchan_window,
     value,
@@ -1111,13 +1115,46 @@ def pooled_errors(samples, tone):
     return np.sqrt((design @ coef).clip(variance.mean() * 1e-3) / len(samples))
 
 
+def tone_power(config, schedule, slots, fields):
+    """Beam power for simultaneous tones. In a coarse channel the tones advance by
+    the same phase each PFB step, so their voltages add coherently in each bin.
+    Normalize by the response to the tone in the output channel itself."""
+    labels = fine_channels(config, schedule)
+    power = np.full(fields.shape, np.nan)
+    responses = {}
+    for i, slot in enumerate(slots):
+        _, U, u = labels[slot]
+        if u:
+            continue
+        if U == 1:
+            power[i] = np.abs(fields[i]) ** 2
+            continue
+        # shape_hfb populates the lower half of each coarse channel.
+        count = U // 2 if schedule else U
+        if U not in responses:
+            I = U if schedule else input_factor(config, U)
+            B = I // U
+            delta = centres(U)[:count]
+            start = upchan_t_star(config) - (NUM_TAPS - 1) * I // 2
+            r = upchan_response(I, np.arange(count * B)[:, None], delta)
+            r *= np.exp(2j * np.pi * start * delta)
+            if B > 1:
+                r *= upchan_gains(config, f"upchan_U{I}")[: count * B, None]
+            r = r.reshape(count, B, count)
+            own = r[np.arange(count), :, np.arange(count)]
+            responses[U] = r / np.linalg.norm(own, axis=1)[:, None, None]
+        section = slice(i, i + count)
+        mixed = responses[U] @ fields[section].reshape(count, -1)
+        power[section] = (np.abs(mixed) ** 2).sum(axis=1).reshape(fields[section].shape)
+    return power
+
+
 def fit_tones(name, data, config, schedule, slots, tone_dirs, nus, points, results):
-    """FRB1 or HFB1 [T, Fbar, Q, P] with one tone per fine channel `slots`: per fine channel the
-    least-squares A and N of A |F|² + N (kit.frb1_field at the tone's direction and sky
-    frequency). Returns A, N, |F|² [slot, Q, P] and the segment means of the mean over beams.
-    """
+    """Fit A and N in A |F|² + N per fine channel of FRB1 or HFB1."""
     segs = segments(data.shape[0])
-    field = np.abs(frb1_field(config, nus[slots], tone_dirs)) ** 2
+    field = tone_power(
+        config, schedule, slots, frb1_field(config, nus[slots], tone_dirs)
+    )
     amp = np.zeros(len(slots))
     floor = np.zeros(len(slots))
     measured = np.zeros(field.shape)
@@ -1125,13 +1162,15 @@ def fit_tones(name, data, config, schedule, slots, tone_dirs, nus, points, resul
     expected = np.zeros(field.shape)
     for i, f in enumerate(slots):
         x = data[:, f].astype(np.float64)
-        per = np.array([x[seg].mean(axis=0) for seg in segs])
-        measured[i], error[i] = segment_stats(per)
-        # Weights from a model of the variance over the beams: errors measured per beam are
-        # correlated with the measured values and would bias the fit
-        tone = measured[i] - np.median(measured[i])
-        w = pooled_errors(per.reshape(len(per), -1), tone.ravel()) ** -2
-        design = np.stack([field[i].ravel(), np.ones(field[i].size)], axis=1)
+        # HFB1 has 160 samples. Use them directly so all get equal weight.
+        per = x if schedule else np.array([x[seg].mean(axis=0) for seg in segs])
+        measured[i] = per.mean(axis=0)
+        tone = field[i].ravel()
+        error[i] = pooled_errors(per.reshape(len(per), -1), tone).reshape(
+            field.shape[1:]
+        )
+        w = error[i].ravel() ** -2
+        design = np.stack([tone, np.ones_like(tone)], axis=1)
         normal = design.T @ (design * w[:, None])
         amp[i], floor[i] = np.linalg.solve(normal, design.T @ (w * measured[i].ravel()))
         expected[i] = amp[i] * field[i] + floor[i]
@@ -1195,7 +1234,7 @@ def check_beams_shape(
         ] * w2.sum(axis=(2, 3))
     axes = [("slot", np.array(slots)), ("beam", np.array(beams))]
     chi2 = np.mean(((means - expected) / errors) ** 2)
-    # The steered beam (exactness of the interpolation) and the peak shift per fine channel
+    # Compare with an isolated tone and use its slope to estimate the peak shift.
     steered = frb2_response(config, positions[beams], nus, tone_dirs, nus)  # [slot, R]
     num_cells = int(frb1_grid(config)[1].sum())
     interp = np.abs(expected - amp[:, None] * steered - floor[:, None]).max(axis=1) / (
@@ -1248,12 +1287,14 @@ def check_beams_shape(
     midway = [i for i, k in enumerate(kinds) if not isinstance(k, tuple)]
     b0_col = beams.index(b0)
     coverage = (means[midway, b0_col] - floor[midway]) / (amp[midway] * num_cells**2)
-    coverage_model = steered[midway, b0_col] / num_cells**2
+    coverage_model = (expected[midway, b0_col] - floor[midway]) / (
+        amp[midway] * num_cells**2
+    )
     dev_between = np.abs((means - expected) / errors)[between].max()
     spacing = np.abs(frb1_spacing(config, nus.mean())).max()
     results.append(
         f"{name} ({len(beams)} beams nearest beam {b0}): χ²/n {chi2:.3f} with the sky frequencies"
-        f"; W2 |F|² equals the steered beam within {interp.max():.1e} of the peak; peak shift "
+        f"; W2 |F|² differs from an isolated tone by up to {interp.max():.1e} of the peak; peak shift "
         f"(fit of the steered beam) {mean_shift.round(7).tolist()} ± "
         f"{mean_shift_e.round(7).tolist()} mean Δn "
         f"(FRB1 spacing {spacing:.2e}), χ²/n {z0:.3f} against 0; between FRB1 grid points "
@@ -1370,15 +1411,12 @@ def check_shape_hfb(out_dir, var, config, results, points):
     # sky frequencies) applied to the HFB1 samples
     x2 = hfb2.data[:, beams][:, :, slots, 0].astype(np.float64)  # [S, R, slot]
     errors = np.zeros(x2.shape[1:])
-    segs = segments(hfb1_data.shape[0])
     for f0 in range(0, len(slots), 64):
         w2 = frb2_weights(config, positions[beams], nus[slots[f0 : f0 + 64]])
         for i in range(f0, min(f0 + 64, len(slots))):
             y = hfb1_data[:, slots[i]].astype(np.float64).reshape(len(hfb1_data), -1)
             y = y @ w2[i - f0].astype(np.float64).reshape(len(beams), -1).T  # [T, R]
-            errors[:, i] = segment_stats(
-                np.array([y[seg].mean(axis=0) for seg in segs])
-            )[1]
+            errors[:, i] = segment_stats(y)[1]
     check_beams_shape(
         "hfb2_beams",
         x2.transpose(0, 2, 1),

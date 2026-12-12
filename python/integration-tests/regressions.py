@@ -18,6 +18,7 @@ import yaml
 
 import check_badfeeds
 import check_beams
+import check_beamshape
 import check_inputs
 import check_loading
 import check_longrun
@@ -477,6 +478,36 @@ class Checks(unittest.TestCase):
                 self.assertEqual(
                     factors, {1: 1, 2: 16, 4: 32, 8: 64, 16: 64, 32: 64, 64: 64}
                 )
+
+    def test_coherent_tones(self):
+        # Direct convolution of four simultaneous tones in one coarse channel.
+        fields = np.array([1j, -2, 0.5j, 1 + 1j])
+        for I in (4, 8):
+            gains = np.linspace(1, 2, I, dtype=np.float16)
+            config = dict(
+                frequency_channels=[10],
+                upchan_channel_ranges={I: [10, 11]},
+                frb_output_schedule=dict(
+                    upchan_factors=[4], upchan_channel_ranges={4: [10, 11]}
+                ),
+                max_upchannelization_factor=I,
+                upchan_output_alignment=16,
+            )
+            config[f"run_set_upchan_U{I}_gain"] = dict(upchan_gain=gains)
+            start = 16 - 3 * I // 2
+            t = np.arange(4 * I)
+            waves = np.exp(2j * np.pi * np.outer(t + start, [-3, -1, 1, 3]) / 8)
+            expected = []
+            for u in range(4):
+                signal = reference = 0
+                for i in range(u * I // 4, (u + 1) * I // 4):
+                    phase = np.exp(-2j * np.pi * (i - (I - 1) / 2) * t / I)
+                    taps = kit.upchan_window(4, I) * phase * gains[i]
+                    signal += abs(taps @ (waves @ fields)) ** 2
+                    reference += abs(taps @ waves[:, u]) ** 2
+                expected.append(signal / reference)
+            actual = check_beamshape.tone_power(config, None, range(4), fields)
+            np.testing.assert_allclose(actual, expected, atol=1e-12)
 
     def test_frb1_frequency_sum(self):
         config = dict(
