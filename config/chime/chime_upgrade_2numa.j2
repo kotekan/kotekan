@@ -1386,7 +1386,9 @@ numa_{{ numa }}:
         upchan_factor: factor_upchan_out
         frb1_swap_MN: true
         conjugate_gains: true
-        scaling_factor: 1.0 / 32.
+        # As on chime/upgrade: with the upchannelizer gain 4 * sqrt(8) this keeps the FRB
+        # intensities of bright sources such as Cyg A within float16
+        scaling_factor: 1.0 / 128.
         gain_buffers:
           - host_frb1_phase_buffer{{ numa_sfx }}
         # This reads the mask on the host side, as a flat array of num_elements
