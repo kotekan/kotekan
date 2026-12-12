@@ -103,6 +103,8 @@ void sumBBBeamPower::add_frame(BeamSum& beam, const int b, const int16_t* const 
     if (!beam.started) {
         beam.started = true;
         beam.output_frame = frame_number / k;
+        beam.fpga_seq_num =
+            meta->get_fpga_seq_num() - (frame_number % k) * num_times * in_time_downsampling;
         beam.meta = meta;
         std::fill(beam.sum.begin(), beam.sum.end(), 0);
         std::fill(beam.count.begin(), beam.count.end(), 0);
@@ -157,7 +159,7 @@ bool sumBBBeamPower::send_frame(BeamSum& beam, const int b) {
     const auto out_meta = get_chord_metadata(out_buf, out_id);
     out_meta->deepCopy(beam.meta);
     out_meta->set_from_frame_desc(out_desc);
-    out_meta->set_fpga_seq_num(beam.output_frame * k * num_times * in_time_downsampling);
+    out_meta->set_fpga_seq_num(beam.fpga_seq_num);
     out_meta->set_time_downsampling_fpga(k * in_time_downsampling);
     out_meta->set_beam_id(b);
     out_buf->mark_frame_full(unique_name, out_id++);

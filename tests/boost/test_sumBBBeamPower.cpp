@@ -20,6 +20,7 @@
 #include <stdint.h>                          // for int16_t, int32_t, int64_t, uint8_t
 #include <string>                            // for string
 #include <time.h>                            // for timespec, clock_gettime
+#include <unistd.h>                          // for usleep
 #include <vector>                            // for vector
 
 using kotekan::bufferContainer;
@@ -34,6 +35,8 @@ static const int num_beams = 3;
 static const int num_freq = 3;
 static const int64_t in_downsampling = 256;
 static const int64_t frame_length = num_times * in_downsampling;
+// The frames do not start at a multiple of their length
+static const int64_t seq_offset = 100;
 static const std::vector<int> freq_ids = {1600, 2048, 2049};
 
 static std::mt19937 rng(1);
@@ -113,9 +116,16 @@ struct Harness {
         in.allocate_new_metadata_object(id);
         auto meta = get_chord_metadata(&in, id);
         meta->set_from_frame_desc(in.get_frame_desc<kotekan::GenericNDArray>());
-        meta->set_fpga_seq_num(frame_number * frame_length);
+        meta->set_fpga_seq_num(frame_number * frame_length + seq_offset);
         meta->set_coarse_freq(freq_ids);
         in.mark_frame_full("test", id);
+    }
+
+    // Wait until the stage has taken every frame fed, so that an update applies after them
+    void wait_taken() {
+        for (int id = 0; id < in.num_frames; ++id)
+            while (!in.is_frame_empty(id))
+                usleep(1000);
     }
 
     // The sum and the number of input bins of an output value, from the frames fed
@@ -148,7 +158,7 @@ struct Harness {
         const int32_t* v = (const int32_t*)out.wait_for_full_frame("test", id);
         const auto meta = get_chord_metadata(&out, id);
         BOOST_CHECK_EQUAL(meta->get_beam_id(), b);
-        BOOST_CHECK_EQUAL(meta->get_fpga_seq_num(), output_frame * k * frame_length);
+        BOOST_CHECK_EQUAL(meta->get_fpga_seq_num(), output_frame * k * frame_length + seq_offset);
         BOOST_CHECK_EQUAL(meta->get_time_downsampling_fpga(), k * in_downsampling);
         BOOST_CHECK(meta->get_coarse_freq() == freq_ids);
         BOOST_CHECK_EQUAL(meta->get_name(), "bb_beam_power");
@@ -225,6 +235,7 @@ BOOST_AUTO_TEST_CASE(test_sum) {
     h.check(1, 2, 7);
 
     // Beam 2 goes on with 3 bins per sample and beam 0 off. Beam 1 gets a truncation.
+    h.wait_taken();
     json update = beam_outputs({beam(false, 1), beam(true, 2, 0.5), beam(true, 3)});
     BOOST_REQUIRE(stage.update_beam_outputs(update));
     h.feed(16);
@@ -239,6 +250,7 @@ BOOST_AUTO_TEST_CASE(test_sum) {
 
     // A change of the output ends the frame in the making
     h.feed(18);
+    h.wait_taken();
     update = beam_outputs({beam(false, 1), beam(false, 2), beam(true, 3)});
     BOOST_REQUIRE(stage.update_beam_outputs(update));
     h.feed(19);
