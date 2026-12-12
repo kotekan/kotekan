@@ -16,6 +16,7 @@
 
 #include <complex>            // for complex
 #include <condition_variable> // for condition_variable
+#include <cstdint>            // for int64_t
 #include <cstdio>             // for FILE
 #include <deque>              // for deque
 #include <memory>             // for shared_ptr, unique_ptr
@@ -58,6 +59,23 @@
  * Both buffers are released at once. Workers take the pairs round-robin and drop their oldest
  * records when they fall behind, so the tracker's records and the search's data never wait.
  *
+ * With @c slots_config, an updatable config block sets @c prns and @c pairs while the stage
+ * runs: the tracker's and the search's block (gnss::TrackChain's slots_config) with
+ * `pairs: [[pilot, data], ...]` added. An update is refused (400, nothing changes) unless prns is
+ * a map the tracker takes, each pair is [pilot PRN, data PRN] with its pilot in prns, and every
+ * PRN has a code on the signal. The new replica bank is built on the REST thread. The records
+ * from the first one at or after hop @c at_hop (at once for at_hop < 0, or when the hop counter
+ * goes back) are handed out with the new pairs, and the workers change over together between two
+ * records: a pair in both sets keeps its file and statistics, a pair dropped has its file closed.
+ * ```
+ * cs_slots:
+ *     kotekan_update_endpoint: "json"
+ *     prns: *cs_prns
+ *     at_hop: -1
+ *     pairs: [[25, 1365], [53, 1368]]
+ * ```
+ * with `slots_config: /cs_slots` here, on the tracker and on the search.
+ *
  * @par REST
  * GET `<unique_name>/get_status`: one row per pair with periods, {prn, data_prn, snr_db, sym_s,
  * pilot_db, age_s, n_period, n_drop, utc_ref, id_ref, path, sym}: sym holds the newest
@@ -80,6 +98,9 @@
  * @conf signal          String. The tracker's signal (CS_1176).
  * @conf prns            List of int. The tracker's slot -> PRN map (pilots only is enough).
  * @conf pairs           List of [pilot PRN, data PRN].
+ * @conf slots_config    String (default ""). Config path of an updatable config block
+ *                       {prns: [...], at_hop: Int, pairs: [[pilot, data], ...]} that sets prns
+ *                       and pairs (see above); prns must then be the tracker's whole map.
  * @conf split_chip      Int (default half the code length). The chip the data symbol can
  *                       change at, besides chip 0.
  * @conf data_offset_deg Double (default 90). The data carrier's phase offset from the pilot's,
@@ -109,6 +130,7 @@ public:
     void main_thread() override;
 
 private:
+    struct PairSet;
     /// One record's models for the slots.
     struct RecordBatch {
         long long wstart;
@@ -117,6 +139,7 @@ private:
         std::vector<double> utc;
         std::vector<float> snr_db;  // prompt power over the median slot's
         std::vector<char> active;   // a pilot in its slot, over min_snr_db
+        std::shared_ptr<const PairSet> set; // the pairs @c active indexes
     };
     /// One chan_buf frame's despread channels, [channel][hop].
     struct ChanFrame {
@@ -149,6 +172,15 @@ private:
         double amp = 0.0; ///< the pilot's half-period amplitude, averaged over periods
         double t_last = 0.0; ///< steady-clock time of the newest period
     };
+    /// The tracker's slot -> PRN map, the pairs on it (their slots and PRNs only) and the
+    /// replica bank holding the codes: the tracker's PRNs, then any data code they do not have.
+    struct PairSet {
+        long long gen = 0;   ///< 0 for the config's, one more for each update staged
+        int64_t at_hop = -1; ///< the first record hop to hand out with it; < 0: the next record
+        std::vector<int> prns;
+        std::vector<Pair> pairs;
+        std::shared_ptr<gnss::ChannelizedReplicaBank> bank;
+    };
 
     void chan_thread();
     void worker(int w);
@@ -166,9 +198,35 @@ private:
               std::vector<std::vector<std::complex<float>>>& scratch);
     void get_status_callback(kotekan::connectionInstance& conn);
 
+    /// The set @p prns and @p pairs make, into @p out, or why it is refused: a pair that is not
+    /// [pilot PRN, data PRN], a pilot not in @p prns, or a PRN with no code on the signal.
+    std::string make_set(const std::vector<int>& prns, const std::vector<std::vector<int>>& pairs,
+                         PairSet& out);
+    /// @c slots_config: the prns and at_hop of an update of the block into @p out, and its
+    /// pairs into @p pairs, or why it is refused.
+    std::string parse_slots(const nlohmann::json& update, PairSet& out,
+                            std::vector<std::vector<int>>& pairs);
+    /// @c slots_config: why an update of the block is refused, or "".
+    std::string slots_validator(const nlohmann::json& update);
+    /// @c slots_config: stage the update's set for push_record, unless it is the one staged last.
+    bool slots_callback(nlohmann::json& update);
+    /// Whether a worker may despread a batch handed out with @p set. A worker whose batch has a
+    /// newer set than the pairs waits for every worker to reach one, and the last of them
+    /// changes the pairs over (apply_set). A batch with an older set is skipped.
+    bool take_set(const std::shared_ptr<const PairSet>& set);
+    /// Change the pairs and the bank over to @p set. The last worker in take_set only, while
+    /// the others wait there.
+    void apply_set(const std::shared_ptr<const PairSet>& set);
+
     Buffer* _rec_buf;
     Buffer* _chan_buf;
-    std::unique_ptr<gnss::ChannelizedReplicaBank> _bank;
+    /// The workers' bank, changed by apply_set only.
+    std::shared_ptr<gnss::ChannelizedReplicaBank> _bank;
+    /// The signal and channelization the banks are built for.
+    const gnss::SignalDescriptor* _sig = nullptr;
+    gnss::Channelization _chz;
+    double _f_offset = 0.0;
+    std::vector<int> _bds3s_prns;
     double _carrier, _period_s, _data_offset_rad;
     int _n_prn, _n_elem, _fft_len, _n_cols, _code_len, _split;
     long long _rec_samples;
@@ -189,8 +247,9 @@ private:
     std::condition_variable _q_cv;
     std::vector<std::deque<std::shared_ptr<const RecordBatch>>> _queues;
 
-    std::mutex _m; ///< guards the pairs' REST fields
+    std::mutex _m; ///< guards the pairs' REST fields, and the vector and _pairs_set in apply_set
     std::vector<Pair> _pairs;
+    std::shared_ptr<const PairSet> _pairs_set; ///< the set _pairs is on (_m)
     std::vector<double> _pw_avg;
     std::vector<int> _pw_prn;
     long long _n_idle = 0; ///< records with no pair active (main thread only)
@@ -202,6 +261,24 @@ private:
     double _offset;                 ///< chips, guarded by _m
     std::vector<double> _scan_pow;  ///< normalised power per step, summed over scans (_m)
     long long _scan_n = 0;          ///< scans summed (_m)
+
+    /// The set push_record hands out (main thread only), and the next one, staged by
+    /// slots_callback (_staged_m).
+    std::shared_ptr<const PairSet> _set;
+    std::mutex _staged_m;
+    std::shared_ptr<const PairSet> _staged;
+    long long _last_hop = -1; ///< the newest record's hop (main thread only)
+    /// The prns and pairs slots_callback staged last, and its generation count (REST thread).
+    std::vector<int> _slots_prns;
+    std::vector<std::vector<int>> _slots_pairs;
+    long long _slots_gen = 0;
+    /// The change-over in take_set: the set the workers are on, the workers waiting for a newer
+    /// one, and the change-overs done.
+    std::mutex _swap_m;
+    std::condition_variable _swap_cv;
+    std::shared_ptr<const PairSet> _applied;
+    int _swap_waiting = 0;
+    long long _swap_round = 0;
 
     std::thread _chan_th;
     std::vector<std::thread> _workers;

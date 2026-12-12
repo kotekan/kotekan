@@ -272,6 +272,19 @@ if(FFTW_FOUND)
     target_compile_definitions(test_gnss_bds3s
                                PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
 
+    # The slot -> PRN map payloads (gnssPrnMap.hpp), and GnssChannelizedSearch taking its
+    # slots_config block. The search is made by its factory, so kotekan_stages is linked whole.
+    add_executable(test_gnss_prn_map test_gnss_prn_map.cpp)
+    target_link_libraries(test_gnss_prn_map PRIVATE libexternal kotekan_libs kotekan_utils
+                                                    kotekan_core kotekan_metadata)
+    target_include_directories(test_gnss_prn_map PRIVATE ../../lib/stages ../../lib/stages/gnss)
+    if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+        target_link_libraries(test_gnss_prn_map PRIVATE -Wl,-all_load kotekan_stages)
+    else()
+        target_link_libraries(test_gnss_prn_map PRIVATE -Wl,--whole-archive kotekan_stages
+                                                        -Wl,--no-whole-archive)
+    endif()
+
     # The host stages of three GNSS chains replayed from synthetic control blocks and tiles,
     # digested for determinism, liveness and mutation controls. GnssN2RecordAssemble and
     # GnssGpuRecordAssemble build under FFTW_FOUND. Not named test_*, so run_boost_tests.sh (and
@@ -410,6 +423,11 @@ target_link_libraries(test_restclient PRIVATE libexternal kotekan_libs kotekan_u
 add_executable(test_restserver_bind test_restserver_bind.cpp)
 target_link_libraries(test_restserver_bind PRIVATE libexternal kotekan_libs kotekan_utils
                                                    kotekan_core)
+
+# configUpdater's validators, over its REST endpoint
+add_executable(test_configUpdater test_configUpdater.cpp)
+target_link_libraries(test_configUpdater PRIVATE libexternal kotekan_libs kotekan_utils
+                                                 kotekan_core)
 
 # test_interfaceRegistry - canonical form and digests of the interface documents
 add_executable(test_interfaceRegistry test_interfaceRegistry.cpp)

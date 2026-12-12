@@ -763,6 +763,468 @@ def test_sbas_chains_yaml():
         )
 
 
+def test_slots_config():
+    """slots_config: a node whose get_prns names a block is posted the map there, {"prns",
+    "at_hop"}, a node that names none at its set_prns as before, every one with the same deadline
+    (None goes to a block as -1, the next frame); a block the chain's instances on a node share
+    is posted once; the search keeps set_prns; a refusal's reason reaches the log."""
+    import http.server
+    import io
+    import json
+    import threading
+    import urllib.error
+
+    from gnss_broker import transport
+
+    print("\nslots_config: block nodes and set_prns nodes, one deadline")
+    blk = "/gnss_slots/gal_e5a"
+    check(
+        prnmap.block_url("http://cx19:12048/gnss0_gal_e5a_inject", blk)
+        == "http://cx19:12048/gnss_slots/gal_e5a"
+        and prnmap.block_url("http://cx19:12048/gnss1_gal_e5a_inject", blk[1:])
+        == "http://cx19:12048/gnss_slots/gal_e5a",
+        "the block is at its own path on the tracker's host and port",
+    )
+
+    # _poll keeps the block a node names, and forgets it with the map.
+    _pc = Ctx([1, 2, 3], {1: 40.0})
+    _ep = _pc.trackers[0]
+    _pc.prnmap.maps, _pc.prnmap.tried = {}, {}
+    _saved_get = prnmap._get
+    try:
+        for reply, want, what in (
+            ({"prns": [1, 2, 3], "last_hop": 1, "slots_config": blk}, blk, "names one"),
+            (
+                {"prns": [1, 2, 3], "last_hop": 1, "slots_config": ""},
+                None,
+                "names none",
+            ),
+            ({"prns": [1, 2, 3], "last_hop": 1}, None, "has no key (older binary)"),
+        ):
+            _pc.prnmap.blocks[_ep] = "/stale"
+            prnmap._get = lambda url, timeout=5.0, _r=reply: dict(_r)
+            prnmap._poll(_pc, _pc.prnmap, [_ep])
+            check(
+                _pc.prnmap.blocks.get(_ep) == want,
+                "get_prns %s: block %r (got %r)"
+                % (what, want, _pc.prnmap.blocks.get(_ep)),
+            )
+
+        def _dead(url, timeout=5.0):
+            raise RuntimeError("timed out")
+
+        _pc.prnmap.blocks[_ep] = blk
+        prnmap._get = _dead
+        prnmap._poll(_pc, _pc.prnmap, [_ep])
+        check(
+            _ep not in _pc.prnmap.blocks,
+            "a node that does not answer is forgotten with its map: set_prns until it names "
+            "a block again",
+        )
+    finally:
+        prnmap._get = _saved_get
+
+    # A mixed fleet: node1 names a block, node2 none. One cycle, one swap.
+    sky = {1: +40.0, 2: -50.0, 3: -60.0, 9: +30.0}
+
+    def mixed(**kw):
+        POSTS[:] = []
+        c = Ctx([1, 2, 3], sky, **kw)
+        c.fe_hop_t = 2000.0 - 1.0
+        c.prnmap.blocks = {"http://node1": blk}
+        run_cycle(c, 2000.0)
+        return c, {u: b for u, b in POSTS}
+
+    _c, posts = mixed()
+    hop = 1_000_000_000 + int(round((1.0 + _c.args.prn_reconfig_lead_s) * 125000.0))
+    check(
+        sorted(posts)
+        == [
+            "http://node1/gnss_slots/gal_e5a",
+            "http://node2/set_prns",
+            "http://search1/set_prns",
+        ],
+        "the block node is posted at its block, the other at set_prns, the search at its "
+        "set_prns (%s)" % sorted(posts),
+    )
+    b1 = posts.get("http://node1/gnss_slots/gal_e5a", {})
+    b2 = posts.get("http://node2/set_prns", {})
+    check(
+        set(b1) == {"prns", "at_hop"}
+        and b1.get("prns") == b2.get("prns")
+        and 9 in b1.get("prns", []),
+        "the block gets exactly prns and at_hop, the same map (%s, %s)" % (b1, b2),
+    )
+    check(
+        b1.get("at_hop") == b2.get("at_hop") == hop,
+        "the mixed fleet crosses at ONE hop: the block's at_hop is set_prns' (%s, %s, want %d)"
+        % (b1.get("at_hop"), b2.get("at_hop"), hop),
+    )
+    check(
+        posts.get("http://search1/set_prns") == {"prns": b2.get("prns")},
+        "the search keeps set_prns, without the deadline",
+    )
+    check(
+        _c.prnmap.blocks == {} and _c.prnmap.maps == {},
+        "after the post every node is read again, its block with its map",
+    )
+
+    # No axis: set_prns goes without a deadline, the block with -1 (the next frame).
+    _c, posts = mixed(fe_hop_now=None)
+    check(
+        posts.get("http://node1/gnss_slots/gal_e5a", {}).get("at_hop") == -1
+        and set(posts.get("http://node2/set_prns", {})) == {"prns"},
+        "an unscheduled swap: at_hop -1 to the block, none to set_prns (%s)" % posts,
+    )
+
+    # No node names a block: the requests are the ones before slots_config.
+    POSTS[:] = []
+    _c = Ctx([1, 2, 3], sky)
+    _c.fe_hop_t = 2000.0 - 1.0
+    run_cycle(_c, 2000.0)
+    check(
+        [u for u, _ in POSTS]
+        == ["http://node1/set_prns", "http://node2/set_prns", "http://search1/set_prns"]
+        and all(set(b) == {"prns", "at_hop"} for u, b in POSTS[:2]),
+        "a fleet without blocks is posted at set_prns as before (%s)" % POSTS,
+    )
+
+    # Two instances of the chain on one node share its block: one POST, both posted.
+    POSTS[:] = []
+    LOGS[:] = []
+    _c = Ctx([1, 2, 3], sky)
+    _c.trackers = [
+        "http://cx19:12048/gnss0_gal_e5a_inject",
+        "http://cx19:12048/gnss1_gal_e5a_inject",
+    ]
+    _c.fe_hop_t = 2000.0 - 1.0
+    _c.prnmap.blocks = {ep: blk for ep in _c.trackers}
+    run_cycle(_c, 2000.0)
+    node_posts = [u for u, _ in POSTS if "search" not in u]
+    check(
+        node_posts == ["http://cx19:12048/gnss_slots/gal_e5a"],
+        "a block both GPUs' instances name is posted once (%s)" % node_posts,
+    )
+    check(
+        any("posted to 2/2 node(s)" in m for m in LOGS),
+        "... and both count as posted",
+    )
+
+    # A node back on its boot list is put back on the fleet's map at its block, unscheduled.
+    fleet, boot = [1, 2, 36], [1, 2, 3]
+    POSTS[:] = []
+    CTX[0] = None
+    _r = Ctx(fleet, {1: 40.0, 2: 30.0, 36: 83.0, 3: -5.0})
+    _r.trackers = ["http://node%d" % i for i in range(1, 4)]
+    _r.prnmap.maps = {ep: list(fleet) for ep in _r.trackers}
+    _r.prnmap.maps["http://node3"] = list(boot)
+    _r.prnmap.tried = {ep: 1000.0 for ep in _r.trackers}
+    _r.prnmap.blocks = {"http://node3": blk}
+    _r.t0 = _r.prnmap.poll_t = 1000.0
+    prnmap.stage_prn_membership(_r)
+    check(
+        POSTS == [("http://node3/gnss_slots/gal_e5a", {"prns": fleet, "at_hop": -1})],
+        "a resync of a block node posts the fleet's map to its block, at_hop -1 (%s)"
+        % POSTS,
+    )
+
+    # A refusal's reason reaches the log: kotekan answers {"message": ...} with the 400.
+    reason = "prns has 2 entries but this chain has 3 slots"
+
+    def _refuse(url, payload, timeout=5.0):
+        raise urllib.error.HTTPError(
+            url,
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(json.dumps({"message": reason, "code": 400}).encode()),
+        )
+
+    saved_post = prnmap._post
+    POSTS[:] = []
+    LOGS[:] = []
+    try:
+        prnmap._post = _refuse
+        _c, _ = mixed()
+    finally:
+        prnmap._post = saved_post
+    check(
+        any("REFUSED by every node" in m and reason in m for m in LOGS)
+        and reason in _c.prnmap.err,
+        "a 400's reason is in the REFUSED line and the stage's last error (%s)"
+        % [m for m in LOGS if "REFUSED" in m],
+    )
+
+    # The transport keeps the body of a 400 for that.
+    class _H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            body = json.dumps({"message": reason, "code": 400}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _H)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        url = "http://127.0.0.1:%d/gnss_slots/gal_e5a" % srv.server_address[1]
+        try:
+            transport.http_request("POST", url, 5.0, data=b"{}")
+            got = "no error"
+        except urllib.error.HTTPError as e:
+            got = prnmap.refusal(e)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    check(
+        got == "HTTP Error 400: Bad Request (%s)" % reason,
+        "transport.http_request keeps a 400's body, and refusal() reads its reason (%r)"
+        % got,
+    )
+
+
+# cs_db.json's codes on 12-12 (the standalone's run/cs, thetas left out): {name: (g2_phase,
+# norad)}. Each satellite's P1 is its pilot and P2 its data code, PRN = g2_phase + 1.
+CS_DB = {
+    "CS05 69582 P1": (24, 69582),
+    "CS05 69582 P2": (1364, 69582),
+    "CS05 69583 P1": (52, 69583),
+    "CS05 69583 P2": (1367, 69583),
+    "CS05 69584 P1": (455, 69584),
+    "CS05 69584 P2": (1964, 69584),
+    "CS05 69587 P1": (1436, 69587),
+    "CS05 69587 P2": (225, 69587),
+    "CS05 69588 P1": (238, 69588),
+    "CS05 69588 P2": (1695, 69588),
+    "CS05 69636 P1": (461, 69636),
+    "CS05 69636 P2": (1523, 69636),
+    "CS05 69585 P1": (1457, 69585),
+    "CS05 69585 P2": (230, 69585),
+}
+# An eighth satellite for the database: pilot 701, data 901.
+CS_NEW = {"CS05 69586 P1": (700, 69586), "CS05 69586 P2": (900, 69586)}
+CS_PROBES = [1000, 1001, 1002]
+CS_TRACK = "http://localhost:12048/cs_track"
+CS_SEARCH = "http://localhost:12048/cs_search"
+CS_BLOCK = "http://localhost:12048/cs_slots"
+
+
+def write_cs_db(path, rows):
+    import json
+
+    sats = {
+        k: {"g2_phase": g, "norad": n, "theta_us": 0.0} for k, (g, n) in rows.items()
+    }
+    with open(path + ".tmp", "w") as fh:
+        json.dump({"what": "test", "satellites": sats}, fh)
+    os.replace(path + ".tmp", path)
+
+
+def cs_config():
+    """(map, pairs) of config/bladerf_gnss.yaml's cs_slots block, the boot state."""
+    cfg = yaml.safe_load(open(os.path.join(REPO, "config", "bladerf_gnss.yaml")))
+    return cfg["cs_slots"]["prns"], cfg["cs_slots"]["pairs"]
+
+
+def cs_ctx(boot, sky, **kw):
+    """The standalone's cs_1176 chain: one tracker that names the /cs_slots block, the search
+    a follower, the probes dark (--probe-dark-prns) and `sky` ({prn: el}) the TLE table's
+    satellites in a pass now, data codes and all."""
+    opts = dict(
+        noise_probes=3,
+        prn_reconfig_admit_deg=0.0,
+        prn_reconfig_evict_deg=-2.0,
+        prn_reconfig_interval_s=120.0,
+        signal="CS_1176",
+        probe_dark=True,
+        probe_dark_prns=list(CS_PROBES),
+    )
+    opts.update(kw)
+    ctx = Ctx(boot, sky, **opts)
+    ctx.trackers = [CS_TRACK]
+    ctx.detectors = [CS_SEARCH]
+    ctx.prnmap.maps = {CS_TRACK: list(boot)}
+    ctx.prnmap.tried = {CS_TRACK: ctx.t0}
+    return ctx
+
+
+def cs_cycle(ctx, t, sky):
+    """One cycle on `sky`, the tracker's get_prns naming /cs_slots, the axis read this cycle."""
+    ctx.pred, ctx.pred_dark = sbas_almanac(sky, ctx.args.probe_dark_prns)
+    ctx.prnmap.blocks = {CS_TRACK: "/cs_slots"}
+    ctx.fe_hop_t = t
+    run_cycle(ctx, t)
+
+
+def test_cs_pairs():
+    """--prn-pairs-db on the standalone's cs_1176 chain: the map holds the database's pilots and
+    the probes, never a data code; a block post carries "pairs", exactly the [pilot, data] of
+    the pilots in the posted map; a satellite added to the database is a candidate on the next
+    decision, with no restart; an unreadable database leaves the map alone; set_prns and a
+    chain without the option post what they did before."""
+    import shutil
+    import tempfile
+
+    print("\n--prn-pairs-db: CentiSpace pilots, the pairs posted with the map")
+    boot, cfg_pairs = cs_config()
+    tmp = tempfile.mkdtemp(prefix="test_prnmap_cs_")
+    db = os.path.join(tmp, "cs_db.json")
+    try:
+        write_cs_db(db, CS_DB)
+        pilots, pairs = prnmap.read_pairs_db(db)
+        check(
+            pilots == {25, 53, 239, 456, 462, 1437, 1458}
+            and sorted([p, d] for p, d in pairs.items()) == cfg_pairs,
+            "the database's pilots, and its pairs are bladerf_gnss.yaml's cs_slots pairs "
+            "(%s)" % sorted(pairs.items()),
+        )
+        check(
+            sorted(boot) == sorted(pilots | set(CS_PROBES)),
+            "the boot map is the seven pilots and the three probes (%s)" % boot,
+        )
+
+        # Two satellites in a pass: their data codes are in the table as well.
+        sky = {25: 30.0, 1365: 30.0, 1458: 12.0, 231: 12.0}
+        POSTS[:] = []
+        ctx = cs_ctx(boot, sky, prn_pairs_db=db)
+        cs_cycle(ctx, 1000.0, sky)
+        cs_cycle(ctx, 1000.0 + 100000.0, sky)
+        check(
+            not POSTS and ctx.node_state == boot,
+            "today's seven satellites and probes: nothing to post (got %s)" % POSTS,
+        )
+        POSTS[:] = []
+        ctx = cs_ctx(boot, sky)
+        cs_cycle(ctx, 1000.0, sky)
+        check(
+            any(1365 in b.get("prns", ()) for _, b in POSTS),
+            "without the database a data code up in the table takes a slot (got %s)"
+            % ctx.node_state,
+        )
+
+        # An eighth satellite in the table: not a candidate until the database has it.
+        sky8 = {**sky, 701: 20.0, 901: 20.0}
+        POSTS[:] = []
+        ctx = cs_ctx(boot, sky8, prn_pairs_db=db)
+        cs_cycle(ctx, 1000.0, sky8)
+        check(not POSTS, "a code in the table and not in the database gets no slot")
+        write_cs_db(db, dict(CS_DB, **CS_NEW))
+        cs_cycle(ctx, 1200.0, sky8)
+        posts = dict(POSTS)
+        want = [701 if p == 53 else p for p in boot]
+        body = posts.get(CS_BLOCK, {})
+        check(
+            sorted(posts) == sorted([CS_BLOCK, CS_SEARCH + "/set_prns"]),
+            "the database's new row counts at once: one post to /cs_slots, the search at "
+            "its set_prns (%s)" % sorted(posts),
+        )
+        check(
+            body.get("prns") == want,
+            "the new pilot takes the first slot with no pass in the table, 53's: %s (got %s)"
+            % (want, body.get("prns")),
+        )
+        new_pairs = dict(cfg_pairs)
+        new_pairs.pop(53)
+        new_pairs[701] = 901
+        check(
+            set(body) == {"prns", "at_hop", "pairs"}
+            and isinstance(body.get("at_hop"), int)
+            and body.get("pairs") == sorted([p, d] for p, d in new_pairs.items()),
+            "the block post carries the pairs of the posted pilots in pilot order, 53's "
+            "dropped and 701's added (%s)" % body.get("pairs"),
+        )
+        check(
+            posts.get(CS_SEARCH + "/set_prns") == {"prns": want},
+            "the search gets the map at its set_prns, without pairs",
+        )
+
+        # 53 rises later: it takes a slot back, from the first satellite not in a pass.
+        POSTS[:] = []
+        sky53 = {53: 5.0, 1368: 5.0, 701: 40.0, 901: 40.0}
+        cs_cycle(ctx, 1400.0, sky53)
+        body = dict(POSTS).get(CS_BLOCK, {})
+        check(
+            body.get("prns") == [701, 53] + boot[2:]
+            and [53, 1368] in body.get("pairs", [])
+            and [239, 1696] not in body.get("pairs", []),
+            "a satellite out of its slot takes one back when it rises, 239's (no pass), its "
+            "pair with it (%s)" % body,
+        )
+
+        # A node that names no block is posted at its set_prns as before: no pairs.
+        POSTS[:] = []
+        ctx = cs_ctx(boot, sky8, prn_pairs_db=db)
+        ctx.pred, ctx.pred_dark = sbas_almanac(sky8, CS_PROBES)
+        ctx.fe_hop_t = 1000.0
+        run_cycle(ctx, 1000.0)
+        b = dict(POSTS).get(CS_TRACK + "/set_prns", {})
+        check(
+            set(b) == {"prns", "at_hop"} and b.get("prns") == want,
+            "a node without the block gets set_prns {prns, at_hop}, no pairs (%s)"
+            % POSTS,
+        )
+
+        # An unreadable database: the map is left alone, and said so.
+        POSTS[:] = []
+        LOGS[:] = []
+        ctx = cs_ctx(boot, sky8, prn_pairs_db=os.path.join(tmp, "missing.json"))
+        cs_cycle(ctx, 1000.0, sky8)
+        check(
+            not POSTS and any("unreadable" in m for m in LOGS),
+            "an unreadable database posts nothing and is logged (%s)" % LOGS[-1:],
+        )
+
+        # The chains yaml: cs_1176 runs the stage on the database, and no other chain does.
+        sys.path.insert(0, os.path.join(REPO, "scripts", "gnss"))
+        import broker_multi
+        from gnss_broker import cli
+
+        site = os.path.join(
+            REPO, "scripts", "gnss", "site", "standalone", "broker", "chains_l5.yaml"
+        )
+        argvs = dict(broker_multi.load(site))
+        parsed = {
+            n: vars(cli.build_parser("test").parse_args(v)) for n, v in argvs.items()
+        }
+        opts = parsed["cs_1176"]
+        check(
+            opts["prn_reconfig"] == "apply"
+            and opts["prn_pairs_db"].endswith("/cs/cs_db.json")
+            and opts["probe_dark"]
+            and opts["probe_dark_prns"] == CS_PROBES
+            and opts["noise_probes"] == 3,
+            "the site's cs_1176 chain: apply, the probes dark, --prn-pairs-db cs_db.json",
+        )
+        check(
+            [n for n, o in parsed.items() if o["prn_pairs_db"]] == ["cs_1176"],
+            "no other chain has --prn-pairs-db",
+        )
+        opts["prn_pairs_db"] = db
+        write_cs_db(db, CS_DB)
+        POSTS[:] = []
+        ctx = cs_ctx(boot, sky, **opts)
+        cs_cycle(ctx, 1000.0, sky)
+        cs_cycle(ctx, 1000.0 + 100000.0, sky)
+        check(
+            not POSTS,
+            "under the yaml's flags today's database and sky post nothing (%s)" % POSTS,
+        )
+        write_cs_db(db, dict(CS_DB, **CS_NEW))
+        cs_cycle(ctx, 1000.0 + 100200.0, sky8)
+        check(
+            dict(POSTS).get(CS_BLOCK, {}).get("prns") == want,
+            "... and the eighth satellite takes 53's slot (%s)" % POSTS,
+        )
+    finally:
+        shutil.rmtree(tmp)
+
+
 def main():
     prnmap._get = _no_get
     prnmap._post = _rec_post
@@ -1783,6 +2245,8 @@ def main():
     )
 
     test_boresight_rank()
+    test_slots_config()
+    test_cs_pairs()
     test_sbas_apply()
     test_chains_config()
     test_sbas_chains_yaml()

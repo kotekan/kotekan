@@ -633,7 +633,7 @@
    "host_rows": 1,
    "search": 1,
    "tap": 1,
-   "tracker": 2
+   "tracker": 3
   },
   "signals": {
    "BDS_B1C_D": {

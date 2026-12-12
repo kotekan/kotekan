@@ -1169,6 +1169,19 @@ def build_parser(description):
         "position among them. Empty (default): every predicted satellite.",
     )
     ap.add_argument(
+        "--prn-pairs-db",
+        default=None,
+        help="a code database whose satellites each send a pilot and a data code (the "
+        "site's CentiSpace cs_db.json: PRN = a row's g2_phase + 1, its \"P1\" row the "
+        'pilot, its "P2" row the data code, paired by norad). --prn-reconfig apply then '
+        "maps the pilots only, and posts a node whose get_prns names a slots_config "
+        'block "pairs" with the map: [pilot, data] for each pilot in it, the pairs '
+        "kotekan's GnssHalfSymbols despreads (the block must hold a pairs key). Read for "
+        "every decision and every post, so a satellite added to the database is a "
+        "candidate without a broker restart; while it cannot be read the map is left "
+        "alone. Default: none.",
+    )
+    ap.add_argument(
         "--prn-rank",
         choices=["elevation", "boresight"],
         default="elevation",

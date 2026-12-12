@@ -84,6 +84,13 @@ namespace kotekan {
  * The subscribers of an endpoint get one copy of a POST in turn, so a change one
  * makes reaches the later ones. The config keeps the values as posted.
  *
+ * A callback returning `false` stops kotekan. A subscriber that can refuse an
+ * update instead passes a validator, which returns why the update is refused, or
+ * `""` to accept it. Every validator of the endpoint sees the POST before any
+ * callback runs, and a refusal answers 400 with the reasons, calls no callback and
+ * leaves the config as it was. The initial value goes through the validator too;
+ * a refusal there is a config error.
+ *
  * The stage must be ready to receive updates **before** it subscribes and it
  * has to apply save threading principles.
  *
@@ -165,6 +172,21 @@ public:
      */
     void subscribe(const std::string& name, std::function<bool(nlohmann::json&)> callback);
 
+    /**
+     * @brief Subscribe to an updatable block, with a validator.
+     *
+     * As subscribe(name, callback), but every update, the initial value included,
+     * is first passed to @p validator, which returns why it is refused or `""`.
+     * An update any validator of the endpoint refuses is answered with 400 and
+     * reaches no callback. @p name must be the full path of an updatable block.
+     *
+     * @param name       Name of the dynamic attribute.
+     * @param callback   Callback function for attribute updates.
+     * @param validator  Why an update is refused, or `""` to accept it.
+     */
+    void subscribe(const std::string& name, std::function<bool(nlohmann::json&)> callback,
+                   std::function<std::string(const nlohmann::json&)> validator);
+
     /// This should be called by restServer
     void rest_callback(connectionInstance& con, nlohmann::json& json);
 
@@ -185,6 +207,9 @@ private:
     /// mmap of all subscriber callback functions for the registered dynamic
     /// attributes
     std::multimap<std::string, std::function<bool(nlohmann::json&)>> _callbacks;
+
+    /// mmap of the subscribers' validators, by endpoint
+    std::multimap<std::string, std::function<std::string(const nlohmann::json&)>> _validators;
 
     /// Initial values found in config yaml file
     std::map<std::string, nlohmann::json> _init_values;

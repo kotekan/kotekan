@@ -395,6 +395,7 @@ cs_search:
     in_buf: search_buf
     signal: CS_1176
     prns: &cs_prns [53, 239, 456, 462, 1437, 1000, 1001, 25, 1002, 1458]
+    slots_config: /cs_slots
     f_offset: -48.55e6
     n_channels: 64
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
@@ -420,6 +421,16 @@ cs_search:
     use_cuda_acquire: false
     acquire_threads: 2
     cpu_affinity: [10, 11, 12, 13, 19]
+# CentiSpace-1's slots, for the tracker, cs_search and cs_halves (their slots_config): the slot ->
+# PRN map, and the pilot/data pairs cs_halves despreads. Updatable at POST /cs_slots, where the
+# broker's cs_1176 chain posts its map with the pairs of the pilots it holds (cs_db.json), so a
+# satellite added to the database takes a slot without a restart. The slot count is fixed.
+cs_slots:
+    kotekan_update_endpoint: "json"
+    prns: *cs_prns
+    at_hop: -1
+    pairs: &cs_pairs [[25, 1365], [53, 1368], [239, 1696], [456, 1965], [462, 1524], [1437, 226],
+                      [1458, 231]]
 # CentiSpace-1 (1176.45 MHz, on L5's lobe): DFT bins 37 to 41, frame positions 5 to 9, the main
 # lobe. gnss_gpu::frame_bytes(10 PRNs, 5 channels, 4 rows, 1 element).
 cs_epl_buf:
@@ -820,6 +831,7 @@ gputrack:
           # Each satellite's pilot code; cs_halves despreads its data code.
           signal: CS_1176
           prns: *cs_prns
+          slots_config: /cs_slots
           f_offset_hz: -48.55e6
           n_channels: 5
           channel_ids: [37, 38, 39, 40, 41]
@@ -1386,8 +1398,8 @@ cs_halves:
     chan_buf: search_buf
     signal: CS_1176
     prns: *cs_prns
-    pairs: [[25, 1365], [53, 1368], [239, 1696], [456, 1965], [462, 1524], [1437, 226],
-            [1458, 231]]
+    pairs: *cs_pairs
+    slots_config: /cs_slots
     f_offset: -48.55e6
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
                   48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,

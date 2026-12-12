@@ -2,8 +2,10 @@
 
 #include "GnssChanMetadata.hpp"        // for get_gnss_chan_metadata, metadata_is_gnss_chan
 #include "StageFactory.hpp"            // for REGISTER_KOTEKAN_STAGE
+#include "configUpdater.hpp"           // for configUpdater
 #include "dspPfbPrototype.hpp"         // for window_from_string
 #include "gnssChannelizedDespread.hpp" // for split_despread
+#include "gnssPrnMap.hpp"              // for parse_track_prn_map
 #include "gnssRecord.hpp"              // for record_stride, REC_*, RECORD_UTC_SLOT
 #include "gnssSignal.hpp"              // for signal_by_name
 #include "kotekanLogging.hpp"          // for FATAL_ERROR, INFO, WARN
@@ -91,42 +93,33 @@ GnssHalfSymbols::GnssHalfSymbols(Config& config, const std::string& unique_name,
         _cols.push_back((int)(it - col_ids.begin()));
     }
 
-    // The bank holds the tracker's PRNs, then any data code the tracker does not.
-    std::vector<int> bank_prns = prns;
-    for (const auto& pr : config.get<std::vector<std::vector<int>>>(unique_name, "pairs")) {
-        if (pr.size() != 2)
-            FATAL_ERROR("GnssHalfSymbols[{:s}]: pairs are [pilot PRN, data PRN]", unique_name);
-        Pair q;
-        q.prn = pr[0];
-        q.data_prn = pr[1];
-        const auto pit = std::find(prns.begin(), prns.end(), q.prn);
-        if (pit == prns.end())
-            FATAL_ERROR("GnssHalfSymbols[{:s}]: pilot {:d} is not in prns", unique_name, q.prn);
-        q.pilot = (int)(pit - prns.begin());
-        auto dit = std::find(bank_prns.begin(), bank_prns.end(), q.data_prn);
-        if (dit == bank_prns.end())
-            dit = bank_prns.insert(bank_prns.end(), q.data_prn);
-        q.data = (int)(dit - bank_prns.begin());
-        _pairs.push_back(q);
-    }
-
     const std::string win = config.get_default<std::string>(unique_name, "pfb_window", "hamming");
     const bool iq = config.get_default<std::string>(unique_name, "input_type", "real") != "real";
     try {
-        const gnss::Channelization chz{
-            _fs,
-            config.get<int>(unique_name, "spectrum_length"),
-            config.get_default<int>(unique_name, "num_taps", 4),
-            dsp::window_from_string(win),
-            iq,
-            config.get_default<bool>(unique_name, "pfb_time_order", false)};
-        _bank = std::make_unique<gnss::ChannelizedReplicaBank>(
-            *sig, chz, config.get<double>(unique_name, "f_offset"), bank_prns,
-            config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {}));
+        _chz = gnss::Channelization{_fs,
+                                    config.get<int>(unique_name, "spectrum_length"),
+                                    config.get_default<int>(unique_name, "num_taps", 4),
+                                    dsp::window_from_string(win),
+                                    iq,
+                                    config.get_default<bool>(unique_name, "pfb_time_order", false)};
     } catch (const std::exception& e) {
         FATAL_ERROR("GnssHalfSymbols[{:s}]: {:s}", unique_name, e.what());
         return;
     }
+    _sig = sig;
+    _f_offset = config.get<double>(unique_name, "f_offset");
+    _bds3s_prns = config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {});
+    _slots_prns = prns;
+    _slots_pairs = config.get<std::vector<std::vector<int>>>(unique_name, "pairs");
+    auto set = std::make_shared<PairSet>();
+    const std::string err = make_set(prns, _slots_pairs, *set);
+    if (!err.empty()) {
+        FATAL_ERROR("GnssHalfSymbols[{:s}]: {:s}", unique_name, err);
+        return;
+    }
+    _bank = set->bank;
+    _pairs = set->pairs;
+    _set = _applied = _pairs_set = set;
     if (_bank->comb_mult() != 1 || _bank->fft_len() != _fft_len)
         FATAL_ERROR("GnssHalfSymbols[{:s}]: the bank's hop ({:d}) or comb ({:d}) does not match",
                     unique_name, _bank->fft_len(), _bank->comb_mult());
@@ -142,6 +135,15 @@ GnssHalfSymbols::GnssHalfSymbols(Config& config, const std::string& unique_name,
     INFO("GnssHalfSymbols[{:s}]: {:d} pairs, split at chip {:d}, channels {:d}..{:d}, files in "
          "{:s}",
          unique_name, (int)_pairs.size(), _split, _want.front(), _want.back(), _out_dir);
+
+    const std::string slots_config =
+        config.get_default<std::string>(unique_name, "slots_config", "");
+    if (!slots_config.empty()) {
+        using namespace std::placeholders;
+        kotekan::configUpdater::instance().subscribe(
+            slots_config, std::bind(&GnssHalfSymbols::slots_callback, this, _1),
+            std::bind(&GnssHalfSymbols::slots_validator, this, _1));
+    }
 
     kotekan::restServer::instance().register_get_callback(
         unique_name + "/get_status",
@@ -171,6 +173,10 @@ void GnssHalfSymbols::main_thread() {
     {
         std::lock_guard<std::mutex> lk(_q_m);
         _q_cv.notify_all();
+    }
+    {
+        std::lock_guard<std::mutex> lk(_swap_m);
+        _swap_cv.notify_all();
     }
     for (auto& t : _workers)
         t.join();
@@ -235,15 +241,25 @@ int GnssHalfSymbols::gather(long long h0, int n, std::vector<std::vector<cf>>& o
 
 // Keep each slot's prompt-power average, and hand the record's models to the workers.
 void GnssHalfSymbols::push_record(const float* rec, long long wstart) {
+    // A staged set goes out from its first record, or at once when the hop counter goes back (an
+    // F-engine re-base), after which at_hop may never come.
+    const long long hop = wstart / _fft_len;
+    {
+        std::lock_guard<std::mutex> lk(_staged_m);
+        if (_staged && (_staged->at_hop < 0 || hop >= _staged->at_hop || hop < _last_hop))
+            _set = std::move(_staged);
+    }
+    _last_hop = hop;
     const int stride = gnss::record_stride(_n_elem);
     auto b = std::make_shared<RecordBatch>();
     b->wstart = wstart;
+    b->set = _set;
     b->prn.resize((size_t)_n_prn);
     b->dop.resize((size_t)_n_prn);
     b->arg.resize((size_t)_n_prn);
     b->utc.resize((size_t)_n_prn);
     b->snr_db.assign((size_t)_n_prn, 0.0f);
-    b->active.assign(_pairs.size(), 0);
+    b->active.assign(_set->pairs.size(), 0);
     std::vector<double> pw;
     for (int p = 0; p < _n_prn; ++p) {
         const float* r = rec + (size_t)p * stride;
@@ -278,8 +294,8 @@ void GnssHalfSymbols::push_record(const float* rec, long long wstart) {
     for (int p = 0; p < _n_prn; ++p)
         if (_pw_avg[(size_t)p] > 0.0)
             b->snr_db[(size_t)p] = (float)(10.0 * std::log10(_pw_avg[(size_t)p] / med));
-    for (size_t i = 0; i < _pairs.size(); ++i) {
-        const Pair& q = _pairs[i];
+    for (size_t i = 0; i < _set->pairs.size(); ++i) {
+        const Pair& q = _set->pairs[i];
         if (b->prn[(size_t)q.pilot] == q.prn && _pw_avg[(size_t)q.pilot] > bar) {
             b->active[i] = 1;
             any = true;
@@ -296,9 +312,10 @@ void GnssHalfSymbols::push_record(const float* rec, long long wstart) {
         if ((int)q.size() >= _max_queue) {
             q.pop_front();
             std::lock_guard<std::mutex> ok(_m);
-            for (size_t i = (size_t)w; i < _pairs.size(); i += (size_t)_n_workers)
-                if (b->active[i])
-                    _pairs[i].n_drop++;
+            if (b->set == _pairs_set) // b->active indexes _pairs
+                for (size_t i = (size_t)w; i < _pairs.size(); i += (size_t)_n_workers)
+                    if (b->active[i])
+                        _pairs[i].n_drop++;
         }
         q.push_back(b);
     }
@@ -318,6 +335,8 @@ void GnssHalfSymbols::worker(int w) {
             b = _queues[(size_t)w].front();
             _queues[(size_t)w].pop_front();
         }
+        if (!take_set(b->set))
+            continue;
         const double now = now_s();
         for (size_t i = (size_t)w; i < _pairs.size(); i += (size_t)_n_workers) {
             Pair& q = _pairs[i];
@@ -329,6 +348,141 @@ void GnssHalfSymbols::worker(int w) {
             }
         }
     }
+}
+
+bool GnssHalfSymbols::take_set(const std::shared_ptr<const PairSet>& set) {
+    std::unique_lock<std::mutex> lk(_swap_m);
+    while (_applied->gen < set->gen && !stop_thread) {
+        const long long round = _swap_round;
+        if (++_swap_waiting < _n_workers) {
+            _swap_cv.wait(lk, [&] { return _swap_round != round || stop_thread; });
+            continue;
+        }
+        apply_set(set);
+        _swap_waiting = 0;
+        ++_swap_round;
+        _swap_cv.notify_all();
+    }
+    return _applied == set;
+}
+
+void GnssHalfSymbols::apply_set(const std::shared_ptr<const PairSet>& set) {
+    // A pair in both sets keeps its state, with the new set's slot and bank row, and builds its
+    // filter again from the new bank.
+    std::vector<Pair> next = set->pairs;
+    std::vector<char> kept(_pairs.size(), 0);
+    for (Pair& n : next)
+        for (size_t i = 0; i < _pairs.size(); ++i)
+            if (!kept[i] && _pairs[i].prn == n.prn && _pairs[i].data_prn == n.data_prn) {
+                const int pilot = n.pilot, data = n.data;
+                n = std::move(_pairs[i]);
+                n.pilot = pilot;
+                n.data = data;
+                n.filt_dop = 1e30;
+                kept[i] = 1;
+                break;
+            }
+    int n_kept = 0;
+    for (size_t i = 0; i < _pairs.size(); ++i) {
+        if (kept[i])
+            ++n_kept;
+        else
+            close_file(_pairs[i]);
+    }
+    {
+        std::lock_guard<std::mutex> lk(_m);
+        _pairs.swap(next);
+        _pairs_set = set;
+    }
+    _bank = set->bank;
+    _applied = set;
+    INFO("GnssHalfSymbols[{:s}]: on {:d} pairs ({:d} kept)", unique_name, (int)_pairs.size(),
+         n_kept);
+}
+
+std::string GnssHalfSymbols::make_set(const std::vector<int>& prns,
+                                      const std::vector<std::vector<int>>& pairs, PairSet& out) {
+    // The bank holds the tracker's PRNs, then any data code the tracker does not.
+    std::vector<int> bank_prns = prns;
+    out.pairs.clear();
+    for (const auto& pr : pairs) {
+        if (pr.size() != 2)
+            return "pairs are [pilot PRN, data PRN]";
+        Pair q;
+        q.prn = pr[0];
+        q.data_prn = pr[1];
+        const auto pit = std::find(prns.begin(), prns.end(), q.prn);
+        if (pit == prns.end())
+            return "pilot " + std::to_string(q.prn) + " is not in prns";
+        q.pilot = (int)(pit - prns.begin());
+        auto dit = std::find(bank_prns.begin(), bank_prns.end(), q.data_prn);
+        if (dit == bank_prns.end())
+            dit = bank_prns.insert(bank_prns.end(), q.data_prn);
+        q.data = (int)(dit - bank_prns.begin());
+        out.pairs.push_back(q);
+    }
+    try {
+        out.bank = std::make_shared<gnss::ChannelizedReplicaBank>(*_sig, _chz, _f_offset, bank_prns,
+                                                                  _bds3s_prns);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    for (size_t r = 0; r < bank_prns.size(); ++r)
+        if ((long)out.bank->full_code((int)r).size() != out.bank->eff_code_length())
+            return "PRN " + std::to_string(bank_prns[r]) + " has no code on " + _sig->name;
+    out.prns = prns;
+    return "";
+}
+
+std::string GnssHalfSymbols::parse_slots(const nlohmann::json& update, PairSet& out,
+                                         std::vector<std::vector<int>>& pairs) {
+    const std::string err = gnss::parse_track_prn_map(update, _n_prn, *_sig, out.prns, out.at_hop);
+    if (!err.empty())
+        return err;
+    try {
+        pairs = update.at("pairs").get<std::vector<std::vector<int>>>();
+    } catch (const std::exception& e) {
+        return std::string("bad pairs payload: ") + e.what();
+    }
+    return "";
+}
+
+std::string GnssHalfSymbols::slots_validator(const nlohmann::json& update) {
+    PairSet set;
+    std::vector<std::vector<int>> pairs;
+    std::string err = parse_slots(update, set, pairs);
+    // Any set but the one staged last is built here, so a PRN without a code is refused.
+    if (err.empty() && !(set.prns == _slots_prns && pairs == _slots_pairs))
+        err = make_set(set.prns, pairs, set);
+    return err;
+}
+
+bool GnssHalfSymbols::slots_callback(nlohmann::json& update) {
+    auto set = std::make_shared<PairSet>();
+    std::vector<std::vector<int>> pairs;
+    if (!parse_slots(update, *set, pairs).empty())
+        return false; // slots_validator refused it already
+    if (set->prns == _slots_prns && pairs == _slots_pairs) {
+        // The set staged last: a new at_hop still moves it while it waits.
+        std::lock_guard<std::mutex> lk(_staged_m);
+        if (_staged && _staged->at_hop != set->at_hop) {
+            auto again = std::make_shared<PairSet>(*_staged);
+            again->at_hop = set->at_hop;
+            _staged = again;
+        }
+        return true;
+    }
+    // Built outside _staged_m, which push_record takes every record.
+    if (!make_set(set->prns, pairs, *set).empty())
+        return false;
+    set->gen = ++_slots_gen;
+    _slots_prns = set->prns;
+    _slots_pairs = pairs;
+    INFO("GnssHalfSymbols[{:s}]: {:d} pairs staged for record hop >= {:d}", unique_name,
+         (int)set->pairs.size(), set->at_hop);
+    std::lock_guard<std::mutex> lk(_staged_m);
+    _staged = set;
+    return true;
 }
 
 void GnssHalfSymbols::close_file(Pair& q) {

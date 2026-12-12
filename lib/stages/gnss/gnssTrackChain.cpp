@@ -1,8 +1,10 @@
 #include "gnssTrackChain.hpp"
 
-#include "Telescope.hpp" // for Telescope (the record epoch)
+#include "Telescope.hpp"     // for Telescope (the record epoch)
+#include "configUpdater.hpp" // for configUpdater
 #include "dspPfbPrototype.hpp"
 #include "gnssGpuChain.hpp"
+#include "gnssPrnMap.hpp"        // for parse_track_prn_map
 #include "gnssSeedTransport.hpp" // for propagate_seed
 #include "gnssSignal.hpp"
 #include "kotekanLogging.hpp"
@@ -219,6 +221,14 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
     INFO_NON_OO("cudaGnssChordTrack: {:d} PRN x {:d} chan x {:d} elem, {:d} hops/record "
                 "({:d} rec/frame), seeds on {:s}",
                 n_prn, n_chan, n_elem, hops_per_record, n_rec, _seed_ep);
+    // Last: the subscription stages the block's initial map at once.
+    _slots_config = config.get_default<std::string>(cfg_path, "slots_config", "");
+    if (!_slots_config.empty()) {
+        using namespace std::placeholders;
+        kotekan::configUpdater::instance().subscribe(
+            _slots_config, std::bind(&TrackChain::slots_callback, this, _1),
+            std::bind(&TrackChain::slots_validator, this, _1));
+    }
 }
 
 std::vector<RestVerb> TrackChain::rest_verbs() {
@@ -425,42 +435,40 @@ nlohmann::json TrackChain::get_prns() {
                             {"pending", pend},
                             // last_hop < 0 on a running node means nothing calls
                             // note_frame_hop, so every scheduled swap applies immediately.
-                            {"last_hop", last_h}};
+                            {"last_hop", last_h},
+                            {"slots_config", _slots_config}};
     return reply;
 }
 
 void TrackChain::set_prns_callback(kotekan::connectionInstance& conn, nlohmann::json& request) {
     // Parse and validate before taking prn_mtx, which the GPU thread takes every frame.
     std::vector<int> want;
-    std::string err;
     int64_t at_hop = -1;
-    try {
-        if (!request.is_object())
-            throw std::runtime_error("expected {\"prns\": [...]}");
-        // Optional; absent or null means the next frame boundary.
-        if (request.contains("at_hop") && !request.at("at_hop").is_null())
-            at_hop = request.at("at_hop").get<int64_t>();
-        const nlohmann::json& arr = request.at("prns");
-        if (!arr.is_array())
-            throw std::runtime_error("expected {\"prns\": [...]}");
-        want.reserve(arr.size());
-        for (const auto& v : arr)
-            want.push_back(v.get<int>());
-    } catch (const std::exception& e) {
-        err = std::string("bad prns payload: ") + e.what();
-    }
-    if (err.empty() && (int)want.size() != n_prn)
-        err = "prns has " + std::to_string(want.size()) + " entries but this chain has "
-              + std::to_string(n_prn)
-              + " slots. The slot count is not live: it sizes every buffer, GPU allocation and "
-                "wire frame in the pipeline, so a resize is a fleet-wide re-plumb and a node "
-                "restart, not a swap. Send exactly one PRN per slot.";
-    if (err.empty())
-        err = gnss::prn_map_error(*sig, want);
+    const std::string err = gnss::parse_track_prn_map(request, n_prn, *sig, want, at_hop);
     if (!err.empty()) {
         conn.send_error(err, kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
+    stage_prns(want, at_hop);
+    conn.send_empty_reply(kotekan::HTTP_RESPONSE::OK);
+}
+
+std::string TrackChain::slots_validator(const nlohmann::json& update) {
+    std::vector<int> want;
+    int64_t at_hop = -1;
+    return gnss::parse_track_prn_map(update, n_prn, *sig, want, at_hop);
+}
+
+bool TrackChain::slots_callback(nlohmann::json& update) {
+    std::vector<int> want;
+    int64_t at_hop = -1;
+    if (!gnss::parse_track_prn_map(update, n_prn, *sig, want, at_hop).empty())
+        return false; // slots_validator refused it already
+    stage_prns(want, at_hop);
+    return true;
+}
+
+void TrackChain::stage_prns(const std::vector<int>& want, int64_t at_hop) {
     int n_diff = 0;
     {
         std::lock_guard<std::mutex> lk(prn_mtx);
@@ -482,7 +490,6 @@ void TrackChain::set_prns_callback(kotekan::connectionInstance& conn, nlohmann::
         else
             INFO_NON_OO("set_prns: {:d} slot(s) staged for the next frame boundary", n_diff);
     }
-    conn.send_empty_reply(kotekan::HTTP_RESPONSE::OK);
 }
 
 void TrackChain::apply_prn_swaps(void* stream) {
