@@ -665,6 +665,7 @@ def run(a):
                     "resolved": rs and (sys_of_sig.get(s), p) not in held,
                 }
                 for (s, p, i) in post
+                if (s, p, i) in anchors
                 for (k, sv, sg, rs) in [anchors[(s, p, i)]]
             ]
             # One post per signal: the sender refuses a whole post that names a signal it has no
