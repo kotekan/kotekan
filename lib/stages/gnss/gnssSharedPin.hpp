@@ -132,6 +132,42 @@ inline bool reseed_due(ReseedState& s, bool ok, double sim, double min_sim, bool
     return true;
 }
 
+/// The instance's own pin, where no fleet reference applies (a band elem_shared_ref.py holds
+/// back, e.g. GuoWang 1202 and GLONASS L2 FDMA). Latched from a model formed on noise (a node
+/// started while the broker's clock was wrong, 09-28 and 12-11), it holds this instance's phase
+/// against every other instance until a restart. So it is latched only from a mature model:
+/// @p min_agree warm shadows (or every warm one, when fewer are warm) each match the model's
+/// shape. A first model is one shadow alone, so it latches nothing while others are warm.
+inline bool own_pin_latchable(int n_agree, int n_warm, int min_agree) {
+    return n_warm > 0 && n_agree >= std::min(min_agree, n_warm);
+}
+
+/// Drop state of a latched own pin.
+struct OwnPinState {
+    double low_since = -1.0; ///< steady time the pin first stopped describing the model, or -1
+    int n = 0;               ///< drops so far (diagnostics)
+};
+
+/// True once per episode: a mature model (@p mature) has stayed below @p min_sim of its own pin
+/// (@p sim, the shape similarity of ref_offset) for @p drop_s. The pin then belongs to a model
+/// the consensus no longer shows; dropping it re-anchors the model on its anchor element, the
+/// convention a healthy first model is latched in, and the next mature update latches a new
+/// pin. A pin that describes the model, an immature model, or drop_s <= 0 ends the episode.
+inline bool own_pin_drop_due(OwnPinState& s, bool mature, double sim, double min_sim, double now_s,
+                             double drop_s) {
+    if (!(drop_s > 0.0) || !mature || sim >= min_sim) {
+        s.low_since = -1.0;
+        return false;
+    }
+    if (s.low_since < 0.0)
+        s.low_since = now_s;
+    if (now_s - s.low_since < drop_s)
+        return false;
+    s.low_since = -1.0;
+    ++s.n;
+    return true;
+}
+
 } // namespace gnss
 
 #endif // GNSS_SHARED_PIN_HPP

@@ -211,6 +211,12 @@ chain with one channel per GPU (L2C, L1 C/A) reads its code phase as the phase s
 so those pins are a code offset that changes at every restart (11-12: L1 C/A +20, -273 and -8 m
 against L5 in three hours). The cron takes the band's first reference once it has gone 15 min
 without one and two thirds of its instances agree; a restarted node is re-posted on the next pass.
+The own pin, which a band without a reference relies on (GuoWang 1202, GLONASS L2 FDMA, a new chain),
+is latched only once 4 warm shadows (every warm one, when fewer are warm) match the model at shape
+similarity 0.7. A latched pin that a mature model has stayed below 0.5 of for 120 s is dropped and
+re-taken from the reference element (`pin_drops` in `/get_elem_cal`; config
+`elem_sum_shared_pin_*`), so an instance pinned on noise heals without a restart (12-11 23:14Z: the
+nodes started on a stale broker clock, and gw_1202 sat at R 0.69 / 0.34 until they were restarted).
 
 **After any long node outage, restart the broker once the nodes are back, re-base or not.** An
 F-engine outage usually forces this on its own: the new frame0 trips the broker's 3-strike relaunch.

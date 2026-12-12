@@ -13,7 +13,7 @@
 #include "gnssPolCombine.hpp"    // for PolCombine
 #include "gnssProjSubspace.hpp"
 #include "gnssRecRows.hpp"   // for RecRow
-#include "gnssSharedPin.hpp" // for ReseedState
+#include "gnssSharedPin.hpp" // for ReseedState, OwnPinState
 #include "kotekanLogging.hpp"
 #include "prometheusMetrics.hpp" // for Gauge
 #include "restServer.hpp"
@@ -178,6 +178,16 @@ private:
     /// element, which is what makes the instances agree to begin with.
     std::vector<std::complex<double>> _g_pin_ref;
     bool _g_pin_ref_ok = false;
+    /// The own pin is latched only from a mature model, and dropped when a mature model no
+    /// longer matches it (gnssSharedPin.hpp own_pin_latchable, own_pin_drop_due): config
+    /// elem_sum_shared_pin_min_agree (4 warm shadows each at ref_offset shape similarity
+    /// >= _pin_agree_sim 0.7 to the model; healthy ones read ~0.9, four noise shadows ~0.5 to
+    /// their own mean), _pin_drop_sim (0.5) for _pin_drop_s (120 s).
+    int _pin_min_agree = 4;
+    double _pin_agree_sim = 0.7;
+    double _pin_drop_sim = 0.5;
+    double _pin_drop_s = 120.0;
+    gnss::OwnPinState _pin_drop;
     /// Fleet reference F (config elem_sum_shared_ref, POST /set_elem_sum_shared_ref): one
     /// vector per band shared by every instance (python/scripts/gnss/elem_shared_ref.py), so a
     /// poor own pin cannot leave this instance's global phase arbitrary against the others.

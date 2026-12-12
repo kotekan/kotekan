@@ -68,6 +68,10 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     // PRN. Shared implies held: a learner that also combined would defeat the point.
     _elem_shared = config.get_default<bool>(cfg_path, "elem_sum_shared", false);
     _elem_shared_tau_s = config.get_default<double>(cfg_path, "elem_sum_shared_tau_s", 300.0);
+    _pin_min_agree = config.get_default<int>(cfg_path, "elem_sum_shared_pin_min_agree", 4);
+    _pin_agree_sim = config.get_default<double>(cfg_path, "elem_sum_shared_pin_agree_sim", 0.7);
+    _pin_drop_sim = config.get_default<double>(cfg_path, "elem_sum_shared_pin_drop_sim", 0.5);
+    _pin_drop_s = config.get_default<double>(cfg_path, "elem_sum_shared_pin_drop_s", 120.0);
     _elem_shared_learn_coh_min =
         config.get_default<double>(cfg_path, "elem_sum_shared_learn_coh_min", 0.0);
     _elem_pol_tau_s = config.get_default<double>(cfg_path, "elem_sum_pol_tau_s", 3.0);
@@ -92,8 +96,10 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     if (_elem_shared) {
         _elem_adapt = false;
         INFO("GnssGpuRecordAssemble[{:s}]: SHARED element model ON (consensus tau {:.0f} s, "
-             "inter-pol tau {:.1f} s); per-PRN weights held to it",
-             _name, _elem_shared_tau_s, _elem_pol_tau_s);
+             "inter-pol tau {:.1f} s); per-PRN weights held to it; own pin latched from {:d} "
+             "agreeing shadows (sim {:.2f}), dropped below sim {:.2f} for {:.0f} s",
+             _name, _elem_shared_tau_s, _elem_pol_tau_s, _pin_min_agree, _pin_agree_sim,
+             _pin_drop_sim, _pin_drop_s);
     }
     // Fleet reference (see the header): flat [re0, im0, re1, im1, ...] over n_elements, the
     // generator's copy of one band's entry in the --elem-shared-ref snapshot.
@@ -2017,12 +2023,14 @@ void RecordChain::shared_consensus(double now_s) {
     std::vector<double> mags;
     double A = 0.0;
     int cnt = 0;
+    std::vector<size_t> used; // the shadows that fed this pass
     // Seed choice: the warm shadow with the most live elements (a degenerate cal has few).
     size_t q_best = 0;
-    int live_best = -1;
+    int live_best = -1, n_warm = 0;
     for (size_t q = 0; q < _cal_shadow.size(); ++q) {
         if (!_cal_shadow[q].warm() || !shadow_held(q))
             continue;
+        ++n_warm;
         int live = 0;
         for (const auto& w : _cal_shadow[q].weights())
             live += (std::abs(w) > 0.0);
@@ -2075,6 +2083,7 @@ void RecordChain::shared_consensus(double now_s) {
         if (any) {
             A += 1.0;
             ++cnt;
+            used.push_back(q);
         }
     }
     if (cnt == 0 || A <= 0.0) {
@@ -2086,6 +2095,34 @@ void RecordChain::shared_consensus(double now_s) {
                        : 1.0;
     for (int e = 0; e < n; ++e)
         _g_shared[(size_t)e] += beta * (acc[(size_t)e] / A - _g_shared[(size_t)e]);
+    // Mature: enough of the shadows that fed this pass match the model's shape in every pol.
+    int n_agree = 0;
+    for (size_t q : used) {
+        const auto& w = _cal_shadow[q].weights();
+        bool agree = true;
+        for (int pol = 0; pol < n_pol && agree; ++pol) {
+            const auto o =
+                gnss::ref_offset(_g_shared.data(), w.data(), pol * h, std::min(n, pol * h + h));
+            agree = o.ok && o.sim >= _pin_agree_sim;
+        }
+        n_agree += agree;
+    }
+    const bool mature = gnss::own_pin_latchable(n_agree, n_warm, _pin_min_agree);
+    if (_g_pin_ref_ok) {
+        double pin_sim = 1.0;
+        for (int pol = 0; pol < n_pol; ++pol) {
+            const auto o = gnss::ref_offset(_g_pin_ref.data(), _g_shared.data(), pol * h,
+                                            std::min(n, pol * h + h));
+            pin_sim = std::min(pin_sim, o.ok ? o.sim : 0.0);
+        }
+        if (gnss::own_pin_drop_due(_pin_drop, mature, pin_sim, _pin_drop_sim, now_s, _pin_drop_s)) {
+            _g_pin_ref_ok = false;
+            WARN("elem_sum_shared: own pin dropped (shape similarity {:.2f} to the model below "
+                 "{:.2f} for {:.0f} s, {:d} of {:d} shadows agree) -- re-anchored on the "
+                 "reference element; drop {:d}",
+                 pin_sim, _pin_drop_sim, _pin_drop_s, n_agree, cnt, _pin_drop.n);
+        }
+    }
     // Pin to the fleet reference where it applies (live mode, and F describes this half): in
     // full for a first model, slewed for a warm one. Otherwise pin to the instance's own pin.
     const bool fleet_live = _fleet_mode.load() >= 1 && !_g_fleet_ref.empty();
@@ -2168,7 +2205,9 @@ void RecordChain::shared_consensus(double now_s) {
     _g_shared_collapsed = 0;
     _g_shared_warm = true;
     _g_shared_n = cnt;
-    if (!_g_pin_ref_ok) {
+    // A half the fleet reference pinned is in the fleet's phase, not a first shadow's: the own
+    // pin follows it from the first warm model, as before.
+    if (!_g_pin_ref_ok && (mature || fleet_used[0] || fleet_used[1])) {
         _g_pin_ref = _g_shared;
         _g_pin_ref_ok = true;
     }
@@ -2435,6 +2474,7 @@ nlohmann::json RecordChain::get_elem_cal() {
         out["bore_sep_deg"] = _bore_sep_deg.load();
         out["bore_post_age_s"] = now_s - _bore_post_t.load();
         out["pin_ref_ok"] = _g_pin_ref_ok;
+        out["pin_drops"] = _pin_drop.n;
     }
     {
         std::lock_guard<std::mutex> lk(_chan_w_mtx);

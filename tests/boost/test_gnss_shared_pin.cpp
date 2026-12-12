@@ -294,3 +294,109 @@ BOOST_AUTO_TEST_CASE(the_switch_moves_a_satellite_phase_gradually) {
     }
     BOOST_CHECK_EQUAL(mix, 0.0);
 }
+
+namespace {
+// The consensus of shared_consensus on one pol: the first model is the first shadow alone; each
+// pass then averages every shadow, unit-normalised and rotated onto the model, into an EMA.
+std::vector<cd> consensus(const std::vector<std::vector<cd>>& sh, int passes, double beta) {
+    std::vector<cd> g = sh[0];
+    for (int p = 0; p < passes; ++p) {
+        std::vector<cd> acc(g.size(), cd(0.0, 0.0));
+        for (const auto& v : sh) {
+            cd x(0.0, 0.0);
+            double s = 0.0;
+            for (size_t e = 0; e < v.size(); ++e) {
+                x += std::conj(g[e]) * v[e];
+                s += std::abs(v[e]);
+            }
+            const cd rot = std::conj(x) / std::abs(x);
+            for (size_t e = 0; e < v.size(); ++e)
+                acc[e] += v[e] * rot / s / (double)sh.size();
+        }
+        for (size_t e = 0; e < g.size(); ++e)
+            g[e] += beta * (acc[e] - g[e]);
+    }
+    return g;
+}
+int agreeing(const std::vector<std::vector<cd>>& sh, const std::vector<cd>& g, double min_sim) {
+    int n = 0;
+    for (const auto& v : sh) {
+        const auto o = ref_offset(g.data(), v.data(), 0, (int)g.size());
+        n += o.ok && o.sim >= min_sim;
+    }
+    return n;
+}
+// k shadows of one satellite each: the instrument g at that satellite's phase, plus noise of
+// relative amplitude @p snr_inv per element; snr_inv large = shadows learned on noise.
+std::vector<std::vector<cd>> shadows(const std::vector<cd>& g, int k, double snr_inv,
+                                     unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> nd(0.0, 1.0);
+    std::uniform_real_distribution<double> ph(-M_PI, M_PI);
+    std::vector<std::vector<cd>> out;
+    for (int i = 0; i < k; ++i) {
+        const double a = ph(rng);
+        std::vector<cd> v(g.size());
+        for (size_t e = 0; e < g.size(); ++e)
+            v[e] = g[e] * std::polar(1.0, a) + snr_inv * cd(nd(rng), nd(rng));
+        out.push_back(v);
+    }
+    return out;
+}
+} // namespace
+
+// A first model is one shadow alone: it latches no own pin while others are warm.
+BOOST_AUTO_TEST_CASE(own_pin_waits_for_a_mature_model) {
+    BOOST_CHECK(!gnss::own_pin_latchable(1, 6, 4)); // the first model: one shadow of six warm
+    BOOST_CHECK(!gnss::own_pin_latchable(3, 6, 4));
+    BOOST_CHECK(gnss::own_pin_latchable(4, 6, 4));
+    BOOST_CHECK(gnss::own_pin_latchable(1, 1, 4)); // a band with one satellite: as before
+    BOOST_CHECK(gnss::own_pin_latchable(2, 2, 4));
+    BOOST_CHECK(!gnss::own_pin_latchable(0, 0, 4));
+}
+
+// 12-11 bad start: nodes started while the broker's clock was wrong, so every shadow learned
+// noise. Their consensus must not count as mature (shadows at 0.7 of it), whether 4 or 8 of them;
+// a healthy consensus is (shadows at ~0.9 and above).
+BOOST_AUTO_TEST_CASE(noise_shadows_make_no_mature_model) {
+    const auto g = instrument(16, 7);
+    for (int k : {4, 6, 8}) {
+        for (unsigned seed = 1; seed <= 20; ++seed) {
+            const auto noise = shadows(g, k, 30.0, 100 * k + seed);
+            const auto m = consensus(noise, 30, 0.25);
+            BOOST_CHECK_LT(agreeing(noise, m, 0.7), std::min(4, k));
+        }
+        const auto good = shadows(g, k, 0.15, 7000 + k);
+        const auto m = consensus(good, 30, 0.25);
+        BOOST_CHECK_EQUAL(agreeing(good, m, 0.7), k);
+    }
+}
+
+// The replay: a pin latched on noise, then the broker re-anchors and the shadows turn healthy.
+// The mature model no longer matches the pin; after drop_s the pin is dropped once (re-anchored
+// and latched again from the mature model), and a healthy pin is never dropped.
+BOOST_AUTO_TEST_CASE(a_pin_latched_on_noise_is_dropped_by_a_mature_model) {
+    const auto g = instrument(16, 11);
+    const auto noise_pin = consensus(shadows(g, 1, 30.0, 5), 1, 1.0);
+    const auto good = shadows(g, 6, 0.15, 9);
+    const auto m = consensus(good, 30, 0.25);
+    const bool mature = gnss::own_pin_latchable(agreeing(good, m, 0.7), 6, 4);
+    BOOST_REQUIRE(mature);
+    const auto o = ref_offset(noise_pin.data(), m.data(), 0, 16);
+    BOOST_TEST_MESSAGE("noise pin against the mature model: shape similarity " << o.sim);
+    BOOST_REQUIRE_LT(o.sim, 0.5);
+    gnss::OwnPinState s;
+    int drops = 0;
+    for (double t = 0.0; t <= 300.0; t += 2.0)
+        drops += gnss::own_pin_drop_due(s, mature, o.sim, 0.5, t, 120.0);
+    BOOST_CHECK_EQUAL(drops, 2); // at 120 s, and again at 242 s while the pin still mismatches
+    // after the drop the caller latches the mature model itself: never dropped again
+    gnss::OwnPinState s2;
+    const auto o2 = ref_offset(m.data(), m.data(), 0, 16);
+    for (double t = 0.0; t <= 600.0; t += 2.0)
+        BOOST_CHECK(!gnss::own_pin_drop_due(s2, mature, o2.sim, 0.5, t, 120.0));
+    // an immature model (the broker still wrong) never drops a pin
+    gnss::OwnPinState s3;
+    for (double t = 0.0; t <= 600.0; t += 2.0)
+        BOOST_CHECK(!gnss::own_pin_drop_due(s3, false, o.sim, 0.5, t, 120.0));
+}
