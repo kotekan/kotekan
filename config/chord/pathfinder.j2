@@ -146,6 +146,16 @@ updatable_config:
 {%- set t = bb_targets[b] if b < bb_targets|length else [0.0, 90.0] %}
             - {id: {{ b }}, ra_cirs_deg: {{ t[0] }}, dec_cirs_deg: {{ t[1] }}, active: {{ 'true' if b < bb_targets|length else 'false' }}}
 {%- endfor %}
+    # The beams' outputs (sumBBBeamPower in bb.j2): whether a beam's power is sent to the recv
+    # node, the time bins summed per output sample (1 to 65536) and the largest rounding error
+    # over the noise (0 keeps every bit). POST the whole list of {{ bb_num_beams }} to
+    # /updatable_config/bb_beam_outputs (choco's tracking job does).
+    bb_beam_outputs:
+        kotekan_update_endpoint: json
+        beam_outputs:
+{%- for b in range(bb_num_beams) %}
+            - {write: {{ 'true' if b < bb_targets|length else 'false' }}, num_times_per_output: 1, truncation: 0.0}
+{%- endfor %}
 {%- endif %}
 
 

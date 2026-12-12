@@ -925,7 +925,7 @@ else()
                 -Wl,--no-whole-archive)
 endif()
 target_include_directories(test_basebandDumpBeamformer PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
-                                                        ${KOTEKAN_SOURCE_DIR}/lib/utils)
+                                                               ${KOTEKAN_SOURCE_DIR}/lib/utils)
 
 # test_bufferRecv - tests for bufferRecv stage
 add_executable(test_bufferRecv test_bufferRecv.cpp)
@@ -969,6 +969,12 @@ add_executable(test_setBBBeams test_setBBBeams.cpp ${KOTEKAN_SOURCE_DIR}/lib/sta
 target_link_libraries(test_setBBBeams PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                               libexternal)
 target_include_directories(test_setBBBeams PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
+
+add_executable(test_sumBBBeamPower test_sumBBBeamPower.cpp
+                                   ${KOTEKAN_SOURCE_DIR}/lib/stages/sumBBBeamPower.cpp)
+target_link_libraries(test_sumBBBeamPower PRIVATE kotekan_core kotekan_metadata kotekan_utils
+                                                  libexternal)
+target_include_directories(test_sumBBBeamPower PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
 
 add_executable(test_DtvRfiMask test_DtvRfiMask.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRfiMask.cpp)
 target_link_libraries(test_DtvRfiMask PRIVATE kotekan_core kotekan_metadata kotekan_utils

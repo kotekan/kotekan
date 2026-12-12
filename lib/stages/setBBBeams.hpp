@@ -88,9 +88,11 @@
  *                          a tracking beam in degrees, also while the beam is off, or the
  *                          azimuth and elevation of a tracking beam with a fixed pointing. They
  *                          are NaN for a fixed beam. The third is 0 if the beam is off, 1 if it
- *                          is on, and 2 if it is on with a fixed pointing. If the buffer has no
- * empty frame, the record waits for one and the positions are not delayed. A record that still
- * waits when the pointings change again is not written; a warning names it.
+ *                          is on, and 2 if it is on with a fixed pointing; the record of a
+ *                          beam that is off does not say which kind its two values are. If
+ *                          the buffer has no empty frame, the record waits for one and the
+ *                          positions are not delayed. A record that still waits when the
+ *                          pointings change again is not written; a warning names it.
  *      @buffer_format      NDArray float32 [num_beams, 3]
  *      @buffer_metadata    chordMetadata
  *

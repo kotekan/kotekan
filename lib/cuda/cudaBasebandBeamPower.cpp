@@ -64,8 +64,7 @@ using kotekan::div_noremainder;
  *   @gpu_mem_quantity  @c bb_power
  *   @gpu_mem_type      @c int16
  *   @gpu_mem_dim_name  [@c Tbp][@c B][@c F][@c PP]
- *   @gpu_mem_shape     [@c num_times / num_times_per_output][@c bb_num_beams][@c
- * num_frequencies][4]
+ *   @gpu_mem_shape     [num_times / num_times_per_output][bb_num_beams][num_frequencies][4]
  *   @gpu_mem_metadata  @c chordMetadata
  * @conf  buffer_depth          Int.     The number of GPU frames used for pipelining commands.
  * @conf  num_times             Int.     Number of time samples per frame.

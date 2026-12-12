@@ -53,9 +53,7 @@ bufferGains::bufferGains(Config& config, const std::string& unique_name,
     out_buf = get_buffer("out_buf");
     out_buf->register_producer(unique_name);
     // The buffer must be declared in the config; this checks that we agree with it.
-    out_buf->require_frame_desc(kotekan::NDArray<float, 4>::describe(
-        "gain", {num_local_freq, num_polarizations, num_dishes, 2}, {"F", "P", "D", "C"},
-        {1, 1, 1, 1}));
+    out_buf->require_frame_desc(gains_frame_desc(num_local_freq, num_polarizations, num_dishes));
 
     metadata_source = get_buffer("metadata_source");
     metadata_source->register_consumer(unique_name);
@@ -128,8 +126,9 @@ bool bufferGains::receive_gains(nlohmann::json& json) {
     update.initial = fatal_on_error;
 
     std::lock_guard<std::mutex> lock(mtx);
-    // The frequencies are known only once main_thread has read them; before that the update
-    // is checked when it is written.
+    // A gains update must have gains for each frequency id in coarse_freq. coarse_freq is
+    // empty until main_thread() reads it from metadata_source. An update that arrives before
+    // that is stored in `pending` without this check, and main_thread() does the check.
     if (!update.gain.empty() && !coarse_freq.empty()) {
         if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
             WARN("Ignoring gains update '{:s}': it has no gains for frequency id {:d}",
@@ -154,7 +153,7 @@ void bufferGains::main_thread() {
     const std::shared_ptr<const kotekan::GenericNDArray> frame_desc =
         out_buf->get_frame_desc<kotekan::GenericNDArray>();
 
-    // This instance's frequencies, from the first frame of the clock buffer.
+    // Read coarse_freq from the first frame of metadata_source.
     if (metadata_source->wait_for_full_frame(unique_name, 0) == nullptr)
         return;
     {
@@ -187,8 +186,8 @@ void bufferGains::main_thread() {
             pending.reset();
         }
 
-        // An update queued before the frequencies were known is checked here. The initial
-        // block is config, so a bad one is fatal.
+        // receive_gains() does not check an update that arrives while coarse_freq is empty.
+        // Do the check here. An initial config block that fails it stops kotekan.
         if (!update.gain.empty()) {
             if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
                 if (update.initial)
@@ -231,6 +230,12 @@ void bufferGains::main_thread() {
     }
 }
 
+
+std::shared_ptr<const kotekan::FrameDesc> gains_frame_desc(int num_freq, int num_polarizations,
+                                                           int num_dishes) {
+    return kotekan::NDArray<float, 4>::describe(
+        "gain", {num_freq, num_polarizations, num_dishes, 2}, {"F", "P", "D", "C"}, {1, 1, 1, 1});
+}
 
 gainsReader::gainsReader(Buffer* buf, const std::string& consumer) : buf(buf), consumer(consumer) {
     buf->register_consumer(consumer);

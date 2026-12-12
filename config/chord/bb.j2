@@ -7,14 +7,17 @@
   int8 beams from the voltage ring, cudaPLMaskBasebandBeamformer marks their lost samples and
   cudaBasebandBeamPower averages |J_X|^2, |J_Y|^2 and the real and imaginary part of
   J_X conj(J_Y) over bb_num_times_per_output samples.
-  bufferSend sends frames of [samples_per_data_set / bb_num_times_per_output, 16, num_local_freq, 4]
-  int16, and a record of the pointings ([16, 3]: CIRS RA, Dec, and 1 if the beam is on; azimuth,
+  sumBBBeamPower sums each beam's products in time as /updatable_config/bb_beam_outputs
+  (pathfinder.j2) says: whether the beam is written, the time bins per output sample and a
+  truncation. bufferSend sends its frames, one beam each, of
+  [samples_per_data_set / bb_num_times_per_output, num_local_freq, 4] int32 with the beam and
+  the FPGA samples per time sample in the metadata, and a record of the pointings ([16, 3]: CIRS RA, Dec, and 1 if the beam is on; azimuth,
   elevation and 2 for a beam with a fixed pointing) at
   start, after each change and every 10 min, stamped with the first FPGA sample it applies to.
   A beam is off if it is switched off or its target is below the horizon. The beams are
   tracking beams 0 to 15, pointed and switched on and off by
   /updatable_config/bb_tracking_beams (pathfinder.j2). kotekan stops on an update it rejects,
-  e.g. one without all 16 beams. The power is sent only while /bb_write_enabled is on.
+  e.g. one without all 16 beams. A beam's power is sent only while its output has write on.
 -#}
 {% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port with context %}
 # One phase matrix per bad feed mask frame
@@ -117,8 +120,7 @@ host_bb_pointing_buffer{{ n.sfx }}:
     numa_node: {{ n.id }}
 {%- endif %}
 
-{% for name in ["host_bb_power_buffer", "host_bb_power_send_buffer"] %}
-{{ name }}{{ n.sfx }}:
+host_bb_power_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
     num_frames: host_side_buffer_depth
     value_type: int16
@@ -130,7 +132,21 @@ host_bb_pointing_buffer{{ n.sfx }}:
 {%- if n.id %}
     numa_node: {{ n.id }}
 {%- endif %}
-{% endfor %}
+
+# One beam per frame. The time samples are those of a power frame at any cadence; the
+# metadata's time_downsampling_fpga has the FPGA samples of one.
+host_bb_beam_power_buffer{{ n.sfx }}:
+    kotekan_buffer: ndarray
+    num_frames: 4 * {{ bb_num_beams }}
+    value_type: int32
+    extents: [samples_per_data_set / {{ bb_num_times_per_output }}, num_local_freq, 4]
+    quantity_name: "bb_beam_power"
+    dimnames: ["Tbp", "F", "PP"]
+    dimscalings: [{{ bb_num_times_per_output }}, 1, 1]
+    metadata_pool: main_pool
+{%- if n.id %}
+    numa_node: {{ n.id }}
+{%- endif %}
 {% endfor %}
 
 set_bb_beams:
@@ -260,22 +276,17 @@ run_bb:
           out_buf: host_bb_power_buffer
 {% endfor %}
 
-# The power is sent, and so written on the recv node, only while /bb_write_enabled is on.
-# It starts off; choco's tracking job turns it on while a beam is on. A change takes effect at
-# the next whole frame.
-bb_write_enabled:
-    kotekan_update_endpoint: json
-    enabled: false
-
-switch_bb_write:
+# A beam is sent, and so written on the recv node, only while its output has write on. choco's
+# tracking job sets the outputs with the beams. A change takes effect at the next whole frame.
+sum_bb_beam_power:
 {% for n in numa_halves %}
     power_{{ n.id }}:
-        kotekan_stage: bufferSwitch
+        kotekan_stage: sumBBBeamPower
         cpu_affinity: {{ n.other_cpus }}
-        in_bufs:
-          - enabled: host_bb_power_buffer{{ n.sfx }}
-        out_buf: host_bb_power_send_buffer{{ n.sfx }}
-        updatable_config: /bb_write_enabled
+        in_buf: host_bb_power_buffer{{ n.sfx }}
+        out_buf: host_bb_beam_power_buffer{{ n.sfx }}
+        updatable_config:
+            beam_outputs: /updatable_config/bb_beam_outputs
 {% endfor %}
 
 send_bb_power:
@@ -284,7 +295,7 @@ send_bb_power:
         kotekan_stage: bufferSend
         cpu_affinity: {{ n.other_cpus }}
         use_frame_desc: true
-        buf: host_bb_power_send_buffer{{ n.sfx }}
+        buf: host_bb_beam_power_buffer{{ n.sfx }}
         server_ip: 10.222.0.51
         server_port: {{ bb_power_port }}
         reconnect_time: 10

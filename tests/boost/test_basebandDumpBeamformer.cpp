@@ -2,23 +2,30 @@
 
 #include "BasebandMetadata.hpp"       // for BasebandMetadata
 #include "Config.hpp"                 // for Config
+#include "basebandApiManager.hpp"     // for basebandApiManager
 #include "basebandDumpBeamformer.hpp" // for basebandDumpBeamformer
+#include "basebandReadoutManager.hpp" // for basebandReadoutManager, basebandDumpStatus
 #include "buffer.hpp"                 // for Buffer
 #include "bufferContainer.hpp"        // for bufferContainer
 #include "chordMetadata.hpp"          // for get_chord_metadata
 #include "kotekanLoggingFixture.hpp"  // for kotekan_logging_fixture
 #include "metadataFactory.hpp"        // for metadataFactory
+#include "prometheusMetrics.hpp"      // for Metrics
 
 #include "json.hpp" // for json
 
 #include <algorithm>                         // for clamp
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK_EQUAL, BOOST_REQUIRE
+#include <chrono>                            // for steady_clock, milliseconds
 #include <cmath>                             // for floor
 #include <complex>                           // for complex
 #include <memory>                            // for static_pointer_cast
+#include <mutex>                             // for mutex, lock_guard
 #include <random>                            // for mt19937
+#include <sstream>                           // for istringstream
 #include <stdint.h>                          // for int64_t, int8_t, uint8_t, int32_t
 #include <string>                            // for string
+#include <thread>                            // for sleep_for
 #include <time.h>                            // for timespec, clock_gettime
 #include <vector>                            // for vector
 
@@ -54,7 +61,7 @@ static void feed_phases(Buffer& A_buf, Buffer& S_buf, int index) {
     std::vector<int8_t> A(num_freq * 2 * num_beams * num_dishes * 2);
     std::vector<int32_t> S(num_freq * 2 * num_beams);
     for (auto& a : A)
-        a = random_int(-127, 127);
+        a = random_int(-128, 127);
     // Some scales are large enough to saturate the beams
     for (auto& s : S)
         s = random_int(0, 3) ? random_int(1 << 13, 1 << 18) : random_int(1 << 20, 1 << 23);
@@ -78,16 +85,18 @@ static void feed_phases(Buffer& A_buf, Buffer& S_buf, int index) {
 
 // Feed a dump frame of `freq_idx` starting at `seq`, and return its samples [T][P][D]
 static std::vector<uint8_t> feed_dump(Buffer& in, int id, int freq_idx, int64_t seq,
-                                      int64_t valid_to) {
+                                      int64_t valid_to, uint64_t event_id = 7,
+                                      int64_t event_end = 1000000000) {
     std::vector<uint8_t> E(frame_samples * 2 * num_dishes, 0x88);
     for (int64_t i = 0; i < valid_to * 2 * num_dishes; ++i)
-        E[i] = ((random_int(-7, 7) + 8) << 4) | (random_int(-7, 7) + 8);
+        E[i] = ((random_int(-8, 7) + 8) << 4) | (random_int(-8, 7) + 8);
     uint8_t* frame = in.wait_for_empty_frame("test", id);
     BOOST_REQUIRE(frame != nullptr);
     std::copy(E.begin(), E.end(), frame);
     in.allocate_new_metadata_object(id);
     auto meta = std::static_pointer_cast<BasebandMetadata>(in.get_metadata(id));
-    meta->event_id = 7;
+    meta->event_id = event_id;
+    meta->event_end_fpga = event_end;
     meta->freq_id = freq_ids[freq_idx];
     meta->frame_fpga_seq = seq;
     meta->valid_to = valid_to;
@@ -99,14 +108,14 @@ static std::vector<uint8_t> feed_dump(Buffer& in, int id, int freq_idx, int64_t 
 // Wait for the next output frame and compare it with the beams of `E`, worked out sample by
 // sample with complex numbers
 static void check_beams(Buffer& out, int id, const std::vector<uint8_t>& E, int freq_idx,
-                        int64_t seq, int64_t valid_to) {
+                        int64_t seq, int64_t valid_to, uint64_t event_id = 7) {
     timespec timeout;
     clock_gettime(CLOCK_REALTIME, &timeout);
     timeout.tv_sec += 5;
     BOOST_REQUIRE_EQUAL(out.wait_for_full_frame_timeout("test", id, timeout), 0);
     const int8_t* J = (const int8_t*)out.wait_for_full_frame("test", id);
     auto meta = std::static_pointer_cast<BasebandMetadata>(out.get_metadata(id));
-    BOOST_CHECK_EQUAL(meta->event_id, 7);
+    BOOST_CHECK_EQUAL(meta->event_id, event_id);
     BOOST_CHECK_EQUAL(int(meta->freq_id), freq_ids[freq_idx]);
     BOOST_CHECK_EQUAL(meta->frame_fpga_seq, seq);
     BOOST_CHECK_EQUAL(meta->valid_to, valid_to);
@@ -145,6 +154,40 @@ static void check_beams(Buffer& out, int id, const std::vector<uint8_t>& E, int 
     out.mark_frame_empty("test", id);
 }
 
+// Queue the dump of beams of an event at a frequency as basebandReadout leaves it once it
+// has copied `num_samples` samples
+static void start_dump(kotekan::basebandReadoutManager& readout, uint64_t event_id,
+                       int64_t num_samples) {
+    readout.add({event_id, 0, num_samples, "", "", true});
+    auto next = readout.get_next_waiting_request();
+    BOOST_REQUIRE(next);
+    std::lock_guard<std::mutex> lock(next->second);
+    next->first.state = kotekan::basebandDumpStatus::State::INPROGRESS;
+    next->first.bytes_total = next->first.bytes_remaining = num_samples * 2 * num_dishes;
+    next->first.captured = true;
+}
+
+// Wait until the dump of an event has ended, and return its status
+static kotekan::basebandDumpStatus wait_ended(kotekan::basebandReadoutManager& readout,
+                                              uint64_t event_id) {
+    for (int i = 0; i < 500; ++i) {
+        if (readout.find(event_id)->state != kotekan::basebandDumpStatus::State::INPROGRESS)
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return *readout.find(event_id);
+}
+
+// The stage's count of dropped frames, from the metrics
+static double num_dropped() {
+    std::istringstream metrics(kotekan::prometheus::Metrics::instance().serialize());
+    for (std::string line; std::getline(metrics, line);)
+        if (line.find("kotekan_baseband_dump_beamformer_frames_total{") == 0
+            && line.find("status=\"dropped\"") != std::string::npos)
+            return std::stod(line.substr(line.find("} ") + 2));
+    return -1;
+}
+
 struct shutdown_buffers {
     std::vector<Buffer*> buffers;
     ~shutdown_buffers() {
@@ -172,7 +215,7 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
                        {"bb_phase_lifetime_in_samples", lifetime},
                        {"num_phase_frames", 4},
                        {"beams", beams},
-                       {"phase_wait_s", 2.0}};
+                       {"phase_wait_s", 1.0}};
     Config config;
     config.update_config(cfg);
 
@@ -228,4 +271,69 @@ BOOST_AUTO_TEST_CASE(test_dump_beams) {
     const int64_t seq3 = seq0 + 2 * lifetime;
     E = feed_dump(in, 3, 0, seq3, frame_samples);
     check_beams(out, 2, E, 0, seq3, frame_samples);
+    BOOST_CHECK_EQUAL(num_dropped(), 1);
+
+    // Four frames fill the output, so the two after them wait in the input. Their phases
+    // are held while the stage replaces all it keeps, and their beams are formed with them.
+    std::vector<std::vector<uint8_t>> waiting;
+    for (int i = 0; i < 4; ++i)
+        waiting.push_back(feed_dump(in, i, i % 2, seq3, frame_samples));
+    const int64_t seq4 = seq0 + 3 * lifetime;
+    for (int i = 0; i < 2; ++i)
+        waiting.push_back(feed_dump(in, i, i, seq4, frame_samples));
+    while (num_phases < 10)
+        feed_phases(A_buf, S_buf, num_phases++);
+    for (int i = 0; i < 6; ++i)
+        check_beams(out, (3 + i) % 4, waiting[i], i % 2, i < 4 ? seq3 : seq4, frame_samples);
+
+    // The dump of a frequency is done when the beams of its last frame are formed
+    auto& readout =
+        *kotekan::basebandApiManager::instance().register_readout_stage({uint32_t(freq_ids[0])})[0];
+    using State = kotekan::basebandDumpStatus::State;
+    const int64_t seq5 = seq0 + 6 * lifetime;
+    const int64_t last_samples = 50;
+    start_dump(readout, 8, frame_samples + last_samples);
+    E = feed_dump(in, 2, 0, seq5, frame_samples, 8, seq5 + frame_samples + last_samples);
+    check_beams(out, 1, E, 0, seq5, frame_samples, 8);
+    BOOST_CHECK(readout.find(8)->state == State::INPROGRESS);
+    BOOST_CHECK_EQUAL(readout.find(8)->bytes_remaining, last_samples * 2 * num_dishes);
+    E = feed_dump(in, 3, 0, seq5 + frame_samples, last_samples, 8,
+                  seq5 + frame_samples + last_samples);
+    check_beams(out, 2, E, 0, seq5 + frame_samples, last_samples, 8);
+    BOOST_CHECK(readout.find(8)->state == State::DONE);
+    BOOST_CHECK_EQUAL(readout.find(8)->bytes_remaining, 0);
+    BOOST_CHECK(readout.find(8)->finished != nullptr);
+
+    // A dump with a frame from before the kept phases is an error, also when a later frame
+    // of it is formed
+    start_dump(readout, 9, 2 * frame_samples);
+    feed_dump(in, 0, 0, seq0, frame_samples, 9, seq5 + frame_samples);
+    BOOST_CHECK(wait_ended(readout, 9).state == State::ERROR);
+    BOOST_CHECK_EQUAL(readout.find(9)->reason, "No phases to form the beams with.");
+    E = feed_dump(in, 1, 0, seq5, frame_samples, 9, seq5 + frame_samples);
+    check_beams(out, 3, E, 0, seq5, frame_samples, 9);
+    BOOST_CHECK(readout.find(9)->state == State::ERROR);
+    BOOST_CHECK_EQUAL(num_dropped(), 2);
+
+    // So is one with a frame whose phases do not come within phase_wait_s
+    const int64_t seq6 = seq0 + 100 * lifetime;
+    start_dump(readout, 10, frame_samples);
+    feed_dump(in, 2, 0, seq6, frame_samples, 10, seq6 + frame_samples);
+    BOOST_CHECK(readout.find(10)->state == State::INPROGRESS);
+    BOOST_CHECK(wait_ended(readout, 10).state == State::ERROR);
+    BOOST_CHECK_EQUAL(num_dropped(), 3);
+
+    // A shutdown ends the wait for phases, and the frame is not counted as dropped
+    start_dump(readout, 11, frame_samples);
+    feed_dump(in, 3, 0, seq6, frame_samples, 11, seq6 + frame_samples);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const auto stop_time = std::chrono::steady_clock::now();
+    stage.stop();
+    for (Buffer* buf : shutdown.buffers)
+        buf->send_shutdown_signal();
+    stage.join();
+    BOOST_CHECK_LT(
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - stop_time).count(), 0.5);
+    BOOST_CHECK(readout.find(11)->state == State::INPROGRESS);
+    BOOST_CHECK_EQUAL(num_dropped(), 3);
 }

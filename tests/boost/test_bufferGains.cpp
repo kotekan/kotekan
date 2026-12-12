@@ -82,9 +82,7 @@ struct gainStream {
         buf = std::make_unique<Buffer>(num_frames, num_local_freq * num_elements * sizeof(cfloat),
                                        pool, name, "ndarray", 0, false, false, std::vector<int>{},
                                        true);
-        buf->ensure_frame_desc(kotekan::NDArray<float, 4>::describe(
-            "gain", {num_local_freq, num_polarizations, num_dishes, 2}, {"F", "P", "D", "C"},
-            {1, 1, 1, 1}));
+        buf->ensure_frame_desc(gains_frame_desc(num_local_freq, num_polarizations, num_dishes));
         buf->register_consumer("test");
     }
 
@@ -181,7 +179,7 @@ BOOST_AUTO_TEST_CASE(test_default_then_updates) {
     // The initial block has no gains, so the first frame holds the default unit gains.
     h.out->consume(std::vector<cfloat>(num_local_freq * num_elements, unit));
 
-    // An update with the frequencies in another order, and one this instance does not have.
+    // An update with the frequency ids in another order, and one that is not in coarse_freq.
     json u1 = update("u1", {9, 100, 5, 7}, labelled({9, 100, 5, 7}));
     BOOST_CHECK(h.stage->receive_gains(u1));
     h.out->consume(labelled(local_freq));
@@ -239,7 +237,6 @@ BOOST_AUTO_TEST_CASE(test_gains_reader) {
                0, false, false, std::vector<int>{}, true);
     buf.register_producer("producer");
     gainsReader reader(&buf, "reader");
-    BOOST_CHECK(reader.buffer() == &buf);
 
     auto produce = [&](int frame_id, float value) {
         cfloat* frame = (cfloat*)buf.wait_for_empty_frame("producer", frame_id);

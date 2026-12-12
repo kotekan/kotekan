@@ -31,6 +31,13 @@ constexpr double deg2rad = M_PI / 180.0;
 
 REGISTER_KOTEKAN_STAGE(setBBBeams);
 
+// Whether the position of a tracking beam is one the stage can point at
+static bool valid_position(const TrackingBBBeam& b) {
+    return b.fixed ? std::isfinite(b.az_deg) && b.el_deg > 0 && b.el_deg <= 90
+                   : std::isfinite(b.ra_cirs_deg) && std::isfinite(b.dec_cirs_deg)
+                         && std::fabs(b.dec_cirs_deg) <= 90;
+}
+
 setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
                        bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&setBBBeams::main_thread, this)),
@@ -75,6 +82,9 @@ setBBBeams::setBBBeams(Config& config, const std::string& unique_name,
         FATAL_ERROR("Unknown fixed_mode: {:s}", fixed_mode);
     }
     tracking_beams = tracking_beam_table;
+    for (const TrackingBBBeam& b : tracking_beams)
+        if (!valid_position(b))
+            FATAL_ERROR("tracking_beams has a position out of range: {}", b);
     // The initial block arrives through this callback during subscribe()
     if (config.exists(unique_name, "updatable_config/tracking_beams"))
         kotekan::configUpdater::instance().subscribe(
@@ -126,9 +136,7 @@ bool setBBBeams::update_tracking_beams(nlohmann::json& json) {
         return false;
     }
     for (const TrackingBBBeam& b : beams)
-        if (b.fixed ? !std::isfinite(b.az_deg) || !(b.el_deg > 0 && b.el_deg <= 90)
-                    : !std::isfinite(b.ra_cirs_deg) || !std::isfinite(b.dec_cirs_deg)
-                          || std::fabs(b.dec_cirs_deg) > 90) {
+        if (!valid_position(b)) {
             WARN("Rejecting tracking beams update: {}", b);
             return false;
         }

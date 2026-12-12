@@ -47,6 +47,7 @@ const std::string
     STREAM_ID("STREAM_ID"); // a uint64_t stream identifier set originally by the FPGA board
 const std::string STREAM_IDS("STREAM_IDS");       // an array of uint32_t stream identifiers
 const std::string FRAME_COUNTER("FRAME_COUNTER"); // an int
+const std::string BEAM_ID("BEAM_ID");             // an int, the beam of a frame that holds one
 
 const std::string FIRST_PACKET_RECV_TIME(
     "FIRST_PACKET_RECV_TIME"); // The system time when the first packet in the frame was captured
