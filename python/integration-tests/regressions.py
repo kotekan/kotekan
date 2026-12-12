@@ -1,4 +1,4 @@
-"""CPU controls for the Level 1 checks. Run with python regressions.py."""
+"""CPU controls for the integration checks. Run with python regressions.py."""
 
 import hashlib
 import io
@@ -18,9 +18,12 @@ import yaml
 
 import check_badfeeds
 import check_beams
+import check_inputs
+import check_loading
 import check_longrun
 import check_overflow
 import check_packetloss
+import check_upchan
 import kit
 import run
 
@@ -407,6 +410,129 @@ class Checks(unittest.TestCase):
             self.assertEqual(run.main(), code)
         self.assertIn(message, out.getvalue())
         self.assertEqual(hashes(), before)
+
+    def test_statistical_checks(self):
+        # A single NaN must not hide the worst residual of a whole array.
+        ok = np.ones(2, bool)
+        samples = np.ones(2)
+        for value in (np.nan, np.inf, -np.inf):
+            data = np.array([value, 100.0])
+            with self.assertRaises(kit.CheckFailed):
+                check_upchan.pass_rule([("gain", data, samples, samples, ok, [])])
+            with self.assertRaises(kit.CheckFailed):
+                check_inputs.verdict([("gain", value, 1, 1)], [])
+        for error in (0.0, np.inf, -1.0, np.nan):
+            with self.assertRaises(kit.CheckFailed):
+                check_upchan.pass_rule([check_upchan.scalar("gain", 2, error)])
+        with self.assertRaises(kit.CheckFailed):
+            check_upchan.pass_rule([])
+        check_upchan.pass_rule([check_upchan.scalar("gain", 1, 0)])
+        with self.assertRaises(kit.CheckFailed):
+            check_upchan.pass_rule([check_upchan.scalar("gain", 1 + 5j, 1)])
+
+    def test_grouped_channels(self):
+        for tel, sign in (("chime", -1), ("chord", 1), ("pathfinder", 1)):
+            config = run.render_config(tel, {})
+            channels = check_upchan.adjacent_channels(config)
+            self.assertEqual(
+                len(channels), len(kit.value(config, "frequency_channels"))
+            )
+            self.assertTrue(np.all(np.diff(channels) > 0))
+            slots = kit.fine_channels(config)
+            freqs = kit.frb2_frequencies(config)
+            for i, (chan, u, j) in enumerate(slots):
+                if j:
+                    self.assertEqual(np.sign(freqs[i] - freqs[i - 1]), sign)
+            factors = {u: kit.input_factor(config, u) for u in set(t[1] for t in slots)}
+            if sign == -1:
+                self.assertEqual(factors, {16: 128})
+                self.assertEqual(len(check_upchan.chains(config)), 1)
+            else:
+                self.assertEqual(
+                    factors, {1: 1, 2: 16, 4: 32, 8: 64, 16: 64, 32: 64, 64: 64}
+                )
+
+    def test_frb1_frequency_sum(self):
+        config = dict(
+            frequency_channels=[10],
+            upchan_channel_ranges={4: [10, 11]},
+            frb_output_schedule=dict(upchan_channel_ranges={2: [10, 11]}),
+            max_upchannelization_factor=4,
+            frb1_input_scale=1,
+            frb_downsampling_factor=8,
+        )
+        attrs = dict(
+            dim_names=[],
+            type="float16",
+            fpga_seq_num=6,
+            coarse_freq=[10, 10],
+            freq_upchan_factor=[2, 2],
+            freq_upchan_index=[0, 1],
+        )
+        # Two time samples of two adjacent input bins per output.
+        power = np.arange(1, 17, dtype=float).reshape(4, 1, 4)
+        total = np.array([[3.5, 5.5], [11.5, 13.5]])
+        beams = np.broadcast_to(total[:, :, None, None] / 4, (2, 2, 2, 2))
+
+        def check(data):
+            out = kit.Output("frb1_beams", data, attrs, [attrs])
+            points = []
+            with patch.object(check_loading, "read_output", return_value=out):
+                check_loading.check_frb1(
+                    self.path,
+                    {"first_fpga_seq_num": 0},
+                    config,
+                    None,
+                    {4: (power, np.array([0]))},
+                    [],
+                    points,
+                    {},
+                )
+            check_upchan.pass_rule(points)
+
+        check(beams)
+        with self.assertRaises(kit.CheckFailed):
+            check(beams[:, ::-1])
+
+    def test_bb_rounding(self):
+        # With one real unit weight, scale 1/2 rounds each odd sum towards +infinity.
+        model = SimpleNamespace(r_same=0.0, sigma=2.0)
+        p = kit.rounding_probabilities(model.sigma)
+        for scale in (2**23, 4 * 2**24):
+            for limit in (7, 127):
+                moments, _, _ = check_loading.bb_equal_phase(
+                    model, 1, scale, 1, limit, nodes=3
+                )
+                j = np.clip(
+                    np.floor(np.arange(-7, 8) * scale / 2**24 + 0.5), -limit, limit
+                )
+                np.testing.assert_allclose(
+                    moments, [p @ j, p @ (j**2), p @ (np.abs(j) == limit)], atol=1e-5
+                )
+
+    def test_saved_variants(self):
+        config = {"upchan_hfb": {"upchan_factors": [128]}}
+        (self.path / "chime_beamshape_shape_hfb.yaml").write_text(
+            yaml.safe_dump(config)
+        )
+        args = [
+            "run.py",
+            "--tel",
+            "chime",
+            "--test",
+            "beamshape",
+            "--out",
+            str(self.path),
+            "--check-only",
+        ]
+        with patch.object(sys, "argv", args), patch.object(
+            run, "render_config", side_effect=AssertionError
+        ), patch.object(run, "run_variant", return_value=True) as variant:
+            self.assertEqual(run.main(), 0)
+            self.assertEqual(
+                [call.args[-1] for call in variant.call_args_list],
+                ["noise", "zenith", "far", "shape", "shape_hfb"],
+            )
 
     def test_mirror(self):
         # Steering the wrong way swaps the two off-axis beams.
