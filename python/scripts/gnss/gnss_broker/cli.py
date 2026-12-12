@@ -939,6 +939,15 @@ def build_parser(description):
         "default.",
     )
     ap.add_argument(
+        "--hint-skip-dr-grace-s",
+        type=float,
+        default=0.0,
+        help="with --hint-skip-dr, a PRN the model already owns stays unhinted (and model-owned) "
+        "until it has been below lock this many seconds, so a brief dip does not hand it back "
+        "to the search and re-anchor its seed. 0 (default) hands it back on the first unlocked "
+        "cycle.",
+    )
+    ap.add_argument(
         "--dr-slew-keep-offset",
         action="store_true",
         help="with --hint-skip-dr, keep a handed-over PRN's offset from the model while the "

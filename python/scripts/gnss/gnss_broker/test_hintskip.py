@@ -247,6 +247,22 @@ def main():
     ctx.dr_state["jsrc"]["mode"] = "trk"
     check(hinted(ctx)[0] == [7, 9, 11], "...and once it reads TRK_STATE, the skip")
     ctx = make_ctx()
+    ctx.args.hint_skip_dr_grace_s = 10.0
+    ctx.dr_state["seeded"] = {5}
+    hinted(ctx)  # locked at T0: stamps its lock time
+    ctx.hold.q[5] = 1.4
+    ctx.t0 = T0 + 4.0
+    check(hinted(ctx)[0] == [7, 9, 11], "--hint-skip-dr-grace-s: owned, 4 s unlocked: kept")
+    ctx.t0 = T0 + 12.0
+    check(hinted(ctx)[0] == [5, 7, 9, 11], "...and hinted again after the grace")
+    ctx = make_ctx()
+    ctx.args.hint_skip_dr_grace_s = 10.0
+    ctx.dr_state["seeded"] = set()
+    hinted(ctx)
+    ctx.hold.q[5] = 1.4
+    ctx.t0 = T0 + 4.0
+    check(hinted(ctx)[0] == [5, 7, 9, 11], "...but no grace for a PRN the model does not own")
+    ctx = make_ctx()
     ctx.args.hint_skip_dr = False
     check(hinted(ctx)[0] == [5, 7, 9, 11], "off: every PRN is hinted")
     ctx = make_ctx()

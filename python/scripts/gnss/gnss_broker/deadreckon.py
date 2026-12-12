@@ -1396,9 +1396,20 @@ def dr_owns_unhinted(ctx, prn):
     q, p = ctx.hold.q.get(prn), ctx.hold.prev.get(prn)
     if q is None and p is None:
         return prn in ctx.dr_state["seeded"]
-    return (ctx.args.lock_q > 0.0 and (q or 0.0) >= ctx.args.lock_q) or (
+    locked = (ctx.args.lock_q > 0.0 and (q or 0.0) >= ctx.args.lock_q) or (
         p or 0.0
     ) >= ctx.args.lock_prompt_hold
+    # --hint-skip-dr-grace-s: a PRN the model already owns stays unhinted through a short dip
+    # below lock. Without it, one cycle under lock_q re-hints it, the search detects it, and the
+    # detection hands it back and re-anchors its seed (~0.5 chip jumps on the WAAS GEOs).
+    _grace = getattr(ctx.args, "hint_skip_dr_grace_s", 0.0)
+    if _grace > 0.0:
+        _lt = ctx.dr_state.setdefault("lock_t", {})
+        if locked:
+            _lt[prn] = ctx.t0
+        elif prn in ctx.dr_state["seeded"] and ctx.t0 - _lt.get(prn, -1e18) < _grace:
+            return True
+    return locked
 
 
 def dr_joint_clk(ctx):
