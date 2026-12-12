@@ -3,7 +3,9 @@
 #include "GnssChanMetadata.hpp"  // for get_gnss_chan_metadata, metadata_is_gnss_chan
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "clockProfile.hpp"      // for GPSDO_ACCURACY_PPM, clock_doppler_half_range_hz
+#include "configUpdater.hpp"     // for configUpdater
 #include "dspPfbPrototype.hpp"   // for window_from_string
+#include "gnssPrnMap.hpp"        // for parse_search_prn_map
 #include "gnssSeedTransport.hpp" // for detection_phase
 #include "gnssSignal.hpp"        // for SignalDescriptor, signal_by_name
 #include "kotekanLogging.hpp"    // for INFO, FATAL_ERROR
@@ -242,6 +244,15 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
     _nh_snap_hints.assign(_prns.size(), NhHint{});
     _snap_hops = (size_t)_acquire_windows * _hops_per_record;
     _snapshot.assign(_snap_hops * (size_t)_n_chan, cf(0.0f, 0.0f));
+
+    const std::string slots_config =
+        config.get_default<std::string>(unique_name, "slots_config", "");
+    if (!slots_config.empty()) {
+        using namespace std::placeholders;
+        kotekan::configUpdater::instance().subscribe(
+            slots_config, std::bind(&GnssChannelizedSearch::slots_callback, this, _1),
+            std::bind(&GnssChannelizedSearch::slots_validator, this, _1));
+    }
 }
 
 GnssChannelizedSearch::~GnssChannelizedSearch() {
@@ -1039,40 +1050,34 @@ void GnssChannelizedSearch::main_thread() {
 void GnssChannelizedSearch::set_prns_callback(kotekan::connectionInstance& conn,
                                               nlohmann::json& request) {
     std::vector<int> want;
-    std::string err;
-    try {
-        const nlohmann::json& arr = request.is_object() ? request.at("prns") : request;
-        if (!arr.is_array())
-            throw std::runtime_error("expected an array of PRNs, or {\"prns\": [...]}");
-        for (const auto& v : arr)
-            want.push_back(v.get<int>());
-    } catch (const std::exception& e) {
-        err = std::string("bad prns payload: ") + e.what();
-    }
-    // Same length rule as the tracker: per-slot tables are sized once, so a resize needs a
-    // restart.
-    if (err.empty() && want.size() != _prns.size())
-        err = "prns has " + std::to_string(want.size()) + " entries but this search has "
-              + std::to_string(_prns.size()) + " slots; the count is not live";
-    if (err.empty())
-        for (size_t i = 0; i < want.size() && err.empty(); ++i)
-            for (size_t j = 0; j < i; ++j)
-                if (want[j] == want[i]) {
-                    err = "PRN " + std::to_string(want[i]) + " appears twice";
-                    break;
-                }
+    const std::string err = gnss::parse_search_prn_map(request, _prns.size(), want);
     if (!err.empty()) {
         conn.send_error(err, kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
-    {
-        std::lock_guard<std::mutex> lk(_prn_mtx);
-        if (want != _prns) {
-            _pending_prns = want;
-            _prn_pending = true;
-        }
-    }
+    stage_prns(want);
     conn.send_empty_reply(kotekan::HTTP_RESPONSE::OK);
+}
+
+std::string GnssChannelizedSearch::slots_validator(const nlohmann::json& update) {
+    std::vector<int> want;
+    return gnss::parse_search_prn_map(update, _prns.size(), want);
+}
+
+bool GnssChannelizedSearch::slots_callback(nlohmann::json& update) {
+    std::vector<int> want;
+    if (!gnss::parse_search_prn_map(update, _prns.size(), want).empty())
+        return false; // slots_validator refused it already
+    stage_prns(want);
+    return true;
+}
+
+void GnssChannelizedSearch::stage_prns(const std::vector<int>& want) {
+    std::lock_guard<std::mutex> lk(_prn_mtx);
+    if (want != _prns) {
+        _pending_prns = want;
+        _prn_pending = true;
+    }
 }
 
 void GnssChannelizedSearch::apply_prn_swaps() {

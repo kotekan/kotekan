@@ -42,6 +42,7 @@ void configUpdater::reset() {
     // clear all memory of endpoints, callbacks and updatable blocks
     _endpoints.clear();
     _callbacks.clear();
+    _validators.clear();
     _init_values.clear();
     _keys.clear();
 }
@@ -137,6 +138,24 @@ void configUpdater::subscribe(const std::string& name,
             + name + "'.");
 }
 
+void configUpdater::subscribe(const std::string& name,
+                              std::function<bool(nlohmann::json&)> callback,
+                              std::function<std::string(const nlohmann::json&)> validator) {
+    if (!validator)
+        throw std::runtime_error("configUpdater: Was passed a validator for endpoint '" + name
+                                 + "', that does not exist.");
+    if (_init_values.count(name) == 0)
+        throw std::runtime_error("configUpdater: There is no updatable config block at '" + name
+                                 + "'.");
+    const std::string reason = validator(_init_values[name]);
+    if (!reason.empty())
+        throw std::runtime_error("configUpdater: The initial value at endpoint '" + name
+                                 + "' is refused: " + reason);
+    subscribe(name, callback);
+    _validators.insert(
+        std::pair<std::string, std::function<std::string(const nlohmann::json&)>>(name, validator));
+}
+
 void configUpdater::create_endpoint(const std::string& name) {
     // register POST endpoint
     // this will add any missing / in the beginning of the name
@@ -193,6 +212,22 @@ void configUpdater::rest_callback(connectionInstance& con, nlohmann::json& json)
             con.send_error(msg, HTTP_RESPONSE::BAD_REQUEST);
             return;
         }
+    }
+
+    // Every validator sees the POST before any callback runs, so a refusal changes nothing.
+    std::string refused;
+    auto validators = _validators.equal_range(uri);
+    for (auto it = validators.first; it != validators.second; it++) {
+        const std::string reason = it->second(json);
+        if (!reason.empty())
+            refused += (refused.empty() ? "" : "; ") + reason;
+    }
+    if (!refused.empty()) {
+        std::string msg = fmt::format(fmt("configUpdater: Update to endpoint '{:s}' refused: {:s}"),
+                                      uri, refused);
+        WARN_NON_OO("{:s}", msg);
+        con.send_error(msg, HTTP_RESPONSE::BAD_REQUEST);
+        return;
     }
 
     // Call subscriber callbacks, on a copy shared between them: the config keeps the POST

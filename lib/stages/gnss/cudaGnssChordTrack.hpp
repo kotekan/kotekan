@@ -30,8 +30,8 @@
  * gnss_row of exactly one entry, and the chains are kept in gnss_rows order, the order the
  * command packs them in. Each entry sets the keys that differ per chain (the TrackChain keys
  * prns, signal, n_channels, channel_ids, f_offset_hz, dll_spacing and the four endpoints;
- * cudaGnssInject's gnss_row and lanes_per_slot; optionally prn_freq_offset_hz and
- * trim_endpoint) and the command none of them. Two rows that share a channel must not share a
+ * cudaGnssInject's gnss_row and lanes_per_slot; optionally prn_freq_offset_hz, trim_endpoint
+ * and slots_config) and the command none of them. Two rows that share a channel must not share a
  * lane.
  *
  * Each chain's REST endpoints are registered at the paths its config names. A path registered
