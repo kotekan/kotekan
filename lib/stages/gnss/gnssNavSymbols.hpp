@@ -68,6 +68,10 @@ public:
     void push(const Rec& r);
     /// Start a new stream (the satellite lost its pilot or data, or its slot changed).
     void reset();
+    /// End the stream once its decisions' SNR, having reached @p min_snr_db, falls below it, so
+    /// that the decisions after a loss of signal start a new stream: without a pilot the sign
+    /// rides the phase reference, which a loss can turn half a cycle. True if it ended one.
+    bool end_if_lost(double min_snr_db);
 
     double t0 = 0.0;        ///< UTC of the start of symbol 0 of this stream
     double t_last = 0.0;    ///< UTC of the start of the newest decision, symbol n_sym - 1
@@ -95,6 +99,7 @@ private:
     };
     void restart();
     void end_period(const Sym& s, int n_rec);
+    bool _snr_reached = false; ///< this stream's SNR has reached end_if_lost's level
     void end_symbol(const Sym& s);
     void decide(double t_start, double proj, double v);
 

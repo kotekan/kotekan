@@ -45,6 +45,7 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
     _sample_rate = fs;
     _symbol_chips = config.get_default<double>(unique_name, "symbol_chips", 0.0);
     _min_snr_db = config.get_default<double>(unique_name, "min_snr_db", -1e9);
+    _restart_below_min_snr = config.get_default<bool>(unique_name, "restart_below_min_snr", false);
     if (_symbol_chips > 0.0) {
         if (_pilot_buf || periods != 1)
             FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_chips needs no pilot_buf and "
@@ -145,6 +146,8 @@ void GnssNavSymbols::push_records(const float* pilot, const float* data, long lo
                 r.data = r.head = 0.0;
         }
         t.push(r);
+        if (_restart_below_min_snr)
+            t.end_if_lost(_min_snr_db);
         if (!_sync_word.empty())
             scan_sync(p);
     }

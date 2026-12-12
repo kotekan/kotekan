@@ -1422,6 +1422,10 @@ sbas_symbols:
     symbol_export: 2500
     out_buf: sbas_navsym_buf
     min_snr_db: 8
+    # The site's GEO tracking drops out for 1-5 s a few times a minute (12-12), and after each the
+    # pilot-less phase reference picks either half-turn: end the stream there instead, so the
+    # anchor places the next one (and its sign) afresh.
+    restart_below_min_snr: true
 
 b3i_assemble:
     kotekan_stage: GnssGpuRecordAssemble

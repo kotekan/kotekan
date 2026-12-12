@@ -50,7 +50,21 @@ void NavSymbolTrack::reset() {
     restart();
 }
 
+bool NavSymbolTrack::end_if_lost(double min_snr_db) {
+    if (n_sym == 0)
+        return false;
+    if (snr_db() >= min_snr_db) {
+        _snr_reached = true;
+        return false;
+    }
+    if (!_snr_reached)
+        return false;
+    restart();
+    return true;
+}
+
 void NavSymbolTrack::restart() {
+    _snr_reached = false;
     if (n_sym > 0)
         ++n_restart;
     n_sym = 0;

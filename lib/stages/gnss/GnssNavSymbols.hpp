@@ -75,6 +75,10 @@
  *                       is below it writes nothing to out_buf, and its decisions meanwhile are
  *                       dropped: with no decoder to show a stream is a signal (GLO_L2P, anchored
  *                       from geometry), a slot without one must not feed its noise on.
+ * @conf restart_below_min_snr Bool (default false). With min_snr_db: a stream whose SNR falls
+ *                       below it, having reached it, ends there (NavSymbolTrack::end_if_lost), so
+ *                       the decisions after a loss of signal start a new stream that its anchor
+ *                       must place again, rather than carrying a sign the loss may have turned.
  * @conf sync_word       String (default none). A frame sync pattern of '+' and '-' (GLO_L2P: the 32
  *                       symbols that open every 4 s frame). Each stream scans its decisions for
  *                       it; a match within @c sync_max_errors fixes the stream's polarity, and
@@ -114,6 +118,7 @@ private:
     double _sample_rate;
     double _symbol_chips = 0.0, _chip_rate = 0.0, _carrier_hz = 0.0;
     double _min_snr_db;
+    bool _restart_below_min_snr = false;
 
     std::mutex _m; ///< guards _tracks and _prn against get_status
     std::vector<gnss::NavSymbolTrack> _tracks;

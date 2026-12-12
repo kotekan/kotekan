@@ -246,6 +246,49 @@ BOOST_AUTO_TEST_CASE(no_pilot_pairs_and_tracks_the_carrier) {
     }
 }
 
+// A loss of signal ends a pilot-less stream (end_if_lost, as GnssNavSymbols calls it after each
+// record): the decisions after the loss belong to a new stream, decided without error once the
+// satellite is back, instead of carrying on with a reference the loss may have turned.
+BOOST_AUTO_TEST_CASE(no_pilot_loss_of_signal_ends_the_stream) {
+    GwSky sky;
+    sky.sigma = 0.1;
+    sky.symbols = random_symbols(2500, 10);
+    NavSymbolTrack t(4, 2, REC_SAMP, REC_DT, false, 0.0, 600);
+    int ended = 0;
+    for (long long r = 0; r < 9000; ++r) {
+        NavSymbolTrack::Rec rec = sky.record(r);
+        if (r >= 4000 && r < 6000) // 2 s without the satellite: noise alone
+            rec.data = sky.noise(sky.sigma * sky.sigma);
+        t.push(rec);
+        if (t.end_if_lost(8.0))
+            ++ended;
+        if (r == 3999)
+            BOOST_CHECK_EQUAL(t.n_restart, 0);
+    }
+    BOOST_CHECK_EQUAL(ended, 1);
+    BOOST_CHECK_GE(t.n_restart, 1);
+    BOOST_CHECK_GT(t.t0, 1000.0 + 4000 * REC_DT);
+    // The 600 decisions held are all after the satellite came back (750 symbols ago).
+    BOOST_CHECK_EQUAL(errors(t, sky.symbols, gw_first_symbol(t, sky)), 0);
+}
+
+// A stream that never reaches the level is not ended by it: noise alone carries on as one stream.
+BOOST_AUTO_TEST_CASE(no_pilot_below_the_level_from_the_start_is_kept) {
+    GwSky sky;
+    sky.sigma = 0.1;
+    sky.symbols = random_symbols(1000, 11);
+    NavSymbolTrack t(4, 2, REC_SAMP, REC_DT, false, 0.0, 600);
+    int ended = 0;
+    for (long long r = 0; r < 3000; ++r) {
+        NavSymbolTrack::Rec rec = sky.record(r);
+        rec.data = sky.noise(sky.sigma * sky.sigma);
+        t.push(rec);
+        if (t.end_if_lost(8.0))
+            ++ended;
+    }
+    BOOST_CHECK_EQUAL(ended, 0);
+}
+
 // Without a pilot, ~12 dB per symbol and a carrier of -55 Hz: few errors.
 BOOST_AUTO_TEST_CASE(no_pilot_noisy) {
     GwSky sky;
