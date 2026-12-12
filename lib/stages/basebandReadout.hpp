@@ -130,7 +130,8 @@ private:
     /// @brief convenience methods for updating request status and metrics */
     void start_processing(kotekan::basebandDumpStatus& dump_status, std::mutex& request_mtx);
     void end_processing(kotekan::basebandDumpData::Status status, const uint32_t freq_id,
-                        kotekan::basebandDumpStatus& dump_status, std::mutex& request_mtx);
+                        kotekan::basebandDumpStatus& dump_status, std::mutex& request_mtx,
+                        int64_t length_fpga, int64_t num_samples);
     //@}
 
     int add_replace_frame(int frame_id);
@@ -162,13 +163,14 @@ private:
      * @param data struct pointing to data to copy out of the ring buffer.
      * @param out_buf the buffer to copy into: `out_buf` or `beam_buf`
      * @param out_frame_id the next frame of that buffer
+     * @param num_samples set to the number of samples copied
      *
      * @return `kotekan::basebandDumpData::Status::Ok` if the data was successfully copied, or one
      * of the other enum values if there was an error: `ReserveFailed` if the output buffer
      * filled up before all of it was copied
      */
     kotekan::basebandDumpData::Status extract_data(kotekan::basebandDumpData data, Buffer* out_buf,
-                                                   frameID& out_frame_id);
+                                                   frameID& out_frame_id, int64_t& num_samples);
 
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& readout_counter;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& readout_sent_frame_counter;

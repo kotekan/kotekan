@@ -51,6 +51,11 @@ basebandApiManager::basebandReadoutRegistry::operator[](const uint32_t& key) { /
     return readout_map[key];
 }
 
+basebandApiManager::basebandReadoutRegistry::iterator
+basebandApiManager::basebandReadoutRegistry::find(const uint32_t& key) {
+    return readout_map.find(key);
+}
+
 std::unique_lock<std::mutex> basebandApiManager::basebandReadoutRegistry::lock() {
     return std::unique_lock<std::mutex>(map_lock);
 }
@@ -88,6 +93,10 @@ void to_json(json& j, const basebandDumpStatus& d) {
         default:
             j["status"] = "error";
             j["reason"] = "Internal: Unknown status code";
+    }
+
+    if (!d.warning.empty()) {
+        j["warning"] = d.warning;
     }
 
     if (d.started) {
@@ -269,6 +278,12 @@ basebandApiManager::register_readout_stage(const std::vector<uint32_t>& freq_ids
     for (uint32_t freq_id : freq_ids)
         mgrs.push_back(&readout_registry[freq_id]);
     return mgrs;
+}
+
+basebandReadoutManager* basebandApiManager::find_readout_manager(const uint32_t freq_id) {
+    auto registry_lock = readout_registry.lock();
+    auto it = readout_registry.find(freq_id);
+    return it == readout_registry.end() ? nullptr : &it->second;
 }
 
 } // namespace kotekan

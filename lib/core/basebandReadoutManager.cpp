@@ -1,6 +1,7 @@
 #include "basebandReadoutManager.hpp"
 
-#include <optional> // for optional
+#include <algorithm> // for min
+#include <optional>  // for optional
 
 
 namespace kotekan {
@@ -109,6 +110,37 @@ std::unique_ptr<basebandDumpStatus> basebandReadoutManager::find(uint64_t event_
     }
 
     return nullptr;
+}
+
+void basebandReadoutManager::beam_frame_done(const uint64_t event_id, const size_t bytes,
+                                             const bool last, const std::string& error) {
+    std::lock_guard<std::mutex> lock(requests_mtx);
+    for (auto it = requests.begin(); it != requests.end(); it++) {
+        if (it->request.event_id != event_id)
+            continue;
+        std::unique_lock<std::mutex> readout_lock(readout_mtx, std::defer_lock);
+        if (&(*it) == readout_current)
+            readout_lock.lock();
+        if (it->state == basebandDumpStatus::State::ERROR)
+            return;
+        const auto now = std::make_shared<std::chrono::system_clock::time_point>(
+            std::chrono::system_clock::now());
+        if (!error.empty()) {
+            it->state = basebandDumpStatus::State::ERROR;
+            it->reason = error;
+            it->finished = now;
+            return;
+        }
+        it->bytes_remaining -= std::min(bytes, it->bytes_remaining);
+        if (last) {
+            it->beams_formed = true;
+            if (it->captured) {
+                it->state = basebandDumpStatus::State::DONE;
+                it->finished = now;
+            }
+        }
+        return;
+    }
 }
 
 } // namespace kotekan

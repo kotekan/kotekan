@@ -176,6 +176,14 @@ public:
     std::vector<basebandReadoutManager*>
     register_readout_stage(const std::vector<uint32_t>& freq_ids);
 
+    /**
+     * @brief The readout manager of a frequency
+     *
+     * @param freq_id the frequency
+     * @return the manager, or nullptr if no readout stage registered the frequency
+     */
+    basebandReadoutManager* find_readout_manager(uint32_t freq_id);
+
 private:
     /// Constructor, not used directly
     basebandApiManager();
@@ -229,6 +237,7 @@ private:
         iterator begin() noexcept;
         iterator end() noexcept;
         basebandReadoutManager& operator[](const uint32_t& key);
+        iterator find(const uint32_t& key);
 
     private:
         std::mutex map_lock;
