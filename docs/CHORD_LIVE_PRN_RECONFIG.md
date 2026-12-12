@@ -158,6 +158,14 @@ prediction leaves its slot dead until it returns, and nothing is posted. `--prob
 --probe-dark-prns` keeps an EGNOS probe a probe when the BRDC has no record of it: its row is
 then el -90, while a PRN with a record keeps its predicted row below -15 deg.
 
+A node whose `/get_prns` names a `slots_config` block (kotekan's updatable config, shared by
+the chain's tracker, its search and any stage on the same slots) is posted the map at that
+block, `{"prns", "at_hop"}` with `at_hop` -1 for no deadline; any other node keeps `/set_prns`.
+`--prn-pairs-db` (the standalone's cs_1176 chain, `cs_db.json`) makes the map hold the
+database's pilots only and adds `"pairs"` to a block post: `[pilot, data]` for each pilot in the
+map, which GnssHalfSymbols despreads. The database is read for every decision and every post,
+so a satellite added to it takes a slot without a restart of kotekan or the broker.
+
 ## Verification
 
 * `scripts/gnss/prnswap` (19 checks, run on cf06) — the bank's swapped slot is **byte-identical**

@@ -332,6 +332,16 @@ chains:
         dr-clock-publish: 0
         probe-dark: true
         probe-dark-prns: "1000,1001,1002"
+        # The slot map (gnss_broker/prnmap.py): 10 slots, the three probes and the pilots of
+        # cs_db.json, posted to kotekan's /cs_slots block with the pairs of the pilots it holds
+        # for cs_halves. A satellite added to the database takes, when its pass begins, the slot
+        # of one with no pass in the table; no restart of kotekan or the broker.
+        prn-reconfig: apply
+        prn-reconfig-interval-s: 120
+        prn-reconfig-admit-deg: 0
+        prn-reconfig-evict-deg: -2
+        probe-require-slot: true
+        prn-pairs-db: /home/lwlab/gnss/bladerf/cs/cs_db.json
     # SBAS L5: the WAAS GEOs, model-primary from the BRDC S records (no search), the joint clock
     # adopted, as CHORD's sbas_l5 chain. The noise probes are the GAGAN and MSAS GEOs, always
     # deep below the horizon here, taken only from the tracker's slots (read back from it):

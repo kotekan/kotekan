@@ -6,6 +6,7 @@ log tag, the frozen cycle clock and the keep-alive pool are thread-local.
 import gzip
 import hashlib
 import http.client
+import io
 import json
 import re
 import socket
@@ -176,7 +177,10 @@ def http_request(method, url, timeout, data=None, headers=None):
         if r.will_close:
             _ka_drop(u.netloc)
         if r.status >= 400:
-            raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, None)
+            # The body rides on the error (e.read()): kotekan says there why it refused.
+            raise urllib.error.HTTPError(
+                url, r.status, r.reason, r.headers, io.BytesIO(body)
+            )
         return r.status, body
 
 
