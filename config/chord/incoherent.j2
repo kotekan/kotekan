@@ -6,6 +6,7 @@
   uint16 power and bufferSend sends that: frames of 32 time samples (1.31 ms each) by
   num_local_freq, 24 per second, 0.7 MB/s per half. recv.j2 must use the same shape and port.
 -#}
+{% from "telescope.j2" import recv_ip with context %}
 {% set incoherent_power_port = 11039 %}
 
 {% for n in numa_halves %}
@@ -105,7 +106,7 @@ send_incoherent_power:
         cpu_affinity: {{ n.other_cpus }}
         use_frame_desc: true
         buf: host_incoherent_power_buffer{{ n.sfx }}
-        server_ip: 10.222.0.51
+        server_ip: {{ recv_ip }}
         server_port: {{ incoherent_power_port }}
         reconnect_time: 10
         drop_frames: true

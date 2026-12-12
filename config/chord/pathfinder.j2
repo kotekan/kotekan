@@ -58,6 +58,7 @@
    while /dtv_mask_enabled is off. With dtv_enabled false they read the SK mask itself. #}
 {% from "telescope.j2" import dtv_enabled with context %}
 {% from "telescope.j2" import bb_enabled, bb_num_beams, bb_targets with context %}
+{% from "telescope.j2" import recv_ip, baseband_recv_ip with context %}
 {% set n2k_rfi_name = "dtv_RFImask" if dtv_enabled else "rfi_RFImask" %}
 
 # The two NUMA halves. Each owns a NIC port, a GPU and a set of cores, and every per-half
@@ -1290,7 +1291,7 @@ buffer_send_bad_feed_mask{{ n.sfx }}:
     cpu_affinity: {{ n.other_cpus }}
     use_frame_desc: true
     buf: host_bad_feed_mask_send_buffer{{ n.sfx }}
-    server_ip: 10.222.0.51
+    server_ip: {{ recv_ip }}
     server_port: 11029
     reconnect_time: 10
     drop_frames: true
@@ -1306,7 +1307,7 @@ buffer_send_baseband{{ n.sfx }}:
     cpu_affinity: {{ n.other_cpus }}
     use_frame_desc: true
     buf: baseband_output_buffer{{ n.sfx }}
-    server_ip: 10.222.0.49
+    server_ip: {{ baseband_recv_ip }}
     server_port: 11043
     reconnect_time: 10
     drop_frames: false
@@ -1320,7 +1321,7 @@ buffer_send_n2_subset{{ n.sfx }}:
     cpu_affinity: {{ n.other_cpus }}
     use_frame_desc: true
     buf: n2_eigen_buffer{{ n.sfx }}
-    server_ip: 10.222.0.51
+    server_ip: {{ recv_ip }}
     server_port: 11025
     reconnect_time: 10
     drop_frames: true

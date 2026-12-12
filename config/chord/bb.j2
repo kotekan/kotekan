@@ -23,7 +23,7 @@
   under beams/tracking and the second under beams/fixed, for the beams with a fixed pointing
   that are written all the time.
 -#}
-{% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port with context %}
+{% from "telescope.j2" import bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port, recv_ip with context %}
 # One phase matrix per bad feed mask frame
 bb_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
 # The int8 beam voltage J of a calibrated beam voltage of 1, at every frequency and
@@ -314,7 +314,7 @@ send_bb_power:
         cpu_affinity: {{ n.other_cpus }}
         use_frame_desc: true
         buf: host_bb_beam_power_buffer{{ n.sfx }}
-        server_ip: 10.222.0.51
+        server_ip: {{ recv_ip }}
         server_port: {{ bb_power_port }}
         reconnect_time: 10
         drop_frames: true
@@ -340,7 +340,7 @@ send_bb_fixed_power:
         cpu_affinity: {{ n.other_cpus }}
         use_frame_desc: true
         buf: host_bb_fixed_power_buffer{{ n.sfx }}
-        server_ip: 10.222.0.51
+        server_ip: {{ recv_ip }}
         server_port: {{ bb_fixed_power_port }}
         reconnect_time: 10
         drop_frames: true
@@ -355,7 +355,7 @@ send_bb_pointing:
         cpu_affinity: {{ n.other_cpus }}
         use_frame_desc: true
         buf: host_bb_pointing_buffer{{ n.sfx }}
-        server_ip: 10.222.0.51
+        server_ip: {{ recv_ip }}
         server_port: {{ bb_pointing_port }}
         reconnect_time: 10
         drop_frames: true
