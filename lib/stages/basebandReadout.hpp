@@ -52,8 +52,10 @@ constexpr size_t TARGET_CHUNK_SIZE = 1024 * 1024;
  *         @buffer_metadata BasebandMetadata
  * @buffer beam_buf Optional. Takes the frames of a request with ``beamformed`` set, in place
  *                  of ``out_buf`` and in the same format, for basebandDumpBeamformer. Without
- *                  it such a request ends with an error.
- *         @buffer_format as ``out_buf``, with frames of the same size
+ *                  it such a request ends with an error. As for ``out_buf``, frames that
+ *                  find the buffer full are dropped, so it must hold what
+ *                  basebandDumpBeamformer has not yet taken of a dump.
+ *         @buffer_format as ``out_buf``
  *         @buffer_metadata BasebandMetadata
  *
  * @conf  num_elements          Int. The number of elements (i.e. inputs) in the

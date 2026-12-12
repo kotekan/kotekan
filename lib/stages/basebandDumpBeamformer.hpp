@@ -53,7 +53,10 @@
  * @conf bb_phase_lifetime_in_samples Int. How many FPGA samples one phase matrix covers.
  * @conf num_phase_frames             Int. How many phase matrices to keep. This must cover
  *                                    the baseband ring and the time a dump frame waits in
- *                                    ``in_buf``.
+ *                                    ``in_buf``, which is up to the time this stage takes
+ *                                    for a whole dump: a frame older than the kept phases
+ *                                    is dropped, with a warning, after basebandReadout has
+ *                                    reported the dump as done.
  * @conf beams                        Array of int, default all. The beams to form.
  * @conf phase_wait_s                 Float, default 10. How long a dump frame waits for
  *                                    phases that calcBBPhase has not made yet.
@@ -90,6 +93,9 @@ public:
                            std::int64_t frame_samples, std::int64_t sample0);
 
 private:
+    /// Keeps the phases and scales as they come, until shutdown
+    void keep_phases();
+
     /// Forms the beams of the dump frames
     void dump_thread();
 
