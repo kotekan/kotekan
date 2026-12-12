@@ -194,6 +194,8 @@ def audit(output, upchan_factor=None, first_seq=None, frequency_channels=None):
 def output_channels(config, name):
     """Ordered metadata for the populated slots, independent of the files being checked."""
     channels = value(config, "frequency_channels")
+    if name.endswith(("_positions", "_ids")):
+        return None
     if name.startswith("hfb"):
         return fine_channels(config, "upchan_hfb")
     if name.startswith("upchan_U"):
@@ -204,7 +206,7 @@ def output_channels(config, name):
     if name.startswith("frb1_U"):
         u = int(name.split("_")[1][1:])
         return [slot for slot in fine_channels(config) if slot[1] == u]
-    if name.startswith("frb") and not name.endswith(("_positions", "_ids")):
+    if name.startswith("frb"):
         return fine_channels(config)
     if name in (
         "voltage",
@@ -297,7 +299,7 @@ def audit_files(directory, var, config):
             lifetime = (
                 "bb_phase_lifetime_in_samples"
                 if name.startswith("bb")
-                else "frb2_weights_lifetime_in_samples"
+                else name.split("_")[0] + "_weights_lifetime_in_samples"
             )
             step = stride = value(config, lifetime)
         slots = output_channels(config, name)

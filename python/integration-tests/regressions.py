@@ -90,6 +90,32 @@ class Checks(unittest.TestCase):
         with self.assertRaisesRegex(kit.CheckFailed, "missing"):
             kit.audit_files(*args)
 
+    def test_hfb_positions(self):
+        name = "hfb2_beam_positions"
+        var = dict(first_fpga_seq_num=20, outputs=[name])
+        writer = dict(in_buf="buf", create_single_file=False, max_frames=1)
+        buf = dict(extents=[4, 2], dimnames=["R", "X/Y"], dimscalings=[1, 1])
+        config = dict(
+            frequency_channels=[0],
+            max_upchannelization_factor=2,
+            frb2_weights_lifetime_in_samples=64,
+            hfb2_weights_lifetime_in_samples=128,
+            buf=buf,
+            write_data={"write_" + name: writer},
+        )
+        with h5py.File(self.path / f"{name}.0.h5", "w") as f:
+            d = f.create_dataset(name, shape=buf["extents"], dtype="f4")
+            d.attrs.update(
+                dim_names=buf["dimnames"],
+                dim_scalings=buf["dimscalings"],
+                fpga_seq_num=23,
+                time_downsampling_fpga=128,
+            )
+        kit.audit_files(self.path, var, config)
+        config["hfb2_weights_lifetime_in_samples"] = 64
+        with self.assertRaisesRegex(kit.CheckFailed, "time_downsampling_fpga"):
+            kit.audit_files(self.path, var, config)
+
     def test_quarter_wave(self):
         prefix = self.path / "pathfinder_phases_n2"
         prefix.mkdir()
