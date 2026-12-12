@@ -13,7 +13,7 @@
 
 #include "fmt.hpp" // for format, join
 
-#include <algorithm>  // for max, min, sort, stable_sort, unique
+#include <algorithm>  // for lower_bound, max, min, sort, stable_sort, unique
 #include <chrono>     // for system_clock
 #include <ctime>      // for timespec
 #include <functional> // for bind
@@ -23,6 +23,7 @@
 #include <stdexcept>  // for runtime_error
 #include <string.h>   // for memcpy, memset
 #include <thread>     // for thread
+#include <utility>    // for swap
 
 using kotekan::basebandApiManager;
 using kotekan::basebandDumpStatus;
@@ -41,6 +42,7 @@ basebandBeamReadout::basebandBeamReadout(Config& config, const std::string& uniq
     _num_freq(config.get<int>(unique_name, "num_local_freq")),
     _num_frames_buffer(config.get<int>(unique_name, "num_frames_buffer")),
     _max_dump_samples(config.get_default<int64_t>(unique_name, "max_dump_samples", 1 << 30)),
+    _max_request_ahead_s(config.get_default<double>(unique_name, "max_request_ahead_s", 60.)),
     in_buf(get_buffer("in_buf")), out_buf(get_buffer("out_buf")),
     _num_samples(in_buf->frame_size / (4 * std::max(_num_beams * _num_freq, 1))),
     frame_seq(in_buf->num_frames),
@@ -220,6 +222,18 @@ bool basebandBeamReadout::open_dump(beamDump& dump) {
     }
     INFO("Received baseband beam dump request for event {:d}: beams {}", dump.event_id,
          fmt::join(dump.beams, ", "));
+    // Dump the beams of the request that the stage has, and name the others in the status
+    const auto unknown = std::lower_bound(dump.beams.begin(), dump.beams.end(), _num_beams);
+    if (unknown != dump.beams.end()) {
+        dump.note = fmt::format(fmt("Beams not in the stage: {}."),
+                                fmt::join(unknown, dump.beams.end(), ", "));
+        dump.beams.erase(unknown, dump.beams.end());
+    }
+    std::string no_beams;
+    if (dump.beams.empty())
+        std::swap(no_beams, dump.note);
+    const int64_t max_ahead_fpga =
+        _max_request_ahead_s * 1e9 / Telescope::instance().seq_length_nsec();
 
     int64_t first_frame, ring_start_fpga, ring_end_fpga;
     {
@@ -255,16 +269,15 @@ bool basebandBeamReadout::open_dump(beamDump& dump) {
                 std::chrono::system_clock::now());
         });
 
-        if (dump.beams.back() >= _num_beams)
+        if (!no_beams.empty())
+            end_frequency(dump, freq_idx, no_beams);
+        // The dispersion delay puts the low frequencies of a request ahead of the ring, and
+        // the readout waits for them. Data further ahead means a wrong start time.
+        else if (start_fpga - ring_end_fpga > max_ahead_fpga)
             end_frequency(dump, freq_idx,
-                          fmt::format(fmt("The stage has no beam {:d}."), dump.beams.back()));
-        // The lowest frequency of a dispersed signal is at most the ring's length behind
-        // the highest. Data further ahead means a wrong start time.
-        else if (start_fpga - ring_end_fpga > _num_samples * _num_frames_buffer)
-            end_frequency(dump, freq_idx,
-                          "Requested data is further ahead than the buffer is long.");
+                          "Requested data is further ahead than max_request_ahead_s.");
     }
-    return dump.beams.back() < _num_beams;
+    return no_beams.empty();
 }
 
 bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx) {
@@ -293,9 +306,7 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
         const int64_t last = std::min(freq.end_fpga - frame_fpga_seq, _num_samples);
         if (last <= first) {
             // The frame is past the dump, and so the rest of the dump was not in the ring
-            end_frequency(dump, freq_idx,
-                          freq.num_copied ? "Samples of the dump were not in the ring."
-                                          : "No data captured.");
+            end_frequency(dump, freq_idx, freq.num_copied ? "" : "No data captured.");
             break;
         }
 
@@ -327,8 +338,6 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
             const timespec time0 = Telescope::instance().to_time(freq.time0_fpga);
             freq.time0_ctime = ts_to_double(time0);
             freq.time0_ctime_offset = (time0.tv_nsec - fmod(freq.time0_ctime, 1.) * 1e9) / 1e9;
-        } else if (frame_fpga_seq + first > freq.next_fpga) {
-            freq.gap = true;
         }
 
         for (int i = 0; i < num_beams; ++i) {
@@ -358,31 +367,32 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
         freq.next_fpga = frame_fpga_seq + last;
         ++freq.next_frame;
         if (freq.next_fpga >= freq.end_fpga)
-            end_frequency(dump, freq_idx,
-                          freq.gap ? "Samples of the dump were not in the ring." : "");
+            end_frequency(dump, freq_idx, "");
     }
     return true;
 }
 
 void basebandBeamReadout::end_frequency(beamDump& dump, const uint32_t freq_idx,
-                                        const std::string& reason) {
+                                        const std::string& error) {
     freqDump& freq = dump.freqs[freq_idx];
     freq.done = true;
-    if (!reason.empty()) {
+    std::string reason = error;
+    if (error.empty() && freq.num_copied < freq.end_fpga - freq.start_fpga)
+        reason = "Samples of the dump were not in the ring.";
+    if (!dump.note.empty())
+        reason += (reason.empty() ? "" : " ") + dump.note;
+    if (!error.empty())
         ++dump.num_errors;
+    if (!reason.empty())
         DEBUG("Baseband beam dump of event {:d}, freq {:d}: {:s}", dump.event_id,
               freq_ids[freq_idx], reason);
-    }
     freq.manager->update(*freq.status, [&](basebandDumpStatus& status) {
-        if (reason.empty()) {
-            status.state = basebandDumpStatus::State::DONE;
-        } else {
-            status.state = basebandDumpStatus::State::ERROR;
-            status.reason = reason;
-        }
+        status.state =
+            error.empty() ? basebandDumpStatus::State::DONE : basebandDumpStatus::State::ERROR;
+        status.reason = reason;
         status.finished = std::make_shared<std::chrono::system_clock::time_point>(
             std::chrono::system_clock::now());
     });
-    readout_counter.labels({std::to_string(freq_ids[freq_idx]), reason.empty() ? "done" : "error"})
+    readout_counter.labels({std::to_string(freq_ids[freq_idx]), error.empty() ? "done" : "error"})
         .inc();
 }

@@ -62,7 +62,8 @@ public:
     int32_t num_elements;
 
     /// The beam of a frame of basebandBeamReadout, -1 for a frame of inputs. The byte
-    /// format has it plus 1, so that the 0 of a file from before it reads as inputs.
+    /// format has it plus 1, so that the 0 of a file from before it reads as inputs. Files
+    /// from before the format set its padding to 0 can have any value here.
     int32_t beam;
 };
 
