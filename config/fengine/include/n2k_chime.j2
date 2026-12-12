@@ -92,6 +92,16 @@ host_n2_vis_buffer:
 
 # Visibility matrix and eigendecomposition
 
+# The eigendecomposition reads this through run_vis_valve, so a slow eigendecomposition drops
+# frames instead of stalling the correlator
+host_n2_vis_valved_buffer:
+    kotekan_buffer: N2
+    n2_layout: "FullUpperTri"
+    num_elements: n2k_correlation_num_elements
+    num_frames: buffer_depth * num_frequencies
+    num_ev: 0
+    metadata_pool: n2_pool
+
 num_ev_to_calculate: 4
 
 vis_pool:
@@ -204,11 +214,16 @@ run_N2_accumulate:
     in_rfiframemask_buf: host_n2k_rfiframemask_buffer
     out_buf: host_n2_vis_buffer
 
+run_vis_valve:
+    kotekan_stage: Valve
+    in_buf: host_n2_vis_buffer
+    out_buf: host_n2_vis_valved_buffer
+
 eigencalc:
     kotekan_stage: EigenN2Iter
     num_blaze_workers: 3
     num_ev: num_ev_to_calculate
-    in_buf: host_n2_vis_buffer
+    in_buf: host_n2_vis_valved_buffer
     out_buf: eig_buffer
     failed_buf: failed_buffer
     # Convergence config from chime science run

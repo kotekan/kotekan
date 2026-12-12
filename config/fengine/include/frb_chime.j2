@@ -160,6 +160,9 @@ run_process_frb1_U16_phase:
     kotekan_stage: processFRBFeedGains
     upchan_factor: 16
     conjugate_gains: true
+    # As in production: compensates the upchannelizer gain 4 (include/upchan_chime.j2) and keeps
+    # the FRB intensities within float16
+    scaling_factor: 1.0 / 128.
     gain_buffers:
       - host_frb1_phase_buffer
     in_mask_buf: host_bf_mask_buffer

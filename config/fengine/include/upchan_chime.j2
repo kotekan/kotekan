@@ -73,7 +73,8 @@ host_upchan_U16_voltage_ringbuffer:
 
 # The PFB bandpass correction of production: the coefficients of commit 00a332717 "correction
 # upchan bandpass (#395)" describe intensities, so take their square root for voltages, in
-# reversed order.
+# reversed order. The factor 4, as in production, puts the 4-bit output at about 1.5 LSB rms;
+# run_process_frb1_U16_phase (include/frb_chime.j2) scales the FRB intensities back down.
 run_set_upchan_U16_gain:
     kotekan_stage: setUpchanGain
     upchan_factor: 16
@@ -82,7 +83,7 @@ run_set_upchan_U16_gain:
                           0.89386546, 0.95477358, 0.98662733, 0.99942558,
                           0.99988676, 0.98905127, 0.95874124, 0.90094667,
                           0.81113021, 0.6999944, 0.59367968, 0.52614263] %}
-    upchan_gain: [{% for i in range(16) %}{{ 1.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
+    upchan_gain: [{% for i in range(16) %}{{ 4.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
     upchan_gain_buffer: host_upchan_U16_gain_buffer
     metadata_source:
 {% for id in range(16) %}   # num_frequencies = 16
