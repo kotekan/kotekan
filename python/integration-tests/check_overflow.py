@@ -267,6 +267,13 @@ def check_full_scale(intensity, expected, direct, samples):
     )
 
 
+def check_illuminated(data, illuminated):
+    """Require power in a beam at every illuminated frequency and time."""
+    require(illuminated.any(), "frb2_beams: no illuminated frequencies")
+    peak = data.max(axis=1)[:, illuminated, :]
+    require((peak > 0).all(), "frb2_beams: missing response in an illuminated slot")
+
+
 def check_frb(out_dir, var, config, powers, results, failures):
     SEQ0 = var["first_fpga_seq_num"]
     t_star = upchan_t_star(config)
@@ -289,7 +296,8 @@ def check_frb(out_dir, var, config, powers, results, failures):
     results.append(line)
 
     require(peak > 0, "frb1_beams: no power")
-    if var["sources"][0]["tone_cycles_per_frame"] == 0:
+    constant = var["sources"][0]["tone_cycles_per_frame"] == 0
+    if constant:
         factor = np.atleast_1d(frb1.attr("freq_upchan_factor"))
         index = np.atleast_1d(frb1.attr("freq_upchan_index"))
         expected = np.empty(len(factor))
@@ -304,6 +312,8 @@ def check_frb(out_dir, var, config, powers, results, failures):
     audit(frb2, first_seq=SEQ0 + t_star)
     data = used_channels(frb2, 2)
     coarse = np.atleast_1d(frb2.attr("coarse_freq"))
+    if constant:
+        check_illuminated(data, expected > 0)
     for channel in np.unique(coarse):
         require(
             (data[:, :, coarse == channel].max(axis=(1, 2)) > 0).all(),

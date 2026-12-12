@@ -265,6 +265,15 @@ class Checks(unittest.TestCase):
                     data * factor, peak, np.array([True, False]), 192
                 )
 
+    def test_missing_slot(self):
+        data = np.ones((1, 2, 3, 4))
+        illuminated = np.array([True, True, False])
+        data[:, :, 2, :] = 0
+        check_overflow.check_illuminated(data, illuminated)
+        data[:, :, 1, -1] = 0
+        with self.assertRaisesRegex(kit.CheckFailed, "missing response"):
+            check_overflow.check_illuminated(data, illuminated)
+
     def test_lifetimes(self):
         noise = np.tile([0.001, 0, -0.001, 0], 4)
 
