@@ -63,6 +63,8 @@
  * @conf samples_per_data_set Int. Hops per frame (8192).
  * @conf samples_per_hop Int. Samples per hop: the tiles' clock unit over the frames' (16384).
  * @conf frames_per_bin  Int. Frames per output bin (512, 21.5 s).
+ * @conf every_frames    Int. Add one frame in this many, on the absolute frame count (1); the
+ *                      others are released without arithmetic.
  */
 class GnssN2RowsSubtract : public kotekan::Stage {
 public:
@@ -109,7 +111,7 @@ private:
     size_t ntri;
     int num_elements, num_local_freq, n_live, hops_per_record, samples_per_data_set;
     int64_t samples_per_hop;
-    int frames_per_bin;
+    int frames_per_bin, every_frames;
     size_t out_bytes;
     std::vector<uint32_t> xtab;
 

@@ -123,6 +123,7 @@ inline void project_off(int n, int k, const float* qr, const float* qi, int m, f
             const float* ai = qi + (size_t)l * n;
             // q^H u
             float sr = 0.0f, si = 0.0f;
+#pragma omp simd reduction(+ : sr, si)
             for (int i = 0; i < n; ++i) {
                 sr += ar[i] * xr[i] + ai[i] * xi[i];
                 si += ar[i] * xi[i] - ai[i] * xr[i];

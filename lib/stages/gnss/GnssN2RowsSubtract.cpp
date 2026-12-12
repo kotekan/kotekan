@@ -34,6 +34,7 @@ GnssN2RowsSubtract::GnssN2RowsSubtract(Config& config, const std::string& unique
     samples_per_data_set(config.get<int>(unique_name, "samples_per_data_set")),
     samples_per_hop(config.get_default<int64_t>(unique_name, "samples_per_hop", 16384)),
     frames_per_bin(config.get_default<int>(unique_name, "frames_per_bin", 512)),
+    every_frames(config.get_default<int>(unique_name, "every_frames", 1)),
     frames_total(Metrics::instance().add_counter("kotekan_gnss_rows_subtract_frames_total",
                                                  unique_name, {"result"})),
     vectors_gauge(Metrics::instance().add_gauge("kotekan_gnss_rows_subtract_vectors", unique_name)),
@@ -56,10 +57,11 @@ GnssN2RowsSubtract::GnssN2RowsSubtract(Config& config, const std::string& unique
         if (row_fids[r].size() != rows[r].channels.size())
             FATAL_ERROR("GnssN2RowsSubtract: row_freq_ids[{:d}] has {:d} channels, {:s} {:d}", r,
                         row_fids[r].size(), rows[r].name, rows[r].channels.size());
-    if (frames_per_bin < 1 || samples_per_hop < 1 || hops_per_record < 1
+    if (frames_per_bin < 1 || every_frames < 1 || samples_per_hop < 1 || hops_per_record < 1
         || samples_per_data_set % hops_per_record != 0)
         FATAL_ERROR("GnssN2RowsSubtract: frames_per_bin, samples_per_hop and hops_per_record must "
-                    "be positive, and hops_per_record divide samples_per_data_set");
+                    "be positive, as every_frames, and hops_per_record divide "
+                    "samples_per_data_set");
     xtab = gnss_n2proj::extract_table(gnss_n2proj::Layout{num_elements}, stations);
 
     live_buf = get_buffer("live_buf");
@@ -357,7 +359,9 @@ void GnssN2RowsSubtract::main_thread() {
                 break;
             bin = b;
         }
-        if (L.src_seq < 0 || !have_b)
+        if ((L.seq / samples_per_data_set) % every_frames != 0)
+            frames_total.labels({"skipped"}).inc();
+        else if (L.src_seq < 0 || !have_b)
             frames_total.labels({"no_basis"}).inc();
         else if (!have_r)
             frames_total.labels({"no_rows"}).inc();
