@@ -78,6 +78,19 @@ def rename(name):
     raise ValueError("site_render: no rename rule for %s" % name)
 
 
+# A unit's dependency directives: a dropped unit (NODE.yaml drop_units) must not stay pulled in by another unit (the
+# target's Wants); an emptied directive goes whole, since a bare "Wants=" would reset the list.
+DEPS = re.compile(r"^(Wants|Requires|After|Before|BindsTo|PartOf)=(.*)$", re.M)
+
+
+def drop_refs(txt, names):
+    """txt with the units `names` taken out of its dependency directives."""
+    def keep(m):
+        units = [u for u in m.group(2).split() if u not in names]
+        return "%s=%s" % (m.group(1), " ".join(units)) if units else ""
+    return DEPS.sub(keep, txt)
+
+
 UNIT_REF = re.compile(r"\b(gnss-[A-Za-z0-9_-]+(?:@[A-Za-z0-9_%]*)?\.(?:service|timer|target)|gnss\.target|"
                       r"(?:gw|cs)-[A-Za-z0-9_-]+\.(?:service|timer))\b")
 
@@ -127,6 +140,7 @@ class Render:
     def unit(self, f):
         txt = self.paths(open(os.path.join(SRC, "systemd", f)).read())
         txt = UNIT_REF.sub(lambda m: rename(m.group(1)), txt)
+        txt = drop_refs(txt, {rename(d) for d in self.node.get("drop_units") or []})
         txt = re.sub(r"taskset -c ([0-9,]+)", lambda m: "taskset -c " + ",".join(self.cores(m.group(1))), txt)
         txt, n_push = PUSH.subn("", txt)
         notes = ["Rendered by drao/site_render.py from ../systemd/%s for %s." % (f, self.node["node"])]
@@ -153,6 +167,15 @@ class Render:
                              flags=re.M)
             if n:
                 notes.append("--site-stream is NODE.yaml's gw_seed_stream: CHORD's GuoWang locks seed the site's table.")
+        if f == "gnss-kotekan.service":
+            # kotekan places sample 0 from the system clock once, at start: wait for chrony (synced, under
+            # 5 ms left to correct; up to 10 min, then start anyway). After cx40's 12-11 reboot it started
+            # before chrony's first NTP sample, and the long-code chains (L2C CL, GLONASS L2P) never locked.
+            txt, n = re.subn(r"^(ExecStart=)", "ExecStartPre=-/usr/bin/chronyc waitsync 120 0.005 0 5\nTimeoutStartSec=900\n\\1",
+                             txt, count=1, flags=re.M)
+            if n != 1:
+                raise SystemExit("site_render: no ExecStart in %s for the chrony wait" % f)
+            notes.append("Waits for chrony to sync before kotekan places sample 0.")
         if "mirror_clock.py" in txt:
             txt = re.sub(r"^(ExecStart=.*mirror_clock\.py)", r"\1 --unit sa-kotekan", txt, flags=re.M)
             notes.append("--unit is the site's kotekan unit: mirror_clock ignores obs rows from before its start.")
