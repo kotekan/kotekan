@@ -1300,6 +1300,22 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
         check_close_float(atan2(tel_phases.at(i).imag(), tel_phases.at(i).real()),
                           test_phases4.at(i), 1.0e-7, 1.0e-5, "tel_phase4", "test_phase4");
     }
+
+    // An even Nyquist zone conjugates the signal, which reverses the fringe rate.
+    // Zone 2 at the default 3.2 GS/s covers 1600–3200 MHz; keep the science band inside it.
+    json_config["telescope"]["nyquist_zone"] = 2;
+    json_config["telescope"]["min_science_freq_MHz"] = 2000.0;
+    json_config["telescope"]["max_science_freq_MHz"] = 3000.0;
+
+    const CHORDTelescope& tel5 = get_telescope(json_config);
+    feed_pos_m = tel5.get_feed_positions_m(8, ElementOrder::CHORDBeamformer);
+    tel5.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, tel_phases);
+
+    for (int i = 0; i < 8; i++) {
+        check_close_float(std::norm(tel_phases.at(i)), 1.0, 1.0e-12, 1.0e-12, "|e^i*phase|", "1");
+        check_close_float(atan2(tel_phases.at(i).imag(), tel_phases.at(i).real()),
+                          -test_phases4.at(i), 1.0e-7, 1.0e-5, "tel_phase5", "-test_phase4");
+    }
 }
 
 /*
