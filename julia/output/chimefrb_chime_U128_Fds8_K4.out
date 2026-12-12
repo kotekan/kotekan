@@ -1,0 +1,133 @@
+[Creating chimefrb kernel...]
+[Done creating chimefrb kernel]
+CHIME FRB beamformer
+Compiling kernel...
+Allocating input data...
+   Fixed kernel parameters:
+       Fbar:   2048   (number of input frequencies)
+       Fds:    8   (frequency downsampling factor)
+       Tbar:   512   (maximum number of input time samples)
+       Ttilde: 1024   (maximum number of output time samples)
+       Tds:    3   (downsampling factor)
+    Dynamic kernel parameters:
+    Tbarmin:   0   (input time samples)
+    Tbarmax:   126
+    Ttildemin: 0   (output time samples)
+    Ttildemax: 42
+Setting up input data...
+Copying data from CPU to GPU...
+Running kernel...
+Copying data back from GPU to CPU...
+Done.
+CHIME FRB beamformer
+Compiling kernel...
+Allocating input data...
+   Fixed kernel parameters:
+       Fbar:   2048   (number of input frequencies)
+       Fds:    8   (frequency downsampling factor)
+       Tbar:   512   (maximum number of input time samples)
+       Ttilde: 1024   (maximum number of output time samples)
+       Tds:    3   (downsampling factor)
+    Dynamic kernel parameters:
+    Tbarmin:   0   (input time samples)
+    Tbarmax:   126
+    Ttildemin: 0   (output time samples)
+    Ttildemax: 42
+Setting up input data...
+freq_out = 103
+dstime = 2
+events = [(824, 8), (825, 6), (826, 7), (827, 6), (828, 6), (829, 8), (830, 6), (831, 6)]
+polr = 0
+Δp = 275
+Δq = 7
+Wgain = -0.3336474f0 + 0.5334988f0im
+polr = 1
+Δp = 217
+Δq = 7
+Wgain = 0.48779783f0 + 0.7232081f0im
+freq = 824
+time = 8
+polr = 0
+p0 = 294
+q0 = 3
+freq = 824
+time = 8
+polr = 1
+p0 = 8
+q0 = 3
+freq = 825
+time = 6
+polr = 0
+p0 = 325
+q0 = 0
+freq = 825
+time = 6
+polr = 1
+p0 = 218
+q0 = 4
+freq = 826
+time = 7
+polr = 0
+p0 = 226
+q0 = 4
+freq = 826
+time = 7
+polr = 1
+p0 = 441
+q0 = 4
+freq = 827
+time = 6
+polr = 0
+p0 = 392
+q0 = 1
+freq = 827
+time = 6
+polr = 1
+p0 = 44
+q0 = 2
+freq = 828
+time = 6
+polr = 0
+p0 = 98
+q0 = 0
+freq = 828
+time = 6
+polr = 1
+p0 = 460
+q0 = 3
+freq = 829
+time = 8
+polr = 0
+p0 = 362
+q0 = 7
+freq = 829
+time = 8
+polr = 1
+p0 = 477
+q0 = 6
+freq = 830
+time = 6
+polr = 0
+p0 = 502
+q0 = 3
+freq = 830
+time = 6
+polr = 1
+p0 = 35
+q0 = 5
+freq = 831
+time = 6
+polr = 0
+p0 = 22
+q0 = 2
+freq = 831
+time = 6
+polr = 1
+p0 = 253
+q0 = 6
+Copying data from CPU to GPU...
+Running kernel...
+Copying data back from GPU to CPU...
+Checking results...
+Self-test passed.
+Done.

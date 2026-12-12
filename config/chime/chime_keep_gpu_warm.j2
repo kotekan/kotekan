@@ -249,17 +249,26 @@ n2k_counts_triangle_size: n2k_counts_blocksize * n2k_counts_blocksize * n2k_coun
 
 # The largest upchannelization factor used in this run. All upchannelizers delay their
 # output so that it is aligned in time with that of the largest factor.
-max_upchannelization_factor: 16
+max_upchannelization_factor: 128
 # The L1 receiver requires the FRB output to begin at a multiple of 3*samples_per_data_set FPGA
 # samples. The upchannelizers round their output delay up to a multiple of this, so the dpdk
 # alignment must be a multiple of it as well.
 upchan_output_alignment: 3 * samples_per_data_set
 
+# The FRB chain upchannelizes by 128, and the FRB1 beamformer sums groups of 8 adjacent fine
+# channels. The FRB output thus has the channels of an upchannelization factor of 16.
+
 # UpchannelizationSchedule (used by setUpchanGain) expects these in the root level of the config tree.
-upchan_factors: [16]
+upchan_factors: [128]
 # ranges are [min, max)
 upchan_channel_ranges:
-    16: [0, 2048]
+    128: [0, 2048]
+
+# The schedule of the FRB output channels (used by cudaCalcFRB2Weights)
+frb_output_schedule:
+    upchan_factors: [16]
+    upchan_channel_ranges:
+        16: [0, 2048]
 
 # cudaQuantize requires `frb_num_output_times` to be a multiple of 256
 frb_num_output_times: 256
@@ -268,8 +277,8 @@ frb_downsampling_factor: 24 * 16 # 384
 
 # The FRB1 beamforming weights are valid for this many input samples. process_frb1_U16_phase
 # emits one set of weights per bad feed mask frame, so this has to be the mask's lifetime. The
-# U = 16 FRB1 kernel processes multiples of 16 * (384 / 16) = 384 input samples, so it also
-# has to be a multiple of 384.
+# FRB1 kernel processes multiples of 128 * (384 / 128) = 384 input samples, so it also has to
+# be a multiple of 384.
 frb1_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
 
 # The FRB2 beamforming weights are valid for this many input samples. This must be a multiple
@@ -283,7 +292,12 @@ frb2_weights_lifetime_in_samples: 240 * frb_num_output_times * frb_downsampling_
 # bytes (2 GiB).
 frb2_weights_ring_depth: 2
 
-# The GPU-local (not global) channel index range for each upchannelization factor
+# The GPU-local (not global) channel index range of the upchannelizer
+upchan_U128_max_num_channels: 16
+upchan_U128_min_channel: 0
+upchan_U128_max_channel: 16
+
+# The GPU-local channel index range of the FRB output and the FRB1 weights, in channels of U = 16
 
 # actual = 16, scaled = 256
 factor_upchan_out: 16
@@ -1162,21 +1176,20 @@ numa_{{ numa }}:
     # Upchanneling Gains
     # Per-frequency real multiplier for each upchannelized frequency. This is _not_
     # the complex feed gains
-    host_upchan_U16_gain_buffer{{ numa_sfx }}:
+    host_upchan_U128_gain_buffer{{ numa_sfx }}:
         kotekan_buffer: ndarray
         num_frames: 1
-        # TODO: check if factor_upchan_out was the correct 16 to use here
         value_type: float16
-        extents: [upchan_U16_max_num_channels * 16]
+        extents: [upchan_U128_max_num_channels * 128]
         quantity_name: "G"
         dimnames: ["Fbar"]
         dimscalings: [1]
         metadata_pool: main_pool{{ numa_sfx }}
 
     # Upchannelized voltages
-    host_upchan_U16_voltage_ringbuffer{{ numa_sfx }}:
+    host_upchan_U128_voltage_ringbuffer{{ numa_sfx }}:
         kotekan_buffer: ring
-        ring_buffer_size: gpu_buffer_depth * num_dishes * num_polarizations * (upchan_U16_max_num_channels * factor_upchan_out) * (samples_per_data_set / factor_upchan_out)
+        ring_buffer_size: gpu_buffer_depth * num_dishes * num_polarizations * (upchan_U128_max_num_channels * 128) * (samples_per_data_set / 128)
         metadata_pool: main_pool{{ numa_sfx }}
 
     # Beam locations, one frame per frb2_weights_lifetime_in_samples input samples
@@ -1238,9 +1251,9 @@ numa_{{ numa }}:
 
     # Packet loss masks
 
-    host_upchan_U16_expanded_pl_mask_ringbuffer{{ numa_sfx }}:
+    host_upchan_U128_expanded_pl_mask_ringbuffer{{ numa_sfx }}:
         kotekan_buffer: ring
-        ring_buffer_size: gpu_buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U16_max_num_channels * (samples_per_data_set / 64 / 16)
+        ring_buffer_size: gpu_buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U128_max_num_channels * (samples_per_data_set / 64 / 128)
         metadata_pool: main_pool{{ numa_sfx }}
 
     # The packet loss mask of the FRB1 beams, one byte (1 = valid) per sample and frequency
@@ -1283,21 +1296,24 @@ numa_{{ numa }}:
 
     # Stages
 
-    run_set_upchan_U16_gain:
+    run_set_upchan_U128_gain:
         kotekan_stage: setUpchanGain
-        upchan_factor: factor_upchan_out
-        upchan_max_num_channels: upchan_U16_max_num_channels
+        upchan_factor: 128
+        upchan_max_num_channels: upchan_U128_max_num_channels
         # PFB bandpass correction: the coefficients of commit 00a332717
-        # "correction upchan bandpass (#395)" describe intensities, so take their
-        # square root for voltages; reversed order because of the inverted
-        # counting of the sub-frequencies.  The factor 4 is compensated in
-        # process_frb1_U16_phase.
+        # "correction upchan bandpass (#395)" describe intensities at the centres
+        # of the 16 channels of U = 16, so interpolate them linearly to the 128
+        # channels of U = 128 (extrapolating at the edges) and take their square
+        # root for voltages; reversed order because of the inverted counting of
+        # the sub-frequencies.  upchan.jl's gain for noise scales as 1/sqrt(U), so
+        # 4 * sqrt(8) matches the gain 4 of U = 16, about 1.5 LSB rms in the 4-bit
+        # output; gain 1 leaves it at 0.4 LSB and loses a third of the FRB S/N.
 {%- set upchan_bandpass = [0.52225748, 0.58330915, 0.6868705, 0.80121821,
                            0.89386546, 0.95477358, 0.98662733, 0.99942558,
                            0.99988676, 0.98905127, 0.95874124, 0.90094667,
-                           0.81113021, 0.6999944, 0.59367968, 0.52614263] %}
-        upchan_gain: [{% for i in range(16) %}{{ 1.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
-        upchan_gain_buffer: host_upchan_U16_gain_buffer{{ numa_sfx }}
+                           0.81113021, 0.6999944, 0.59367968, 0.52614263] | reverse | list %}
+        upchan_gain: [{% for u in range(128) %}{% set x = (u + 0.5) / 8 - 0.5 %}{% set i = [[x | int, 0] | max, 14] | min %}{{ (128 / (upchan_bandpass[i] + (x - i) * (upchan_bandpass[i + 1] - upchan_bandpass[i]))) ** 0.5 }}{{ ", " if not loop.last }}{% endfor %}]
+        upchan_gain_buffer: host_upchan_U128_gain_buffer{{ numa_sfx }}
         # The frequencies of this domain (in GPU buffer order) are taken from
         # the metadata of the first frame of each of these buffers.
         metadata_source:
@@ -1305,7 +1321,7 @@ numa_{{ numa }}:
             - host_voltage_buffer{{ numa_sfx }}_{{ id }}
 {%- endfor %}
 
-    run_upchan_pl_U16:
+    run_upchan_pl_U128:
        kotekan_stage: cudaProcess
        buffer_depth: gpu_buffer_depth
        frame_arrival_period: network_frame_arrival_period
@@ -1313,18 +1329,18 @@ numa_{{ numa }}:
        in_buffers:
            host_pl_expanded_mask_ringbuffer: host_pl_expanded_mask_ringbuffer{{ numa_sfx }}
        out_buffers:
-           host_upchan_U16_expanded_pl_mask_ringbuffer: host_upchan_U16_expanded_pl_mask_ringbuffer{{ numa_sfx }}
+           host_upchan_U128_expanded_pl_mask_ringbuffer: host_upchan_U128_expanded_pl_mask_ringbuffer{{ numa_sfx }}
        commands:
        - name: cudaPLMaskUpchannelizer
          expanded_pl_mask_name: pl_expanded_mask
-         upchannelized_expanded_pl_mask_name: upchan_U16_expanded_pl_mask
+         upchannelized_expanded_pl_mask_name: upchan_U128_expanded_pl_mask
          num_frequencies: num_freq_gpu_buf
-         upchannelization_factor: 16
-         num_frequencies_out: upchan_U16_max_num_channels
-         Fmin: upchan_U16_min_channel
-         Fmax: upchan_U16_max_channel
+         upchannelization_factor: 128
+         num_frequencies_out: upchan_U128_max_num_channels
+         Fmin: upchan_U128_min_channel
+         Fmax: upchan_U128_max_channel
 
-    run_upchan_U16:
+    run_upchan_U128:
         kotekan_stage: cudaProcess
         buffer_depth: gpu_buffer_depth
         # maybe? Depends on the chunking of the previous stage
@@ -1332,21 +1348,21 @@ numa_{{ numa }}:
         num_times: samples_per_data_set
         in_buffers:
             host_xposed_voltage_ringbuffer: host_xposed_voltage_ringbuffer{{ numa_sfx }}
-            host_upchan_U16_gain_buffer: host_upchan_U16_gain_buffer{{ numa_sfx }}
+            host_upchan_U128_gain_buffer: host_upchan_U128_gain_buffer{{ numa_sfx }}
         out_buffers:
-            host_upchan_U16_voltage_ringbuffer: host_upchan_U16_voltage_ringbuffer{{ numa_sfx }}
+            host_upchan_U128_voltage_ringbuffer: host_upchan_U128_voltage_ringbuffer{{ numa_sfx }}
         commands:
         - name: cudaInputData
           do_once: true
-          in_buf: host_upchan_U16_gain_buffer
-          gpu_mem: upchan_U16_gain_buffer
+          in_buf: host_upchan_U128_gain_buffer
+          gpu_mem: upchan_U128_gain_buffer
         - name: cudaSyncInput
-        - name: cudaUpchannelizer_chime_U16_K4
+        - name: cudaUpchannelizer_chime_U128_K4
           voltage_name: xposed_voltage
-          upchan_U16_gain_name: upchan_U16_gain
-          upchan_U16_voltage_name: upchan_U16_voltage
-          Fmin: upchan_U16_min_channel
-          Fmax: upchan_U16_max_channel
+          upchan_U128_gain_name: upchan_U128_gain
+          upchan_U128_voltage_name: upchan_U128_voltage
+          Fmin: upchan_U128_min_channel
+          Fmax: upchan_U128_max_channel
         - name: cudaSyncOutput
 
     # FRB 1
@@ -1369,7 +1385,9 @@ numa_{{ numa }}:
         upchan_factor: factor_upchan_out
         frb1_swap_MN: true
         conjugate_gains: true
-        scaling_factor: 1.0
+        # As on chime/upgrade: with the upchannelizer gain 4 * sqrt(8) this keeps the FRB
+        # intensities of bright sources such as Cyg A within float16
+        scaling_factor: 1.0 / 128.
         gain_buffers:
           - host_frb1_phase_buffer{{ numa_sfx }}
         # This reads the mask on the host side, as a flat array of num_elements
@@ -1379,7 +1397,7 @@ numa_{{ numa }}:
 
     # Send the weights to their GPU ringbuffer. One set of weights covers
     # frb1_phase_lifetime_in_samples input samples, so this runs far less often
-    # than run_frb1_U16.
+    # than run_frb1_U128.
     run_send_frb1_U16_phase:
         kotekan_stage: cudaProcess
         buffer_depth: gpu_buffer_depth
@@ -1397,43 +1415,44 @@ numa_{{ numa }}:
           signal_buf: host_frb1_U16_phase_ringbuffer
           gpu_mem_output: frb1_U16_phase_buffer
 
-    run_frb1_U16:
+    run_frb1_U128:
         kotekan_stage: cudaProcess
         buffer_depth: gpu_buffer_depth
         # maybe? Depends on the chunking of the previous stage
         frame_arrival_period: network_frame_arrival_period
         num_times: samples_per_data_set
         in_buffers:
-            host_upchan_U16_voltage_ringbuffer: host_upchan_U16_voltage_ringbuffer{{ numa_sfx }}
+            host_upchan_U128_voltage_ringbuffer: host_upchan_U128_voltage_ringbuffer{{ numa_sfx }}
             host_frb1_U16_phase_ringbuffer: host_frb1_U16_phase_ringbuffer{{ numa_sfx }}
         out_buffers:
             host_frb1_beams_ringbuffer: host_frb1_beams_ringbuffer{{ numa_sfx }}
         commands:
-        - name: cudaCHIMEFRBBeamformer_chime_U16_K4
-          voltage_name: upchan_U16_voltage
+        - name: cudaCHIMEFRBBeamformer_chime_U128_Fds8_K4
+          voltage_name: upchan_U128_voltage
           frb_phase_name: frb1_U16_phase
           frb_beamgrid_name: frb1_beams
 
     # The packet loss mask of the FRB1 beams. An FRB1 output sample is valid only if all input
     # samples it depends on are valid.
-    run_frb1_pl_U16:
+    run_frb1_pl_U128:
        kotekan_stage: cudaProcess
        buffer_depth: gpu_buffer_depth
        frame_arrival_period: network_frame_arrival_period
        num_times: samples_per_data_set
        in_buffers:
-           host_upchan_U16_expanded_pl_mask_ringbuffer: host_upchan_U16_expanded_pl_mask_ringbuffer{{ numa_sfx }}
+           host_upchan_U128_expanded_pl_mask_ringbuffer: host_upchan_U128_expanded_pl_mask_ringbuffer{{ numa_sfx }}
        out_buffers:
            host_frb1_pl_mask_ringbuffer: host_frb1_pl_mask_ringbuffer{{ numa_sfx }}
        commands:
        - name: cudaPLMaskFRB1
-         pl_mask_name: upchan_U16_expanded_pl_mask
+         pl_mask_name: upchan_U128_expanded_pl_mask
          frb1_pl_mask_name: frb1_pl_mask
-         num_frequencies: upchan_U16_max_num_channels
-         upchannelization_factor: 16
-         downsampling_factor: frb_downsampling_factor / 16
+         num_frequencies: upchan_U128_max_num_channels
+         upchannelization_factor: 128
+         downsampling_factor: frb_downsampling_factor / 128
+         frequency_downsampling_factor: 8
          Fmin: 0
-         Fmax: upchan_U16_max_channel - upchan_U16_min_channel
+         Fmax: upchan_U128_max_channel - upchan_U128_min_channel
          Fbar_out_min: upchan_U16_min_output_channel
          Fbar_out_max: upchan_U16_max_output_channel
          num_output_frequencies: upchan_U16_max_num_output_channels
@@ -1497,6 +1516,7 @@ numa_{{ numa }}:
           gpu_mem: frb2_beam_positions_buffer
         - name: cudaSyncInput
         - name: cudaCalcFRB2Weights
+          upchannelization_schedule_name: /frb_output_schedule
           frb2_num_frequencies: upchan_U16_max_num_output_channels
           frb1_swap_MN: true # yes, this is used by FRB 2
           frb2_beam_positions_name: frb2_beam_positions
