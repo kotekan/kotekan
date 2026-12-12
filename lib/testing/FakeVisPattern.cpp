@@ -501,6 +501,9 @@ void PointSourceVisPattern::fill(VisFrameView& frame) {
     frame.rfi_total = n_rfi_ticks;
 
     const Telescope& tel = Telescope::instance();
+    // An even Nyquist zone conjugates the voltages, and so the visibilities (see
+    // Telescope::nyquist_zone)
+    const double zone_sign = tel.nyquist_zone() % 2 ? +1 : -1;
 
     uint32_t num_elements = frame.num_elements;
     uint32_t num_dishes = num_elements / 2;
@@ -560,7 +563,7 @@ void PointSourceVisPattern::fill(VisFrameView& frame) {
             }
 
             frame.vis[ind] = {(float)(power_r * cp - power_i * sp),
-                              (float)(power_r * sp + power_i * cp)};
+                              (float)(zone_sign * (power_r * sp + power_i * cp))};
             ind++;
         }
     }
@@ -575,6 +578,9 @@ void PointSourceVisPattern::fill(N2FrameView& frame) {
     frame._metadata->n_pl_fpga_ticks = n_lost_ticks;
 
     const Telescope& tel = Telescope::instance();
+    // An even Nyquist zone conjugates the voltages, and so the visibilities (see
+    // Telescope::nyquist_zone)
+    const double zone_sign = tel.nyquist_zone() % 2 ? +1 : -1;
 
     uint32_t num_elements = frame.num_elements;
     uint32_t num_dishes = num_elements / 2;
@@ -662,7 +668,7 @@ void PointSourceVisPattern::fill(N2FrameView& frame) {
             }
 
             frame.vis[ind] = {(float)(power_r * cp - power_i * sp + vis_noise_r),
-                              (float)(power_r * sp + power_i * cp + vis_noise_i)};
+                              (float)(zone_sign * (power_r * sp + power_i * cp) + vis_noise_i)};
             frame.weight[ind] = 1.0 / vis_var;
             ind++;
         }

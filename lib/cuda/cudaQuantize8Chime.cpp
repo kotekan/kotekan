@@ -163,6 +163,11 @@ cudaEvent_t cudaQuantize8Chime::execute(cudaPipelineState&, const std::vector<cu
     // Check metadata
     input_buffer.check_metadata();
     const auto& input_meta = input_buffer.get_metadata();
+    if (input_meta->get_freq_upchan_index().size() != in_nfreqs)
+        FATAL_ERROR("This stage hard-codes the number of incoming fine frequencies to {:d}, but "
+                    "received {:d} in buffer {:s}.",
+                    in_nfreqs, input_meta->get_freq_upchan_index().size(),
+                    input_buffer.get_buffer_name());
 
     // Set metadata
     beam_buffer.set_metadata(input_meta);

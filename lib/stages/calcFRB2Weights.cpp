@@ -157,7 +157,11 @@ public:
         std::vector<float> frequencies;
         for (const int channel : frequency_channels) {
             const float frequency = telescope.to_freq_MHz(freq_id_t(channel)) * 1.0e+6f;
-            const float frequency_spacing = telescope.freq_width_MHz(freq_id_t(channel)) * 1.0e+6f;
+            // The frequency in MHz rises with the fine-channel index in odd Nyquist zones and
+            // falls in even ones (CHIME), where sampling conjugates the signal
+            const float frequency_spacing = (telescope.nyquist_zone() % 2 ? 1 : -1)
+                                            * telescope.freq_width_MHz(freq_id_t(channel))
+                                            * 1.0e+6f;
             const auto& upchan_factors = upchan_schedule.get_upchan_factors(channel);
             if (upchan_factors.empty()) {
                 // Assume we keep the frequency itself
@@ -274,12 +278,17 @@ private:
             // with the feed grid array and are also orthogonal. This makes the
             // vectors very simple, with a single component in the x and y directions
             // respectively.
-            const float sigmaM_x = frb1_swap_MN ? 0 : telescope.get_feed_separation_x_m();
-            const float sigmaM_y = frb1_swap_MN ? telescope.get_feed_separation_y_m() : 0;
+            // The FRB1 beams of odd Nyquist zones are mirrored, which the sign of the separations
+            // accounts for (see Telescope::nyquist_zone).
+            const float sep_x = telescope.get_feed_separation_x_m();
+            const float sep_y = telescope.get_feed_separation_y_m();
+            const float zone_sign = telescope.nyquist_zone() % 2 ? +1 : -1;
+            const float sigmaM_x = frb1_swap_MN ? 0 : -zone_sign * sep_x;
+            const float sigmaM_y = frb1_swap_MN ? -zone_sign * sep_y : 0;
             const float sigmaM_z = 0;
 
-            const float sigmaN_x = frb1_swap_MN ? telescope.get_feed_separation_x_m() : 0;
-            const float sigmaN_y = frb1_swap_MN ? 0 : telescope.get_feed_separation_y_m();
+            const float sigmaN_x = frb1_swap_MN ? -zone_sign * sep_x : 0;
+            const float sigmaN_y = frb1_swap_MN ? 0 : -zone_sign * sep_y;
             const float sigmaN_z = 0;
 
             std::atomic<int> nfreqs_done = 0;

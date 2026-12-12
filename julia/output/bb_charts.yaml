@@ -16,7 +16,7 @@ kernel-description:
     sampling-time-μsec: 3.3333333333333335
   compile-parameters:
     minthreads: [32, 4]
-    blocks_per_sm: 8
+    blocks_per_sm: 6
   call-parameters:
     threads: [32, 4]
     blocks: [336]

@@ -57,22 +57,6 @@ __device__ static inline half2x4 load_half2x4(const __half* __restrict__ const p
     return reinterpret_cast<const half2x4&>(data);
 }
 
-// Calculate the maximum but do not ignore not-a-numbers
-__device__ __host__ static inline float sane_fmax(const float x, const float y) {
-    using std::fmax, std::isnan;
-    if (isnan(x) || isnan(y))
-        return 0.0f / 0.0f;
-    return fmax(x, y);
-}
-
-// Calculate the minimum but do not ignore not-a-numbers
-__device__ __host__ static inline float sane_fmin(const float x, const float y) {
-    using std::fmin, std::isnan;
-    if (isnan(x) || isnan(y))
-        return 0.0f / 0.0f;
-    return fmin(x, y);
-}
-
 // Round to nearest integer, avoiding all the implementation-defined cases
 static int sane_lrint(const float x) {
     using std::isnan, std::lrint;
@@ -98,10 +82,11 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
                          const std::uint8_t* __restrict__ const pl_mask, const int pl_mask_stride,
                          __half* __restrict__ const outputf,
                          std::uint8_t* __restrict__ const outputi) {
-    using std::isfinite, std::isnan, std::max, std::min;
+    using std::isfinite, std::max, std::min;
 
     // Find the minimum and maximum of all valid input values, skipping samples that the packet
-    // loss mask marks as invalid. Calculate everything as `float` for convenience.
+    // loss mask marks as invalid and samples that are not finite. Calculate everything as `float`
+    // for convenience.
     float minval = +1.0f / 0.0f, maxval = -1.0f / 0.0f;
     for (int freq = 0; freq < out_nfreqs_chunk; ++freq) {
         for (int time = 0; time < out_ntimes_chunk; ++time) {
@@ -109,15 +94,17 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
                 continue;
             const int in_ind = time + in_ntimes * freq;
             const float x = __half2float(input[in_ind]);
-            minval = sane_fmin(minval, x);
-            maxval = sane_fmax(maxval, x);
+            if (!isfinite(x))
+                continue;
+            minval = min(minval, x);
+            maxval = max(maxval, x);
         }
     }
     // Calculate offset and scale.
     // There are 254 possible uint8 values since we don't use 0 or 255 for regular values.
     // Values are reconstructed as `offset + scale * n`, with `uint8 n`.
-    // NaN in the input, and samples the packet loss mask marks as invalid, are represented as
-    // `n = 0`.
+    // NaN and infinity in the input, and samples the packet loss mask marks as invalid, are
+    // represented as `n = 0`.
     constexpr int outi_min = 1;
     constexpr int outi_max = 254;
     constexpr float outf_min = outi_min - 0.5f;
@@ -145,9 +132,11 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
     outputf[0] = offseth;
     outputf[1] = scaleh;
 
-    // Recalculate offset and scale from the stored half precision values
+    // Recalculate offset and scale from the stored half precision values. Multiply by the
+    // reciprocal of the scale, as the GPU version does; a zero scale gives y = 0 for all values.
     offset = __half2float(offseth);
     scale = __half2float(scaleh);
+    const float inv_scale = scale == 0 ? 0.0f : 1.0f / scale;
 
     // We encode values as unsigned 8-bit integers.
     for (int freq = 0; freq < out_nfreqs_chunk; ++freq) {
@@ -156,13 +145,13 @@ void cpu_quantize8_chunk(const __half* __restrict__ const input,
             const int out_ind = time + out_ntimes_chunk * freq;
             // Get value
             const float x = __half2float(input[in_ind]);
-            // Scale. (A zero scale maps all values to `outi_min`, as on the GPU.)
-            const float y = scale == 0 ? 0.0f : (x - offset) / scale;
+            // Scale. (A zero scale maps all values to `outi_min`.)
+            const float y = (x - offset) * inv_scale;
             // Round
             const int j = sane_lrint(y);
-            // Clamp; use 0 for nan and for invalid samples
+            // Clamp; use 0 for nan, infinity, and invalid samples
             const bool valid = pl_mask[time * pl_mask_stride + freq];
-            const int k = !valid || isnan(x) ? 0 : max(outi_min, min(outi_max, j));
+            const int k = !valid || !isfinite(x) ? 0 : max(outi_min, min(outi_max, j));
             // Store
             outputi[out_ind] = k;
         }
@@ -234,7 +223,8 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
     const int in_freq_chunk = threadIdx.x / 2;       // 0..15
 
     // The packet loss mask is the same for all beams. Load this thread's 8 values once; masked
-    // samples are skipped when finding the minimum and maximum, and are encoded as 0.
+    // and non-finite samples are skipped when finding the minimum and maximum, and are encoded as
+    // 0.
     bool valid[8];
     for (int i = 0; i < 8; ++i)
         valid[i] = pl_mask[time(in_time_chunk + i, time_outer) * pl_mask_stride
@@ -270,30 +260,40 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
         const float x6 = __half2float(__low2half(x67));
         const float x7 = __half2float(__high2half(x67));
 
-        const float m0 = valid[0] ? x0 : +inf, M0 = valid[0] ? x0 : -inf;
-        const float m1 = valid[1] ? x1 : +inf, M1 = valid[1] ? x1 : -inf;
-        const float m2 = valid[2] ? x2 : +inf, M2 = valid[2] ? x2 : -inf;
-        const float m3 = valid[3] ? x3 : +inf, M3 = valid[3] ? x3 : -inf;
-        const float m4 = valid[4] ? x4 : +inf, M4 = valid[4] ? x4 : -inf;
-        const float m5 = valid[5] ? x5 : +inf, M5 = valid[5] ? x5 : -inf;
-        const float m6 = valid[6] ? x6 : +inf, M6 = valid[6] ? x6 : -inf;
-        const float m7 = valid[7] ? x7 : +inf, M7 = valid[7] ? x7 : -inf;
+        // Skip masked and non-finite values
+        const bool u0 = valid[0] && isfinite(x0);
+        const bool u1 = valid[1] && isfinite(x1);
+        const bool u2 = valid[2] && isfinite(x2);
+        const bool u3 = valid[3] && isfinite(x3);
+        const bool u4 = valid[4] && isfinite(x4);
+        const bool u5 = valid[5] && isfinite(x5);
+        const bool u6 = valid[6] && isfinite(x6);
+        const bool u7 = valid[7] && isfinite(x7);
 
-        float minval = sane_fmin(sane_fmin(sane_fmin(m0, m1), sane_fmin(m2, m3)),
-                                 sane_fmin(sane_fmin(m4, m5), sane_fmin(m6, m7)));
-        float maxval = sane_fmax(sane_fmax(sane_fmax(M0, M1), sane_fmax(M2, M3)),
-                                 sane_fmax(sane_fmax(M4, M5), sane_fmax(M6, M7)));
+        const float m0 = u0 ? x0 : +inf, M0 = u0 ? x0 : -inf;
+        const float m1 = u1 ? x1 : +inf, M1 = u1 ? x1 : -inf;
+        const float m2 = u2 ? x2 : +inf, M2 = u2 ? x2 : -inf;
+        const float m3 = u3 ? x3 : +inf, M3 = u3 ? x3 : -inf;
+        const float m4 = u4 ? x4 : +inf, M4 = u4 ? x4 : -inf;
+        const float m5 = u5 ? x5 : +inf, M5 = u5 ? x5 : -inf;
+        const float m6 = u6 ? x6 : +inf, M6 = u6 ? x6 : -inf;
+        const float m7 = u7 ? x7 : +inf, M7 = u7 ? x7 : -inf;
 
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x01));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x01));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x02));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x02));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x04));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x04));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x08));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x08));
-        minval = sane_fmin(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x10));
-        maxval = sane_fmax(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x10));
+        float minval =
+            fminf(fminf(fminf(m0, m1), fminf(m2, m3)), fminf(fminf(m4, m5), fminf(m6, m7)));
+        float maxval =
+            fmaxf(fmaxf(fmaxf(M0, M1), fmaxf(M2, M3)), fmaxf(fmaxf(M4, M5), fmaxf(M6, M7)));
+
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x01));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x01));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x02));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x02));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x04));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x04));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x08));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x08));
+        minval = fminf(minval, __shfl_sync(0xffffffff, minval, thread ^ 0x10));
+        maxval = fmaxf(maxval, __shfl_sync(0xffffffff, maxval, thread ^ 0x10));
 
         constexpr int outi_min = 1;
         constexpr int outi_max = 254;
@@ -304,69 +304,38 @@ __global__ void gpu_quantize8_chunks(const __half* __restrict__ const input,
         const float scale = in_range / outf_range;
         const float offset = minval - outf_min * scale;
 
-        const float inv_offset = -offset / scale;
-        const float inv_scale = 1.0f / scale;
         __half offseth = __float2half_rn(offset);
         __half scaleh = __float2half_rn(scale);
-        __half inv_offseth = __float2half_rn(inv_offset);
-        __half inv_scaleh = __float2half_rn(inv_scale);
 
         // Avoid non-finite numbers
         if (!isfinite(__half2float(offseth)) || !isfinite(__half2float(scaleh))) {
-            // Offset or scale are non-finite
             offseth = __float2half_rn(0.0f);
             scaleh = __float2half_rn(0.0f);
-            inv_offseth = __float2half_rn(0.0f);
-            inv_scaleh = __float2half_rn(0.0f);
-        } else if (!isfinite(__half2float(inv_offseth)) || !isfinite(__half2float(inv_scaleh))) {
-            // Offset and scale are fine, but the inverse scale is non-finite. This means the scale
-            // is too close to zero.
-            scaleh = __float2half_rn(0.0f);
-            inv_offseth = __float2half_rn(0.0f);
-            inv_scaleh = __float2half_rn(0.0f);
         }
 
         if (chunk == thread)
             outf = __halves2half2(offseth, scaleh);
 
-        const __half2 minh = __half2half2(__int2half_rn(outi_min));
-        const __half2 maxh = __half2half2(__int2half_rn(outi_max));
-        const __half2 inv_offseth2 = __half2half2(inv_offseth);
-        const __half2 inv_scaleh2 = __half2half2(inv_scaleh);
-
-        // Note:
-        //     __half2int_rn(+/-0) returns 0.
-        //     __half2int_rn(+Inf) returns INT_MAX = 0x7FFFFFFF.
-        //     __half2int_rn(-Inf) returns INT_MIN = 0x80000000.
-        //     __half2int_rn(NaN)  returns 0.
-        // This is consistent with what we need. There is also no performance penalty.
-
-        const auto half2int = [](const __half x) {
-            // This special case is not necessary since __half2int_rn maps nan to 0 anyway
-            // if (__hisnan(x))
-            //     return 0;
-            return __half2int_rn(x);
+        // Quantize in float32 with the stored offset and scale, as the CPU version does. In
+        // float16 the spacing of y would be 1/8 of a code above 128. Multiplying by the reciprocal
+        // of the scale is faster than dividing by the scale.
+        const float offsetf = __half2float(offseth);
+        const float scalef = __half2float(scaleh);
+        const float inv_scalef = scalef == 0 ? 0.0f : 1.0f / scalef;
+        const auto quantize = [&](const float x, const bool valid) {
+            if (!valid || !isfinite(x))
+                return 0;
+            const float y = (x - offsetf) * inv_scalef;
+            return __float2int_rn(fminf(fmaxf(y, float(outi_min)), float(outi_max)));
         };
-
-        const __half2 y01 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x01, inv_scaleh2, inv_offseth2)));
-        const int i0 = valid[0] ? half2int(__low2half(y01)) : 0;
-        const int i1 = valid[1] ? half2int(__high2half(y01)) : 0;
-
-        const __half2 y23 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x23, inv_scaleh2, inv_offseth2)));
-        const int i2 = valid[2] ? half2int(__low2half(y23)) : 0;
-        const int i3 = valid[3] ? half2int(__high2half(y23)) : 0;
-
-        const __half2 y45 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x45, inv_scaleh2, inv_offseth2)));
-        const int i4 = valid[4] ? half2int(__low2half(y45)) : 0;
-        const int i5 = valid[5] ? half2int(__high2half(y45)) : 0;
-
-        const __half2 y67 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x67, inv_scaleh2, inv_offseth2)));
-        const int i6 = valid[6] ? half2int(__low2half(y67)) : 0;
-        const int i7 = valid[7] ? half2int(__high2half(y67)) : 0;
+        const int i0 = quantize(x0, valid[0]);
+        const int i1 = quantize(x1, valid[1]);
+        const int i2 = quantize(x2, valid[2]);
+        const int i3 = quantize(x3, valid[3]);
+        const int i4 = quantize(x4, valid[4]);
+        const int i5 = quantize(x5, valid[5]);
+        const int i6 = quantize(x6, valid[6]);
+        const int i7 = quantize(x7, valid[7]);
 
         const std::uint64_t outi = (std::uint64_t(i0) << 0x00) | (std::uint64_t(i1) << 0x08)
                                    | (std::uint64_t(i2) << 0x10) | (std::uint64_t(i3) << 0x18)
