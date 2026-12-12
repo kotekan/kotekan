@@ -246,6 +246,13 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         _lane = gnss::LaneDirection(_n_elements, (int)_lane_fids.size(), np, tau);
         _lane.set_best_tau_s(
             config.get_default<double>(cfg_path, "elem_dir_hold_best_tau_s", 6000.0));
+        const int lane_fit = config.get_default<int>(cfg_path, "elem_dir_fit", 0);
+        const double lane_lead = config.get_default<double>(cfg_path, "elem_dir_lead_s", 0.0);
+        if (lane_fit < 0 || lane_fit > 1 || !(lane_lead >= 0.0) || (lane_lead > 0.0 && !lane_fit))
+            FATAL_ERROR("elem_dir_fit is 0 (average) or 1 (line), elem_dir_lead_s >= 0 and only "
+                        "with elem_dir_fit 1: got {:d}, {:f}",
+                        lane_fit, lane_lead);
+        _lane.set_fit(lane_fit, lane_lead);
         _lane_scratch.assign((size_t)_n_elements, std::complex<double>(0.0, 0.0));
         _lane_t_prev.assign((size_t)np, 0.0);
         _lane_prn.assign((size_t)np, 0);
@@ -292,14 +299,16 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         }
         if (_lane_on)
             INFO("lane directions: publishing every running non-probe slot's prompt-row "
-                 "direction per channel to the board group {:s}, tau {:.2f} s, every {:d} "
+                 "direction per channel to the board group {:s}, tau {:.2f} s ({:s}), every {:d} "
                  "records, coherence >= {:.3f}, held {:.0f} s from a mean within {:.2f} of "
                  "the slot's best coherence (floor {:.2f}) that agrees with its most coherent "
                  "channel to cos^2 {:.2f}, captured on a {:.2f}x coherence jump "
                  "below cos^2 {:.2f} of the held direction, transferred to {:d} more channels, "
                  "instrumental delay {:s}",
-                 _lane_group, tau, _lane_every, _lane_coh_min, _lane_hold_s, _lane_hold_frac,
-                 _lane_hold_coh_min, _lane_hold_agree_cos2, _lane_capture_gain, _lane_capture_cos2,
+                 _lane_group, tau,
+                 _lane.fit() ? fmt::format("line fit, read {:.3f} s ahead", lane_lead) : "average",
+                 _lane_every, _lane_coh_min, _lane_hold_s, _lane_hold_frac, _lane_hold_coh_min,
+                 _lane_hold_agree_cos2, _lane_capture_gain, _lane_capture_cos2,
                  (int)_lane_xfer_fids.size(),
                  !_inst_on     ? "off"
                  : _inst_apply ? "on"

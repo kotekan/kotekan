@@ -141,6 +141,124 @@ BOOST_AUTO_TEST_CASE(random_record_phase_and_sign_do_not_cancel) {
     }
 }
 
+namespace {
+// A response that drifts: element i turns at w_i rad/s (a LEO satellite crossing the dishes'
+// sidelobes), records dt apart with a random common phase each and noise sigma per element.
+struct Drift {
+    int n;
+    double dt, sigma;
+    std::vector<double> ph, w;
+    std::vector<ElemSteer::cf> D;
+    std::mt19937 rng{11};
+    std::normal_distribution<double> g{0.0, 1.0};
+    std::uniform_real_distribution<double> u{-1.0, 1.0};
+    Drift(int n_elem, double dt_s, double w_max, double sig) :
+        n(n_elem), dt(dt_s), sigma(sig), ph(n_elem), w(n_elem), D(n_elem) {
+        for (int i = 0; i < n; ++i) {
+            ph[i] = 0.37 * i * i;
+            w[i] = w_max * u(rng);
+            const double ps = -1.1 * i;
+            D[i] = ElemSteer::cf((float)std::cos(ps), (float)std::sin(ps));
+        }
+    }
+    void row(double t, cd* v) {
+        const cd c = std::polar(1.0, 3.14159265358979 * u(rng));
+        for (int i = 0; i < n; ++i)
+            v[i] = (c * std::polar(1.0, ph[i] + w[i] * t)
+                    + sigma * cd(g(rng), g(rng)) / std::sqrt(2.0))
+                   * cd(D[i].real(), D[i].imag());
+    }
+    // 1 - cos^2 between dir and the response at time t
+    double loss(double t, const cd* dir) const {
+        cd acc(0.0, 0.0);
+        for (int i = 0; i < n; ++i)
+            acc += std::conj(std::polar(1.0, ph[i] + w[i] * t)) * dir[i];
+        return 1.0 - std::norm(acc) / n;
+    }
+};
+// The mean loss over the last second of a 5 s run, the direction read @p ahead s past each
+// record and compared with the response then.
+double drift_loss(double tau, int fit, double lead, double ahead, double w_max, double sigma) {
+    const int n = 48;
+    const double dt = 0.0105;
+    Drift sim(n, dt, w_max, sigma);
+    LaneDirection L(n, 1, 1, tau);
+    L.set_fit(fit, lead);
+    std::vector<cd> v(n), out(n);
+    double acc = 0.0;
+    int k = 0;
+    for (int r = 0; r * dt < 5.0; ++r) {
+        const double t = r * dt;
+        sim.row(t, v.data());
+        L.push(0, 0, v.data(), r ? dt : 0.0);
+        if (t >= 4.0) {
+            BOOST_REQUIRE(L.direction(0, 0, sim.D.data(), out.data()));
+            acc += sim.loss(t + ahead, out.data());
+            ++k;
+        }
+    }
+    return acc / k;
+}
+} // namespace
+
+// A drifting response: the average lags it by tau times its rate; the line does not, and read
+// ahead it stays on the response where the last record's value has fallen behind.
+BOOST_AUTO_TEST_CASE(line_fit_follows_a_drifting_response) {
+    const double mean = drift_loss(0.5, 0, 0.0, 0.0, 1.2, 0.1);
+    const double line = drift_loss(0.5, 1, 0.0, 0.0, 1.2, 0.1);
+    BOOST_TEST_MESSAGE("drift, tau 0.5 s: average loses " << mean << ", line " << line);
+    BOOST_CHECK(mean > 0.07);
+    BOOST_CHECK(line < 0.02);
+    BOOST_CHECK(line < mean / 5.0);
+    // A slower drift, read half a second on: the last value has fallen behind, the line has not.
+    const double late = drift_loss(0.5, 1, 0.0, 0.5, 0.5, 0.1);
+    const double led = drift_loss(0.5, 1, 0.5, 0.5, 0.5, 0.1);
+    BOOST_TEST_MESSAGE("0.5 s on: the line's last value loses " << late << ", read ahead " << led);
+    BOOST_CHECK(led < late / 2.0);
+    BOOST_CHECK(led < 0.02);
+}
+
+// A static response in noise: the line pays about 2.5 times the average's noise for one tau,
+// and nothing else.
+BOOST_AUTO_TEST_CASE(line_fit_costs_noise_only_on_a_static_response) {
+    const double mean = drift_loss(0.5, 0, 0.0, 0.0, 0.0, 1.0);
+    const double line = drift_loss(0.5, 1, 0.0, 0.0, 0.0, 1.0);
+    BOOST_TEST_MESSAGE("static, per-record SNR 1: average loses " << mean << ", line " << line);
+    BOOST_CHECK(mean < 0.02);
+    BOOST_CHECK(line > 1.5 * mean);
+    BOOST_CHECK(line < 4.0 * mean);
+}
+
+// Fit 0 is the average as it was: the same numbers, set_fit(0) or not; and a reset slot's
+// first record sets the line's level with no slope.
+BOOST_AUTO_TEST_CASE(fit_zero_is_the_plain_average) {
+    Sim a(8, 2.0), b(8, 2.0);
+    LaneDirection L0(8, 1, 1, 0.5), L1(8, 1, 1, 0.5), L2(8, 1, 1, 0.5);
+    L1.set_fit(0, 0.0);
+    L2.set_fit(1, 0.2);
+    BOOST_CHECK_EQUAL(L0.fit(), 0);
+    BOOST_CHECK_EQUAL(L2.fit(), 1);
+    std::vector<cd> v(8), w(8), o0(8), o1(8);
+    for (int r = 0; r < 200; ++r) {
+        a.row(0.5, v.data());
+        b.row(0.5, w.data());
+        L0.push(0, 0, v.data(), r ? 0.0105 : 0.0);
+        L1.push(0, 0, w.data(), r ? 0.0105 : 0.0);
+        L2.push(0, 0, v.data(), r ? 0.0105 : 0.0);
+    }
+    BOOST_REQUIRE(L0.direction(0, 0, a.D.data(), o0.data()));
+    BOOST_REQUIRE(L1.direction(0, 0, b.D.data(), o1.data()));
+    for (int i = 0; i < 8; ++i)
+        BOOST_CHECK(o0[i] == o1[i]);
+    BOOST_CHECK_EQUAL(L0.coherence(0, 0), L1.coherence(0, 0));
+    L2.reset(0);
+    Sim c(8, 2.0);
+    c.row(0.0, v.data());
+    L2.push(0, 0, v.data(), 0.0);
+    BOOST_REQUIRE(L2.direction(0, 0, c.D.data(), o0.data()));
+    BOOST_CHECK_CLOSE(c.cos2(o0.data()), 1.0, 1e-4);
+}
+
 // Pure noise: the coherence sits at the floor dt / (2 tau) + 1 / n (the phase alignment keeps
 // ~1/n of each record's energy along the mean), far below any satellite, and the power is the
 // noise power.
