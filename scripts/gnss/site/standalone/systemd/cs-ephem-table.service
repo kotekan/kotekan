@@ -6,4 +6,6 @@ EnvironmentFile=%h/gnss/bladerf/site.env
 Type=oneshot
 WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/scripts/gnss/site
 # gw_ephem_table.py on the CentiSpace elements and code database: PRN = B1I G2 shift + 1, clk_s = -theta.
+# CentiSpace's elements from CelesTrak (at most every 2 h; a failed fetch keeps the last file).
+ExecStartPre=-/usr/bin/python3 /home/lwlab/gnss/wt-chord-gnss/scripts/gnss/site/standalone/cs/cs_elements_fetch.py --db /home/lwlab/gnss/bladerf/cs/cs_db.json --out /home/lwlab/gnss/bladerf/cs/cs05.tle
 ExecStart=/usr/bin/python3 gw_ephem_table.py --hours 3 --site ${GNSS_SITE} --boresight 0,90 --sep-deg 90 --el-min 0 --elements /home/lwlab/gnss/bladerf/cs/cs05.tle --db /home/lwlab/gnss/bladerf/cs/cs_db.json --out /home/lwlab/gnss/bladerf/cs/cs_ephem.json
