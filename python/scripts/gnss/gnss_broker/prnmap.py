@@ -387,6 +387,27 @@ SVN_LACKS = {
 }
 
 
+# Per-slot exceptions the other way: whatever broadcasts in a slot carries a signal that the
+# block the registry assigns to that slot does not. Keyed by (system, slot), not SVN, because
+# the registry's slot -> SVN mapping is what is in doubt. Only what has been seen on sky goes
+# here, and an entry should go once the registry agrees.
+SLOT_CARRIES = {
+    # GLONASS slot 13: the registry has R721 (GLO-M, FDMA only), but the satellite in slot 13
+    # flies 3.3-3.5 deg off 721's TLE all day (gx10's decode of its L2OF nav, 12-11), and on
+    # 12-11 04:10-05:30Z all five projected nodes saw a 10.23 Mcps BPSK lobe centred
+    # 1202.025 MHz along its broadcast orbit, gone when it set: L3OC. The site's search of its
+    # 12-11 23:26-23:29Z rise found L3OC data and pilot and L2OC-p, each on code 13.
+    ("R", 13): ("L3OC", "L2OC"),
+}
+
+
+def slot_carries(signal, sysc, prn):
+    """True if SLOT_CARRIES says the satellite in slot `prn` of system `sysc` broadcasts
+    `signal` whatever its registry block."""
+    s = (signal or "").upper()
+    return any(fam in s for fam in SLOT_CARRIES.get((sysc, prn), ()))
+
+
 def svn_lacks(signal, svn):
     """True if SVN_LACKS says satellite `svn` does not broadcast `signal`."""
     s = (signal or "").upper()
@@ -427,7 +448,8 @@ def signal_incapable_prns(signal):
     return {
         p
         for p, (svn, b) in _prn_svn_blocks(sysc).items()
-        if not _block_carries(signal, b) or svn_lacks(signal, svn)
+        if (not _block_carries(signal, b) or svn_lacks(signal, svn))
+        and not slot_carries(signal, sysc, p)
     }
 
 

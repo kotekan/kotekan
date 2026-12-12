@@ -1543,6 +1543,23 @@ def main():
                 _pm.signal_incapable_prns("GLO_L2OF") == set(),
                 "... and an exception never touches a signal it does not name (FDMA L2OF)",
             )
+            # SLOT_CARRIES: the slot's broadcaster carries L3OC whatever block the registry
+            # assigns the slot (R01 is the fixture's GLO-M), and only for the signal named.
+            _saved = _pm.SLOT_CARRIES
+            _pm.SLOT_CARRIES = {("R", 1): ("L3OC",)}
+            try:
+                check(
+                    _pm.signal_incapable_prns("GLO_L3OC_P_NH") == {10},
+                    "SLOT_CARRIES: slot 1 (registry GLO-M) back in L3OC (got %s)"
+                    % sorted(_pm.signal_incapable_prns("GLO_L3OC_P_NH")),
+                )
+                check(
+                    _pm.signal_incapable_prns("GLO_L2OC_P_OC") == {1, 4, 10, 12},
+                    "SLOT_CARRIES: an L3OC entry leaves L2OC alone (got %s)"
+                    % sorted(_pm.signal_incapable_prns("GLO_L2OC_P_OC")),
+                )
+            finally:
+                _pm.SLOT_CARRIES = _saved
             check(
                 _pm.ensure_registry() is not None and _pm.ensure_registry() < 60.0,
                 "ensure_registry: a fresh copy is left alone and its age returned",
