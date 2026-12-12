@@ -77,6 +77,12 @@
  * @conf refine_hops      Int (default 0 = the full record). Refine integration, hops.
  * @conf prn_freq_offset_hz Array<Double> (optional). Per-slot FDMA carrier offsets, Hz.
  * @conf use_cuda_acquire Bool (default false). Acquire and refine on the GPU (CUDA builds only).
+ * @conf slots_config     String (default ""). Config path of an updatable config block
+ *                        (configUpdater) {prns: [...], at_hop: Int} that sets the slot -> PRN map
+ *                        as POST set_prns does; at_hop is ignored. An update set_prns refuses is
+ *                        answered 400 and changes nothing. The block's initial prns are staged
+ *                        too. The chain's trackers can take the same block
+ *                        (gnss::TrackChain's slots_config).
  * @conf pace_ms          Double (default 0). On the GPU path, a pause after each PRN and
  *                        alignment's acquire, so a pass's work spreads out instead of bursting
  *                        past what the trackers leave of the GPU.
@@ -113,6 +119,12 @@ private:
     /// and PRNs must be distinct. Any @c at_hop is ignored: the map is staged and applied before
     /// the next pass.
     void set_prns_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
+    /// @c slots_config: why an update of the block is refused, as set_prns refuses it, or "".
+    std::string slots_validator(const nlohmann::json& update);
+    /// @c slots_config: stage the block's map, as set_prns does.
+    bool slots_callback(nlohmann::json& update);
+    /// Stage @p want, checked by gnss::parse_search_prn_map, unless it is the live map.
+    void stage_prns(const std::vector<int>& want);
     /// Apply any staged map. Worker thread only, between passes: the bank, the refine engines
     /// and the hint tables belong to the pass, and a swap inside one would change the code
     /// under a half-built surface.

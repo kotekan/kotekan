@@ -30,8 +30,8 @@ static const std::vector<std::string> ROW_KEYS = {"gnss_row",
                                                   "set_prns_endpoint"};
 static std::vector<std::string> row_only_keys() {
     std::vector<std::string> keys = ROW_KEYS;
-    for (const char* k : {"prn_freq_offset_hz", "trim_endpoint", "num_synth", "synth_lane_base",
-                          "gnss_local_channels", "gnss_ctl_name"})
+    for (const char* k : {"prn_freq_offset_hz", "trim_endpoint", "slots_config", "num_synth",
+                          "synth_lane_base", "gnss_local_channels", "gnss_ctl_name"})
         keys.push_back(k);
     return keys;
 }

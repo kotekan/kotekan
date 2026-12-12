@@ -83,6 +83,20 @@ namespace gnss {
  * @conf set_trim_endpoint String. POST /set_trim.
  * @conf get_prns_endpoint String. GET /get_prns.
  * @conf set_prns_endpoint String. POST /set_prns.
+ * @conf slots_config    String (default ""). Config path of an updatable config block
+ *                       (configUpdater) {prns: [...], at_hop: Int} that sets the slot -> PRN map:
+ *                       each update is checked and staged as POST /set_prns is, at_hop < 0 being
+ *                       the next frame boundary. An update /set_prns would refuse is answered 400
+ *                       and changes nothing. The block's initial prns are staged too, so they
+ *                       replace @c prns at the first frame. Several chains and the search can
+ *                       share a block, as one chain's tracker and search do:
+ * ```
+ * cs_slots:
+ *     kotekan_update_endpoint: "json"
+ *     prns: *cs_prns
+ *     at_hop: -1
+ * ```
+ *                       with `slots_config: /cs_slots` on both.
  * @conf set_nav_symbols_endpoint String. POST /set_nav_symbols, optional (empty: none). Data
  *                       symbols streamed from another receiver, a JSON array of {prn, sym0,
  *                       signs, stream_id}: signs a string of '+' and '-', sym0 the first's index
@@ -151,9 +165,19 @@ public:
     /// is built from half a map.
     void set_prns_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
 
-    /// GET endpoint: {prns, pending, last_hop}, the live map, whether a new one is staged and
-    /// the newest frame hop seen.
+    /// GET endpoint: {prns, pending, last_hop, slots_config}, the live map, whether a new one is
+    /// staged, the newest frame hop seen and the path of the @c slots_config block ("" for none).
     nlohmann::json get_prns();
+
+    /// Stage @p want for @ref apply_prn_swaps, at the first frame with hop0 >= @p at_hop (< 0:
+    /// the next frame), unless it is the live map. @p want has been checked by
+    /// gnss::parse_track_prn_map.
+    void stage_prns(const std::vector<int>& want, int64_t at_hop);
+
+    /// @c slots_config: why an update of the block is refused, as /set_prns refuses it, or "".
+    std::string slots_validator(const nlohmann::json& update);
+    /// @c slots_config: stage the block's map, as /set_prns does.
+    bool slots_callback(nlohmann::json& update);
 
     /// Apply the staged map if it is due. GPU thread only: it re-uploads device code tables on
     /// @c stream. Resets each swapped slot's seed, trim and trim diagnostics and, through
@@ -320,6 +344,8 @@ public:
 private:
     /// The paths of its endpoints, from its config.
     std::string _seed_ep, _set_trim_ep, _get_prns_ep, _set_prns_ep, _set_nav_ep;
+    /// The path of the updatable block that sets the map; empty for none.
+    std::string _slots_config;
     /// Component chips per unit of a seed's nav_frame_at_ref, and per streamed symbol.
     long nav_frame_chips = 0, nav_symbol_chips = 0;
     /// Streamed data symbols per PRN, written by set_nav_symbols, read by record_specs.
