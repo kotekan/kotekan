@@ -15,8 +15,15 @@ and the receiver constant are the file feed's (its --state, read, never written)
 One JSON object per satellite per second, as a UDP datagram to --udp HOST:PORT and as a line of --log
 when given. With --terms-out the same, as table terms (gw_pass_feed's site-gw-live/1 term form) for
 CHORD's gw_nav_table --site-stream, rewritten every second: a term per satellite held now, gated on the
---horizon-s error, and a "last_pass" term per satellite from its last pass on the same elements, whose
+--horizon-s error or, until that fit gates, a first-lock term (below), and a "last_pass" term per satellite from its last pass on the same elements, whose
 sigma gw_nav_table grows from SIGMA0_US at SIGMA_RATE_US_H (pass-to-pass clock wander, 12-10).
+
+A first-lock term carries the clock of the newest rows with dt 0, from the site's first locked row on (rows
+above the horizon, not the fit's 10 deg): CHORD dead-reckons off the site's lock as the satellite rises
+(KV 12-12). Over 63 rises (12-12 00:00-01:22Z, builds/gw_firstlock/replay.py) its error h s on, against the
+rows the site measured then, was median / p90 0.011 / 0.061 us at 2 s, 0.044 / 0.155 at 10 s and 0.067 /
+0.217 at 30 s from the first row on, under CHORD's half chip (0.244 us); the fit gated a median 43 s (p90
+68 s) after first lock. A clk + dt fit on the first rows does worse: its dt is noise.
 
     gw_clock_stream.py --state /home/kvand/gnss/standalone/run/gw/gw_site_live_state.json \\
         --log /home/kvand/gnss/standalone/run/gw/stream/gw_clock_stream_YYYYMMDD.jsonl [--udp host:port]
@@ -48,7 +55,14 @@ START_BACK_BYTES = 120 * 2**20  # start each obs log this far from its end (> F.
 # the horizon's error, between 0.1 and 0.2 us.
 GATE_US = 0.05
 SIGMA_MIN_US, SIGMA_MAX_US = 0.1, 0.2
-MIN_ROWS = 5  # a pass's rows before its first fit; the horizon gate judges the fit
+FIT_MIN_ROWS = 5  # rows (at EL_FIT and over) before a pass's first fit; the horizon gate judges the fit
+EL_FIT = 10.0  # the fit's rows, as the file feed's (gw_pass_fit.EL_MIN)
+EL_STREAM = 0.0  # every row above the horizon is streamed (first-lock terms)
+# First-lock terms: the clock of the newest FIRST_ROWS rows, dt 0; their sigma over the horizon (the
+# replay's p90 at 10 s) and the clk_sigma_s posted.
+FIRST_ROWS = 3
+FIRST_SIG_US = 0.155
+FIRST_CLK_SIGMA_US = 0.2
 # A last-pass prior: its sigma from the pass's end, and how far ahead it is offered (the TLE table's span).
 SIGMA0_US, SIGMA_RATE_US_H = 0.05, 0.16
 PRIOR_AHEAD_S = 3 * 3600.0
@@ -113,24 +127,31 @@ class Stream(F.Feed):
             R = {k: v[o] for k, v in R.items()}
             ck = self.clock_now(segs, R["t"])
             ok = np.where(np.isfinite(ck))[0]
-            if len(ok) < MIN_ROWS:
+            if not len(ok):
                 continue
             cut = np.where(np.diff(R["t"][ok]) > G.PASS_GAP_S)[0] + 1
             gidx = np.split(ok, cut)[-1]
             for name, entry, sat, omm, idx in G.satellite_passes(R, gidx, lib[code], R["t"]):
-                if len(idx) < MIN_ROWS or R["t"][idx[-1]] < now - ACTIVE_S:
+                if R["t"][idx[-1]] < now - ACTIVE_S:
                     continue
                 P = G.make_pass(R, ck, idx, entry, sat)
-                if len(P["t"]) < MIN_ROWS:
+                if not len(P["t"]):
                     continue
                 cat = int(entry["catnum"])
                 prior = self.prior_for(cat, P, sat, omm)
-                sel = P["t"] >= P["t"][-1] - FIT_WINDOW_S
-                try:
-                    f = G.fit_prior(P, sel, prior) if prior else G.fit_pass(P, "clk_dt", sel=sel)
-                except np.linalg.LinAlgError:
-                    continue  # too few rows kept by the clipping: the next second has more
-                sig = G.sigma_pred_max(f, self.rd_horizon(P, now))
+                sel = (P["t"] >= P["t"][-1] - FIT_WINDOW_S) & (P["el"] >= EL_FIT)
+                f, sig = None, np.inf
+                if sel.sum() >= FIT_MIN_ROWS:
+                    try:
+                        f = G.fit_prior(P, sel, prior) if prior else G.fit_pass(P, "clk_dt", sel=sel)
+                        sig = G.sigma_pred_max(f, self.rd_horizon(P, now))
+                    except np.linalg.LinAlgError:
+                        f = None  # too few rows kept by the clipping: a first-lock term this second
+                if f is None or not sig <= GATE_US:
+                    y = P["y"][-FIRST_ROWS:]
+                    f = dict(model="first_lock", clk_off_us=float(np.mean(y)), dt_s=0.0, n_rows=len(y),
+                             clk_err_us=float(np.std(y)))
+                    sig = FIRST_SIG_US
                 m = self.message(code, name, cat, sat, P, f, sig, prior, ref, now)
                 m["clk_err_us"] = round(float(f.get("clk_err_us", 0.0)), 4)
                 out.append(m)
@@ -145,13 +166,16 @@ class Stream(F.Feed):
         for m in msgs:
             if "corr" not in m:
                 continue
-            gated = m["sig_h_us"] <= GATE_US
+            first = m["model"] == "first_lock"
+            gated = first or m["sig_h_us"] <= GATE_US
+            sigma_us = FIRST_CLK_SIGMA_US if first else min(SIGMA_MAX_US, max(SIGMA_MIN_US, 3 * m["sig_h_us"]))
             c = dict(m["corr"], clk_ref_gpst=round(gps(m["t_row_unix"]), 3), n_rows=m["n_rows"])
+            if first:
+                c["src"] = "site-first-lock"
             terms.append(dict(catnum=m["catnum"], prn=m["prn"], name=m["name"], ended=False, gated=gated,
                               tle_epoch_gpst=m["tle_epoch_gpst"], first_lock_gpst=m["first_lock_gpst"],
                               fit_to_gpst=round(gps(m["t_row_unix"]), 3), sig_pred_us=m["sig_h_us"],
-                              clk_sigma_s=round(min(SIGMA_MAX_US, max(SIGMA_MIN_US, 3 * m["sig_h_us"])) * 1e-6, 10),
-                              corr=c))
+                              clk_sigma_s=round(sigma_us * 1e-6, 10), corr=c))
         held = {t["catnum"] for t in terms}
         sats, omm = G.elements_at(now)
         theta_lib = {n: e.get("theta_us") for es in lib.values() for n, e in es}
@@ -191,7 +215,7 @@ class Stream(F.Feed):
                  prn=int(code), name=name, catnum=cat,
                  tle_epoch_gpst=round(G.tle_epoch_unix(sat) - G.GPS_EPOCH + G.GPS_UTC, 3),
                  first_lock_gpst=round(P["first_lock"] - G.GPS_EPOCH + G.GPS_UTC, 1),
-                 n_rows=int(f["n_rows"]), prior=bool(prior), theta_lib_us=float(P["th_lib"]),
+                 n_rows=int(f["n_rows"]), model=f["model"], prior=bool(prior), theta_lib_us=float(P["th_lib"]),
                  clk_off_us=round(f["clk_off_us"], 4), dt_s=round(f["dt_s"], 5),
                  horizon_s=self.a.horizon_s, sig_h_us=round(sig, 4), rx_const_us=ref)
         if ref is not None:
@@ -233,6 +257,7 @@ def main():
     a.out, a.gate_us = None, None  # Feed's file-output fields, unused here
     G.elements_at = F.newest_elements(a.omm_dir)
     G.CLOCK_OFFSET_US = a.clock_offset_us
+    G.EL_MIN = EL_STREAM  # make_pass keeps every row above the horizon; the fit selects EL_FIT and over
     s = Stream(a)
     while True:
         t = time.time()
