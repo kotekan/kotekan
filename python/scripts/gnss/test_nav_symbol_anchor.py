@@ -342,5 +342,44 @@ class TestSbas(unittest.TestCase):
         self.assertIsNone(self.anchor(self.row(n_msg=3)))
 
 
+class CarriedSv0Test(unittest.TestCase):
+    """carried_sv0: a restarted GuoWang stream inherits the old stream's index only on its grid."""
+
+    T = 0.004
+    # the old stream: symbol 100 at index 5000; its newest symbol 900 started at t_last
+    REF = (100, 5000, 900, 1000.0)
+
+    def test_on_the_grid(self):
+        # 25 symbols after the old stream's newest, 3 us off the grid (range-rate drift)
+        self.assertEqual(na.carried_sv0(self.REF, 1000.0 + 25 * self.T + 3e-6, self.T), 5000 - 100 + 900 + 25)
+
+    def test_half_a_symbol_off_is_not_carried(self):
+        # a pairing change moves the grid one 2 ms period
+        self.assertIsNone(na.carried_sv0(self.REF, 1000.0 + 25.5 * self.T, self.T))
+
+    def test_just_inside_and_outside_the_tolerance(self):
+        self.assertIsNotNone(na.carried_sv0(self.REF, 1000.0 + (25 + 0.09) * self.T, self.T))
+        self.assertIsNone(na.carried_sv0(self.REF, 1000.0 + (25 + 0.11) * self.T, self.T))
+
+    def test_too_old_or_not_after(self):
+        self.assertIsNone(na.carried_sv0(self.REF, 1000.0 + na.CARRY_MAX_S + 1.0, self.T))
+        self.assertIsNone(na.carried_sv0(self.REF, 1000.0 - 25 * self.T, self.T))
+        self.assertIsNone(na.carried_sv0(self.REF, 1000.0, self.T))
+
+    def test_sign_log_lines(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "sub", "gw_stream_sign.jsonl")
+            na.sign_log(path, "carried", (9, 1145, 1797180000123), 123456, None)
+            na.sign_log(path, "resolved", (9, 1145, 1797180000123), 123456, -1)
+            lines = [json.loads(x) for x in open(path)]
+            self.assertEqual([x["event"] for x in lines], ["carried", "resolved"])
+            self.assertEqual(lines[1]["true"], -1)
+            self.assertEqual(lines[0]["stream_id_u32"], 1797180000123 % 2**32)
+            self.assertEqual(lines[0]["provisional"], 1)
+        finally:
+            shutil.rmtree(d)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -39,7 +39,16 @@ GuoWang's 4 ms symbols (gw_symbols) carry their own time: the stream's newest CR
 3 s period (guowang1202_nav.decode_subframes on the stage's get_status decisions) starts at the
 BDT second of week it holds, and its preamble gives the stream's sign. An anchored stream is
 decoded again every DECODE_RECHECK_S. CHORD's tracker wipes one sign per 2 ms frame, so each
-symbol stands for the two frames it spans. SBAS L5's 2 ms symbols (sbas_symbols) are anchored on
+symbol stands for the two frames it spans. A GuoWang stream that restarts mid-track (a period
+miscount) keeps the old stream's symbol grid; when its first symbol sits within CARRY_TOL symbols
+of that grid, it is anchored at once from the old stream's anchor and the two streams' symbol times,
+with sign +1 and resolved false, so its symbols go out within --gw-every-s instead of after a 3 s
+period decodes. That sign stays for the stream's life (CHORD's gw_1202 folds the square, so a whole
+stream's sign does not matter there, and a sign change inside one would): the first decode marks
+the stream resolved when its sign is +1, and otherwise leaves it unresolved; every carried
+stream's true sign, and any later slip of it, goes to --sign-log. A decode that puts the stream's
+symbols at another index re-anchors it at once on the decode. The GuoWang stage is read every
+--gw-every-s, the others every --every-s. SBAS L5's 2 ms symbols (sbas_symbols) are anchored on
 their DFMC messages likewise (sbas_anchor): the newest of at least SBAS_MIN_MESSAGES CRC-checked
 messages on one 500-symbol lattice (a pair-phase slip or the CRC's one-bit shift leaves another),
 starting on the whole GPS second nearest its transmit time (the broadcast GEO orbit's light time),
@@ -117,6 +126,13 @@ DECODE_SOURCES = {"gw_symbols": ("W", 9, 0.004), "sbas_symbols": ("S", 13, 0.002
 DECODE_MAX_RESID_S = 0.5
 DECODE_MIN_SNR_DB = 6.0  # a stream under this decision SNR is not decoded (noise: ~2-5 dB)
 DECODE_RECHECK_S = 10.0  # an anchored stream is decoded again this often: a sign slip goes out <= ~15 s
+# Decode sources whose restarted streams are anchored from the previous stream (carried_sv0): the
+# previous stream's newest symbol seen at most CARRY_MAX_S before the new stream's first, and the
+# new first symbol within CARRY_TOL symbols of its grid (a pairing change moves it half a symbol;
+# the grid drifts ~2e-5 of the time between them with the range rate).
+CARRY_SOURCES = {"gw_symbols"}
+CARRY_MAX_S = 10.0
+CARRY_TOL = 0.1
 # SBAS: messages a stream's window must hold on one 500-symbol lattice, more than on any other, all
 # of one polarity (sbas_l5_predictor's lattice rule); and the largest offset of the newest one's
 # transmit time from its whole GPS second. The offset is the stream grid's: it labels symbols to
@@ -256,6 +272,37 @@ def decode_anchor(row, t_sym):
     if abs(t_bdt - t_tx) > DECODE_MAX_RESID_S:
         return None
     return k, int(round((t_tx - ge.BDT_GPST) / t_sym)), sf.sign
+
+
+def carried_sv0(ref, new_t0, t_sym, tol=CARRY_TOL, max_s=CARRY_MAX_S):
+    """The satellite-time index of a new stream's symbol 0 at host time new_t0, carried from the
+    previous stream of the satellite: ref = (k, sv, k_last, t_last), its anchor (symbol k at index
+    sv) and its newest symbol seen (k_last, starting at t_last). None when that symbol is more than
+    max_s older or the new symbol 0 is off its grid by more than tol symbols."""
+    k, sv, k_last, t_last = ref
+    gap = new_t0 - t_last
+    if not 0.0 < gap <= max_s:
+        return None
+    m = gap / t_sym
+    if abs(m - round(m)) > tol:
+        return None
+    return sv - k + k_last + int(round(m))
+
+
+def sign_log(path, event, key, sv0, true_sign):
+    """One line of --sign-log: a carried stream's event, its symbol 0's index, and its true sign
+    (None before a decode). stream_id_u32 is the id the NSYM records carry."""
+    if not path:
+        return
+    sig, prn, sid = key
+    line = dict(utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), event=event, sig=sig, prn=prn,
+                stream_id=sid, stream_id_u32=sid % 2**32, sv0=sv0, provisional=1, true=true_sign)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as fh:
+            fh.write(json.dumps(line) + "\n")
+    except OSError as e:
+        log("sign log: %s" % e)
 
 
 def sbas_messages(bits):
@@ -422,15 +469,23 @@ def run(a):
     decoded = {}  # (sig, prn, stream_id) -> when a decode source's stream was last decoded
     label_last = None  # the host label's offset from GPS time, once measured (SBAS anchors)
     sbas_resid = {}  # (sig, prn, stream_id) -> its newest SBAS anchor's offset from the second
+    verified = set()  # decode-source streams whose index a decode gave or confirmed
+    ref = {}  # (sig, prn) -> (key, (k, sv, k_last, t_last)): the newest verified stream, for carrying
+    carried = {}  # carried stream -> its symbol 0's index, until its first decode
+    kept = {}  # carried stream -> its true sign (its posted sign stays +1)
+    t_full = -math.inf  # when every stage was last read
     # (stage, sys, sig, symbol period, timemarks file or None for a decode source, marks' signal)
     sources = [(ep,) + v for ep, v in SOURCES.items()] + [
         (ep,) + v + (None, None) for ep, v in DECODE_SOURCES.items()
     ]
     while True:
         t = time.time()
+        full = t - t_full >= a.every_s  # every stage this pass, else only CARRY_SOURCES
         t_run = math.inf  # the oldest stream's start: this kotekan run is older
         post = []
         for ep, sysc, sig, t_sym, fname, signal in sources:
+            if not full and ep not in CARRY_SOURCES:
+                continue
             path = None if fname is None else os.path.join(a.marks_dir, fname)
             try:
                 if path is not None:
@@ -458,9 +513,31 @@ def run(a):
                 prn, sid = int(r["prn"]), int(r["stream_id"])
                 key = (sig, prn, sid)
                 seen[key] = t
+                if ep in CARRY_SOURCES:
+                    if key in verified and "t_last" in r and int(r.get("n_sym", 0)) > 0:
+                        k0, sv0 = anchors[key][0], anchors[key][1]
+                        ref[(sig, prn)] = (key, (k0, sv0, int(r["n_sym"]) - 1, float(r["t_last"])))
+                    old_ref = ref.get((sig, prn))
+                    if (
+                        key not in anchors
+                        and old_ref is not None
+                        and old_ref[0] != key
+                        and "t0" in r
+                        and float(r.get("snr_db", 0.0)) >= DECODE_MIN_SNR_DB
+                    ):
+                        sv0 = carried_sv0(old_ref[1], float(r["t0"]), t_sym)
+                        if sv0 is not None:
+                            anchors[key] = (0, sv0, 1, False)
+                            carried[key] = sv0
+                            post.append(key)
+                            log("%s %s%02d stream %d: CARRIED from stream %d, symbol 0 = satellite-time "
+                                "index %d, sign +1 unresolved" % (ep, sysc, prn, sid, old_ref[0][2], sv0))
+                            sign_log(a.sign_log, "carried", key, sv0, None)
                 if path is None:
                     if float(r.get("snr_db", 0.0)) < DECODE_MIN_SNR_DB or (
-                        key in anchors and t - decoded.get(key, 0.0) < DECODE_RECHECK_S
+                        key in anchors
+                        and key not in carried
+                        and t - decoded.get(key, 0.0) < DECODE_RECHECK_S
                     ):
                         continue
                     decoded[key] = t
@@ -476,6 +553,30 @@ def run(a):
                         r, [m for m in marks if m["prn"] == prn], signal, sysc, t_sym
                     )
                 if got is None:
+                    continue
+                if key in carried or key in kept:
+                    # A carried stream: its posted sign stays +1; the decode checks the index and
+                    # gives the true sign, which sets resolved.
+                    first = key in carried
+                    sv0 = carried.pop(key) if first else anchors[key][1] - anchors[key][0]
+                    verified.add(key)
+                    if got[1] - got[0] != sv0:
+                        anchors[key] = (got[0], got[1], 1, got[2] == 1)
+                        post.append(key)
+                        log("%s %s%02d stream %d: carried index WRONG by %+d symbols, re-anchored on "
+                            "the decode at symbol %d = %d" % (ep, sysc, prn, sid, got[1] - got[0] - sv0,
+                                                             got[0], got[1]))
+                        sign_log(a.sign_log, "index_fix", key, got[1] - got[0], got[2])
+                    if first or kept.get(key) != got[2]:
+                        event = "resolved" if first else "sign_slip"
+                        kept[key] = got[2]
+                        if anchors[key][3] != (got[2] == 1):
+                            anchors[key] = anchors[key][:3] + (got[2] == 1,)
+                            post.append(key)
+                        log("%s %s%02d stream %d: carried stream's true sign %+d (%s), posted +1 %s"
+                            % (ep, sysc, prn, sid, got[2], event,
+                               "resolved" if got[2] == 1 else "unresolved"))
+                        sign_log(a.sign_log, event, key, anchors[key][1] - anchors[key][0], got[2])
                     continue
                 old = anchors.get(key)
                 if (
@@ -531,6 +632,8 @@ def run(a):
                             % (ep, sysc, prn, sid, len(ft), FLIP_WINDOW_S, FLIP_HOLD_S)
                         )
                 anchors[key] = got + (key not in unstable,)
+                if path is None:
+                    verified.add(key)
                 post.append(key)
         for key in [k for k in unstable if k in anchors and t - flips[k][-1] > FLIP_HOLD_S]:
             unstable.discard(key)
@@ -545,7 +648,7 @@ def run(a):
             except Exception as e:  # keep the last orbits; try again next pass
                 log("BRDC: %s" % e)
         label = None
-        for ep, (sysc, sig, t_sym) in GEO_SOURCES.items():
+        for ep, (sysc, sig, t_sym) in GEO_SOURCES.items() if full else ():
             try:
                 rows = get_json("%s/%s/get_status" % (a.rest_url, ep))
             except (OSError, ValueError) as e:
@@ -650,6 +753,11 @@ def run(a):
             del anchors[key]
             flips.pop(key, None)
             unstable.discard(key)
+            verified.discard(key)
+            carried.pop(key, None)
+            kept.pop(key, None)
+        for sp in [sp for sp, (key, _) in ref.items() if key not in anchors]:
+            del ref[sp]
         if time.time() - t_post >= REPOST_S:
             t_post = time.time()
             post = list(anchors)
@@ -678,7 +786,9 @@ def run(a):
                     )
                 except (OSError, ValueError) as e:
                     log("set_anchors failed for sig %d (%s)" % (s, e))
-        time.sleep(max(0.0, a.every_s - (time.time() - t)))
+        if full:
+            t_full = t
+        time.sleep(max(0.0, min(a.every_s, a.gw_every_s) - (time.time() - t)))
 
 
 def main():
@@ -695,6 +805,19 @@ def main():
         help="where nav_decode writes its --timemarks-file",
     )
     ap.add_argument("--every-s", type=float, default=2.0)
+    ap.add_argument(
+        "--gw-every-s",
+        type=float,
+        default=0.5,
+        help="how often the CARRY_SOURCES stages are read: a restarted stream is carried this soon",
+    )
+    ap.add_argument(
+        "--sign-log",
+        default=os.path.join(
+            os.environ.get("GNSS_BLADERF_DIR", "/home/lwlab/gnss/bladerf"), "navsym", "gw_stream_sign.jsonl"
+        ),
+        help="JSONL of every carried stream's events: carried, resolved (its true sign), sign_slip, index_fix",
+    )
     ap.add_argument(
         "--hold-sats",
         default="",
