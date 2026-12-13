@@ -191,15 +191,28 @@ BOOST_AUTO_TEST_CASE(resets_count_by_reason) {
 
 namespace {
 
-// GW_1202-like records without a pilot: 2-record code periods whose first half (the ranging
-// code) carries the data sign and whose second (the CSK code, zero in the replica) carries
-// nothing, so a record holding a boundary has no head energy. A symbol is two periods, starting
-// at period pair0, and a residual carrier turns every record.
+// GW_1202-like records without a pilot: code periods of `period` records (2, a little off it with
+// the code Doppler) whose first half (the ranging code) carries the data sign and whose second
+// (the CSK code, zero in the replica) carries nothing, so a record holding a boundary has no
+// head energy. A symbol is two periods, starting at period pair0, and a residual carrier turns
+// every record.
+//
+// head_frac is as the head energy gives it, except for a boundary within `dead` of the record's
+// start, which the tracker's head split does not see (its first hop); or, with `exact`, the
+// boundary's place from the record's code model, as GnssNavSymbols' period_chips gives it, each
+// record's model off the true one by up to `jitter` records.
 struct GwSky {
     double boundary0 = 0.37; // first period boundary, records; period j starts at boundary0 + 2j
+    double period = 2.0;     // records per code period
     int pair0 = 1;           // symbols start at periods pair0, pair0 + 2, ...
+    int shift_at = -1;       // from this period on, the symbols start one period later
     double resid_hz = 40.0;
     double sigma = 0.0;
+    double dead = 0.0;
+    bool exact = false;
+    double jitter = 0.0;
+    int n_twice = 0; // with exact: boundaries that two records placed
+    int last_j = -1;
     std::vector<int> symbols; // symbols[i + 1] covers periods pair0 + 2i and pair0 + 2i + 1
     std::mt19937 rng{7};
 
@@ -208,6 +221,8 @@ struct GwSky {
         return {n(rng), n(rng)};
     }
     int sign_of_period(int j) const {
+        if (shift_at >= 0 && j >= shift_at)
+            ++j;
         return symbols[(size_t)((j - pair0 + 2) / 2)];
     }
     NavSymbolTrack::Rec record(long long r) {
@@ -215,18 +230,27 @@ struct GwSky {
         out.seq = r * REC_SAMP;
         out.utc = 1000.0 + r * REC_DT;
         const cd carrier = std::polar(1.0, 0.4 + 2 * M_PI * resid_hz * (r + 0.5) * REC_DT);
-        // The ranging halves [b, b + 1) of the periods that can overlap record [r, r + 1).
+        double model = 0.0;
+        if (jitter > 0.0)
+            model = std::uniform_real_distribution<double>(-jitter, jitter)(rng);
+        // The ranging halves [b, b + period / 2) of the periods that can overlap record [r, r + 1).
         out.head_frac = 1.0;
-        for (int j = (int)std::floor((r - boundary0) / 2) - 1; j <= (int)((r - boundary0) / 2) + 1;
-             ++j) {
-            const double b = boundary0 + 2.0 * j;
+        const int jc = (int)std::floor((r - boundary0) / period);
+        for (int j = jc - 1; j <= jc + 1; ++j) {
+            const double b = boundary0 + period * j;
             if (j < 0)
                 continue;
-            const double len = std::min(b + 1.0, r + 1.0) - std::max(b, (double)r);
+            const double len = std::min(b + 0.5 * period, r + 1.0) - std::max(b, (double)r);
             if (len > 0.0)
                 out.data += carrier * (double)sign_of_period(j) * len + noise(sigma * sigma * len);
-            if (b >= r && b < r + 1)
+            const double bm = b + model;
+            if (exact && bm >= r - NavSymbolTrack::PERIOD_LEAD && bm < r + 1) {
+                out.head_frac = bm - r;
+                n_twice += j == last_j;
+                last_j = j;
+            } else if (!exact && bm >= r + dead && bm < r + 1) {
                 out.head_frac = 0.0; // the head is the previous period's CSK half
+            }
         }
         return out;
     }
@@ -236,7 +260,7 @@ struct GwSky {
 // labels, and that period's parity must be the symbols' own.
 int gw_first_symbol(const NavSymbolTrack& t, const GwSky& sky) {
     const double r = std::round((t.t0 - 1000.0) / REC_DT);
-    const int j = (int)std::lround((r - sky.boundary0) / 2.0);
+    const int j = (int)std::lround((r - sky.boundary0) / sky.period);
     BOOST_CHECK_EQUAL((j - sky.pair0) % 2, 0);
     return (j - sky.pair0) / 2 + 1;
 }
@@ -325,6 +349,158 @@ BOOST_AUTO_TEST_CASE(no_pilot_noisy) {
     BOOST_CHECK_GT(t.n_sym, 2500);
     BOOST_CHECK_LT(errors(t, sky.symbols, gw_first_symbol(t, sky)), 0.01 * t.n_sym);
     BOOST_CHECK_CLOSE(t.carrier_hz, -55.0, 2.0);
+}
+
+namespace {
+
+// A message with a run of one sign, run_len symbols long, every `every` symbols from symbol
+// `first` (GuoWang's 3 s subframes hold runs of 40-50 symbols, and some satellites runs of
+// hundreds), and random symbols between.
+std::vector<int> runs_message(int n, unsigned seed, int every, int run_len, int first) {
+    std::vector<int> s = random_symbols(n, seed);
+    for (int i = first; i < n; i += every)
+        for (int k = i + 1; k < std::min(n, i + run_len); ++k)
+            s[(size_t)k] = s[(size_t)i];
+    return s;
+}
+
+// GuoWang on the bladeRF: 4092-chip, 2 ms code periods at 2.046 Mcps, 1 ms records of 122880
+// samples at 122.88 MHz.
+constexpr double GW_CHIPS = 4092.0, GW_CHIP_RATE = 2.046e6, GW_FS = 122.88e6;
+constexpr double GW_CARRIER = 1202.025e6;
+constexpr long long GW_REC = 122880;
+
+// The code argument a record carries for physical phase @p ph at sample @p seq, by the
+// generators' C(n) = arg + n * cps.
+double gw_arg(long double ph, long long seq, double dop) {
+    const long double cps = (long double)(GW_CHIP_RATE / GW_FS * (1.0 + dop / GW_CARRIER));
+    long double a = std::fmod(ph - (long double)seq * cps, (long double)GW_CHIPS);
+    if (a < 0.0L)
+        a += GW_CHIPS;
+    return (double)a;
+}
+
+} // namespace
+
+// GuoWang's 2 ms, 4092-chip periods on 1 ms records: the code phase places a boundary in the
+// record it falls in, and one just before a record's start in that record too, negative; and
+// successive boundaries are one period, L / cps samples, apart.
+BOOST_AUTO_TEST_CASE(period_edge_frac_places_gw_boundaries) {
+    constexpr double L = GW_CHIPS, CHIP = GW_CHIP_RATE, FS = GW_FS, FC = GW_CARRIER;
+    constexpr long long REC = GW_REC;
+    constexpr double LEAD = NavSymbolTrack::PERIOD_LEAD;
+    const long long seq0 = 251206892912640LL; // ~24 days after sample 0
+    for (double dop : {-30000.0, 0.0, 21234.5}) {
+        BOOST_TEST_CONTEXT("doppler " << dop) {
+            const double cps = CHIP / FS * (1.0 + dop / FC);
+            // A boundary LEAD / 2 before record 1's start, then one 2 LEAD before it.
+            const double a1 = gw_arg(L - (1.0L - 0.5 * LEAD) * REC * (long double)cps, seq0, dop);
+            BOOST_CHECK_CLOSE(
+                gnss::period_edge_frac(a1, dop, seq0, REC, CHIP, FS, FC, 1.0, L, LEAD),
+                1.0 - 0.5 * LEAD, 1e-6);
+            BOOST_CHECK_CLOSE(
+                gnss::period_edge_frac(a1, dop, seq0 + REC, REC, CHIP, FS, FC, 1.0, L, LEAD),
+                -0.5 * LEAD, 1e-3);
+            const double a2 = gw_arg(L - (1.0L - 2.0 * LEAD) * REC * (long double)cps, seq0, dop);
+            BOOST_CHECK_EQUAL(
+                gnss::period_edge_frac(a2, dop, seq0 + REC, REC, CHIP, FS, FC, 1.0, L, LEAD), 1.0);
+
+            double last = -1.0;
+            int n = 0;
+            for (int r = 0; r < 4000; ++r) {
+                const double f = gnss::period_edge_frac(1234.5, dop, seq0 + r * REC, REC, CHIP, FS,
+                                                        FC, 1.0, L, LEAD);
+                BOOST_REQUIRE(f >= -LEAD && f <= 1.0);
+                if (f >= 1.0)
+                    continue;
+                const double edge = ((double)r + f) * REC; // samples after seq0
+                if (last >= 0.0 && edge - last < 1.0)
+                    continue; // the previous record's boundary, placed again
+                if (last >= 0.0)
+                    BOOST_CHECK_SMALL(edge - last - L / cps, 1e-3);
+                last = edge;
+                ++n;
+            }
+            BOOST_CHECK(n >= 1999 && n <= 2001);
+        }
+    }
+}
+
+// The code Doppler moves GuoWang's boundaries across the record edges (every second here). From
+// the head energy a boundary is lost while it sits in a record's first hop (dead), and the
+// stream restarts at each crossing. Placed from the code phase, by record models that differ by
+// up to 2e-3 records, so that some boundaries are placed by two records, the stream is kept, its
+// symbols start on the boundaries, and every symbol is decided.
+BOOST_AUTO_TEST_CASE(exact_edges_keep_the_gw_stream) {
+    for (double period : {2.0 - 2e-3, 2.0 + 2e-3}) {
+        GwSky energy, code;
+        for (GwSky* sky : {&energy, &code}) {
+            sky->period = period;
+            sky->sigma = 0.1;
+            sky->symbols = random_symbols(3000, 13);
+        }
+        energy.dead = 0.01;
+        code.exact = true;
+        code.jitter = 2e-3;
+        NavSymbolTrack te(4, 2, REC_SAMP, REC_DT, false, 0.0, 3000);
+        NavSymbolTrack tc(4, 2, REC_SAMP, REC_DT, false, 0.0, 3000, false, true);
+        for (long long r = 0; r < 10000; ++r) {
+            te.push(energy.record(r));
+            tc.push(code.record(r));
+        }
+        BOOST_TEST_CONTEXT("period " << period) {
+            BOOST_CHECK_GE(te.n_end[NavSymbolTrack::END_PERIOD], 5);
+            BOOST_CHECK_EQUAL(tc.n_restart, 0);
+            BOOST_CHECK_GT(code.n_twice, 0);
+            BOOST_CHECK_GT(tc.n_sym, 2300);
+            BOOST_CHECK_EQUAL(errors(tc, code.symbols, gw_first_symbol(tc, code)), 0);
+            const double j = ((tc.t0 - 1000.0) / REC_DT - code.boundary0) / period;
+            BOOST_CHECK_SMALL(j - std::round(j), 2e-3);
+        }
+    }
+}
+
+// Where the message holds one sign for a while, both pairings give the same symbols. At ~11 dB
+// a pairing changed at the first crossing of the two running means flips there; with the
+// hysteresis it holds, and the stream is kept on the right pairing.
+BOOST_AUTO_TEST_CASE(no_pilot_long_runs_keep_the_pairing) {
+    GwSky sky;
+    sky.sigma = 0.6;
+    sky.exact = true;
+    sky.symbols = runs_message(8000, 14, 750, 300, 450);
+    NavSymbolTrack loose(4, 2, REC_SAMP, REC_DT, false, 0.0, 8000, false, true, 0);
+    NavSymbolTrack held(4, 2, REC_SAMP, REC_DT, false, 0.0, 8000, false, true);
+    for (long long r = 0; r < 30000; ++r) {
+        const NavSymbolTrack::Rec rec = sky.record(r);
+        loose.push(rec);
+        held.push(rec);
+    }
+    BOOST_CHECK_GT(loose.n_end[NavSymbolTrack::END_PAIRING], 0);
+    BOOST_CHECK_EQUAL(held.n_restart, 0);
+    BOOST_CHECK_GT(held.n_sym, 7300);
+    BOOST_CHECK_LT(errors(held, sky.symbols, gw_first_symbol(held, sky)), 0.01 * held.n_sym);
+}
+
+// A pairing that has become wrong (the symbols start one period later from 10 s on) is
+// changed within ~2 s, once, and the new stream is paired the new way.
+BOOST_AUTO_TEST_CASE(no_pilot_pairing_change_is_followed) {
+    GwSky sky;
+    sky.sigma = 0.5;
+    sky.exact = true;
+    sky.shift_at = 5000;
+    sky.symbols = random_symbols(6000, 15);
+    NavSymbolTrack t(4, 2, REC_SAMP, REC_DT, false, 0.0, 3000, false, true);
+    for (long long r = 0; r < 20000; ++r)
+        t.push(sky.record(r));
+    BOOST_CHECK_EQUAL(t.n_restart, 1);
+    BOOST_CHECK_EQUAL(t.n_end[NavSymbolTrack::END_PAIRING], 1);
+    const double shift_rec = sky.boundary0 + sky.period * sky.shift_at;
+    const double start = (t.t0 - 1000.0) / REC_DT;
+    BOOST_CHECK_GT(start, shift_rec);
+    BOOST_CHECK_LT(start, shift_rec + 2000.0);
+    const int j = (int)std::lround((start - sky.boundary0) / sky.period);
+    BOOST_CHECK_EQUAL((j + 1 - sky.pair0) % 2, 0);
+    BOOST_CHECK_LT(errors(t, sky.symbols, (j + 1 - sky.pair0) / 2 + 1), 0.01 * t.n_sym);
 }
 
 namespace {

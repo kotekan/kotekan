@@ -1,6 +1,7 @@
 #include "gnssNavSymbols.hpp"
 
-#include <cmath> // for log10, sqrt, arg, polar, remainder
+#include <algorithm> // for clamp
+#include <cmath>     // for log10, sqrt, arg, polar, remainder, abs
 
 namespace gnss {
 
@@ -15,25 +16,49 @@ static constexpr long long PARITY_MIN = 25;
 
 NavSymbolTrack::NavSymbolTrack(int symbol_records, int periods_per_symbol, long long rec_samples,
                                double rec_dt, bool pilot, double offset_rad, size_t keep,
-                               bool short_ok) :
+                               bool short_ok, bool exact_edges, int pair_hold) :
     _period_records(symbol_records / periods_per_symbol), _periods_per_symbol(periods_per_symbol),
     _rec_samples(rec_samples), _rec_dt(rec_dt), _pilot(pilot), _short_ok(short_ok),
-    _unturn(std::polar(1.0, -offset_rad)), _keep(keep) {}
+    _exact(exact_edges), _pair_hold(pair_hold), _unturn(std::polar(1.0, -offset_rad)), _keep(keep) {
+}
 
-double symbol_edge_frac(double cp_arg, double doppler_hz, long long seq, long long rec_samples,
-                        double chip_rate, double sample_rate, double carrier_hz,
-                        double code_doppler_sign, double symbol_chips) {
-    // The generators' C(n) = arg + n * cps (ChannelizedReplicaBank::window_advance_chips, the
-    // same cps), at the record's first sample, in long double: n is ~1e14 samples.
-    const double cps =
-        chip_rate / sample_rate * (1.0 + code_doppler_sign * doppler_hz / carrier_hz);
-    const long double L = (long double)symbol_chips;
+// The code phase at sample @p seq mod @p chips, by the generators' C(n) = arg + n * cps
+// (ChannelizedReplicaBank::window_advance_chips, the same cps), in long double: n is ~1e14
+// samples. @p cps returns the chips per sample.
+static long double phase_at(double cp_arg, double doppler_hz, long long seq, double chip_rate,
+                            double sample_rate, double carrier_hz, double code_doppler_sign,
+                            double chips, double& cps) {
+    cps = chip_rate / sample_rate * (1.0 + code_doppler_sign * doppler_hz / carrier_hz);
+    const long double L = (long double)chips;
     const long double adv = (long double)seq * (long double)cps;
     long double ph = std::fmod((long double)cp_arg + adv - std::floor(adv / L) * L, L);
     if (ph < 0.0L)
         ph += L;
+    return ph;
+}
+
+double symbol_edge_frac(double cp_arg, double doppler_hz, long long seq, long long rec_samples,
+                        double chip_rate, double sample_rate, double carrier_hz,
+                        double code_doppler_sign, double symbol_chips) {
+    double cps;
+    const long double ph = phase_at(cp_arg, doppler_hz, seq, chip_rate, sample_rate, carrier_hz,
+                                    code_doppler_sign, symbol_chips, cps);
     const double span = (double)rec_samples * cps;
-    const double to_edge = (double)(L - ph);
+    const double to_edge = (double)((long double)symbol_chips - ph);
+    return to_edge < span ? to_edge / span : 1.0;
+}
+
+double period_edge_frac(double cp_arg, double doppler_hz, long long seq, long long rec_samples,
+                        double chip_rate, double sample_rate, double carrier_hz,
+                        double code_doppler_sign, double period_chips, double lead) {
+    double cps;
+    const long double ph = phase_at(cp_arg, doppler_hz, seq, chip_rate, sample_rate, carrier_hz,
+                                    code_doppler_sign, period_chips, cps);
+    const double span = (double)rec_samples * cps;
+    // ph chips since the boundary at or before the record's start.
+    if ((double)ph <= lead * span)
+        return -(double)ph / span;
+    const double to_edge = (double)((long double)period_chips - ph);
     return to_edge < span ? to_edge / span : 1.0;
 }
 
@@ -80,6 +105,8 @@ void NavSymbolTrack::restart(End why) {
     _pair_e[0] = _pair_e[1] = 0.0;
     _pair_n[0] = _pair_n[1] = 0;
     _parity = -1;
+    _pair_lead = 0;
+    _lead_parity = -1;
     _have_th = false;
 }
 
@@ -91,7 +118,11 @@ void NavSymbolTrack::push(const Rec& r) {
     _pow_data += EMA_W_REC * (std::norm(r.data) - _pow_data);
     _pow_pilot += EMA_W_REC * (std::norm(r.pilot) - _pow_pilot);
 
-    if (r.head_frac >= 1.0) {
+    // With exact_edges, the period's length in records from its boundaries' places.
+    const double len = (double)(r.seq - _cur_seq) / (double)_rec_samples + r.head_frac - _cur_frac;
+    if (r.head_frac >= 1.0 || (_exact && _in_period && std::abs(len) < PERIOD_TOL)) {
+        // No boundary, or with exact_edges the one _cur started at, placed again by this
+        // record's model: the whole record is in the current period.
         if (_in_period) {
             _cur.data += r.data;
             _cur.pilot += r.pilot;
@@ -101,22 +132,29 @@ void NavSymbolTrack::push(const Rec& r) {
     }
     ++n_boundary;
     // A boundary: the head ends the current period and the tail starts the next. The pilot,
-    // which has no head of its own, is split between them by the head's share of the energy,
+    // which has no head of its own, is split between them by the head's share of the record,
     // so each period's reference covers the same time as its data.
+    const double share = std::clamp(r.head_frac, 0.0, 1.0);
     if (_in_period) {
         _cur.data += r.head;
-        _cur.pilot += r.head_frac * r.pilot;
-        end_period(_cur, _cur_records + 1);
+        _cur.pilot += share * r.pilot;
+        end_period(_cur, _exact ? len : (double)(_cur_records + 1));
     }
     _in_period = true;
-    _cur = {r.data - r.head, (1.0 - r.head_frac) * r.pilot, r.utc + r.head_frac * _rec_dt};
+    _cur = {r.data - r.head, (1.0 - share) * r.pilot, r.utc + r.head_frac * _rec_dt};
     _cur_records = 0;
+    _cur_seq = r.seq;
+    _cur_frac = r.head_frac;
 }
 
-void NavSymbolTrack::end_period(const Sym& s, int n_rec) {
+void NavSymbolTrack::end_period(const Sym& s, double len) {
     // A period spans its records, plus one when its ends split records. Any other length means
-    // a boundary was missed or doubled, and the count is lost.
-    if (n_rec < _period_records - (_short_ok ? 1 : 0) || n_rec > _period_records + 1) {
+    // a boundary was missed or doubled, and the count is lost. With exact_edges @p len is the
+    // period's length in records, off its nominal one only where the code model jumped.
+    const bool ok =
+        _exact ? std::abs(len - _period_records) <= PERIOD_TOL
+               : len >= _period_records - (_short_ok ? 1 : 0) && len <= _period_records + 1;
+    if (!ok) {
         restart(END_PERIOD);
         return;
     }
@@ -147,14 +185,33 @@ void NavSymbolTrack::end_period(const Sym& s, int n_rec) {
         return;
     }
     // Two periods to a symbol, paired the way that gives the larger symbols: the sign changes
-    // only between symbols, so the other pairing sums across half of its changes.
+    // only between symbols, so the other pairing sums across half of its changes. Where the
+    // message holds one sign for a while, both ways give the same, so a way is taken only once
+    // it has led by PAIR_MARGIN for PAIR_CHOOSE periods in a row, and the one in use is given up
+    // only once the other has led for _pair_hold.
     if (_have_last) {
         const std::complex<double> z = _last.data + p.data;
         const int q = (int)((_n_period - 1) & 1); // parity of the pair's first period
         _pair_e[q] += EMA_W * (std::norm(z) - _pair_e[q]);
         ++_pair_n[q];
         if (_pair_n[0] >= PARITY_MIN && _pair_n[1] >= PARITY_MIN) {
-            const int best = _pair_e[1] > _pair_e[0] ? 1 : 0;
+            const int lead = _pair_e[1] > _pair_e[0] ? 1 : 0;
+            const bool ahead = _pair_e[lead] > (1.0 + PAIR_MARGIN) * _pair_e[1 - lead];
+            int best = _parity;
+            if (_pair_hold <= 0) {
+                best = lead;
+            } else if (ahead && lead != _parity) {
+                if (lead != _lead_parity) {
+                    _lead_parity = lead;
+                    _pair_lead = 0;
+                }
+                if (++_pair_lead >= (_parity < 0 ? PAIR_CHOOSE : _pair_hold))
+                    best = lead;
+            } else if (_pair_lead > 0) {
+                if (_parity >= 0)
+                    ++n_pair_kept;
+                _pair_lead = 0;
+            }
             if (_parity >= 0 && best != _parity) {
                 // The decisions so far were paired wrongly: start the stream again on the right
                 // pairing, keeping what was learnt about it.
@@ -168,8 +225,10 @@ void NavSymbolTrack::end_period(const Sym& s, int n_rec) {
                 _pair_n[1] = n[1];
                 _n_period = np;
             }
+            if (best != _parity)
+                _pair_lead = 0;
             _parity = best;
-            if (q == _parity)
+            if (_parity >= 0 && q == _parity)
                 end_symbol({z, {}, _last.t_start});
         }
     }

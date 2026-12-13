@@ -44,6 +44,9 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
     _rec_dt = (double)_rec_samples / fs;
     _sample_rate = fs;
     _symbol_chips = config.get_default<double>(unique_name, "symbol_chips", 0.0);
+    _period_chips = config.get_default<double>(unique_name, "period_chips", 0.0);
+    const int pair_hold =
+        config.get_default<int>(unique_name, "pair_hold_periods", gnss::NavSymbolTrack::PAIR_HOLD);
     _min_snr_db = config.get_default<double>(unique_name, "min_snr_db", -1e9);
     _restart_below_min_snr = config.get_default<bool>(unique_name, "restart_below_min_snr", false);
     if (_symbol_chips > 0.0) {
@@ -51,11 +54,17 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
             FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_chips needs no pilot_buf and "
                         "periods_per_symbol 1",
                         unique_name);
+    }
+    if (_symbol_chips > 0.0 && _period_chips > 0.0)
+        FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_chips and period_chips are exclusive",
+                    unique_name);
+    if (_symbol_chips > 0.0 || _period_chips > 0.0) {
         _chip_rate = config.get<double>(unique_name, "chip_rate");
         _carrier_hz = config.get<double>(unique_name, "carrier_hz");
     }
-    if (_symbol_records < 1 || keep < 1)
-        FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_records and symbol_export must be >= 1",
+    if (_symbol_records < 1 || keep < 1 || pair_hold < 0)
+        FATAL_ERROR("GnssNavSymbols[{:s}]: symbol_records and symbol_export must be >= 1, and "
+                    "pair_hold_periods >= 0",
                     unique_name);
     // A pilot references one period per symbol; without one a symbol is one period or two.
     if (periods < 1 || periods > (_pilot_buf ? 1 : 2) || _symbol_records % periods != 0)
@@ -69,7 +78,8 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
 
     for (int p = 0; p < _n_prn; ++p)
         _tracks.emplace_back(_symbol_records, periods, _rec_samples, _rec_dt, _pilot_buf != nullptr,
-                             offset_deg * M_PI / 180.0, (size_t)keep, _symbol_chips > 0.0);
+                             offset_deg * M_PI / 180.0, (size_t)keep, _symbol_chips > 0.0,
+                             _period_chips > 0.0, pair_hold);
     _prn.assign((size_t)_n_prn, 0);
     const std::string word = config.get_default<std::string>(unique_name, "sync_word", "");
     for (char c : word) {
@@ -145,6 +155,17 @@ void GnssNavSymbols::push_records(const float* pilot, const float* data, long lo
                                        _chip_rate, _sample_rate, _carrier_hz, 1.0, _symbol_chips);
             if (r.head_frac < 1.0)
                 r.data = r.head = 0.0;
+        }
+        if (_period_chips > 0.0) {
+            // The tracker splits the prompt only at a boundary past its first hop's last sample
+            // (GnssCudaDespread's m_head_for), so a record without a split whose boundary is
+            // near its start, or before it, is all the next period's.
+            const bool split = r.head_frac < 1.0;
+            r.head_frac = gnss::period_edge_frac(
+                d[gnss::REC_CP], d[gnss::REC_DOPPLER], seq, _rec_samples, _chip_rate, _sample_rate,
+                _carrier_hz, 1.0, _period_chips, gnss::NavSymbolTrack::PERIOD_LEAD);
+            if (!split && r.head_frac < 0.5)
+                r.head = 0.0;
         }
         t.push(r);
         if (_restart_below_min_snr)
@@ -321,6 +342,7 @@ void GnssNavSymbols::get_status_callback(kotekan::connectionInstance& conn) {
                             {"data_pilot_db", t.data_pilot_db()},
                             {"n_records", t.n_records},
                             {"n_boundary", t.n_boundary},
+                            {"n_pair_kept", t.n_pair_kept},
                             {"nav_obs",
                              {{"utc_ref", t.t0 + (double)(first * _symbol_records) * _rec_dt},
                               {"rec_dt", _rec_dt},

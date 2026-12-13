@@ -1489,6 +1489,11 @@ gw_symbols:
     n_prn: 70
     symbol_records: 4
     periods_per_symbol: 2
+    # Period boundaries from each record's code phase (the 4092-chip, 2 ms code), not from its
+    # head energy: the head is the CSK half, and a boundary in a record's first hop has no head.
+    period_chips: 4092.0
+    chip_rate: 2.046e6
+    carrier_hz: 1202.025e6
     # To the nav-symbol feed (NSYM sig 9) once nav_symbol_anchor.py has anchored the stream on a
     # decoded 3 s period; nothing from a slot under 8 dB.
     out_buf: gw_navsym_buf

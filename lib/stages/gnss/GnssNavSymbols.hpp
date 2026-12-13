@@ -32,12 +32,13 @@
  * GET `<unique_name>/get_status`: one row per slot with decisions, {prn, n_sym, n_restart, n_end
  * (the streams ended, by why: {gap, period, pairing, lost, slot, input}), t0,
  * t_last (the start of symbol n_sym - 1, host-labelled UTC), stream_id, snr_db, residual_deg,
- * carrier_hz, data_pilot_db, n_records, n_boundary, nav_obs} (t0 the stream's start, host-labelled
- * UTC, and stream_id it in ms, as out_buf's rows), nav_obs in the combiner's form (bit_export)
- * holding the newest @c symbol_export decisions: {utc_ref, rec_dt, phase: 0, br, bits: [[index,
- * sign]], soft: [10 x value]}, symbol `index` starting at utc_ref + index * br * rec_dt and utc_ref
- * the oldest one's start, and soft each decision's projection in units of the reference's amplitude
- * (NavSymbolTrack::soft), 10x and rounded. The broker's
+ * carrier_hz, data_pilot_db, n_records, n_boundary, n_pair_kept (NavSymbolTrack's counts),
+ * nav_obs} (t0 the stream's start, host-labelled UTC, and stream_id it in ms, as out_buf's rows),
+ * nav_obs in the combiner's form (bit_export) holding the newest @c symbol_export decisions:
+ * {utc_ref, rec_dt, phase: 0, br, bits: [[index, sign]], soft: [10 x value]}, symbol `index`
+ * starting at utc_ref + index * br * rec_dt and utc_ref the oldest one's start, and soft each
+ * decision's projection in units of the reference's amplitude (NavSymbolTrack::soft), 10x and
+ * rounded. The broker's
  * --cnav-combiner reads it.
  *
  * @buffer pilot_buf (optional) The pilot chain's records (gnssRecord.hpp), one record per
@@ -92,8 +93,24 @@
  *                       last_err}.
  * @conf sync_max_errors Int (default 2). Mismatched symbols a sync may have.
  * @conf sync_period     Int (default 0 = none). Symbols from one sync to the next (GLO_L2P 1000).
- * @conf chip_rate       Double, with symbol_chips. The code's chip rate, Hz.
- * @conf carrier_hz      Double, with symbol_chips. The signal's nominal carrier, Hz.
+ * @conf period_chips    Double (default 0 = off). The code period, chips (GW_1202: 4092). Each
+ *                       code-period boundary is placed from the record's code phase
+ *                       (gnss::period_edge_frac) instead of from its head energy, and the
+ *                       records' head split (REC_PH_*) is kept. GW_1202 needs it: its head
+ *                       before a boundary is the previous period's CSK half, where the replica is
+ *                       zero, so the head energy does not say where the boundary falls; and the
+ *                       tracker makes no head split for a boundary in a record's first hop, which
+ *                       the code Doppler carries every boundary through as it crosses a record
+ *                       edge. data_buf's REC_CP must be reduced mod a multiple of it (GW_1202's
+ *                       is, mod its 4092-chip code). Needs chip_rate and carrier_hz; not with
+ *                       symbol_chips.
+ * @conf pair_hold_periods Int (default NavSymbolTrack::PAIR_HOLD, 500). With two periods to a
+ *                       symbol, the periods in a row the other pairing must lead by
+ *                       NavSymbolTrack::PAIR_MARGIN before the pairing changes; 0 chooses and
+ *                       changes it at the first crossing of the two pairings' running means.
+ * @conf chip_rate       Double, with symbol_chips or period_chips. The code's chip rate, Hz.
+ * @conf carrier_hz      Double, with symbol_chips or period_chips. The signal's nominal carrier,
+ *                       Hz.
  */
 class GnssNavSymbols : public kotekan::Stage {
 public:
@@ -117,7 +134,7 @@ private:
     long long _rec_samples;
     double _rec_dt;
     double _sample_rate;
-    double _symbol_chips = 0.0, _chip_rate = 0.0, _carrier_hz = 0.0;
+    double _symbol_chips = 0.0, _period_chips = 0.0, _chip_rate = 0.0, _carrier_hz = 0.0;
     double _min_snr_db;
     bool _restart_below_min_snr = false;
 

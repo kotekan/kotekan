@@ -36,7 +36,10 @@ namespace gnss {
  * and each period is turned back by it. A symbol is one period or two; two are paired the way
  * that gives the larger symbols, since the sign changes only between symbols. Symbol k is decided
  * once k+1 has ended, against the phase of the squared symbols k-1 to k+1, kept continuous
- * across the squaring's half-turn ambiguity.
+ * across the squaring's half-turn ambiguity. A pairing is chosen once its symbols have been
+ * PAIR_MARGIN stronger than the other way's for PAIR_CHOOSE periods in a row, and changed only
+ * when the other way's stay that much stronger for @c pair_hold periods, so a stretch of the
+ * message where both ways look alike (a run of one sign) neither chooses nor flips it.
  *
  * Either way the decisions' overall sign is open, and a decoder resolves it (a CRC).
  *
@@ -44,6 +47,13 @@ namespace gnss {
  * pairing, or @ref reset starts a new stream: the decisions so far are dropped, and symbol 0 is
  * the second whole symbol after it, the first one being its reference's lead. @ref n_end counts
  * the streams each of these ends.
+ *
+ * With @c exact_edges the caller places each boundary from the record's code phase
+ * (@ref period_edge_frac), and a period's length is measured from the two boundaries' positions
+ * rather than counted in records: one within PERIOD_TOL records of the nominal length is kept,
+ * and a boundary within PERIOD_TOL of the previous one is that one again, placed by the next
+ * record's code model (two records' models differ by ~0.01 sample), so the record adds to the
+ * period it started.
  */
 class NavSymbolTrack {
 public:
@@ -54,16 +64,42 @@ public:
         std::complex<double> pilot; ///< pilot prompt; unused without a pilot
         std::complex<double> data;  ///< data prompt
         std::complex<double> head;  ///< data prompt before the code-period boundary
-        double head_frac = 1.0;     ///< data head energy over prompt energy; 1 = no boundary
+        /// Where the record's code-period boundary falls, as a share of the record from its
+        /// start; >= 1 = none. Data head energy over prompt energy, or, with exact_edges, the
+        /// boundary's place from the code phase, down to -PERIOD_LEAD for one just before the
+        /// record that the previous record's model put just after it.
+        double head_frac = 1.0;
     };
+
+    /// Periods in a row the other pairing must lead by PAIR_MARGIN before the pairing changes
+    /// (~1 s of GW_1202's 2 ms periods).
+    static constexpr int PAIR_HOLD = 500;
+    /// Periods in a row a pairing must lead by PAIR_MARGIN to be chosen in a new stream.
+    static constexpr int PAIR_CHOOSE = 100;
+    /// How much stronger, as a ratio less one, one pairing's symbols must be to lead.
+    static constexpr double PAIR_MARGIN = 0.1;
+    /// With exact_edges: a period's length may be this many records off its nominal length
+    /// (more is a jump of the code model, ~200 chips for GW_1202), and a boundary this close to
+    /// the previous one is the same boundary.
+    static constexpr double PERIOD_TOL = 0.1;
+    /// With exact_edges: how far before a record's start, in records, a boundary placed by its
+    /// code model still counts (@ref period_edge_frac's lead), so that one the previous record's
+    /// model put just past its end is not lost. Consecutive records' models place a boundary
+    /// ~0.01 sample apart, and up to ~150 samples apart at some seed updates.
+    static constexpr double PERIOD_LEAD = 0.01;
 
     /// @p symbol_records records per symbol in @p periods_per_symbol code periods (1 with a
     /// pilot), @p rec_samples samples and @p rec_dt seconds per record, @p offset_rad the data
     /// carrier's offset from the pilot's, and @p keep the decisions held for export. With
     /// @p short_ok a period one record short is kept: when the caller drops the records that
     /// hold a boundary (@ref symbol_edge_frac), the boundary crossing a record edge shortens one.
+    /// With @p exact_edges the boundaries are placed from the code phase (see the class note).
+    /// Without a pilot and with two periods to a symbol, a change of pairing needs the other
+    /// way ahead for @p pair_hold periods in a row; 0 chooses and changes it at the first
+    /// crossing of the two ways' running means, without PAIR_MARGIN or PAIR_CHOOSE.
     NavSymbolTrack(int symbol_records, int periods_per_symbol, long long rec_samples, double rec_dt,
-                   bool pilot, double offset_rad, size_t keep, bool short_ok = false);
+                   bool pilot, double offset_rad, size_t keep, bool short_ok = false,
+                   bool exact_edges = false, int pair_hold = PAIR_HOLD);
 
     /// Add the next record.
     void push(const Rec& r);
@@ -96,8 +132,10 @@ public:
     /// Data prompt power over pilot prompt power per record, dB: ~0 for components of equal
     /// power, and the data's SNR below that when its despread finds nothing.
     double data_pilot_db() const;
-    long long n_records = 0;  ///< records pushed
-    long long n_boundary = 0; ///< of which held a code-period boundary
+    long long n_records = 0;   ///< records pushed
+    long long n_boundary = 0;  ///< of which held a code-period boundary
+    long long n_pair_kept = 0; ///< times the other pairing led by PAIR_MARGIN and fell back
+                               ///< before pair_hold periods: changes the hysteresis held off
 
 private:
     struct Sym {
@@ -105,7 +143,7 @@ private:
         double t_start;
     };
     void restart(End why);
-    void end_period(const Sym& s, int n_rec);
+    void end_period(const Sym& s, double len);
     bool _snr_reached = false; ///< this stream's SNR has reached end_if_lost's level
     void end_symbol(const Sym& s);
     void decide(double t_start, double proj, double v);
@@ -116,6 +154,8 @@ private:
     const double _rec_dt;
     const bool _pilot;
     const bool _short_ok;
+    const bool _exact;
+    const int _pair_hold;
     const std::complex<double> _unturn; ///< e^{-i offset_rad}
     const size_t _keep;
 
@@ -123,6 +163,8 @@ private:
     bool _in_period = false; ///< a boundary has been seen: _cur started at one
     Sym _cur{};
     int _cur_records = 0;
+    long long _cur_seq = 0;   ///< with exact_edges: the record holding _cur's starting boundary
+    double _cur_frac = 0.0;   ///< and the boundary's place in it (Rec::head_frac)
     std::deque<Sym> _ended;   ///< the last two symbols ended: the newest awaits its decision
     std::complex<double> _sq; ///< running mean of the squared unit projections
     double _m1 = 0.0, _m2 = 0.0;
@@ -138,8 +180,10 @@ private:
     bool _have_last = false;
     double _pair_e[2] = {0.0, 0.0}; ///< running mean of the paired symbols' power, per parity
     long long _pair_n[2] = {0, 0};
-    int _parity = -1; ///< the pairing in use; -1 until chosen
-    double _th = 0.0; ///< the reference phase, continuous
+    int _parity = -1;      ///< the pairing in use; -1 until chosen
+    int _pair_lead = 0;    ///< periods in a row _lead_parity has led by PAIR_MARGIN
+    int _lead_parity = -1; ///< the pairing _pair_lead counts for
+    double _th = 0.0;      ///< the reference phase, continuous
     bool _have_th = false;
 };
 
@@ -155,6 +199,15 @@ private:
 double symbol_edge_frac(double cp_arg, double doppler_hz, long long seq, long long rec_samples,
                         double chip_rate, double sample_rate, double carrier_hz,
                         double code_doppler_sign, double symbol_chips);
+
+/// Where a record holds a boundary of a code of @p period_chips chips, from its code phase as
+/// @ref symbol_edge_frac forms it (the code argument @p cp_arg reduced mod a multiple of
+/// @p period_chips): the share of the record before the boundary, in [-@p lead, 1), or 1 when
+/// the record holds none. A boundary up to @p lead records before the record's start counts,
+/// negative, so that one the previous record's model put just past its end is not lost.
+double period_edge_frac(double cp_arg, double doppler_hz, long long seq, long long rec_samples,
+                        double chip_rate, double sample_rate, double carrier_hz,
+                        double code_doppler_sign, double period_chips, double lead);
 
 } // namespace gnss
 
