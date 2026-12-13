@@ -343,6 +343,23 @@
  * @conf lane_inchannel_full_deflate Bool (false). With lane_inchannel_successive: each measured
  *                             transfer is taken out as a full vector (one dimension, which the
  *                             basis projects) rather than by its X and Y halves (two).
+ * @conf lane_inchannel_memory_s Double. With > 0 (lane_inchannel_successive and
+ *                             lane_inchannel_native_deflate), the slow transfers, those whose
+ *                             direction moves less than lane_inchannel_memory_max_move over this
+ *                             time, s, are measured on the exponential running mean of the
+ *                             channel's blocks with this time constant, and only where z on that
+ *                             mean exceeds lane_inchannel_memory_z_min; every transfer not
+ *                             measured there is then measured on the integration's block as
+ *                             without it, the lanes measured on the mean deflated as the natives
+ *                             are (0: off). A lane measured on a bright satellite is barely moved
+ *                             by a faint source (fixtures/lane_refine_1203 blind_test.py). A lane
+ *                             with no direction rate counts as fast. POST {"memory_s", "z_min"}
+ *                             to <unique_name>/lane_memory sets both while running; a new time
+ *                             constant starts the means again.
+ * @conf lane_inchannel_memory_z_min Double. The detection threshold on the mean's z (300).
+ * @conf lane_inchannel_memory_max_move Double. The largest move of a slow transfer's direction
+ *                             over lane_inchannel_memory_s, rad (1e-3: the MEO satellites move
+ *                             ~1.5e-4 rad per s, GuoWang 1.4e-3 to 5e-3).
  * @conf lane_protect          Bool (false). Needs lane_inchannel and fleet_lanes.
  *
  * With lane_model, set_lanes may also carry "model": [{"name", "los", "los_rate", "t_utc",
@@ -505,6 +522,10 @@ private:
         std::vector<int32_t> xf;        ///< lane_inchannel_successive: per lane, a transfer
         gnss_n2proj::XhandSucc xs;      ///< ... and its scratch
         gnss_n2proj::XhandSuccFull xsf; ///< ... with whole-vector deflation
+        gnss_n2proj::XhandBlocks xbm;   ///< lane_inchannel_memory_s: the blocks' running mean
+        std::vector<int32_t> xfs, xff;  ///< ... per lane: a slow transfer; one left
+        std::vector<char> xup2;         ///< ... per lane: replaced in the second pass
+        std::vector<double> xrate;      ///< ... per lane: |los_rate|, rad / s
         std::vector<cd> xw, xa; ///< lane_protect: the sources' directions; protect_dirs' result
         std::vector<double> xo; ///< orth_rows scratch
         int k_lead = 0;         ///< the basis' rows ahead of its model lanes (they come last)
@@ -674,6 +695,19 @@ private:
     const bool lane_inchannel_successive;
     const bool lane_inchannel_native_deflate;
     const bool lane_inchannel_full_deflate;
+    std::atomic<double> lane_memory_s{0.0};           ///< lane_inchannel_memory_s (0: off)
+    std::atomic<double> lane_memory_z_min{0.0};       ///< lane_inchannel_memory_z_min
+    double lane_memory_max_move = 1e-3;               ///< lane_inchannel_memory_max_move
+    std::atomic<uint64_t> lane_memory_gen{0};         ///< bumped by a new time constant
+    std::vector<gnss_n2proj::XhandBlocks> mem_blocks; ///< per channel: the running mean
+    std::vector<uint64_t> mem_gen;                    ///< per channel: lane_memory_gen of its mean
+    std::vector<uint64_t> mem_frame;                  ///< per channel: the frame its mean last took
+    void lane_memory_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
+    /// lane_inchannel_memory_s runs on xhand_successive_full with the natives deflated, so the
+    /// second pass takes out the lanes the first measured.
+    bool memory_ok() const {
+        return lane_inchannel_successive && lane_inchannel_native_deflate;
+    }
     const bool lane_protect;
     std::vector<int> pol_x, pol_y; ///< the X and Y stations, positions on the stations axis
     std::vector<int> inch_k;       ///< per channel: lanes measured in the channel this frame
@@ -706,7 +740,8 @@ private:
     void measure_models(Scratch& w, int f, const cd* V);
     /// lane_inchannel: measure the transfers in the basis build_lanes left in @p w for channel
     /// @p f from the block @p V less the noise model as applied (w.nd, w.ns), and rebuild it.
-    void inchannel_lanes(Scratch& w, int f, const cd* V);
+    /// @p dt_int is the integration's length, s, and @p frame the frame's count.
+    void inchannel_lanes(Scratch& w, int f, const cd* V, double dt_int, uint64_t frame);
 };
 
 #endif

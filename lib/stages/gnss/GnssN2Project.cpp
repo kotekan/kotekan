@@ -434,6 +434,31 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
                  ? "strongest first, measured lanes deflated as full vectors"
                  : "strongest first, each in the complement of those before",
              (int)pol_x.size(), (int)pol_y.size(), sub_integration_ntime);
+        lane_memory_s.store(
+            config.get_default<double>(unique_name, "lane_inchannel_memory_s", 0.0));
+        lane_memory_z_min.store(
+            config.get_default<double>(unique_name, "lane_inchannel_memory_z_min", 300.0));
+        lane_memory_max_move =
+            config.get_default<double>(unique_name, "lane_inchannel_memory_max_move", 1e-3);
+        if (!(lane_memory_s.load() >= 0.0) || !(lane_memory_z_min.load() >= 0.0)
+            || !(lane_memory_max_move >= 0.0))
+            FATAL_ERROR("GnssN2Project: lane_inchannel_memory_s {:f}, "
+                        "lane_inchannel_memory_z_min {:f} and lane_inchannel_memory_max_move {:f} "
+                        "must be >= 0",
+                        lane_memory_s.load(), lane_memory_z_min.load(), lane_memory_max_move);
+        if (lane_memory_s.load() > 0.0 && !memory_ok())
+            FATAL_ERROR("GnssN2Project: lane_inchannel_memory_s needs lane_inchannel_successive "
+                        "with lane_inchannel_native_deflate");
+        mem_blocks.resize(num_local_freq);
+        mem_gen.assign(num_local_freq, 0);
+        mem_frame.assign(num_local_freq, 0);
+        using namespace std::placeholders;
+        kotekan::restServer::instance().register_post_callback(
+            unique_name + "/lane_memory",
+            std::bind(&GnssN2Project::lane_memory_callback, this, _1, _2));
+        INFO("GnssN2Project: lane memory {:g} s (0: off), measured where z on the mean > {:g}, "
+             "for transfers moving < {:g} rad over it",
+             lane_memory_s.load(), lane_memory_z_min.load(), lane_memory_max_move);
     }
     if (lane_protect && !(lane_inchannel && fleet_lanes))
         FATAL_ERROR("GnssN2Project: lane_protect needs lane_inchannel and fleet_lanes: the "
@@ -629,13 +654,11 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.src = 2;
             c.xfer = 1;
             c.carried = true;
+            c.t_utc = model_src[s].t_utc;
+            std::copy(model_src[s].los, model_src[s].los + 3, c.los);
+            std::copy(model_src[s].los_rate, model_src[s].los_rate + 3, c.los_rate);
             if (dump || probe || lane_one_per_sat_coh > 0.0)
                 c.owner = "model/" + model_src[s].id;
-            if (dump) {
-                c.t_utc = model_src[s].t_utc;
-                std::copy(model_src[s].los, model_src[s].los + 3, c.los);
-                std::copy(model_src[s].los_rate, model_src[s].los_rate + 3, c.los_rate);
-            }
         }
     if (cand.empty()) {
         if (diag)
@@ -745,17 +768,29 @@ void GnssN2Project::probe_lanes(Scratch& w, int f, size_t i_cut) {
     lane_sats_cut[f] = (int)cut.size();
 }
 
-void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
+void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V, double dt_int, uint64_t frame) {
     const int n = (int)stations.size();
     gnss_n2proj::LaneBasis& lanes = w.lanes;
     const int k = lanes.k;
     gnss_n2proj::xhand_blocks(n, V, w.nd.data(), nm_n, nm_pairs.data(), w.ns.data(), w.xb);
+    const double mem_s = memory_ok() ? lane_memory_s.load() : 0.0;
+    if (mem_s > 0.0) {
+        // A new time constant or a skipped frame starts the mean again.
+        const uint64_t g = lane_memory_gen.load();
+        if (mem_gen[(size_t)f] != g || mem_frame[(size_t)f] + 1 < frame)
+            mem_blocks[(size_t)f].xyr.clear();
+        mem_gen[(size_t)f] = g;
+        mem_frame[(size_t)f] = frame;
+        w.xbm = w.xb;
+        gnss_n2proj::xhand_blocks_mean(w.xbm, mem_blocks[(size_t)f], std::min(1.0, dt_int / mem_s));
+    }
     lap(w, PH_XBLOCKS);
     const double anchor = lane_inchannel_anchor * w.xb.mu;
     // The basis' lanes in its order, unit norm, each transfer measured where it is detected
     w.xv.resize((size_t)k * n);
     w.xup.assign((size_t)k, 0);
     w.xf.assign((size_t)k, 0);
+    w.xrate.assign((size_t)k, 0.0);
     int j = 0, nu = 0, j_model = 0;
     for (const LaneCand& c : w.cand) {
         if (c.verdict != 1 || j >= k)
@@ -769,6 +804,8 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
         for (int i = 0; i < n; ++i)
             v[i] = c.v[(size_t)i] * inv;
         w.xf[(size_t)j] = c.xfer == 1;
+        w.xrate[(size_t)j] = std::sqrt(c.los_rate[0] * c.los_rate[0] + c.los_rate[1] * c.los_rate[1]
+                                       + c.los_rate[2] * c.los_rate[2]);
         if (!lane_inchannel_successive && c.xfer == 1
             && gnss_n2proj::xhand_z(w.xb, v, w.xl) > lane_inchannel_z_min
             && gnss_n2proj::xhand_update(w.xb, anchor, w.xl, v)) {
@@ -777,7 +814,29 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
         }
         ++j;
     }
-    if (lane_inchannel_successive && (lane_inchannel_native_deflate || lane_inchannel_full_deflate))
+    if (mem_s > 0.0) {
+        // The slow transfers on the mean; then every transfer not measured there on the
+        // integration's block, as without the memory, the lanes measured on the mean taken as
+        // natives.
+        w.xfs.assign((size_t)j, 0);
+        for (int l = 0; l < j; ++l)
+            w.xfs[(size_t)l] = w.xf[(size_t)l] && w.xrate[(size_t)l] > 0.0
+                               && w.xrate[(size_t)l] * mem_s <= lane_memory_max_move;
+        nu = gnss_n2proj::xhand_successive_full(
+            w.xbm, lane_inchannel_anchor * w.xbm.mu, lane_memory_z_min.load(), n, j, w.xfs.data(),
+            w.xv.data(), w.xup.data(), w.xl, w.xsf, lane_inchannel_native_deflate,
+            lane_inchannel_full_deflate);
+        w.xff.assign((size_t)j, 0);
+        for (int l = 0; l < j; ++l)
+            w.xff[(size_t)l] = w.xf[(size_t)l] && !w.xup[(size_t)l];
+        w.xup2.resize((size_t)j);
+        nu += gnss_n2proj::xhand_successive_full(
+            w.xb, anchor, lane_inchannel_z_min, n, j, w.xff.data(), w.xv.data(), w.xup2.data(),
+            w.xl, w.xsf, lane_inchannel_native_deflate, lane_inchannel_full_deflate);
+        for (int l = 0; l < j; ++l)
+            w.xup[(size_t)l] = w.xup[(size_t)l] || w.xup2[(size_t)l];
+    } else if (lane_inchannel_successive
+               && (lane_inchannel_native_deflate || lane_inchannel_full_deflate))
         nu = gnss_n2proj::xhand_successive_full(
             w.xb, anchor, lane_inchannel_z_min, n, j, w.xf.data(), w.xv.data(), w.xup.data(), w.xl,
             w.xsf, lane_inchannel_native_deflate, lane_inchannel_full_deflate);
@@ -809,6 +868,36 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V) {
     lanes.k = gnss_n2proj::orth_rows(n, k, w.xv.data(), gnss_n2proj::XHAND_ORTH_MIN, lanes.q.data(),
                                      w.xo, j - j_model, &w.k_lead);
     lap(w, PH_REORTH);
+}
+
+void GnssN2Project::lane_memory_callback(kotekan::connectionInstance& conn,
+                                         nlohmann::json& request) {
+    double s = lane_memory_s.load(), z = lane_memory_z_min.load();
+    try {
+        s = request.value("memory_s", s);
+        z = request.value("z_min", z);
+    } catch (std::exception& ex) {
+        conn.send_error(std::string("lane_memory: ") + ex.what(),
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    if (!(s >= 0.0) || !(z >= 0.0)) {
+        conn.send_error("lane_memory: memory_s and z_min must be >= 0",
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    if (s > 0.0 && !memory_ok()) {
+        conn.send_error("lane_memory: needs lane_inchannel_successive with "
+                        "lane_inchannel_native_deflate",
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    if (s != lane_memory_s.load())
+        ++lane_memory_gen;
+    lane_memory_z_min.store(z);
+    lane_memory_s.store(s);
+    INFO("GnssN2Project: lane memory {:g} s (0: off), measured where z on the mean > {:g}", s, z);
+    conn.send_json_reply(nlohmann::json{{"memory_s", s}, {"z_min", z}});
 }
 
 void GnssN2Project::measure_models(Scratch& w, int f, const cd* V) {
@@ -1992,7 +2081,7 @@ void GnssN2Project::main_thread() {
                     if (lane_inchannel) {
                         inch_k[f] = prot_k[f] = 0;
                         if (nm_warm && kl > 0) {
-                            inchannel_lanes(w, f, w.V.data());
+                            inchannel_lanes(w, f, w.V.data(), dt_int, frame_count);
                             kl = w.lanes.k;
                         }
                     }

@@ -7,6 +7,7 @@
 #include "gnssProjSubspace.hpp"  // for ProjBasis
 
 #include <boost/test/included/unit_test.hpp>
+#include <cmath>   // for sqrt
 #include <complex> // for complex, conj, norm, abs
 #include <cstdint> // for int32_t
 #include <fstream> // for ifstream
@@ -593,6 +594,72 @@ BOOST_AUTO_TEST_CASE(update_skips_a_vanishing_half) {
         BOOST_CHECK(x == cd(9.0, 9.0));
     gnss_n2proj::xhand_z(B, v.data(), L);
     BOOST_CHECK(gnss_n2proj::xhand_update(B, 1.0, L, out.data()));
+}
+
+// The running mean of the blocks: weights a on the newest, the samples behind it ns over the sum
+// of the squared weights, settling at ns (2 - a) / a; z on a steady block grows by its square root.
+BOOST_AUTO_TEST_CASE(blocks_mean_weights_and_samples) {
+    const int n = 4;
+    std::vector<cd> V1((size_t)n * n), V2((size_t)n * n);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) {
+            V1[(size_t)i * n + j] = i == j ? cd(4.0, 0.0) : cd(0.3 * (i + j), 0.1 * (i - j));
+            V2[(size_t)i * n + j] = i == j ? cd(5.0, 0.0) : cd(-0.2 * (i + j), 0.4 * (i - j));
+        }
+    const std::vector<double> d(n, 1.0);
+    gnss_n2proj::XhandBlocks B1, B2, B, M;
+    for (gnss_n2proj::XhandBlocks* b : {&B1, &B2, &B}) {
+        b->xi = {0, 1};
+        b->yi = {2, 3};
+        b->ns = 8192;
+    }
+    gnss_n2proj::xhand_blocks(n, V1.data(), d.data(), 0, nullptr, nullptr, B1);
+    gnss_n2proj::xhand_blocks(n, V2.data(), d.data(), 0, nullptr, nullptr, B2);
+    // The first integration starts the mean: B unchanged.
+    gnss_n2proj::xhand_blocks(n, V1.data(), d.data(), 0, nullptr, nullptr, B);
+    gnss_n2proj::xhand_blocks_mean(B, M, 0.25);
+    BOOST_CHECK_CLOSE(M.ns, 1.0, 1e-12);
+    BOOST_CHECK_CLOSE(B.ns, 8192.0, 1e-12);
+    BOOST_CHECK_CLOSE(B.mu, B1.mu, 1e-12);
+    for (size_t e = 0; e < B.xyr.size(); ++e)
+        BOOST_CHECK_EQUAL(B.xyr[e], B1.xyr[e]);
+    // The second: 0.75 of the first, 0.25 of the second.
+    B.ns = 8192;
+    gnss_n2proj::xhand_blocks(n, V2.data(), d.data(), 0, nullptr, nullptr, B);
+    gnss_n2proj::xhand_blocks_mean(B, M, 0.25);
+    BOOST_CHECK_CLOSE(M.ns, 0.625, 1e-12);
+    BOOST_CHECK_CLOSE(B.ns, 8192.0 / 0.625, 1e-12);
+    for (size_t e = 0; e < B.xyr.size(); ++e) {
+        BOOST_CHECK_CLOSE(B.xyr[e], 0.75 * B1.xyr[e] + 0.25 * B2.xyr[e], 1e-10);
+        BOOST_CHECK_CLOSE(B.yxi[e], 0.75 * B1.yxi[e] + 0.25 * B2.yxi[e], 1e-10);
+    }
+    for (size_t e = 0; e < B.xxr.size(); ++e)
+        BOOST_CHECK_CLOSE(B.xxr[e], 0.75 * B1.xxr[e] + 0.25 * B2.xxr[e], 1e-10);
+    // A steady block: the mean is that block, z grows by sqrt((2 - a) / a).
+    const double a = 0.1;
+    gnss_n2proj::XhandBlocks M2;
+    for (int r = 0; r < 2000; ++r) {
+        B.ns = 8192;
+        gnss_n2proj::xhand_blocks(n, V1.data(), d.data(), 0, nullptr, nullptr, B);
+        gnss_n2proj::xhand_blocks_mean(B, M2, a);
+    }
+    BOOST_CHECK_CLOSE(B.ns, 8192.0 * (2.0 - a) / a, 1e-9);
+    BOOST_CHECK_CLOSE(B.mu, B1.mu * std::sqrt(a / (2.0 - a)), 1e-9);
+    gnss_n2proj::XhandLane L;
+    const std::vector<cd> v = {cd(0.5, 0.1), cd(0.3, -0.2), cd(0.6, 0.1), cd(-0.2, 0.7)};
+    const double z1 = gnss_n2proj::xhand_z(B1, v.data(), L);
+    BOOST_CHECK_CLOSE(gnss_n2proj::xhand_z(B, v.data(), L), z1 * std::sqrt((2.0 - a) / a), 1e-9);
+    // A block of another size starts the mean again.
+    gnss_n2proj::XhandBlocks C;
+    C.xi = {0};
+    C.yi = {2, 3};
+    C.ns = 8192;
+    gnss_n2proj::xhand_blocks(n, V2.data(), d.data(), 0, nullptr, nullptr, C);
+    const std::vector<double> c_xy = C.xyr;
+    gnss_n2proj::xhand_blocks_mean(C, M2, a);
+    BOOST_CHECK_CLOSE(M2.ns, 1.0, 1e-12);
+    for (size_t e = 0; e < C.xyr.size(); ++e)
+        BOOST_CHECK_EQUAL(C.xyr[e], c_xy[e]);
 }
 
 // The protected directions lie outside the carried span, and a basis rebuilt from protected

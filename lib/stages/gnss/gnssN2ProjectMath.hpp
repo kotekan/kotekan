@@ -655,6 +655,42 @@ inline void xhand_blocks(int n, const cd* V, const double* d, int n_pairs, const
     B.mu = n > 0 && B.ns > 0.0 ? 2.0 * (m / n) * std::sqrt(n / B.ns) : 0.0;
 }
 
+/// lane_inchannel_memory_s: the exponential running mean of a channel's blocks, the newest
+/// taking weight @p a. @p B holds this integration's blocks (xhand_blocks); @p M the mean so far,
+/// with M.ns the sum of its weights squared (an empty @p M starts one). On return @p B holds the
+/// mean, B.ns the samples behind it (ns over that sum: ns (2 - a) / a once settled) and B.mu its
+/// noise edge (fixtures/lane_refine_1203 mem_test.py, blind_test.py).
+inline void xhand_blocks_mean(XhandBlocks& B, XhandBlocks& M, double a) {
+    std::vector<double>* b[] = {&B.xyr, &B.xyi, &B.yxr, &B.yxi, &B.xxr,
+                                &B.xxi, &B.yyr, &B.yyi, &B.ndx, &B.ndy};
+    std::vector<double>* m[] = {&M.xyr, &M.xyi, &M.yxr, &M.yxi, &M.xxr,
+                                &M.xxi, &M.yyr, &M.yyi, &M.ndx, &M.ndy};
+    bool start = false;
+    for (int i = 0; i < 10; ++i)
+        start = start || m[i]->size() != b[i]->size();
+    M.ns = start ? 1.0 : (1.0 - a) * (1.0 - a) * M.ns + a * a;
+    for (int i = 0; i < 10; ++i) {
+        if (start) {
+            *m[i] = *b[i];
+            continue;
+        }
+        double* mp = m[i]->data();
+        double* bp = b[i]->data();
+        for (size_t e = 0; e < b[i]->size(); ++e) {
+            mp[e] += a * (bp[e] - mp[e]);
+            bp[e] = mp[e];
+        }
+    }
+    B.ns /= M.ns;
+    double s = 0.0;
+    for (double x : B.ndx)
+        s += x;
+    for (double x : B.ndy)
+        s += x;
+    const int n = (int)(B.ndx.size() + B.ndy.size());
+    B.mu = n > 0 && B.ns > 0.0 ? 2.0 * (s / n) * std::sqrt(n / B.ns) : 0.0;
+}
+
 /// out = M^H c for M [rows][cols], parts apart, accumulated four rows at a time as axpys (no
 /// reduction in the inner loop). Rs is Hermitian, so each product with one of its blocks is one
 /// of these.
