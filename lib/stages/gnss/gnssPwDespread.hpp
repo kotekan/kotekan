@@ -110,7 +110,9 @@ struct PwStatus {
  * last lose_windows windows together under lose_sigma, or a tracked phase more than
  * search_chips + 2 chips off the model, send it back to searching. A carrier loop measures the
  * carrier the model leaves in the dumps (sum(z^2) from one record to the next) and folds it into
- * the wipe, so that the axis, estimated over axis_s, holds still.
+ * the wipe, so that the axis, estimated over axis_s, holds still. Its correction stays within
+ * half the range that measurement tells apart (+-8.3 Hz with 15 ms records): further out a
+ * noise step could leave it a whole alias off, where the signal no longer pulls it back.
  *
  * Not safe for concurrent use.
  */

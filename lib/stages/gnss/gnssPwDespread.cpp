@@ -307,9 +307,12 @@ void PwDespread::finish_dump(Sat& s, const std::complex<float>& z, int64_t end_s
         if (++s.fll_n >= (int)keep) {
             const double t_rec = (double)_p.record_dumps * _p.dump_chips / gps_p::CHIP_RATE_HZ;
             const double hz = std::arg(s.fll) / (2.0 * TWO_PI * t_rec);
+            // The measurement tells carriers apart within +-1 / (4 t_rec); the correction stays
+            // within half that, so a step taken on noise leaves the signal able to pull it back.
+            const double max_hz = 1.0 / (8.0 * t_rec);
             s.corr_cycles = correction_at(s, (double)end_sample);
             s.corr_sample = end_sample;
-            s.corr_hz += FLL_GAIN * hz;
+            s.corr_hz = std::max(-max_hz, std::min(max_hz, s.corr_hz + FLL_GAIN * hz));
             s.refresh = 0;
             s.fll = 0.0;
             s.fll_n = 0;

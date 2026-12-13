@@ -223,7 +223,7 @@ BOOST_AUTO_TEST_CASE(carrier_loop_holds_the_axis) {
     gnss::PwParams p;
     p.search_s = 0.05;
     p.dll_s = 0.05;
-    p.axis_s = 0.045;
+    p.axis_s = 0.09;
     gnss::PwDespread d(FS, LO, FC, p, tables());
     Sky sky;
     gnss::PwModel m;
@@ -232,19 +232,70 @@ BOOST_AUTO_TEST_CASE(carrier_loop_holds_the_axis) {
     m.week = WEEK;
     m.chip_int = sky.chip0;
     m.carrier_cycles = sky.carr0 - sky.axis;
-    m.doppler_hz = sky.fd - 11.1; // a whole turn of sum(z^2) per 45 ms axis window
+    m.doppler_hz = sky.fd - 5.55; // a whole turn of sum(z^2) per 90 ms axis window
     m.doppler_hz_per_s = sky.fdd;
     d.set_models({m});
     const size_t n = 245760;
     std::vector<int8_t> iq;
     std::vector<gnss::PwRecord> out;
-    for (int f = 0; f < 300; ++f) {
+    for (int f = 0; f < 400; ++f) {
         sky.frame(sky.s0 + (int64_t)f * (int64_t)n, n, iq);
         d.process(iq.data(), n, sky.s0 + (int64_t)f * (int64_t)n, out);
     }
     BOOST_REQUIRE_GE(out.size(), 20u);
-    BOOST_CHECK_SMALL(d.status()[0].carrier_corr_hz - 11.1, 0.5);
+    BOOST_CHECK_SMALL(d.status()[0].carrier_corr_hz - 5.55, 0.25);
     // The last ten records: the W sign along the sent axis agrees with W, all the same way.
+    int sign = 0;
+    for (size_t k = out.size() - 10; k < out.size(); ++k) {
+        const auto& r = out[k];
+        const double c = std::cos(6.283185307179586 * r.axis_cycles),
+                     s = std::sin(6.283185307179586 * r.axis_cycles);
+        double agree = 0;
+        for (size_t i = 0; i < r.dumps.size(); ++i)
+            agree += ((r.dumps[i].real() * c + r.dumps[i].imag() * s) > 0 ? 1 : -1)
+                     * sky.w[r.j0 + (int64_t)i - sky.jw0];
+        agree /= (double)r.dumps.size();
+        BOOST_CHECK_GT(std::fabs(agree), 0.6);
+        if (sign == 0)
+            sign = agree > 0 ? 1 : -1;
+        BOOST_CHECK_EQUAL(agree > 0 ? 1 : -1, sign);
+    }
+}
+
+// While a tracked satellite's signal is gone the carrier loop steps on noise; it must stay where
+// the signal, once back, pulls it in again. Unbounded, this run's loop ends a whole alias
+// (33.3 Hz) off, where the signal holds it (live: PRN 1 sat 12 aliases, ~400 Hz, off).
+BOOST_AUTO_TEST_CASE(carrier_loop_survives_noise) {
+    gnss::PwParams p;
+    p.search_s = 0.05;
+    p.dll_s = 0.05;
+    p.axis_s = 0.045;
+    p.lose_windows = 1000; // the code loop holds through the gap
+    gnss::PwDespread d(FS, LO, FC, p, tables());
+    Sky sky;
+    gnss::PwModel m;
+    m.prn = PRN;
+    m.sample = sky.s0;
+    m.week = WEEK;
+    m.chip_int = sky.chip0;
+    m.carrier_cycles = sky.carr0 - sky.axis;
+    m.doppler_hz = sky.fd;
+    m.doppler_hz_per_s = sky.fdd;
+    d.set_models({m});
+    const size_t n = 245760;
+    std::vector<int8_t> iq;
+    std::vector<gnss::PwRecord> out;
+    double worst = 0.0;
+    for (int f = 0; f < 1250; ++f) {
+        sky.cn0 = f >= 100 && f < 850 ? -100.0 : 55.0; // 1.5 s without signal
+        sky.frame(sky.s0 + (int64_t)f * (int64_t)n, n, iq);
+        d.process(iq.data(), n, sky.s0 + (int64_t)f * (int64_t)n, out);
+        worst = std::max(worst, std::fabs(d.status()[0].carrier_corr_hz));
+    }
+    BOOST_CHECK_LE(worst, 1.0 / (8.0 * 0.015) + 1e-9); // half the loop's range, 15 ms records
+    BOOST_CHECK_EQUAL(std::string(d.status()[0].state), "track");
+    BOOST_CHECK_SMALL(d.status()[0].carrier_corr_hz, 0.25);
+    BOOST_REQUIRE_GE(out.size(), 10u);
     int sign = 0;
     for (size_t k = out.size() - 10; k < out.size(); ++k) {
         const auto& r = out[k];
