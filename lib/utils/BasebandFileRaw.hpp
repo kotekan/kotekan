@@ -22,8 +22,7 @@
  * than half of that is written by itself. The file is complete once it is closed, and the
  * lock file is removed then.
  *
- * The output has the following structure:
- *  - 1st byte is set to `1` if data is present (or is implicitly zero).
+ * Each frame in the file is:
  *  - BasebandMetadata struct dump
  *  - baseband buffer frame contents
  *
@@ -49,8 +48,9 @@ public:
      * @brief Write the frames not yet in the file, wait for the data to reach the disk and
      *        close the file. No frame can be added after this.
      *
-     * @return false if the file does not hold every frame taken. Its lock file is then left
-     *         in place, so that the file does not pass for a complete one.
+     * @return false if a write to the file failed. The lock file is then left in place, so
+     *         that the file does not pass for a complete one, and also when frames were
+     *         dropped because the file was corrupt.
      **/
     bool close();
 
@@ -71,6 +71,11 @@ private:
 
     uint64_t write_index;
     uint32_t metadata_size;
+
+    /// A write to the file failed
+    bool write_failed = false;
+    /// Frames were dropped because the file was corrupt
+    bool frames_dropped = false;
 
     /// Write `size` bytes at `offset` of the file
     bool write_at(const char* bytes, size_t size, uint64_t offset);

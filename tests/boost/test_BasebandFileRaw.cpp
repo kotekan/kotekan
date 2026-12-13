@@ -21,10 +21,10 @@
 #include <stddef.h>                          // for size_t
 #include <stdint.h>                          // for uint8_t
 #include <string>                            // for string, to_string
-#include <sys/resource.h>                    // for rlimit, getrlimit, setrlimit, RLIMIT_FSIZE
-#include <sys/stat.h>                        // for stat
-#include <unistd.h>                          // for getpid
-#include <vector>                            // for vector
+#include <sys/resource.h> // for rlimit, rlim_t, getrlimit, setrlimit, RLIMIT_FSIZE
+#include <sys/stat.h>     // for stat
+#include <unistd.h>       // for getpid
+#include <vector>         // for vector
 
 using kotekan::Config;
 using kotekan::metadataFactory;
@@ -187,7 +187,8 @@ BOOST_AUTO_TEST_CASE(test_large_frames_are_written_one_by_one) {
 
 BOOST_AUTO_TEST_CASE(test_corrupt_file_is_left_alone) {
     Frames frames(small_frame_bytes, 2);
-    const std::string name = test_dir + test_file("corrupt");
+    const std::string file_name = test_file("corrupt");
+    const std::string name = test_dir + file_name;
     // Not a whole number of frames
     std::ofstream(name + ".data", std::ios::binary | std::ios::trunc) << "x";
     {
@@ -195,11 +196,32 @@ BOOST_AUTO_TEST_CASE(test_corrupt_file_is_left_alone) {
         BasebandFileRaw file(name, frames.frame_size());
         for (int frame = 0; frame < 2; ++frame)
             BOOST_CHECK_EQUAL(file.write_frame({frames.buf.get(), frame}), -1);
+        // Nothing failed, but the frames are not in the file
         BOOST_CHECK(file.close());
     }
     BOOST_CHECK_EQUAL(file_bytes(name), 1u);
+    BOOST_CHECK(exists(lock_file(file_name)));
     std::remove((name + ".data").c_str());
+    std::remove(lock_file(file_name).c_str());
 }
+
+// While one exists, a file of this process cannot grow past `bytes`: a write past that fails
+struct file_size_limit {
+    file_size_limit(rlim_t bytes) {
+        BOOST_REQUIRE_EQUAL(getrlimit(RLIMIT_FSIZE, &old_limit), 0);
+        struct rlimit limit = old_limit;
+        limit.rlim_cur = bytes;
+        BOOST_REQUIRE_EQUAL(setrlimit(RLIMIT_FSIZE, &limit), 0);
+        // fail the write with EFBIG, not the process with SIGXFSZ
+        old_handler = signal(SIGXFSZ, SIG_IGN);
+    }
+    ~file_size_limit() {
+        setrlimit(RLIMIT_FSIZE, &old_limit);
+        signal(SIGXFSZ, old_handler);
+    }
+    struct rlimit old_limit;
+    void (*old_handler)(int);
+};
 
 BOOST_AUTO_TEST_CASE(test_failed_close_keeps_the_lock_file) {
     Frames frames(small_frame_bytes, 1);
@@ -210,19 +232,28 @@ BOOST_AUTO_TEST_CASE(test_failed_close_keeps_the_lock_file) {
         BasebandFileRaw file(name, frames.frame_size());
         BOOST_CHECK_EQUAL(file.write_frame({frames.buf.get(), 0}), 1);
         expect_errors expected;
+        // The frame is written on close, and that write fails
+        file_size_limit limit(100);
+        BOOST_CHECK(!file.close());
+    }
+    BOOST_CHECK(exists(lock_file(file_name)));
+    std::remove((name + ".data").c_str());
+    std::remove(lock_file(file_name).c_str());
+}
 
-        // The write of the frame on close fails: no file may grow past 100 bytes
-        struct rlimit limit, small;
-        BOOST_REQUIRE_EQUAL(getrlimit(RLIMIT_FSIZE, &limit), 0);
-        small = limit;
-        small.rlim_cur = 100;
-        signal(SIGXFSZ, SIG_IGN);
-        BOOST_REQUIRE_EQUAL(setrlimit(RLIMIT_FSIZE, &small), 0);
-        const bool complete = file.close();
-        setrlimit(RLIMIT_FSIZE, &limit);
-        signal(SIGXFSZ, SIG_DFL);
-
-        BOOST_CHECK(!complete);
+BOOST_AUTO_TEST_CASE(test_failed_write_of_a_large_frame_keeps_the_lock_file) {
+    Frames frames(large_frame_bytes, 1);
+    const std::string file_name = test_file("failed_large");
+    const std::string name = test_dir + file_name;
+    std::remove((name + ".data").c_str());
+    {
+        BasebandFileRaw file(name, frames.frame_size());
+        expect_errors expected;
+        {
+            file_size_limit limit(100);
+            BOOST_CHECK_EQUAL(file.write_frame({frames.buf.get(), 0}), 0);
+        }
+        BOOST_CHECK(!file.close());
     }
     BOOST_CHECK(exists(lock_file(file_name)));
     std::remove((name + ".data").c_str());

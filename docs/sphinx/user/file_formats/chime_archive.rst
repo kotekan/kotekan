@@ -67,14 +67,16 @@ goes to its own raw file::
 
     <root_path>/baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data
 
-Frames are appended as a 1-byte valid flag, the serialized
-``BasebandMetadata``, and the raw baseband payload. An event's files are
+Frames are appended as the serialized ``BasebandMetadata`` and the raw
+baseband payload. An event's files are
 closed after ``dump_timeout`` (default 60 s) without new data;
 ``max_frames_per_second`` (default 0 = off) throttles the write rate.
 Frames smaller than 256 KiB are written in groups of up to 512 KiB, the
 last group when the file is closed. A file has a lock file
 ``.<name>.lock`` beside it while it is open: the file is complete once
-the lock file is gone. The lock file stays if the last write failed.
+the lock file is gone. The lock file stays if a write failed, or if
+frames were dropped because the file existed and was not a whole number
+of frames.
 
 VisSharedMemWriter
 ==================

@@ -61,7 +61,7 @@ bool BasebandFileRaw::close() {
     DEBUG("Closing baseband file {}: {}", name, fd);
 
     // write_frame does not wait for the data to reach the disk
-    bool complete = flush() == 1;
+    bool complete = flush() == 1 && !write_failed;
     if (complete && fsync(fd) < 0) {
         ERROR("Failed to sync file {:s}.data: {:s}", name, strerror(errno));
         complete = false;
@@ -72,7 +72,7 @@ bool BasebandFileRaw::close() {
     }
     fd = -1;
 
-    if (complete)
+    if (complete && !frames_dropped)
         std::remove(lock_filename.c_str());
     else
         ERROR("File {:s}.data lacks frames, its lock file {:s} is left in place", name,
@@ -86,6 +86,7 @@ int32_t BasebandFileRaw::write_frame(const BasebandFrameView& frame) {
     assert(fd >= 0);
     assert(metadata_size + frame.data_size() == frame_size);
     if (file_corrupt) {
+        frames_dropped = true;
         return -1;
     }
 
@@ -143,6 +144,7 @@ bool BasebandFileRaw::write_at(const char* bytes, const size_t size, const uint6
         if (nbytes < 0) {
             ERROR("Write error attempting to write {:d} bytes into file {:s}: {:s}", size, name,
                   strerror(errno));
+            write_failed = true;
             return false;
         }
         written += nbytes;
@@ -158,6 +160,7 @@ bool BasebandFileRaw::start_writeout(const uint64_t offset, const uint64_t size)
     // that are written out, so that a dump does not fill the page cache.
     if (sync_file_range(fd, offset, size, SYNC_FILE_RANGE_WRITE) < 0) {
         ERROR("Failed to start the write-out of file {:s}.data: {:s}", name, strerror(errno));
+        write_failed = true;
         return false;
     }
     if (offset > 0)

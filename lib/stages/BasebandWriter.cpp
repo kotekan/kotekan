@@ -19,7 +19,8 @@
 #include <sys/stat.h> // for mkdir, S_IRGRP, S_IROTH, S_IRWXU, S_IXGRP, S_IXOTH
 #include <thread>     // for sleep_for, thread
 #include <tuple>      // for forward_as_tuple
-#include <utility>    // for pair, piecewise_construct
+#include <utility>    // for pair, piecewise_construct, move
+#include <vector>     // for vector
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -144,6 +145,8 @@ void BasebandWriter::write_data(Buffer* in_buf, int frame_id) {
 
     // Lock the event->freq->file map
     std::unique_lock lk(mtx);
+    // A file that is being closed is opened again only once its last frames are written
+    file_closed.wait(lk, [&]() { return closing_files.count({event_id, freq_id}) == 0; });
     active_event_dumps_metric.set(baseband_events.size());
 
     const std::string event_directory_name =
@@ -198,25 +201,19 @@ void BasebandWriter::close_old_events() {
             return;
         }
 
-        // Otherwise, we've waited long enough and can do the sweep
+        // Otherwise, we've waited long enough and can do the sweep. The idle files are taken
+        // out of the map and closed without the lock: a close writes the last frames of the
+        // file and waits for them to reach the disk.
         const double now = current_time();
         DEBUG("Run file-closing thread {:.1f}", now);
+        std::vector<std::pair<uint64_t, EventFiles::node_type>> idle;
         for (auto event_it = baseband_events.begin(); event_it != baseband_events.end();) {
             for (auto event_freq = event_it->second.begin();
                  event_freq != event_it->second.end();) {
                 // close the frequency file that's been inactive for over a minute
                 if (now - event_freq->second.last_updated > _dump_timeout) {
-                    INFO("Closing {}", event_freq->second.file.name);
-                    if (!event_freq->second.file.close()) {
-                        try {
-                            FATAL_ERROR("Cannot write to file {:s}, maybe out of disk space?",
-                                        event_freq->second.file.name);
-                        } catch (const FatalError&) {
-                            // FATAL_ERROR has started the shutdown; this thread only ends
-                            return;
-                        }
-                    }
-                    event_freq = event_it->second.erase(event_freq);
+                    closing_files.insert({event_it->first, event_freq->first});
+                    idle.emplace_back(event_it->first, event_it->second.extract(event_freq++));
                 } else {
                     ++event_freq;
                 }
@@ -228,6 +225,46 @@ void BasebandWriter::close_old_events() {
             }
         }
         active_event_dumps_metric.set(baseband_events.size());
+        lk.unlock();
+
+        size_t num_closed = 0;
+        bool complete = true;
+        bool stopping = false;
+        std::string failed_file;
+        while (num_closed < idle.size() && complete && !stopping) {
+            auto& [event_id, file] = idle[num_closed++];
+            INFO("Closing {}", file.mapped().file.name);
+            complete = file.mapped().file.close();
+            if (!complete)
+                failed_file = file.mapped().file.name;
+            {
+                std::lock_guard<std::mutex> closed_lk(mtx);
+                closing_files.erase({event_id, file.key()});
+                stopping = closing_stop;
+            }
+            file_closed.notify_all();
+        }
+
+        // On a stop or a failure, the files not closed go back to the map for the destructor
+        if (num_closed < idle.size()) {
+            {
+                std::lock_guard<std::mutex> back_lk(mtx);
+                for (size_t i = num_closed; i < idle.size(); ++i) {
+                    closing_files.erase({idle[i].first, idle[i].second.key()});
+                    baseband_events[idle[i].first].insert(std::move(idle[i].second));
+                }
+            }
+            file_closed.notify_all();
+        }
+
+        if (!complete) {
+            try {
+                FATAL_ERROR("Cannot write to file {:s}, maybe out of disk space?", failed_file);
+            } catch (const FatalError&) {
+                // FATAL_ERROR has started the shutdown; this thread only ends
+                return;
+            }
+        }
     }
     DEBUG("File-closing thread done");
 }
