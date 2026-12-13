@@ -34,6 +34,11 @@
  *
  * @conf   root_path        String. Location in filesystem to write to.
  *
+ * @conf   frequencies_per_file Int (default 1). A file takes the frames of this many
+ *                          frequency ids, in the order they arrive, and is named for
+ *                          the first id of its block. A number larger than every
+ *                          frequency id gives one file per event.
+ *
  * @conf   dump_timeout     Double (default 60). Close dump files when they
  *                          have been inactive this long (in seconds).
  *
@@ -88,6 +93,7 @@ private:
 
     // Parameters saved from the config file
     std::string _root_path;
+    uint32_t _frequencies_per_file;
     double _dump_timeout;
     double _max_frames_per_second;
     uint32_t _frame_size;
@@ -103,14 +109,14 @@ private:
         BasebandFileRaw file;
         double last_updated;
     };
-    /// The files of an event, by frequency
+    /// The files of an event, by the first frequency id of each
     using EventFiles = std::unordered_map<uint32_t, BasebandWriterDestination>;
     /// The set of active baseband dump files, keyed by their event id to
-    /// frequency map
+    /// frequency map (the first frequency id of a file)
     std::unordered_map<uint64_t, EventFiles> baseband_events;
 
     /// The files that the file-closing thread has taken out of the map and is closing, by
-    /// event and frequency
+    /// event and first frequency id
     std::set<std::pair<uint64_t, uint32_t>> closing_files;
 
     /// synchronizes access to the event map and `closing_files`

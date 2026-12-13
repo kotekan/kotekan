@@ -39,6 +39,7 @@ BasebandWriter::BasebandWriter(Config& config, const std::string& unique_name,
     Stage(config, unique_name, buffer_container, std::bind(&BasebandWriter::main_thread, this)),
 
     _root_path(config.get_default<std::string>(unique_name, "root_path", ".")),
+    _frequencies_per_file(config.get_default<uint32_t>(unique_name, "frequencies_per_file", 1)),
     _dump_timeout(config.get_default<double>(unique_name, "dump_timeout", 60)),
     _max_frames_per_second(config.get_default<double>(unique_name, "max_frames_per_second", 0)),
     in_buf(get_buffer("in_buf")), write_in_progress_metric(Metrics::instance().add_gauge(
@@ -58,6 +59,8 @@ BasebandWriter::BasebandWriter(Config& config, const std::string& unique_name,
             fmt("BasebandWriter: the frames of {:s} are {:d} bytes, but samples_per_data_set * "
                 "num_elements is {:d}."),
             in_buf->buffer_name, in_buf->frame_size, _frame_size - metadata_size));
+    if (_frequencies_per_file == 0)
+        throw std::invalid_argument("BasebandWriter: frequencies_per_file must be 1 or more.");
     in_buf->register_consumer(unique_name);
 }
 
@@ -139,6 +142,8 @@ void BasebandWriter::write_data(Buffer* in_buf, int frame_id) {
 
     const auto event_id = metadata->event_id;
     const auto freq_id = metadata->freq_id;
+    // A file is named for the first frequency id of its block
+    const uint32_t file_freq_id = freq_id - freq_id % _frequencies_per_file;
     DEBUG("Frame {} from {}/{}", metadata->frame_fpga_seq, event_id, freq_id);
 
     write_in_progress_metric.set(1);
@@ -146,7 +151,7 @@ void BasebandWriter::write_data(Buffer* in_buf, int frame_id) {
     // Lock the event->freq->file map
     std::unique_lock lk(mtx);
     // A file that is being closed is opened again only once its last frames are written
-    file_closed.wait(lk, [&]() { return closing_files.count({event_id, freq_id}) == 0; });
+    file_closed.wait(lk, [&]() { return closing_files.count({event_id, file_freq_id}) == 0; });
     active_event_dumps_metric.set(baseband_events.size());
 
     const std::string event_directory_name =
@@ -156,13 +161,14 @@ void BasebandWriter::write_data(Buffer* in_buf, int frame_id) {
     }
 
     const std::string file_name =
-        fmt::format("{:s}/baseband_{:d}_{:d}", event_directory_name, event_id, freq_id);
-    if (baseband_events[event_id].count(freq_id) == 0) {
+        fmt::format("{:s}/baseband_{:d}_{:d}", event_directory_name, event_id, file_freq_id);
+    if (baseband_events[event_id].count(file_freq_id) == 0) {
         // NOTE: emplace the file instance or it will get closed by the destructor
-        baseband_events[event_id].emplace(std::piecewise_construct, std::forward_as_tuple(freq_id),
+        baseband_events[event_id].emplace(std::piecewise_construct,
+                                          std::forward_as_tuple(file_freq_id),
                                           std::forward_as_tuple(file_name, _frame_size));
     }
-    auto& freq_dump_destination = baseband_events[event_id].at(freq_id);
+    auto& freq_dump_destination = baseband_events[event_id].at(file_freq_id);
     BasebandFileRaw& baseband_file = freq_dump_destination.file;
 
     const double start = current_time();

@@ -67,6 +67,12 @@ goes to its own raw file::
 
     <root_path>/baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data
 
+With ``frequencies_per_file`` (default 1) a file takes the frames of that
+many frequency ids, in the order they arrive, and is named for the first
+id of its block. A number larger than every frequency id gives one file
+per event: a dump of many frequencies with a few frames each is then
+written much faster, since each file costs the file system a fixed time.
+
 Frames are appended as the serialized ``BasebandMetadata`` and the raw
 baseband payload. An event's files are
 closed after ``dump_timeout`` (default 60 s) without new data;
