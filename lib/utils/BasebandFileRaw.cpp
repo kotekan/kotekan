@@ -160,9 +160,13 @@ bool BasebandFileRaw::write_at(const char* bytes, const size_t size, const uint6
 bool BasebandFileRaw::start_writeout(const uint64_t offset, const uint64_t size) {
 #ifdef __linux__
     // Start to write the frames out and do not wait for them: on a network file system the
-    // wait is a round trip to the server for each write. The pages are dropped at close:
-    // on NFS, dropping them here makes each write wait for a COMMIT.
-    if (sync_file_range(fd, offset, size, SYNC_FILE_RANGE_WRITE) < 0) {
+    // wait is a round trip to the server for each write. Only whole pages: the next write
+    // fills the rest of the last one, and on NFS a write to a page in flight waits for the
+    // server's COMMIT. The pages are dropped at close, for the same reason.
+    const uint64_t page = sysconf(_SC_PAGESIZE);
+    const uint64_t begin = offset / page * page;
+    const uint64_t end = (offset + size) / page * page;
+    if (end > begin && sync_file_range(fd, begin, end - begin, SYNC_FILE_RANGE_WRITE) < 0) {
         ERROR("Failed to start the write-out of file {:s}.data: {:s}", name, strerror(errno));
         write_failed = true;
         return false;
