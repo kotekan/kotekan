@@ -21,7 +21,7 @@ core_map:
     11: 17
     12: 18
     13: 19
-    19: 29
+    19: 19   # was 29, now QZSS L6's (KV 12-13): the searches keep 16-19
     0: 24    # nav decoders, gw_csk / cs_halves stages, guowang_csk: NUMA1
     1: 25
     2: 26
@@ -83,16 +83,18 @@ stage_config:
         # in-flight queue: a reader 17 ms late lost 1046528 samples, 12-11/12).
         num_buffers: 1024
 # Every unit but kotekan's: off the physical cores of kotekan's input chain and pool (4-15 with their
-# hyperthreads 36-47) and off the search and decoder cores (16-19, 24-29).
-unit_cpus: 0-3 30-35 48-51 56-63
+# hyperthreads 36-47), off the search and decoder cores (16-19, 24-28) and off QZSS L6's (29-31, 61-63).
+unit_cpus: 0-3 32-35 48-51 56-60
 # The stages that back-pressure the bladeRF (quant) or drop frames (the valves) when they wait for a
 # CPU: idle isolated cores, out of the pool (they waited 15-240 ms there in the 12-12 drops).
 stage_name_cores:
     quant: [6]
     valve: [7]
     pw_valve: [7]
-    # QZSS L6 off the pool (~1.4 cores per satellite while it is up): two idle cores and their siblings.
-    qzss_l6: [24, 28, 30, 31, 62, 63]
+    # QZSS L6 (~1.4-1.7 cores per satellite while it is up) on three whole cores and their siblings that
+    # nothing else uses (KV 12-13: it fell up to 29 s behind sharing 24/28 with the decoders and 30/31/62/63
+    # with the units). 29 came from the searches, 30/31/61-63 from unit_cpus.
+    qzss_l6: [29, 30, 31, 61, 62, 63]
     # Code discovery, one thread each on an idle isolated NUMA1 core (0% busy 12-12 19:40Z, as their
     # siblings 54 and 55, left idle). One core each: threads that share a mask of isolated cores are
     # not balanced across it.
