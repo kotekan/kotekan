@@ -51,18 +51,39 @@ BasebandFileRaw::BasebandFileRaw(const std::string& name, const uint32_t frame_s
 }
 
 BasebandFileRaw::~BasebandFileRaw() {
-    DEBUG("Closing baseband file {}: {}", name, fd);
-    // write_frame does not wait for the data to reach the disk
-    if (flush() == 1 && fsync(fd) < 0)
-        ERROR("Failed to sync file {:s}.data: {:s}", name, strerror(errno));
-    close(fd);
+    close();
+}
 
-    std::remove(lock_filename.c_str());
+
+bool BasebandFileRaw::close() {
+    if (fd < 0)
+        return true;
+    DEBUG("Closing baseband file {}: {}", name, fd);
+
+    // write_frame does not wait for the data to reach the disk
+    bool complete = flush() == 1;
+    if (complete && fsync(fd) < 0) {
+        ERROR("Failed to sync file {:s}.data: {:s}", name, strerror(errno));
+        complete = false;
+    }
+    if (::close(fd) < 0) {
+        ERROR("Failed to close file {:s}.data: {:s}", name, strerror(errno));
+        complete = false;
+    }
+    fd = -1;
+
+    if (complete)
+        std::remove(lock_filename.c_str());
+    else
+        ERROR("File {:s}.data lacks frames, its lock file {:s} is left in place", name,
+              lock_filename);
+    return complete;
 }
 
 
 int32_t BasebandFileRaw::write_frame(const BasebandFrameView& frame) {
 
+    assert(fd >= 0);
     assert(metadata_size + frame.data_size() == frame_size);
     if (file_corrupt) {
         return -1;
@@ -70,6 +91,20 @@ int32_t BasebandFileRaw::write_frame(const BasebandFrameView& frame) {
 
     auto meta = frame.metadata();
     assert(meta->get_serialized_size() == metadata_size);
+
+    if (frames_per_write == 1) {
+        // The frame fills a write by itself: it goes to the file without a copy
+        char metabuf[metadata_size];
+        meta->serialize(metabuf);
+        const uint64_t offset = write_index * frame_size;
+        if (!write_at(metabuf, metadata_size, offset)
+            || !write_at((const char*)frame.data(), frame.data_size(), offset + metadata_size)
+            || !start_writeout(offset, frame_size))
+            return 0;
+        write_index++;
+        return 1;
+    }
+
     if (pending.empty())
         pending.reserve(frames_per_write * frame_size);
     const size_t at = pending.size();
@@ -87,29 +122,49 @@ int32_t BasebandFileRaw::flush() {
     if (pending.empty())
         return 1;
 
+    const uint64_t offset = write_index * frame_size;
+    if (!write_at(pending.data(), pending.size(), offset)
+        || !start_writeout(offset, pending.size()))
+        return 0;
+
+    write_index += pending.size() / frame_size;
+    // Give the memory back: a dump has a file per frequency, open long after its last frame
+    std::vector<char>().swap(pending);
+    return 1;
+}
+
+
+bool BasebandFileRaw::write_at(const char* bytes, const size_t size, const uint64_t offset) {
     // Write in a retry loop in case a signal interrupts the write
-    const off_t offset = write_index * frame_size;
     size_t written = 0;
-    while (written < pending.size()) {
-        const ssize_t nbytes = TEMP_FAILURE_RETRY(
-            pwrite(fd, pending.data() + written, pending.size() - written, offset + written));
+    while (written < size) {
+        const ssize_t nbytes =
+            TEMP_FAILURE_RETRY(pwrite(fd, bytes + written, size - written, offset + written));
         if (nbytes < 0) {
-            ERROR("Write error attempting to write {:d} bytes into file {:s}: {:s}", pending.size(),
-                  name, strerror(errno));
-            return 0;
+            ERROR("Write error attempting to write {:d} bytes into file {:s}: {:s}", size, name,
+                  strerror(errno));
+            return false;
         }
         written += nbytes;
     }
+    return true;
+}
 
+
+bool BasebandFileRaw::start_writeout(const uint64_t offset, const uint64_t size) {
 #ifdef __linux__
     // Start to write the frames out and do not wait for them: on a network file system the
     // wait is a round trip to the server for each write. Then drop the pages of the file
     // that are written out, so that a dump does not fill the page cache.
-    sync_file_range(fd, offset, pending.size(), SYNC_FILE_RANGE_WRITE);
-    posix_fadvise(fd, 0, offset, POSIX_FADV_DONTNEED);
+    if (sync_file_range(fd, offset, size, SYNC_FILE_RANGE_WRITE) < 0) {
+        ERROR("Failed to start the write-out of file {:s}.data: {:s}", name, strerror(errno));
+        return false;
+    }
+    if (offset > 0)
+        posix_fadvise(fd, 0, offset, POSIX_FADV_DONTNEED);
+#else
+    (void)offset;
+    (void)size;
 #endif
-
-    write_index += pending.size() / frame_size;
-    pending.clear();
-    return 1;
+    return true;
 }

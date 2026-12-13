@@ -15,6 +15,7 @@
 #include <memory>     // for __shared_ptr_access, shared_ptr
 #include <ratio>      // for ratio
 #include <stddef.h>   // for size_t
+#include <stdexcept>  // for invalid_argument
 #include <sys/stat.h> // for mkdir, S_IRGRP, S_IROTH, S_IRWXU, S_IXGRP, S_IXOTH
 #include <thread>     // for sleep_for, thread
 #include <tuple>      // for forward_as_tuple
@@ -51,6 +52,11 @@ BasebandWriter::BasebandWriter(Config& config, const std::string& unique_name,
     _frame_size = config.get<uint32_t>(unique_name, "samples_per_data_set")
                       * config.get<uint32_t>(unique_name, "num_elements")
                   + metadata_size;
+    if (in_buf->frame_size + metadata_size != _frame_size)
+        throw std::invalid_argument(fmt::format(
+            fmt("BasebandWriter: the frames of {:s} are {:d} bytes, but samples_per_data_set * "
+                "num_elements is {:d}."),
+            in_buf->buffer_name, in_buf->frame_size, _frame_size - metadata_size));
     in_buf->register_consumer(unique_name);
 }
 
@@ -187,6 +193,15 @@ void BasebandWriter::close_old_events() {
                 // close the frequency file that's been inactive for over a minute
                 if (now - event_freq->second.last_updated > _dump_timeout) {
                     INFO("Closing {}", event_freq->second.file.name);
+                    if (!event_freq->second.file.close()) {
+                        try {
+                            FATAL_ERROR("Cannot write to file {:s}, maybe out of disk space?",
+                                        event_freq->second.file.name);
+                        } catch (const FatalError&) {
+                            // FATAL_ERROR has started the shutdown; this thread only ends
+                            return;
+                        }
+                    }
                     event_freq = event_it->second.erase(event_freq);
                 } else {
                     ++event_freq;
