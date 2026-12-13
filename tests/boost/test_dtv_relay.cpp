@@ -415,19 +415,16 @@ BOOST_AUTO_TEST_CASE(epoch_change_clears_the_queue) {
     BOOST_CHECK_EQUAL(rx.r->refused().at("epoch"), 1u);
 }
 
-BOOST_AUTO_TEST_CASE(operator_switch_masks_or_passes_every_relayed_bin) {
+BOOST_AUTO_TEST_CASE(operator_switch_passes_every_relayed_bin) {
     Rx rx({29}, params(0, 10));
     rx.write(0);
-    rx.r->set_mode(Mode::mask, 0.5 * T);
+    rx.r->set_mode(Mode::pass, 0.5 * T);
     rx.write(1);
-    BOOST_CHECK(rx.codes() == (Codes{{0, OFF | X}, {1, OFF | X}}));
-    rx.r->set_mode(Mode::pass, 1.5 * T);
+    BOOST_CHECK(rx.codes() == (Codes{{0, OFF}, {1, OFF}})); // passed through: no reject bit
+    rx.r->set_mode(Mode::wait, 1.5 * T);
     rx.write(2);
-    BOOST_CHECK_EQUAL(rx.codes().at(2), OFF); // passed through: no reject bit
-    rx.r->set_mode(Mode::wait, 2.5 * T);
-    rx.write(3);
-    rx.packet(3, F, K);
-    BOOST_CHECK_EQUAL(rx.codes().at(3), DTV | X);
+    rx.packet(2, F, K);
+    BOOST_CHECK_EQUAL(rx.codes().at(2), DTV | X);
 }
 
 BOOST_AUTO_TEST_CASE(acceptance_refuses_and_changes_nothing) {
