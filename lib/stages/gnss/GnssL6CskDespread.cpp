@@ -10,7 +10,7 @@
 
 #include <algorithm> // for nth_element, min, max
 #include <chrono>    // for milliseconds
-#include <cmath>     // for floor, ceil, llround, log10
+#include <cmath>     // for floor, ceil, llround, log10, pow
 #include <cstring>   // for memcpy
 #include <functional>
 
@@ -40,6 +40,13 @@ constexpr double GPS_EPOCH_UNIX = 315964800.0; // 1980-01-06 in unix seconds
 constexpr long long OUT_LAG = 8;
 constexpr long long OUT_WAIT = 64;
 const int PREAMBLE[4] = {0x1A, 0xCF, 0xFC, 0x1D};
+
+// A symbol's confidence from its peak's power over the mean of the other rotations (db) and the
+// code's mean signal power over the same noise (s): correlate's power at each rotation is
+// exponential on noise, and the symbol is the strongest of both parities' 2 N_ROT rotations.
+uint8_t csk_conf(float db, double s) {
+    return gnss::nav_conf(gnss::csk_log_odds(std::pow(10.0, db / 10.0), s, 2 * N_ROT - 1));
+}
 
 // IS-QZSS-L6 Table 3.2.2-1: the 20-stage register's initial state per PRN, octal.
 const std::map<int, const char*> L6_INIT = {
@@ -723,6 +730,10 @@ void GnssL6CskDespread::send_symbols() {
             s.out_d = gnss::nav_out_gate(s.out_d, s.snr_d, _min_out_db, _min_out_hyst_db);
             s.out_e = gnss::nav_out_gate(s.out_e, s.snr_e, _min_out_db, _min_out_hyst_db);
             const bool on_d = s.out_d, on_e = s.out_e;
+            // Each code's mean signal power over the noise: a symbol's peak holds the signal and
+            // one noise power, and snr_d and snr_e average the peaks in dB.
+            const double sig_d = std::max(0.0, std::pow(10.0, s.snr_d / 10.0) - 1.0);
+            const double sig_e = std::max(0.0, std::pow(10.0, s.snr_e / 10.0) - 1.0);
             gnss::NavSymRow rd{}, re{};
             for (; id <= last; ++id) {
                 const auto it = s.sym.find(id);
@@ -750,8 +761,10 @@ void GnssL6CskDespread::send_symbols() {
                     rd.sym_dt = re.sym_dt = SYM_S;
                     rd.t_dec = re.t_dec = now;
                 }
-                rd.value[rd.n++] = (uint8_t)it->second.n_d;
-                re.value[re.n++] = (uint8_t)it->second.n_e;
+                rd.value[rd.n] = (uint8_t)it->second.n_d;
+                re.value[re.n] = (uint8_t)it->second.n_e;
+                rd.conf[rd.n++] = csk_conf(it->second.db_d, sig_d);
+                re.conf[re.n++] = csk_conf(it->second.db_e, sig_e);
             }
             if (rd.n > 0 && on_d)
                 rows_d.push_back(rd);

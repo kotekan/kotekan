@@ -122,6 +122,14 @@ public:
     /// Their projections on the decision axis, in units of the reference's amplitude over a
     /// symbol (+-1 for data and pilot of equal power, as L5's).
     std::deque<float> soft;
+    /// Their |LLR|: 2 A |y| / sigma^2 for a projection y = +-A plus Gaussian noise of variance
+    /// sigma^2 on the decision axis, so p = 1 / (1 + e^|LLR|) is the chance a decision is wrong.
+    /// sigma^2 is the running mean power across the axis, where only noise falls, and A^2 the
+    /// power along it less that, and less two standard errors of the two means. Without a pilot
+    /// the means take the axis of the symbol's neighbours alone, which its own noise does not
+    /// turn. The projection, not the soft value: dividing by the reference's own noisy amplitude
+    /// makes the soft values' tails heavier than the noise's.
+    std::deque<float> llr;
     long long n_restart = 0;     ///< streams started after the first
     long long n_end[N_END] = {}; ///< streams with decisions ended, by why
     double residual_rad = 0.0;   ///< with a pilot: the measured offset beyond offset_rad
@@ -146,7 +154,9 @@ private:
     void end_period(const Sym& s, double len);
     bool _snr_reached = false; ///< this stream's SNR has reached end_if_lost's level
     void end_symbol(const Sym& s);
-    void decide(double t_start, double proj, double v);
+    /// Decide a symbol: its projection on the decision axis, its soft value, and the symbol on
+    /// an axis that does not depend on its own noise (for the llr's amplitude and noise).
+    void decide(double t_start, double proj, double v, std::complex<double> ax);
 
     const int _period_records;
     const int _periods_per_symbol;
@@ -168,6 +178,8 @@ private:
     std::deque<Sym> _ended;   ///< the last two symbols ended: the newest awaits its decision
     std::complex<double> _sq; ///< running mean of the squared unit projections
     double _m1 = 0.0, _m2 = 0.0;
+    double _pp = 0.0, _qq = 0.0; ///< running means of the power along and across the axis
+    long long _n_axis = 0;       ///< decisions in those means, since the last reset
     double _pow_data = 0.0, _pow_pilot = 0.0; ///< running means of the prompts' power
 
     // Without a pilot.

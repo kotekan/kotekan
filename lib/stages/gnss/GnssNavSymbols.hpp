@@ -49,10 +49,11 @@
  *     @buffer_format n_prn * record_stride(n_elements) float32
  *     @buffer_metadata GnssChanMetadata
  * @buffer out_buf (optional) Each slot's new decisions as they are made, for the nav-symbol feed
- *     (GnssNavSymbolSend): a frame whenever a record decides any. Never waited on: with no empty
- *     frame the rows are dropped and counted, so a stalled feed cannot hold the records back.
+ *     (GnssNavSymbolSend): a frame whenever a record decides any, each decision with its
+ *     confidence (gnss::nav_conf of NavSymbolTrack::llr). Never waited on: with no empty frame
+ *     the rows are dropped and counted, so a stalled feed cannot hold the records back.
  *     @buffer_format gnss::nav_sym_frame_bytes(n_prn): an int32 row count, 4 bytes, then
- *         gnss::NavSymRow rows (gnssNavSym.hpp)
+ *         72 B gnss::NavSymRow rows (gnssNavSym.hpp)
  *     @buffer_metadata none
  *
  * @conf n_prn           Int. PRN slots per record.

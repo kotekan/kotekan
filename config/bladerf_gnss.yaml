@@ -1881,7 +1881,7 @@ l5i_navsym_buf: &navsym_buf
     metadata_pool: gnss_pool
     num_frames: 512
     # gnss::nav_sym_frame_bytes(36), the widest symbol stage (E5a)
-    frame_size: 2312
+    frame_size: 2600
 e5ai_navsym_buf: *navsym_buf
 b2ad_navsym_buf: *navsym_buf
 l2cm_navsym_buf: *navsym_buf
@@ -1897,7 +1897,7 @@ gw_navsym_buf:
     metadata_pool: gnss_pool
     num_frames: 512
     # gnss::nav_sym_frame_bytes(70), GuoWang's 70 slots
-    frame_size: 4488
+    frame_size: 5048
 navsym_send:
     kotekan_stage: GnssNavSymbolSend
     in_bufs: [l2cm_navsym_buf, b2bi_navsym_buf, l5i_navsym_buf, e5ai_navsym_buf, b2ad_navsym_buf,

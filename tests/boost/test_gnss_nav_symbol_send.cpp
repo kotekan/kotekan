@@ -98,7 +98,7 @@ struct Relay {
     }
 };
 
-/// One QZSS L6D values row, as GnssL6CskDespread writes them.
+/// One QZSS L6D values row, as GnssL6CskDespread writes them, symbol i's conf 40 + i.
 gnss::NavSymRow l6_row(int64_t first, const std::vector<uint8_t>& values, double t_dec) {
     gnss::NavSymRow r{};
     r.prn = 201;
@@ -108,8 +108,10 @@ gnss::NavSymRow l6_row(int64_t first, const std::vector<uint8_t>& values, double
     r.t0 = 1.0e9 - (double)first * 0.004;
     r.sym_dt = 0.004;
     r.t_dec = t_dec;
-    for (size_t i = 0; i < values.size(); ++i)
+    for (size_t i = 0; i < values.size(); ++i) {
         r.value[i] = values[i];
+        r.conf[i] = (uint8_t)(40 + i);
+    }
     return r;
 }
 
@@ -180,11 +182,15 @@ BOOST_AUTO_TEST_CASE(open_batch_goes_out_with_no_further_frame) {
     BOOST_CHECK_EQUAL(at<uint8_t>(r, 14), 'J');
     BOOST_CHECK_EQUAL(at<uint8_t>(r, 15), 11);
     BOOST_CHECK_EQUAL(at<uint16_t>(r, 16), 201);
-    BOOST_CHECK_EQUAL(at<uint16_t>(r, 22), 1 | 4); // resolved, values
+    BOOST_CHECK_EQUAL(at<uint16_t>(r, 22), 1 | 2 | 4); // resolved, conf, values
     BOOST_CHECK_EQUAL(at<uint16_t>(r, 24), 2);
     BOOST_CHECK_EQUAL(at<int64_t>(r, 26), 448000000000LL);
-    BOOST_CHECK_EQUAL(r[4 + gnss::NSYM_HEADER_BYTES + 1], 26);
-    BOOST_CHECK_EQUAL(r[4 + gnss::NSYM_HEADER_BYTES + 2], 207);
+    BOOST_REQUIRE_EQUAL(r.size(), 4 + gnss::NSYM_HEADER_BYTES + 1 + 2 + 2);
+    // One zero sign byte, the conf, then the values.
+    BOOST_CHECK_EQUAL(r[4 + gnss::NSYM_HEADER_BYTES + 1], 40);
+    BOOST_CHECK_EQUAL(r[4 + gnss::NSYM_HEADER_BYTES + 2], 41);
+    BOOST_CHECK_EQUAL(r[4 + gnss::NSYM_HEADER_BYTES + 3], 26);
+    BOOST_CHECK_EQUAL(r[4 + gnss::NSYM_HEADER_BYTES + 4], 207);
     // Not before batch_s (t_out is the writer's send time), and within batch_s and a margin
     // for a loaded host.
     BOOST_CHECK_GE(at<double>(r, 42) - t_dec, batch_s - 1e-6);
@@ -217,6 +223,10 @@ BOOST_AUTO_TEST_CASE(contiguous_frames_within_batch_s_share_a_record) {
     BOOST_REQUIRE_MESSAGE(!r.empty(), "the batch never went out");
     BOOST_CHECK_EQUAL(at<uint16_t>(r, 24), 4);
     BOOST_CHECK_EQUAL(at<int64_t>(r, 26), 1000);
+    // Each row's conf stays with its values.
+    BOOST_REQUIRE_EQUAL(r.size(), 4 + gnss::NSYM_HEADER_BYTES + 1 + 4 + 4);
+    const std::vector<uint8_t> conf_vals(r.begin() + 4 + gnss::NSYM_HEADER_BYTES + 1, r.end());
+    BOOST_CHECK(conf_vals == (std::vector<uint8_t>{40, 41, 40, 41, 1, 2, 3, 4}));
     BOOST_CHECK_GE(at<double>(r, 42) - t_dec, batch_s - 1e-6);
     BOOST_CHECK_LT(at<double>(r, 42) - t_dec, batch_s + 0.25);
     // Nothing else is sent.

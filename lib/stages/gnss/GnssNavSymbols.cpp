@@ -2,7 +2,7 @@
 
 #include "GnssChanMetadata.hpp" // for get_gnss_chan_metadata, metadata_is_gnss_chan
 #include "StageFactory.hpp"     // for REGISTER_KOTEKAN_STAGE
-#include "gnssNavSym.hpp"       // for NavSymRow, nav_sym_frame_bytes, NAV_SYM_MAX
+#include "gnssNavSym.hpp"       // for NavSymRow, nav_sym_frame_bytes, nav_conf, NAV_SYM_MAX
 #include "gnssRecord.hpp"       // for record_stride, REC_*
 #include "kotekanLogging.hpp"   // for FATAL_ERROR, INFO, WARN
 #include "visUtil.hpp"          // for frameID, current_time
@@ -279,8 +279,11 @@ void GnssNavSymbols::emit_symbols() {
             r.t_dec = now;
             const int pol =
                 _sync_word.empty() || _sync[(size_t)p].pol == 0 ? 1 : _sync[(size_t)p].pol;
-            for (long long i = 0; i < n; ++i)
-                r.sign[i] = (int8_t)(pol * t.sym[t.sym.size() - (size_t)n + (size_t)i]);
+            for (long long i = 0; i < n; ++i) {
+                const size_t k = t.sym.size() - (size_t)n + (size_t)i;
+                r.sign[i] = (int8_t)(pol * t.sym[k]);
+                r.conf[i] = gnss::nav_conf(t.llr[k]);
+            }
             rows.push_back(r);
         }
     }

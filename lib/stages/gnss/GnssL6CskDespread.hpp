@@ -56,7 +56,9 @@
  * values (gnss::NavSymRow::value), a code's from when its mean symbol power reaches
  * @c min_out_db until it falls below @c min_out_db - @c min_out_hyst_db, to GnssNavSymbolSend
  * (an input flagged in its @c values). A symbol not despread leaves a gap. The stream id is the
- * slot's anchor offset, so a moved anchor starts a new stream.
+ * slot's anchor offset, so a moved anchor starts a new stream. Each value carries its confidence
+ * (gnss::nav_conf) from its peak and the code's mean symbol power (gnss::csk_log_odds, the other
+ * 511 rotations of both parities its rivals).
  *
  * @par REST
  * GET `<unique_name>/get_status`: one row per slot with symbols, {l5_prn, d_prn, e_prn, snr_db_d,
@@ -72,7 +74,7 @@
  *     @buffer_format n_hops * channel_ids.size() complex64
  *     @buffer_metadata GnssChanMetadata
  * @buffer out_d_buf, out_e_buf Optional. Code 1's and Code 2's values.
- *     @buffer_format gnss::nav_sym_frame_bytes(rows) (gnssNavSym.hpp)
+ *     @buffer_format gnss::nav_sym_frame_bytes(rows): 8 + 72 B per row (gnssNavSym.hpp)
  *     @buffer_metadata none
  *
  * @conf signal        String. The bank's chip rate and carrier: GAL_E6_C (5.115 Mcps, 1278.75 MHz;

@@ -1,9 +1,11 @@
 #define BOOST_TEST_MODULE "test_gnss_nav_symbols"
 
+#include "gnssNavSym.hpp"     // for nav_conf
 #include "gnssNavSymbols.hpp" // for NavSymbolTrack
 
+#include <algorithm> // for nth_element
 #include <boost/test/included/unit_test.hpp>
-#include <cmath>   // for sqrt, abs
+#include <cmath>   // for sqrt, abs, pow
 #include <complex> // for complex, polar
 #include <random>  // for mt19937, normal_distribution
 #include <vector>  // for vector
@@ -623,4 +625,117 @@ BOOST_AUTO_TEST_CASE(dropped_edges_keep_the_stream) {
                 BOOST_CHECK_GT(strict.n_restart, 0);
         }
     }
+}
+
+namespace {
+
+// Each decision's conf as GnssNavSymbols gives it (from the track's state as it is decided), and
+// whether it is wrong, for a stream of the sky's symbols with sky symbol 2 its symbol 0.
+struct Graded {
+    std::vector<int> conf;
+    std::vector<float> soft;
+    std::vector<bool> wrong;
+};
+Graded grade(Sky& sky, int n_rec) {
+    NavSymbolTrack t(SYM_REC, 1, REC_SAMP, REC_DT, true, OFFSET, 10);
+    Graded g;
+    std::vector<int8_t> dec;
+    for (long long r = 0; r < n_rec; ++r) {
+        const long long n = t.n_sym;
+        t.push(sky.record(r));
+        if (t.n_sym == n + 1) {
+            g.conf.push_back(gnss::nav_conf(t.llr.back()));
+            g.soft.push_back(std::abs(t.soft.back()));
+            dec.push_back(t.sym.back());
+        }
+    }
+    BOOST_REQUIRE_EQUAL(t.n_restart, 0);
+    // The stream's sign is open: take the one that agrees more.
+    long long agree = 0;
+    for (size_t k = 0; k < dec.size(); ++k)
+        agree += dec[k] == sky.symbols[2 + k] ? 1 : -1;
+    for (size_t k = 0; k < dec.size(); ++k)
+        g.wrong.push_back((agree >= 0) != (dec[k] == sky.symbols[2 + k]));
+    return g;
+}
+
+double mean_conf(const Graded& g) {
+    double m = 0.0;
+    for (int c : g.conf)
+        m += (double)c / (double)g.conf.size();
+    return m;
+}
+
+} // namespace
+
+// A decision's conf (GnssNavSymbols' rows): it rises with the soft value and with the stream's
+// SNR, its p is never far below the errors, and noise alone gives ~0. Its p runs high by up to
+// ~5 here: the pilot's phase noise turns some of the signal across the axis, which counts it as
+// noise.
+BOOST_AUTO_TEST_CASE(conf_from_the_soft_value) {
+    // ~5 dB per symbol: 10 records of unit amplitude in noise of 2.5 per record.
+    Sky weak;
+    weak.sigma = 2.5;
+    weak.symbols = random_symbols(31000, 21);
+    const Graded g = grade(weak, 300000);
+    BOOST_REQUIRE_GT(g.conf.size(), 29000u);
+
+    // Rises with the soft value.
+    std::vector<float> sorted = g.soft;
+    std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+    const float median = sorted[sorted.size() / 2];
+    double lo = 0.0, hi = 0.0;
+    int n_lo = 0, n_hi = 0;
+    for (size_t k = 0; k < g.conf.size(); ++k) {
+        if (g.soft[k] < median) {
+            lo += g.conf[k];
+            ++n_lo;
+        } else {
+            hi += g.conf[k];
+            ++n_hi;
+        }
+    }
+    BOOST_CHECK_GT(hi / n_hi, 2.0 * lo / n_lo);
+
+    // Its p against the errors, per conf band.
+    const int edges[4] = {4, 16, 32, 64};
+    for (int b = 0; b < 3; ++b) {
+        int n = 0, err = 0;
+        double p = 0.0;
+        for (size_t k = 0; k < g.conf.size(); ++k) {
+            if (g.conf[k] < edges[b] || g.conf[k] >= edges[b + 1])
+                continue;
+            ++n;
+            err += g.wrong[k];
+            p += 1.0 / (1.0 + std::pow(10.0, g.conf[k] / 16.0));
+        }
+        BOOST_TEST_CONTEXT("conf " << edges[b] << " to " << edges[b + 1] << ": " << n
+                                   << " decisions, " << err << " wrong, " << p << " predicted") {
+            BOOST_REQUIRE_GT(p, 10.0);
+            BOOST_CHECK_GT(err, p / 8.0);
+            BOOST_CHECK_LT(err, 1.5 * p);
+        }
+    }
+
+    // Rises with the SNR (~9 dB).
+    Sky strong;
+    strong.sigma = 1.6;
+    strong.symbols = random_symbols(3100, 22);
+    BOOST_CHECK_GT(mean_conf(grade(strong, 30000)), 1.5 * mean_conf(g));
+
+    // Noise alone: the pilot is noise as well, and conf stays near 0.
+    Sky none;
+    none.sigma = 30.0;
+    none.symbols = random_symbols(3100, 23);
+    NavSymbolTrack t(SYM_REC, 1, REC_SAMP, REC_DT, true, OFFSET, 10);
+    std::vector<int> conf;
+    for (long long r = 0; r < 30000; ++r) {
+        const long long n = t.n_sym;
+        t.push(none.record(r));
+        if (t.n_sym == n + 1)
+            conf.push_back(gnss::nav_conf(t.llr.back()));
+    }
+    BOOST_REQUIRE_GT(conf.size(), 2000u);
+    std::nth_element(conf.begin(), conf.begin() + conf.size() / 2, conf.end());
+    BOOST_CHECK_LE(conf[conf.size() / 2], 4);
 }

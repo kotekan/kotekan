@@ -68,6 +68,7 @@ void NavSymbolTrack::reset(End why) {
     n_boundary = 0;
     _pow_data = 0.0;
     _pow_pilot = 0.0;
+    _n_axis = 0;
     _fll = {};
     _have_sq = false;
     _phase = 0.0;
@@ -97,6 +98,7 @@ void NavSymbolTrack::restart(End why) {
     n_sym = 0;
     sym.clear();
     soft.clear();
+    llr.clear();
     _in_period = false;
     _cur_records = 0;
     _ended.clear();
@@ -252,8 +254,8 @@ void NavSymbolTrack::end_symbol(const Sym& s) {
                 }
                 residual_rad = 0.5 * std::arg(_sq);
                 // In units of the pilot's amplitude over one symbol; the reference sums three.
-                const double proj = std::real(y * std::polar(1.0, -residual_rad));
-                decide(k.t_start, proj, 3.0 * proj / ref_amp);
+                const std::complex<double> yr = y * std::polar(1.0, -residual_rad);
+                decide(k.t_start, yr.real(), 3.0 * yr.real() / ref_amp, yr);
             }
         } else {
             // The data's own phase from the three squared symbols, kept continuous across the
@@ -266,7 +268,10 @@ void NavSymbolTrack::end_symbol(const Sym& s) {
                 _th = _have_th ? _th + std::remainder(th - _th, M_PI) : th;
                 _have_th = true;
                 const double proj = std::real(k.data * std::polar(1.0, -_th));
-                decide(k.t_start, proj, proj / amp);
+                // For its noise, the symbol on the axis of its neighbours alone: the decision's
+                // axis leans toward the symbol's own noise.
+                decide(k.t_start, proj, proj / amp,
+                       k.data * std::polar(1.0, -0.5 * std::arg(f * f + c * c)));
             }
         }
     }
@@ -275,16 +280,26 @@ void NavSymbolTrack::end_symbol(const Sym& s) {
         _ended.pop_front();
 }
 
-void NavSymbolTrack::decide(double t_start, double proj, double v) {
+void NavSymbolTrack::decide(double t_start, double proj, double v, std::complex<double> ax) {
     if (n_sym == 0)
         t0 = t_start;
     t_last = t_start;
+    // The power along the axis and across it, as plain means until they reach EMA_W's span.
+    const double w = std::max(EMA_W, 1.0 / (double)++_n_axis);
+    _pp += w * (ax.real() * ax.real() - _pp);
+    _qq += w * (ax.imag() * ax.imag() - _qq);
+    // A^2 less two standard errors of pp - qq, whose variance is ~2 w pp qq on Gaussian noise,
+    // so that noise alone seldom shows an amplitude.
+    const double a2 = _pp - _qq - 2.0 * std::sqrt(2.0 * w * _pp * _qq);
     sym.push_back(proj >= 0.0 ? 1 : -1);
     soft.push_back((float)v);
+    llr.push_back(a2 > 0.0 && _qq > 0.0 ? (float)(2.0 * std::sqrt(a2) * std::abs(proj) / _qq)
+                                        : 0.0f);
     ++n_sym;
     while (sym.size() > _keep) {
         sym.pop_front();
         soft.pop_front();
+        llr.pop_front();
     }
     _m1 += EMA_W * (std::abs(v) - _m1);
     _m2 += EMA_W * (v * v - _m2);

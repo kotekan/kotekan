@@ -40,7 +40,8 @@
  * its records go out unflagged. A row of an unanchored stream is dropped. An input flagged in
  * @c values carries a code shift keyed signal (QZSS L6, GnssL6CskDespread): its rows hold
  * values, not signs, and are already in satellite time (the stage anchors each stream on the
- * message preamble), so they go out resolved with no anchor.
+ * message preamble), so they go out resolved with no anchor. Every record carries each symbol's
+ * confidence as its producer gave it (flag bit 1, gnss::nav_conf).
  *
  * One reader thread per input takes its frames as they fill and gathers each stream's symbols
  * into a record, which it hands on once the record spans @c batch_s of symbols or its first
@@ -56,7 +57,7 @@
  * connection, counts, the anchors and the streams seen without one.
  *
  * @buffer in_bufs GnssNavSymbols out_bufs, one per signal.
- *     @buffer_format gnss::nav_sym_frame_bytes(n_prn) (gnssNavSym.hpp)
+ *     @buffer_format gnss::nav_sym_frame_bytes(n_prn): 8 + 72 B per row (gnssNavSym.hpp)
  *     @buffer_metadata none
  *
  * @conf sys            Array<String>. Each input's constellation letter (G, E, C, R, S, W, J).
@@ -98,6 +99,7 @@ private:
         int64_t sym0;
         std::vector<int8_t> signs;
         std::vector<uint8_t> values; ///< in place of signs, for a values input
+        std::vector<uint8_t> conf;   ///< each symbol's confidence (gnss::nav_conf)
         double t_dec;  ///< when its first symbol was decided
         double rx_utc; ///< its first symbol's start, host-labelled
         double sym_dt; ///< the symbol period on the receive-time grid, s

@@ -7,6 +7,7 @@
 #ifndef GNSS_NAV_SYM_HPP
 #define GNSS_NAV_SYM_HPP
 
+#include <cmath>   // for round, log
 #include <cstddef> // for size_t
 #include <cstdint> // for int8_t, int32_t, int64_t, uint8_t, uint16_t, uint32_t
 #include <vector>  // for vector
@@ -15,6 +16,26 @@ namespace gnss {
 
 /// Decisions a slot can add in one frame: a 1 ms record ends at most one symbol.
 constexpr int NAV_SYM_MAX = 8;
+
+/// A decision's confidence, the same for every signal: round(16 log10((1 - p) / p)) clamped to
+/// 0..255, p the probability that the decision is wrong given what its producer measured. 0 is
+/// a coin flip (or worse), 16 is p ~ 0.09, 255 is p < 1e-16; a consumer reads
+/// p = 1 / (1 + 10^(conf / 16)). @p log_odds is ln((1 - p) / p): |LLR| for a binary decision.
+inline uint8_t nav_conf(double log_odds) {
+    const double c = std::round(16.0 * log_odds / std::log(10.0));
+    if (!(c > 0.0))
+        return 0;
+    return c >= 255.0 ? 255 : (uint8_t)c;
+}
+
+/// The log odds ln((1 - p) / p) that a code shift keyed symbol's strongest rotation is the sent
+/// one, for a detector that takes the strongest of @p n_rival + 1 noncoherent correlations whose
+/// power on noise alone is exponential: @p x is the peak's power over the mean noise power, and
+/// @p s the stream's mean symbol power over the same. The odds of a rival bin rather than the
+/// sent one making a peak of x are n_rival f_n(x) F_s(x) / (f_s(x) F_n(x)), with f_n(x) = e^-x
+/// and F_n(x) = 1 - e^-x on noise, and f_s(x) = e^-(x + s) I0(2 sqrt(s x)) for the sent bin (its
+/// CDF F_s taken as normal, mean s + 1, variance 1 + 2 s).
+double csk_log_odds(double x, double s, int n_rival);
 
 /// One slot's newest decisions in a GnssNavSymbols out_buf frame. A frame is an int32 row
 /// count, four bytes of padding, and that many rows.
@@ -30,8 +51,9 @@ struct NavSymRow {
     /// A code shift keyed signal's symbols (QZSS L6), 0..255, in place of sign; first is then
     /// the satellite-time index.
     uint8_t value[NAV_SYM_MAX];
+    uint8_t conf[NAV_SYM_MAX]; ///< each decision's confidence (nav_conf)
 };
-static_assert(sizeof(NavSymRow) == 64, "NavSymRow should be 64 bytes");
+static_assert(sizeof(NavSymRow) == 72, "NavSymRow should be 72 bytes");
 
 /// Bytes of an out_buf frame for @p n_prn slots.
 inline size_t nav_sym_frame_bytes(int n_prn) {
@@ -55,14 +77,16 @@ struct NavSymAnchor {
 };
 
 /// One NSYM v1 record with its u32 length prefix, little-endian: u32 magic "NSYM", u16
-/// version, u32 seq, u8 sys, u8 sig, u16 prn, u32 stream_id, u16 flags (bit0 resolved, bit2
-/// values), u16 n, i64 sym0, f64 t_dec, f64 t_out, f64 rx_utc_sym0, then ceil(n/8) bytes of
-/// signs (bit 1 = -1, LSB first) and, with @p values, n u8 values after zero sign bytes. No
-/// symbols and sys, sig and prn 0 make a heartbeat.
+/// version, u32 seq, u8 sys, u8 sig, u16 prn, u32 stream_id, u16 flags (bit0 resolved, bit1
+/// conf, bit2 values), u16 n, i64 sym0, f64 t_dec, f64 t_out, f64 rx_utc_sym0, then ceil(n/8)
+/// bytes of signs (bit 1 = -1, LSB first; zero with @p values), then, if @p conf holds one
+/// nav_conf per symbol, n u8 conf, then with @p values n u8 values. No symbols and sys, sig and
+/// prn 0 make a heartbeat.
 std::vector<uint8_t> nsym_record(uint32_t seq, char sys, uint8_t sig, uint16_t prn,
                                  uint32_t stream_id, bool resolved, int64_t sym0,
                                  const std::vector<int8_t>& signs, double t_dec, double t_out,
-                                 double rx_utc_sym0, const std::vector<uint8_t>& values = {});
+                                 double rx_utc_sym0, const std::vector<uint8_t>& values = {},
+                                 const std::vector<uint8_t>& conf = {});
 
 /// The NSYM header's length, without the length prefix.
 constexpr size_t NSYM_HEADER_BYTES = 4 + 2 + 4 + 1 + 1 + 2 + 4 + 2 + 2 + 8 + 8 + 8 + 8;

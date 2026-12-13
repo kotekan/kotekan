@@ -131,6 +131,7 @@ void GnssNavSymbolSend::read_input(size_t idx) {
                                              sym0,
                                              {},
                                              {},
+                                             {},
                                              row.t_dec,
                                              row.t0 + (double)row.first * row.sym_dt,
                                              row.sym_dt,
@@ -141,6 +142,7 @@ void GnssNavSymbolSend::read_input(size_t idx) {
                         o->second.values.push_back(row.value[i]);
                     else
                         o->second.signs.push_back((int8_t)(row.sign[i] * a.sign));
+                    o->second.conf.push_back(row.conf[i]);
                 }
             }
             // A batch goes out once it spans batch_s of symbols or its first symbol was decided
@@ -266,7 +268,7 @@ void GnssNavSymbolSend::main_thread() {
             const auto rec =
                 gnss::nsym_record(_seq, _sys[p.idx], (uint8_t)_sig[p.idx], (uint16_t)p.prn,
                                   (uint32_t)(p.stream_id & 0xFFFFFFFF), p.resolved, p.sym0, p.signs,
-                                  p.t_dec, current_time(), p.rx_utc, p.values);
+                                  p.t_dec, current_time(), p.rx_utc, p.values, p.conf);
             ok = send_all(rec);
             if (ok) {
                 ++_seq;
