@@ -62,9 +62,20 @@ BasebandWriter::BasebandWriter(Config& config, const std::string& unique_name,
 
 
 void BasebandWriter::main_thread() {
-    frameID frame_id(in_buf);
     std::thread closing_thread(&BasebandWriter::close_old_events, this);
+    try {
+        write_frames();
+    } catch (...) {
+        // A thread that is still running ends the process when it is destroyed
+        stop_closing_thread(closing_thread);
+        throw;
+    }
+    stop_closing_thread(closing_thread);
+}
 
+
+void BasebandWriter::write_frames() {
+    frameID frame_id(in_buf);
     auto period_start = std::chrono::steady_clock::now();
     unsigned int frames_in_period = 0;
 
@@ -108,7 +119,10 @@ void BasebandWriter::main_thread() {
         // Mark the buffer and move on
         in_buf->mark_frame_empty(unique_name, frame_id++);
     }
+}
 
+
+void BasebandWriter::stop_closing_thread(std::thread& closing_thread) {
     {
         std::lock_guard<std::mutex> lk(mtx);
         closing_stop = true;

@@ -18,6 +18,7 @@
 #include <cstdint>            // for uint32_t, uint64_t
 #include <mutex>              // for mutex
 #include <string>             // for string
+#include <thread>             // for thread
 #include <unordered_map>      // for unordered_map
 
 /**
@@ -64,6 +65,12 @@ public:
     void main_thread() override;
 
 private:
+    /// Write the frames of `in_buf` until the stage stops
+    void write_frames();
+
+    /// Tell the file-closing thread to exit, and wait for it
+    void stop_closing_thread(std::thread& closing_thread);
+
     /**
      * @brief write a frame of data into a baseband dump file
      *
