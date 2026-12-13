@@ -171,8 +171,6 @@ void BasebandWriter::close_old_events() {
     // Do not run the loop more often than once a minute
     const int sweep_cadence_s = std::max(60.0, round(_dump_timeout / 2));
     while (!stop_thread) {
-        double now = current_time();
-        DEBUG("Run file-closing thread {:.1f}", now);
         std::unique_lock lk(mtx);
         if (stop_closing.wait_for(lk, std::chrono::seconds(sweep_cadence_s),
                                   [this]() { return closing_stop; })) {
@@ -181,6 +179,8 @@ void BasebandWriter::close_old_events() {
         }
 
         // Otherwise, we've waited long enough and can do the sweep
+        const double now = current_time();
+        DEBUG("Run file-closing thread {:.1f}", now);
         for (auto event_it = baseband_events.begin(); event_it != baseband_events.end();) {
             for (auto event_freq = event_it->second.begin();
                  event_freq != event_it->second.end();) {
