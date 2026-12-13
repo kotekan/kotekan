@@ -109,6 +109,9 @@ SITE_PAD_S = 120.0
 TLE_EPOCH_MATCH_S = 1.0
 SITE_REWRITE_CLK_S, SITE_REWRITE_DT_S = 10e-9, 5e-3
 STREAM_STALE_S = 15.0
+# The own-orbit forecaster's file (--own-orbit, gw_own_orbit.py, rewritten every 5 minutes) is
+# ignored once this old.
+OWN_STALE_S = 900.0
 SENTINEL = {
     "prn": "this table needs a reader with records_corr (gnss_ephemeris._gw_clk)",
     "corr_table": 1,
@@ -264,6 +267,32 @@ def arc_check(checks, r):
     return None
 
 
+def with_own(tle, own, offset_s, now):
+    """The TLE table with each record that the own-orbit forecaster (--own-orbit) covers on the
+    same grid in its place: the forecast's position and velocity, and the newest issue's clock
+    (+ offset_s, as an arc's) with the forecaster's sigma. The TLE table itself once the
+    forecaster's file is OWN_STALE_S old."""
+    if own is None or now - own.get("generated_unix", 0.0) > OWN_STALE_S:
+        return tle
+    by = {(o["catnum"], o["t0_gpst"], o["t1_gpst"]): o for o in own.get("records", [])}
+    recs = []
+    for r in tle["records"]:
+        o = by.get((r.get("catnum"), r["t0_gpst"], r["t1_gpst"]))
+        if o is not None and len(o["pos"]) == len(r["pos"]):
+            r = dict(
+                r,
+                pos=o["pos"],
+                vel=o["vel"],
+                clk_s=o["clk_s"] + offset_s,
+                clk_sigma_s=o["clk_sigma_s"],
+                source="own",
+                own_fit_epoch_gpst=o["fit_epoch_gpst"],
+                own_age_s=o["age_s"],
+            )
+        recs.append(r)
+    return dict(tle, records=recs)
+
+
 def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
     """The TLE table with the nav records in and each satellite's TLE records cut around its own
     arcs (codes are shared: another satellite on the code keeps its TLE). With `terms` (the
@@ -280,7 +309,8 @@ def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
         )
     recs = []
     for r in doc["records"]:
-        r["clk_sigma_s"] = CLK_SIGMA_TLE_S
+        if r.get("source") != "own":
+            r["clk_sigma_s"] = CLK_SIGMA_TLE_S
         parts = [r]
         for t0, t1 in spans.get((r["prn"], r.get("catnum")), []):
             parts = [q for p in parts for q in cut(p, t0, t1)]
@@ -292,6 +322,9 @@ def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
         return doc
     n_tle = n_arc = 0
     for r in recs:
+        # the site's terms are against the TLE
+        if r.get("source") == "own":
+            continue
         t = site_term(terms, r)
         if t is not None:
             r["clk_s"] = 0.0
@@ -412,6 +445,10 @@ def main():
         help="the site's per-second terms and last-pass priors (gw_clock_stream.py --terms-out)",
     )
     ap.add_argument(
+        "--own-orbit",
+        help="gw_own_orbit.py's forecasts, in place of the TLE records they cover",
+    )
+    ap.add_argument(
         "--clock-offset-from-site",
         action="store_true",
         help="the arcs' offset from the --site-live feed's measurement, else --clock-offset-us",
@@ -438,6 +475,7 @@ def main():
     tle, tle_mtime, written = None, None, None
     live, site_mtime, stale = None, None, False
     stream, stream_mtime, stream_err = None, None, None
+    own, own_mtime, own_err = None, None, None
     logf = open(a.log, "a") if a.log else None
     while True:
         try:
@@ -470,6 +508,18 @@ def main():
                 if str(e) != stream_err:
                     print("site stream unreadable: %s" % e, flush=True)
                 stream_err = str(e)
+        if a.own_orbit:
+            try:
+                m = os.stat(a.own_orbit).st_mtime_ns
+                if m != own_mtime:
+                    with open(a.own_orbit) as fh:
+                        own = json.load(fh)
+                    own_mtime = m
+                own_err = None
+            except (OSError, ValueError) as e:
+                if str(e) != own_err:
+                    print("own orbits unreadable: %s" % e, flush=True)
+                own_err = str(e)
         try:
             rows = json.load(
                 urllib.request.urlopen(a.symbols + "/get_status", timeout=5)
@@ -578,8 +628,10 @@ def main():
                 eph=prn in with_arc,
             )
         dhw.flush(time.time())
+        tle_used = with_own(tle, own, offset_s, time.time())
         state = (
             tle_mtime,
+            own_mtime if tle_used is not tle else None,
             tuple(keys),
             site_key(terms) if terms is not None else None,
             tuple(
@@ -596,16 +648,17 @@ def main():
             shift = 0.0
             if terms is not None and live is not None and "clock_offset_us" in live:
                 shift = offset_s - live["clock_offset_us"] * 1e-6
-            doc = build(tle, nav, terms, checks, shift)
+            doc = build(tle_used, nav, terms, checks, shift)
             write(doc, a.out)
             written = state
             print(
-                "%s wrote %s: %d nav arc(s) %s; arc offset %.3f us%s"
+                "%s wrote %s: %d nav arc(s) %s; %d own-orbit record(s); arc offset %.3f us%s"
                 % (
                     time.strftime("%H:%M:%S"),
                     a.out,
                     len(nav),
                     " ".join("%d@%d" % k for k in keys),
+                    sum(r.get("source") == "own" for r in tle_used["records"]),
                     offset_s * 1e6,
                     (
                         "; site terms on %(tle_records)d TLE record(s), %(arcs)d arc clock(s)"

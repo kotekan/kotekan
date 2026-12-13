@@ -6,7 +6,7 @@ After=gnss-kotekan.service
 [Service]
 Type=simple
 WorkingDirectory=/home/lwlab/gnss/wt-chord-gnss/python/scripts/gnss/guowang
-ExecStart=/usr/bin/python3 -u gw_nav_table.py --tle-table /home/lwlab/gnss/bladerf/gw/gw_ephem_tle.json --out /home/lwlab/gnss/bladerf/gw/gw_ephem.json --clock-offset-us 0.47 --log /home/lwlab/gnss/bladerf/gw/decoded.jsonl --decode-health-file /home/lwlab/gnss/bladerf/decode_health/gw_1202.json --progress-file /home/lwlab/gnss/bladerf/navprog/nav_progress_gw_1202.json
+ExecStart=/usr/bin/python3 -u gw_nav_table.py --tle-table /home/lwlab/gnss/bladerf/gw/gw_ephem_tle.json --own-orbit /home/lwlab/gnss/bladerf/gw/gw_own_orbit.json --out /home/lwlab/gnss/bladerf/gw/gw_ephem.json --clock-offset-us 0.47 --log /home/lwlab/gnss/bladerf/gw/decoded.jsonl --decode-health-file /home/lwlab/gnss/bladerf/decode_health/gw_1202.json --progress-file /home/lwlab/gnss/bladerf/navprog/nav_progress_gw_1202.json
 StandardOutput=append:/home/lwlab/gnss/bladerf/gw/gw_nav_table.log
 StandardError=inherit
 Restart=always
