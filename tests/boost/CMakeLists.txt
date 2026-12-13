@@ -157,6 +157,12 @@ target_link_libraries(test_gnss_fleet_trim PRIVATE libexternal kotekan_stages ko
                                                    kotekan_utils kotekan_core kotekan_metadata)
 target_include_directories(test_gnss_fleet_trim PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The GnssNavSymbolSend stage fed hand-built frames, its records read from a local socket.
+add_executable(test_gnss_nav_symbol_send test_gnss_nav_symbol_send.cpp)
+target_link_libraries(test_gnss_nav_symbol_send PRIVATE libexternal kotekan_stages kotekan_libs
+                                                        kotekan_utils kotekan_core kotekan_metadata)
+target_include_directories(test_gnss_nav_symbol_send PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # One chain's telemetry packing (gnss::TelemChain) across windows, without buffers.
 add_executable(test_gnss_telem_chain test_gnss_telem_chain.cpp)
 target_link_libraries(test_gnss_telem_chain PRIVATE libexternal kotekan_stages kotekan_libs

@@ -105,6 +105,9 @@ GnssL6CskDespread::GnssL6CskDespread(Config& config, const std::string& unique_n
     _max_queue = 256;
     _gps_minus_utc = config.get_default<double>(unique_name, "gps_minus_utc_s", 18.0);
     _min_out_db = config.get_default<double>(unique_name, "min_out_db", 10.0);
+    _min_out_hyst_db = config.get_default<double>(unique_name, "min_out_hyst_db", 0.5);
+    if (_min_out_hyst_db < 0.0)
+        FATAL_ERROR("GnssL6CskDespread[{:s}]: min_out_hyst_db must be >= 0", unique_name);
     if (config.exists(unique_name, "out_d_buf") != config.exists(unique_name, "out_e_buf"))
         FATAL_ERROR("GnssL6CskDespread[{:s}]: out_d_buf and out_e_buf go together", unique_name);
     if (config.exists(unique_name, "out_d_buf")) {
@@ -629,6 +632,8 @@ void GnssL6CskDespread::get_status_callback(kotekan::connectionInstance& conn) {
                         {"e_prn", _code_prn[(size_t)s.e]},
                         {"snr_db_d", s.snr_d},
                         {"snr_db_e", s.snr_e},
+                        {"out_d", s.out_d},
+                        {"out_e", s.out_e},
                         {"n_sym", s.n_sym},
                         {"n_drop", s.n_drop},
                         {"preambles_d", s.pre_d},
@@ -715,7 +720,9 @@ void GnssL6CskDespread::send_symbols() {
                 continue;
             const long long last = s.id_ref - OUT_LAG;
             long long id = std::max(s.next_out, s.sym.begin()->first);
-            const bool on_d = s.snr_d >= _min_out_db, on_e = s.snr_e >= _min_out_db;
+            s.out_d = gnss::nav_out_gate(s.out_d, s.snr_d, _min_out_db, _min_out_hyst_db);
+            s.out_e = gnss::nav_out_gate(s.out_e, s.snr_e, _min_out_db, _min_out_hyst_db);
+            const bool on_d = s.out_d, on_e = s.out_e;
             gnss::NavSymRow rd{}, re{};
             for (; id <= last; ++id) {
                 const auto it = s.sym.find(id);

@@ -1,10 +1,11 @@
 #define BOOST_TEST_MODULE "test_gnss_nav_sym"
 
-#include "gnssNavSym.hpp" // for nsym_record, NSYM_HEADER_BYTES, NSYM_MAGIC
+#include "gnssNavSym.hpp" // for nsym_record, nav_out_gate, NSYM_HEADER_BYTES, NSYM_MAGIC
 
 #include <boost/test/included/unit_test.hpp>
 #include <cstdint> // for int64_t, uint8_t, uint16_t, uint32_t
 #include <cstring> // for memcpy
+#include <utility> // for pair
 #include <vector>  // for vector
 
 namespace {
@@ -75,4 +76,21 @@ BOOST_AUTO_TEST_CASE(values_after_zero_signs) {
     BOOST_CHECK_EQUAL(r[59], 0);
     for (size_t i = 0; i < values.size(); ++i)
         BOOST_CHECK_EQUAL(r[60 + i], values[i]);
+}
+
+// The producers' output gate (GnssL6CskDespread min_out_db, min_out_hyst_db): on at 10 dB, held
+// down to 9.5 dB, off below it, and on again only at 10 dB.
+BOOST_AUTO_TEST_CASE(out_gate_hysteresis) {
+    const double on_db = 10.0, hyst_db = 0.5;
+    const std::vector<std::pair<double, bool>> steps = {
+        {9.8, false},  {9.99, false}, {10.0, true},  {9.8, true},  {9.6, true},  {9.5, true},
+        {9.49, false}, {9.8, false},  {9.99, false}, {10.2, true}, {8.3, false}, {10.0, true}};
+    bool on = false;
+    for (const auto& [db, want] : steps) {
+        on = gnss::nav_out_gate(on, db, on_db, hyst_db);
+        BOOST_CHECK_MESSAGE(on == want, "at " << db << " dB the gate is " << on);
+    }
+    // No hysteresis is the plain threshold.
+    BOOST_CHECK(!gnss::nav_out_gate(true, 9.99, on_db, 0.0));
+    BOOST_CHECK(gnss::nav_out_gate(false, 10.0, on_db, 0.0));
 }

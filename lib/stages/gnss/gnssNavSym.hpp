@@ -38,6 +38,12 @@ inline size_t nav_sym_frame_bytes(int n_prn) {
     return 8 + (size_t)n_prn * sizeof(NavSymRow);
 }
 
+/// A producer's output gate on a signal level @p db: on at @p on_db or above and, once @p on,
+/// held until the level falls below @p on_db - @p hyst_db. Returns the new state.
+inline bool nav_out_gate(bool on, double db, double on_db, double hyst_db) {
+    return db >= on_db || (on && db >= on_db - hyst_db);
+}
+
 /// A stream's anchor, from a decoded message: its symbol @c k has satellite-time index @c sv,
 /// and the stream's symbols times @c sign are the transmitted ones (+1 for a 0 bit). Without
 /// @c resolved the sign is open: the anchor places the stream in time only.

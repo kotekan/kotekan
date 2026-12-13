@@ -2,8 +2,9 @@
 
 #include "StageFactory.hpp"   // for REGISTER_KOTEKAN_STAGE
 #include "kotekanLogging.hpp" // for FATAL_ERROR, INFO, WARN
-#include "visUtil.hpp"        // for current_time
+#include "visUtil.hpp"        // for current_time, double_to_ts
 
+#include <algorithm>     // for min
 #include <arpa/inet.h>   // for inet_pton, htons
 #include <cerrno>        // for errno, EINPROGRESS, EINTR, ETIMEDOUT
 #include <chrono>        // for duration
@@ -83,11 +84,19 @@ void GnssNavSymbolSend::read_input(size_t idx) {
     // Each stream's batch being filled: (prn, stream_id) -> its record.
     std::map<std::pair<int, int64_t>, Pending> open;
     while (!stop_thread) {
-        const uint8_t* frame = buf->wait_for_full_frame(unique_name, id);
-        if (frame == nullptr)
+        // Wait no later than the oldest open batch is due (1 s with none open), so a batch left
+        // open when the input pauses still goes out on time.
+        double deadline = current_time() + 1.0;
+        for (const auto& kv : open)
+            deadline = std::min(deadline, kv.second.t_dec + _batch_s);
+        const int status =
+            buf->wait_for_full_frame_timeout(unique_name, id, double_to_ts(deadline));
+        if (status < 0)
             break;
         int32_t n_rows = 0;
-        std::memcpy(&n_rows, frame, sizeof(n_rows));
+        const uint8_t* frame = status == 0 ? buf->frames[id] : nullptr;
+        if (frame != nullptr)
+            std::memcpy(&n_rows, frame, sizeof(n_rows));
         {
             std::lock_guard<std::mutex> lk(_m);
             const double now = current_time();
@@ -148,6 +157,8 @@ void GnssNavSymbolSend::read_input(size_t idx) {
             }
         }
         _cv.notify_one();
+        if (frame == nullptr)
+            continue;
         buf->mark_frame_empty(unique_name, id);
         id = (id + 1) % buf->num_frames;
     }

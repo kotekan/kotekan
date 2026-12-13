@@ -44,11 +44,11 @@
  *
  * One reader thread per input takes its frames as they fill and gathers each stream's symbols
  * into a record, which it hands on once the record spans @c batch_s of symbols or its first
- * symbol was decided @c batch_s ago, or the next symbol does not follow on. The stage's thread
- * writes the records, numbered per connection, and a heartbeat after @c heartbeat_s with
- * nothing to send. A send that fails or takes over @c send_timeout_s closes the connection,
- * which is retried every @c reconnect_time; meanwhile the records are dropped and counted, and
- * the inputs are never held back.
+ * symbol was decided @c batch_s ago, whether or not another frame comes, or the next symbol
+ * does not follow on. The stage's thread writes the records, numbered per connection, and a
+ * heartbeat after @c heartbeat_s with nothing to send. A send that fails or takes over
+ * @c send_timeout_s closes the connection, which is retried every @c reconnect_time; meanwhile
+ * the records are dropped and counted, and the inputs are never held back.
  *
  * @par REST
  * POST `<unique_name>/set_anchors`: [{sig, prn, stream_id, k, sv, sign, resolved (default

@@ -53,16 +53,17 @@
  * the index NSYM uses (GPST since 1980-01-06 over 4 ms).
  *
  * With out_d_buf and out_e_buf, each anchored slot's symbols go out in satellite time as rows of
- * values (gnss::NavSymRow::value), a code's while its mean symbol power is at least
- * @c min_out_db, to GnssNavSymbolSend (an input flagged in its @c values). A symbol not despread
- * leaves a gap. The stream id is the slot's anchor offset, so a moved anchor starts a new
- * stream.
+ * values (gnss::NavSymRow::value), a code's from when its mean symbol power reaches
+ * @c min_out_db until it falls below @c min_out_db - @c min_out_hyst_db, to GnssNavSymbolSend
+ * (an input flagged in its @c values). A symbol not despread leaves a gap. The stream id is the
+ * slot's anchor offset, so a moved anchor starts a new stream.
  *
  * @par REST
  * GET `<unique_name>/get_status`: one row per slot with symbols, {l5_prn, d_prn, e_prn, snr_db_d,
- * snr_db_e, n_sym, n_drop, preambles_d, preambles_e, parity_d_even, parity_d_odd, utc_ref, id_ref,
- * sym}: sym holds the newest @c symbol_export symbols as [id, n_d, db_d, n_e, db_e], each code's
- * strongest rotation and its power over the mean of the other rotations, dB.
+ * snr_db_e, out_d, out_e, n_sym, n_drop, preambles_d, preambles_e, parity_d_even, parity_d_odd,
+ * utc_ref, id_ref, sym}: out_d and out_e, whether each code's values go out; sym, the newest
+ * @c symbol_export symbols as [id, n_d, db_d, n_e, db_e], each code's strongest rotation and its
+ * power over the mean of the other rotations, dB.
  *
  * @buffer rec_buf  The QZSS L5 tracker's records.
  *     @buffer_format n_prn * record_stride(n_elements) float32
@@ -88,8 +89,11 @@
  * @conf ring_frames   Int (default 16). chan_buf frames kept for the records to catch up.
  * @conf symbol_export Int (default 1000). Symbols per slot in get_status.
  * @conf gps_minus_utc_s Double (default 18). GPS time minus UTC, s (the leap seconds).
- * @conf min_out_db    Double (default 10). A code's values go out while its mean symbol power
- *                     over the other rotations is at least this (noise alone gives ~8 dB).
+ * @conf min_out_db    Double (default 10). A code's values go out once its mean symbol power
+ *                     over the other rotations reaches this (noise alone gives ~8 dB).
+ * @conf min_out_hyst_db Double (default 0.5). They stop only when it falls below min_out_db
+ *                     minus this. The mean jitters by ~0.15 dB near 10 dB, so a code sitting at
+ *                     min_out_db does not flap, and noise alone still turns it off.
  * @conf n_elements, hops_per_record, fft_length, sample_rate, spectrum_length, num_taps,
  *       pfb_window, input_type, pfb_time_order  As the tracker's and the search's.
  */
@@ -135,6 +139,7 @@ private:
         FILE* cap = nullptr;
         double cap_until = 0.0;
         double snr_d = 0.0, snr_e = 0.0, utc_ref = 0.0;
+        bool out_d = false, out_e = false; // each code's values go out (min_out_db, latched)
         long long id_ref = 0;
     };
     struct Work {
@@ -169,7 +174,7 @@ private:
     Buffer* _out_e_buf = nullptr;
     int _out_d_frame = 0, _out_e_frame = 0;
     long long _n_out_dropped = 0;
-    double _min_out_db;
+    double _min_out_db, _min_out_hyst_db;
     std::unique_ptr<gnss::ChannelizedReplicaBank> _bank;
     double _carrier, _l5_carrier, _fs, _min_snr, _gps_minus_utc;
     int _n_prn, _n_elem, _fft_len, _n_cols, _n_workers, _keep, _max_queue;
