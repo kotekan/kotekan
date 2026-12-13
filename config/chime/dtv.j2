@@ -17,16 +17,22 @@
   dtv_relay_record_dir records what it releases (DtvRelayReceiver).
   dtv_relay_sister_freq_ids limits the relay to the listed bins; every other bin keeps
   the local gate.
+  dtv_relay_multicast: false sends by unicast to dtv_relay_fanout,
+  {"<channel>": ["host" or "host:port", ...]}, and the receiver binds dtv_relay_interface.
+  A unicast port is bound once and both domains take the same port, so
+  dtv_relay_sister_freq_ids must then keep a host's relayed bins in one domain.
+  dtv_relay_timing sets the receiver's spare_frames, timeout_frames, link_down_frames,
+  ahead_frames and alarm_s (DtvRelayReceiver), e.g. {"ahead_frames": 4}.
   dtv_mask_control masks the control, channel 37, like a pilot (default: never masked), and
   with dtv_relay relays and gates it like any other channel (relay_mask_control).
   Bundle profiles must use chime_freq_id; see docs/sphinx/user/modules/pilotproxy.rst.
   The detector zeroes the inputs flagged by bufferBadInputs.
   dtv_write_enabled (default false) writes the mask and the fine_decision_v3 statistic
   [n_peak, d_rho] to HDF5 under dtv_output_dir, with the metadata of every frame.
-  Without it they have no consumer and each frame is dropped. The words are fixed
-  (PilotProxy bind-fixed-words), so no product is recorded for calibration.
-  The writer is the only consumer that can block: when its input buffer is full the
-  detector waits, and the transposer waits on the detector. The writer's buffers are
+  Without it, and without dtv_gate or dtv_relay, they have no consumer and each frame is
+  dropped. The words are fixed (PilotProxy bind-fixed-words), so no product is recorded
+  for calibration. When the writer's input buffer is full the detector waits, and the
+  transposer waits on the detector. The writer's buffers are
   therefore dtv_writer_buffer_frames deep (256 frames, 10.7 s; a frame is 16 or 256
   bytes plus its metadata).
 -#}
@@ -179,6 +185,12 @@
 {%- if dtv_relay_sister_freq_ids is defined %}
         relay_sister_freq_ids: {{ dtv_relay_sister_freq_ids }}
 {%- endif %}
+{%- if dtv_relay_multicast is defined %}
+        relay_multicast: {{ dtv_relay_multicast|lower }}
+{%- endif %}
+{%- for key, value in (dtv_relay_timing|default({})).items() %}
+        {{ key }}: {{ value|tojson }}
+{%- endfor %}
 
     # The keep bits of the pilots in this domain, to the nodes that hold their sister bins
     send_dtv_relay:
@@ -192,6 +204,12 @@
         relay_interface: {{ dtv_relay_interface|default("0.0.0.0") }}
 {%- if dtv_mask_control|default(false) %}
         relay_mask_control: true
+{%- endif %}
+{%- if dtv_relay_multicast is defined %}
+        relay_multicast: {{ dtv_relay_multicast|lower }}
+{%- endif %}
+{%- if dtv_relay_fanout is defined %}
+        relay_fanout: {{ dtv_relay_fanout|tojson }}
 {%- endif %}
 {%- endif %}
 {%- endif %}

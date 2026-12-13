@@ -282,6 +282,8 @@ channel (``239.77.0.0`` plus the channel, port ``dtv_relay_port``, default
 The relayed set, the bin membership and the permanent list ``P``
 (``dtv_relay_permanent_freq_ids``) follow the dtv-relay integration guide, and
 packets with another epoch or bundle hash (``dtv_relay_bundle_hash``) are refused.
+The receiver checks the detector's permanent list against ``P`` only when
+``detector_permanent_freq_ids`` is given; no site template sets it.
 The receiver and the sender each hash their installed bundle, the first 8 bytes
 of SHA-256 over ``pilot_profiles.json`` then ``weights.bin``, and stop when it
 differs from ``dtv_relay_bundle_hash``. In the bundle directory,
@@ -317,7 +319,8 @@ waits until every relayed channel on the node is resolved:
 gets the local gate unchanged. The metrics are
 ``kotekan_dtvrelayreceiver_released_total{channel, code}`` (code ``kept``,
 ``dtv``, ``no_decision``, ``gap``, ``timeout``, ``queue_end``, ``link_down``,
-``epoch`` or ``off``), ``kotekan_dtvrelayreceiver_refused_packets_total{reason}``,
+``epoch`` or ``off``), ``kotekan_dtvrelayreceiver_refused_packets_total{reason}``
+(``recv_error`` counts failed receives),
 ``kotekan_dtvrelayreceiver_late_decisions_total``,
 ``kotekan_dtvrelayreceiver_link_down{channel}``,
 ``kotekan_dtvrelayreceiver_link_down_alarms_total{channel}`` and
@@ -342,6 +345,11 @@ the local gate byte, as without the relay, and the receiver joins only the
 groups of channels with a listed bin. Unset, every bin of a relayed channel
 waits.
 
+``dtv_relay_timing`` sets the receiver's ``spare_frames``, ``timeout_frames``,
+``link_down_frames``, ``ahead_frames`` and ``alarm_s`` (see
+``DtvRelayReceiver``), for example ``{"ahead_frames": 4}`` when packets from a
+pilot node that runs ahead are refused as ``ahead``.
+
 
 DTV relay sender
 ================
@@ -362,8 +370,9 @@ receiver of the other half. Without multicast (``relay_multicast: false``,
 ``dtv_relay_multicast``) the stage sends each channel to its ``relay_fanout``
 list (``dtv_relay_fanout``) instead, and the receiver binds
 ``dtv_relay_interface`` on ``dtv_relay_port``. A unicast port is bound once, and
-both halves of a node take the same port, so ``dtv_relay_sister_freq_ids`` must
-then keep a node's relayed bins in one half. The metrics are
+both halves of a Pathfinder node, or both domains of a CHIME host, take the same
+port, so ``dtv_relay_sister_freq_ids`` must then keep a node's relayed bins in
+one half or domain. The metrics are
 ``kotekan_dtvrelaysender_decisions_total{channel, decision}``,
 ``kotekan_dtvrelaysender_sent_packets_total{channel}`` and
 ``kotekan_dtvrelaysender_send_errors_total{channel, reason}`` (reason
@@ -395,12 +404,14 @@ back to the GPU (on stream 0, like the other copies to the GPU).
 Pilot frequency only
 ====================
 
-The stage masks only the coarse frequency that holds each pilot. A DTV channel
-spans about 30 CHORD coarse frequencies on several GPU nodes, and the pilot
-decision is not passed to the other coarse frequencies. With
+The detector masks only the coarse frequency that holds each pilot. A DTV channel
+spans about 30 CHORD coarse frequencies on several GPU nodes; ``dtv_relay``
+passes the pilot decision to the others (see DTV relay receiver), and
+``dtv_relay_permanent_freq_ids`` lists the bins the relay always masks. With
 ``config/fengine/chord.j2``, a whole DTV channel is removed by setting
 ``dtv_apply_mask`` and listing its receiver IDs in each node's
-``dtv_permanent_mask_freq_ids``. The Pathfinder template has no such list.
+``dtv_permanent_mask_freq_ids``. The Pathfinder and CHIME templates give the
+detector no permanent list.
 
 
 Fatal errors

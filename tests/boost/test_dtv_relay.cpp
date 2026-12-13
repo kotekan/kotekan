@@ -928,13 +928,13 @@ BOOST_AUTO_TEST_CASE(stage_composes_the_local_and_relayed_decisions) {
     p.fill(0, {1, 1, 1, 1});
     BOOST_CHECK(!p.gate(0, 20));
     p.send(0, 29, KEEP);
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
     p.fill(1, {0, 1, 1, 1});
     p.send(1, 29, FLAG, KEEP);
-    BOOST_CHECK(*p.gate(1) == (std::vector<int>{0, 0, 0, 1}));
+    BOOST_CHECK(p.gate(1) == (std::vector<int>{0, 0, 0, 1}));
     // no packet: 29 is masked at the timeout of 2 frames
     p.fill(2, {1, 1, 1, 1});
-    BOOST_CHECK(*p.gate(2) == (std::vector<int>{1, 1, 0, 1}));
+    BOOST_CHECK(p.gate(2) == (std::vector<int>{1, 1, 0, 1}));
     p.send(5, 29, KEEP); // more than F ahead
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     const std::string stage = "{stage_name=\"/relay\",";
@@ -948,17 +948,35 @@ BOOST_AUTO_TEST_CASE(stage_composes_the_local_and_relayed_decisions) {
                            + "reason=\"ahead\"} 1\n"));
 }
 
+BOOST_AUTO_TEST_CASE(stage_takes_ahead_frames_from_its_config) {
+    StagePipeline p({{"ahead_frames", 4}}, true, stage_freq, bundle(), "/relay_ahead");
+    p.stage->start();
+    p.fill(0, {1, 1, 1, 1});
+    p.send(0, 29, KEEP);
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    p.send(4, 29, KEEP); // 4 frames past the newest write: refused at the default F = 2
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (int i = 1; i <= 3; ++i) {
+        p.fill(i, {1, 1, 1, 1});
+        BOOST_CHECK(p.gate(i) == (std::vector<int>{1, 1, 0, 1}));
+    }
+    p.fill(4, {1, 1, 1, 1});
+    BOOST_CHECK(p.gate(4) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(!has_metric("kotekan_dtvrelayreceiver_refused_packets_total{stage_name=\"/"
+                            "relay_ahead\",reason=\"ahead\"}"));
+}
+
 BOOST_AUTO_TEST_CASE(stage_on_the_pilot_node_takes_the_decision_from_the_statistic) {
     StagePipeline p;
     p.stage->start();
     // d_rho = 0 is no decision, though the local byte is 0 as for a flag
     p.fill(0, {0, 1, 1, 1}, {{5, 0}, {1, 1}, {1, 1}, {1, 1}});
     p.send(0, 29, KEEP);
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 0, 1, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{0, 0, 1, 1}));
     // the sister follows the statistic, not the pilot's local byte
     p.fill(1, {0, 1, 1, 1}, {{1, 1}, {1, 1}, {1, 1}, {1, 1}});
     p.send(1, 29, KEEP, KEEP);
-    BOOST_CHECK(*p.gate(1) == (std::vector<int>{0, 1, 1, 1}));
+    BOOST_CHECK(p.gate(1) == (std::vector<int>{0, 1, 1, 1}));
     const std::string stage = "{stage_name=\"/relay\",";
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
                            + "channel=\"18\",code=\"no_decision\"} 1\n"));
@@ -978,7 +996,7 @@ BOOST_AUTO_TEST_CASE(stage_masks_the_oldest_when_the_correlation_buffer_needs_a_
     p.fill_corr(1);
     p.wait_released(0);
     p.consume_corr(0);
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 0, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 0, 1}));
     BOOST_CHECK(!p.gate(1, 50));
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
                            "channel=\"29\",code=\"queue_end\"} 1\n"));
@@ -998,9 +1016,9 @@ BOOST_AUTO_TEST_CASE(stage_masks_only_the_oldest_of_two_late_frames) {
     // frame 1 leaves; frame 1's gate, not yet consumed, does not make frame 2 leave too
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     p.send(2, 29, KEEP);
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
-    BOOST_CHECK(*p.gate(1) == (std::vector<int>{1, 1, 0, 1}));
-    BOOST_CHECK(*p.gate(2) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(p.gate(1) == (std::vector<int>{1, 1, 0, 1}));
+    BOOST_CHECK(p.gate(2) == (std::vector<int>{1, 1, 1, 1}));
 }
 
 BOOST_AUTO_TEST_CASE(stage_with_sister_freq_ids_keeps_the_local_byte_elsewhere) {
@@ -1010,7 +1028,7 @@ BOOST_AUTO_TEST_CASE(stage_with_sister_freq_ids_keeps_the_local_byte_elsewhere) 
     p.fill(0, {0, 1, 1, 1});
     p.send(0, 29, FLAG);
     p.send(0, 18, KEEP);
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 0, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{0, 1, 0, 1}));
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_refused_packets_total{stage_name=\"/relay\","
                            "reason=\"channel\"} 1\n"));
@@ -1021,7 +1039,7 @@ BOOST_AUTO_TEST_CASE(stage_without_a_listed_bin_opens_no_socket) {
     StagePipeline p({{"relay_sister_freq_ids", {3000}}});
     p.stage->start();
     p.fill(0, {0, 1, 1, 1});
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
     const int s = socket(AF_INET, SOCK_DGRAM, 0);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -1053,7 +1071,7 @@ BOOST_AUTO_TEST_CASE(stage_passes_the_local_gate_while_off) {
     StagePipeline p(nlohmann::json::object(), false);
     p.stage->start();
     p.fill(0, {1, 1, 1, 1});
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
                            "channel=\"29\",code=\"off\"} 1\n"));
 }
@@ -1063,9 +1081,9 @@ BOOST_AUTO_TEST_CASE(stage_shadow_runs_the_rules_and_passes_the_local_gate) {
     p.stage->start();
     p.fill(0, {0, 1, 1, 1});
     p.send(0, 29, FLAG);
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
     p.fill(1, {1, 1, 1, 1}); // no packet: 29 times out, and the gate is still the local one
-    BOOST_CHECK(*p.gate(1) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(p.gate(1) == (std::vector<int>{1, 1, 1, 1}));
     const std::string stage = "{stage_name=\"/relay\",";
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
                            + "channel=\"29\",code=\"dtv\"} 1\n"));
@@ -1080,9 +1098,9 @@ BOOST_AUTO_TEST_CASE(stage_shadow_runs_the_rules_while_the_switch_is_off) {
     p.stage->start();
     p.fill(0, {0, 1, 1, 1});
     p.send(0, 29, FLAG);
-    BOOST_CHECK(*p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{0, 1, 1, 1}));
     p.fill(1, {1, 1, 1, 1}); // no packet: 29 times out
-    BOOST_CHECK(*p.gate(1) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(p.gate(1) == (std::vector<int>{1, 1, 1, 1}));
     const std::string stage = "{stage_name=\"/relay\",";
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
                            + "channel=\"29\",code=\"dtv\"} 1\n"));
@@ -1179,7 +1197,9 @@ BOOST_AUTO_TEST_CASE(stage_receives_23_groups_on_two_sockets) {
     for (const int c : {14, 33, 34, 36}) // groups on the first and second sockets
         p.send(0, c, KEEP, NONE, true);
     // the other channels time out
-    const auto gate = *p.gate(0);
+    const auto released = p.gate(0);
+    BOOST_REQUIRE(released);
+    const auto& gate = *released;
     for (int c = 14; c <= 36; ++c)
         BOOST_CHECK_EQUAL(gate[c - 14], c == 14 || c == 33 || c == 34 || c == 36);
 }
@@ -1496,9 +1516,9 @@ BOOST_AUTO_TEST_CASE(stage_on_the_control_s_pilot_node_follows_its_local_byte) {
             StagePipeline p({{"relay_mask_control", mask_control}}, true, {3115, 3116, 2048});
             p.stage->start();
             p.fill(0, {1, 1, 1});
-            BOOST_CHECK(*p.gate(0) == (std::vector<int>{1, 1, 1}));
+            BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 1}));
             p.fill(1, {0, 1, 1});
-            BOOST_CHECK(*p.gate(1)
+            BOOST_CHECK(p.gate(1)
                         == (mask_control ? std::vector<int>{0, 0, 1} : std::vector<int>{0, 1, 1}));
         }
     }

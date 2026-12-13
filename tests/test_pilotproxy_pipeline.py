@@ -410,6 +410,94 @@ def test_pathfinder_relay_unicast():
         assert "relay_fanout" not in receiver
 
 
+def test_chime_relay_unicast():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chime"))
+    template = env.get_template("chime_upgrade_2numa.j2")
+    multicast = dict(RELAY_UNICAST, dtv_enabled=True)
+    del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
+    multicast = yaml.safe_load(template.render(**multicast))
+    config = yaml.safe_load(template.render(dtv_enabled=True, **RELAY_UNICAST))
+    for numa in ("numa_0", "numa_1"):
+        assert "relay_multicast" not in multicast[numa]["receive_dtv_relay"]
+        assert "relay_multicast" not in multicast[numa]["send_dtv_relay"]
+        assert "relay_fanout" not in multicast[numa]["send_dtv_relay"]
+        sender = config[numa]["send_dtv_relay"]
+        assert sender["relay_multicast"] is False
+        assert sender["relay_fanout"] == {"29": ["10.10.0.2"]}
+        receiver = config[numa]["receive_dtv_relay"]
+        assert receiver["relay_multicast"] is False
+        assert receiver["relay_sister_freq_ids"] == [2870]
+        assert "relay_fanout" not in receiver
+
+
+TIMING = {
+    "ahead_frames": 4,
+    "timeout_frames": 1.5,
+    "link_down_frames": 5,
+    "alarm_s": 2.0,
+}
+
+
+def test_relay_timing_reaches_every_receiver():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    sites = (
+        ("config/chord", "pathfinder.j2", {}),
+        ("config/chime", "chime_upgrade_2numa.j2", {"dtv_enabled": True}),
+    )
+    for directory, name, settings in sites:
+        env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
+        template = env.get_template(name)
+        plain = yaml.safe_load(template.render(**RELAY_UNICAST, **settings))
+        config = yaml.safe_load(
+            template.render(**RELAY_UNICAST, **settings, dtv_relay_timing=TIMING)
+        )
+        receivers = [
+            s for s in _stages(config) if s.get("kotekan_stage") == "DtvRelayReceiver"
+        ]
+        assert len(receivers) == 2
+        for receiver in receivers:
+            assert {k: receiver[k] for k in TIMING} == TIMING
+        assert not [
+            k
+            for s in _stages(plain)
+            if s.get("kotekan_stage") == "DtvRelayReceiver"
+            for k in TIMING
+            if k in s
+        ]
+
+
+def _stages(tree):
+    """Every block of a rendered config that names a kotekan_stage."""
+    if isinstance(tree, dict):
+        if "kotekan_stage" in tree:
+            yield tree
+        for v in tree.values():
+            yield from _stages(v)
+
+
+GATE_ONLY = {
+    "pathfinder": ("config/chord", "pathfinder.j2", {}),
+    "chime": ("config/chime", "chime_upgrade_2numa.j2", {"dtv_enabled": True}),
+    "fengine": ("config/fengine", "chord.j2", {"dtv_apply_mask": True}),
+}
+
+
+@pytest.mark.parametrize("site", sorted(GATE_ONLY))
+def test_gate_without_relay(site):
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    directory, name, settings = GATE_ONLY[site]
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
+    config = yaml.safe_load(env.get_template(name).render(dtv_gate=True, **settings))
+    # DtvRfiMask writes each gate buffer and N2Accumulate reads it, with no relay between
+    written = sorted(_values(config, "out_dtv_gate_buf"))
+    assert written and written == sorted(_values(config, "in_dtv_gate_buf"))
+    assert not [s for s in _values(config, "kotekan_stage") if s.startswith("DtvRelay")]
+
+
 def test_pathfinder_relay_unicast_check_config():
     pytest.importorskip("jinja2")
     from kotekan import runner
