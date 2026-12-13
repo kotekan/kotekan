@@ -356,6 +356,11 @@ void GnssL6CskDespread::push_record(const float* rec, long long wstart) {
             b->active[(size_t)p] = 1;
             any = true;
         }
+    {
+        std::lock_guard<std::mutex> lk(_m);
+        for (int p = 0; p < _n_prn; ++p)
+            _slots[(size_t)p].live = b->active[(size_t)p];
+    }
     if (!any)
         return;
     std::lock_guard<std::mutex> lk(_q_m);
@@ -641,6 +646,7 @@ void GnssL6CskDespread::get_status_callback(kotekan::connectionInstance& conn) {
                         {"snr_db_e", s.snr_e},
                         {"out_d", s.out_d},
                         {"out_e", s.out_e},
+                        {"live", s.live},
                         {"n_sym", s.n_sym},
                         {"n_drop", s.n_drop},
                         {"preambles_d", s.pre_d},
@@ -725,7 +731,8 @@ void GnssL6CskDespread::send_symbols() {
         for (Slot& s : _slots) {
             if (s.d < 0 || !s.sv_ok || s.sym.empty())
                 continue;
-            const long long last = s.id_ref - OUT_LAG;
+            // A slot the records no longer despread has no stragglers to wait for.
+            const long long last = s.live ? s.id_ref - OUT_LAG : s.id_ref;
             long long id = std::max(s.next_out, s.sym.begin()->first);
             s.out_d = gnss::nav_out_gate(s.out_d, s.snr_d, _min_out_db, _min_out_hyst_db);
             s.out_e = gnss::nav_out_gate(s.out_e, s.snr_e, _min_out_db, _min_out_hyst_db);
@@ -738,7 +745,7 @@ void GnssL6CskDespread::send_symbols() {
             for (; id <= last; ++id) {
                 const auto it = s.sym.find(id);
                 // A straggler: wait for it while it is young, else leave a gap.
-                if (it == s.sym.end() && id > s.id_ref - OUT_WAIT)
+                if (it == s.sym.end() && s.live && id > s.id_ref - OUT_WAIT)
                     break;
                 // A row holds consecutive symbols; a missing one ends it.
                 if (it == s.sym.end() || rd.n == gnss::NAV_SYM_MAX) {

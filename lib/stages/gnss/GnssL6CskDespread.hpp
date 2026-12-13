@@ -56,14 +56,17 @@
  * values (gnss::NavSymRow::value), a code's from when its mean symbol power reaches
  * @c min_out_db until it falls below @c min_out_db - @c min_out_hyst_db, to GnssNavSymbolSend
  * (an input flagged in its @c values). A symbol not despread leaves a gap. The stream id is the
- * slot's anchor offset, so a moved anchor starts a new stream. Each value carries its confidence
+ * slot's anchor offset, so a moved anchor starts a new stream. Symbols wait a little for the
+ * workers' stragglers, but not once the records stop despreading the slot (its L5 power under
+ * @c min_snr_db): the last ones go out then. Each value carries its confidence
  * (gnss::nav_conf) from its peak and the code's mean symbol power (gnss::csk_log_odds, the other
  * 511 rotations of both parities its rivals).
  *
  * @par REST
  * GET `<unique_name>/get_status`: one row per slot with symbols, {l5_prn, d_prn, e_prn, snr_db_d,
- * snr_db_e, out_d, out_e, n_sym, n_drop, preambles_d, preambles_e, parity_d_even, parity_d_odd,
- * utc_ref, id_ref, sym}: out_d and out_e, whether each code's values go out; sym, the newest
+ * snr_db_e, out_d, out_e, live, n_sym, n_drop, preambles_d, preambles_e, parity_d_even,
+ * parity_d_odd, utc_ref, id_ref, sym}: out_d and out_e, whether each code's values go out; live,
+ * whether the newest record despreads the slot; sym, the newest
  * @c symbol_export symbols as [id, n_d, db_d, n_e, db_e], each code's strongest rotation and its
  * power over the mean of the other rotations, dB.
  *
@@ -142,6 +145,7 @@ private:
         double cap_until = 0.0;
         double snr_d = 0.0, snr_e = 0.0, utc_ref = 0.0;
         bool out_d = false, out_e = false; // each code's values go out (min_out_db, latched)
+        bool live = false; // the newest record despreads it (its L5 power is over min_snr_db)
         long long id_ref = 0;
     };
     struct Work {
