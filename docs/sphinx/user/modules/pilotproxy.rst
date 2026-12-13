@@ -345,6 +345,11 @@ the local gate byte, as without the relay, and the receiver joins only the
 groups of channels with a listed bin. Unset, every bin of a relayed channel
 waits.
 
+``dtv_relay_timing`` sets the receiver's ``spare_frames``, ``timeout_frames``,
+``link_down_frames``, ``ahead_frames`` and ``alarm_s`` (see
+``DtvRelayReceiver``), for example ``{"ahead_frames": 4}`` when packets from a
+pilot node that runs ahead are refused as ``ahead``.
+
 
 DTV relay sender
 ================

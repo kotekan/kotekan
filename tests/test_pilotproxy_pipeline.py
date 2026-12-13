@@ -432,6 +432,52 @@ def test_chime_relay_unicast():
         assert "relay_fanout" not in receiver
 
 
+TIMING = {
+    "ahead_frames": 4,
+    "timeout_frames": 1.5,
+    "link_down_frames": 5,
+    "alarm_s": 2.0,
+}
+
+
+def test_relay_timing_reaches_every_receiver():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    sites = (
+        ("config/chord", "pathfinder.j2", {}),
+        ("config/chime", "chime_upgrade_2numa.j2", {"dtv_enabled": True}),
+    )
+    for directory, name, settings in sites:
+        env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
+        template = env.get_template(name)
+        plain = yaml.safe_load(template.render(**RELAY_UNICAST, **settings))
+        config = yaml.safe_load(
+            template.render(**RELAY_UNICAST, **settings, dtv_relay_timing=TIMING)
+        )
+        receivers = [
+            s for s in _stages(config) if s.get("kotekan_stage") == "DtvRelayReceiver"
+        ]
+        assert len(receivers) == 2
+        for receiver in receivers:
+            assert {k: receiver[k] for k in TIMING} == TIMING
+        assert not [
+            k
+            for s in _stages(plain)
+            if s.get("kotekan_stage") == "DtvRelayReceiver"
+            for k in TIMING
+            if k in s
+        ]
+
+
+def _stages(tree):
+    """Every block of a rendered config that names a kotekan_stage."""
+    if isinstance(tree, dict):
+        if "kotekan_stage" in tree:
+            yield tree
+        for v in tree.values():
+            yield from _stages(v)
+
+
 GATE_ONLY = {
     "pathfinder": ("config/chord", "pathfinder.j2", {}),
     "chime": ("config/chime", "chime_upgrade_2numa.j2", {"dtv_enabled": True}),

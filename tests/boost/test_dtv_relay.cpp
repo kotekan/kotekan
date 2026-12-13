@@ -948,6 +948,24 @@ BOOST_AUTO_TEST_CASE(stage_composes_the_local_and_relayed_decisions) {
                            + "reason=\"ahead\"} 1\n"));
 }
 
+BOOST_AUTO_TEST_CASE(stage_takes_ahead_frames_from_its_config) {
+    StagePipeline p({{"ahead_frames", 4}}, true, stage_freq, bundle(), "/relay_ahead");
+    p.stage->start();
+    p.fill(0, {1, 1, 1, 1});
+    p.send(0, 29, KEEP);
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
+    p.send(4, 29, KEEP); // 4 frames past the newest write: refused at the default F = 2
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (int i = 1; i <= 3; ++i) {
+        p.fill(i, {1, 1, 1, 1});
+        BOOST_CHECK(p.gate(i) == (std::vector<int>{1, 1, 0, 1}));
+    }
+    p.fill(4, {1, 1, 1, 1});
+    BOOST_CHECK(p.gate(4) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(!has_metric("kotekan_dtvrelayreceiver_refused_packets_total{stage_name=\"/"
+                            "relay_ahead\",reason=\"ahead\"}"));
+}
+
 BOOST_AUTO_TEST_CASE(stage_on_the_pilot_node_takes_the_decision_from_the_statistic) {
     StagePipeline p;
     p.stage->start();

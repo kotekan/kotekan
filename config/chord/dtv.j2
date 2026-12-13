@@ -26,6 +26,8 @@
   {"<channel>": ["host" or "host:port", ...]}, and the receiver binds dtv_relay_interface.
   A unicast port is bound once, so dtv_relay_sister_freq_ids must then keep a node's
   relayed bins in one half.
+  dtv_relay_timing sets the receiver's spare_frames, timeout_frames, link_down_frames,
+  ahead_frames and alarm_s (DtvRelayReceiver), e.g. {"ahead_frames": 4}.
   The detector zeroes the inputs flagged by bufferBadInputs, the RFI antennas too.
   Disable /rfi_first_stage_enabled for a DTV-only first-stage mask.
   Profiles bind by receiver_channel_id against each NUMA half's coarse_freq.
@@ -257,6 +259,9 @@ receive_dtv_relay:
 {%- if dtv_relay_multicast is defined %}
         relay_multicast: {{ dtv_relay_multicast|lower }}
 {%- endif %}
+{%- for key, value in (dtv_relay_timing|default({})).items() %}
+        {{ key }}: {{ value|tojson }}
+{%- endfor %}
 {% endfor %}
 
 # The keep bits of the pilots on this node, to the nodes that hold their sister bins. A half
