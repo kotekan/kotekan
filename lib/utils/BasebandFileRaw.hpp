@@ -16,7 +16,8 @@
 
 /** @brief A CHIME baseband file in raw format
  *
- * The class creates and manages writes to a baseband dump file for a single frequency. It also
+ * The class creates and manages writes to a baseband dump file, usually for a single
+ * frequency: each frame carries its frequency in its metadata. It also
  * manages the lock file. Frames are written to the file in groups of up to `write_bytes`, since
  * each write to a network file system costs a round trip to the server; a frame that is more
  * than half of that is written by itself. The file is complete once it is closed, and the
