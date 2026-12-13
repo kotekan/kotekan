@@ -5,19 +5,21 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format, fmt
 
+#include <algorithm>  // for max
 #include <assert.h>   // for assert
 #include <cstdio>     // for remove, SEEK_END, size_t
 #include <errno.h>    // for errno
-#include <fcntl.h>    // for fallocate, open, posix_fadvise, sync_file_range, FALLOC_...
+#include <fcntl.h>    // for open, posix_fadvise, sync_file_range, O_CREAT, O_WRONLY
 #include <memory>     // for __shared_ptr_access, shared_ptr
 #include <stdexcept>  // for runtime_error
-#include <string.h>   // for strerror
+#include <string.h>   // for memcpy, strerror
 #include <sys/stat.h> // for S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP, S_IWUSR
-#include <unistd.h>   // for pwrite, TEMP_FAILURE_RETRY, close, lseek, off_t, ssize_t
+#include <unistd.h>   // for TEMP_FAILURE_RETRY, close, fsync, lseek, off_t, pwrite, ssize_t
 
 
 BasebandFileRaw::BasebandFileRaw(const std::string& name, const uint32_t frame_size) :
-    name(name), frame_size(frame_size) {
+    name(name), frame_size(frame_size),
+    frames_per_write(std::max<uint64_t>(1, write_bytes / frame_size)) {
 
     metadata_size = BasebandMetadata().get_serialized_size();
 
@@ -50,6 +52,9 @@ BasebandFileRaw::BasebandFileRaw(const std::string& name, const uint32_t frame_s
 
 BasebandFileRaw::~BasebandFileRaw() {
     DEBUG("Closing baseband file {}: {}", name, fd);
+    // write_frame does not wait for the data to reach the disk
+    if (flush() == 1 && fsync(fd) < 0)
+        ERROR("Failed to sync file {:s}.data: {:s}", name, strerror(errno));
     close(fd);
 
     std::remove(lock_filename.c_str());
@@ -63,46 +68,48 @@ int32_t BasebandFileRaw::write_frame(const BasebandFrameView& frame) {
         return -1;
     }
 
-#ifdef __linux__
-    fallocate(fd, FALLOC_FL_KEEP_SIZE, write_index * frame_size, frame_size);
-#else
-    ftruncate(fd, write_index * (frame_size + 1));
-#endif
+    auto meta = frame.metadata();
+    assert(meta->get_serialized_size() == metadata_size);
+    if (pending.empty())
+        pending.reserve(frames_per_write * frame_size);
+    const size_t at = pending.size();
+    pending.resize(at + frame_size);
+    meta->serialize(pending.data() + at);
+    memcpy(pending.data() + at + metadata_size, frame.data(), frame.data_size());
 
-    // Write in a retry macro loop incase the write was interrupted by a signal
-    ssize_t nbytes;
-    {
-        auto meta = frame.metadata();
-        size_t sz = meta->get_serialized_size();
-        assert(sz == metadata_size);
-        char metabuf[sz];
-        meta->serialize(metabuf);
+    if (pending.size() < frames_per_write * frame_size)
+        return 1;
+    return flush();
+}
 
-        nbytes =
-            TEMP_FAILURE_RETRY(pwrite(fd, (void*)metabuf, metadata_size, write_index * frame_size));
+
+int32_t BasebandFileRaw::flush() {
+    if (pending.empty())
+        return 1;
+
+    // Write in a retry loop in case a signal interrupts the write
+    const off_t offset = write_index * frame_size;
+    size_t written = 0;
+    while (written < pending.size()) {
+        const ssize_t nbytes = TEMP_FAILURE_RETRY(
+            pwrite(fd, pending.data() + written, pending.size() - written, offset + written));
         if (nbytes < 0) {
-            ERROR("Write error attempting to write metadata {:d} bytes into file {:s}: {:s}",
-                  metadata_size, name, strerror(errno));
+            ERROR("Write error attempting to write {:d} bytes into file {:s}: {:s}", pending.size(),
+                  name, strerror(errno));
             return 0;
         }
-    }
-
-    nbytes = TEMP_FAILURE_RETRY(pwrite(fd, (void*)frame.data(), frame.data_size(),
-                                       write_index * frame_size + metadata_size));
-
-    if (nbytes < 0) {
-        ERROR("Write error attempting to write data {:d} bytes into file {:s}: {:s}",
-              frame.data_size(), name, strerror(errno));
-        return 0;
+        written += nbytes;
     }
 
 #ifdef __linux__
-    sync_file_range(fd, write_index * frame_size, frame_size,
-                    SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE
-                        | SYNC_FILE_RANGE_WAIT_AFTER);
-    posix_fadvise(fd, write_index * frame_size, frame_size, POSIX_FADV_DONTNEED);
+    // Start to write the frames out and do not wait for them: on a network file system the
+    // wait is a round trip to the server for each write. Then drop the pages of the file
+    // that are written out, so that a dump does not fill the page cache.
+    sync_file_range(fd, offset, pending.size(), SYNC_FILE_RANGE_WRITE);
+    posix_fadvise(fd, 0, offset, POSIX_FADV_DONTNEED);
 #endif
 
-    write_index++;
+    write_index += pending.size() / frame_size;
+    pending.clear();
     return 1;
 }
