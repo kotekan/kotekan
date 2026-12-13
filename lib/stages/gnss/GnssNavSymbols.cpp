@@ -79,8 +79,9 @@ GnssNavSymbols::GnssNavSymbols(Config& config, const std::string& unique_name,
     }
     _sync_max_err = config.get_default<int>(unique_name, "sync_max_errors", 2);
     _sync_period = config.get_default<int>(unique_name, "sync_period", 0);
-    if (!_sync_word.empty() && (_sync_word.size() > (size_t)keep || _sync_max_err < 0
-                                || 2 * _sync_max_err >= (int)_sync_word.size()))
+    if (!_sync_word.empty()
+        && (_sync_word.size() > (size_t)keep || _sync_max_err < 0
+            || 2 * _sync_max_err >= (int)_sync_word.size()))
         FATAL_ERROR("GnssNavSymbols[{:s}]: sync_word longer than symbol_export, or "
                     "sync_max_errors not under half its length",
                     unique_name);
@@ -111,14 +112,14 @@ void GnssNavSymbols::push_records(const float* pilot, const float* data, long lo
         const int prn = (int)q[gnss::REC_PRN];
         gnss::NavSymbolTrack& t = _tracks[(size_t)p];
         if (prn != _prn[(size_t)p]) {
-            t.reset();
+            t.reset(gnss::NavSymbolTrack::END_SLOT);
             _prn[(size_t)p] = prn;
         }
         // A slot with a job has covering channels. Its prompt energy can still be 0: GW_1202's
         // replica is zero over the CSK half, which can fill a record.
         if (prn <= 0 || (int)d[gnss::REC_PRN] != prn || !(q[gnss::REC_NCHAN] > 0.0f)
             || !(d[gnss::REC_NCHAN] > 0.0f)) {
-            t.reset();
+            t.reset(gnss::NavSymbolTrack::END_INPUT);
             continue;
         }
         // The pilot's assembler rotation (gnss::REC_PHI0) follows the carrier from record to
@@ -255,7 +256,8 @@ void GnssNavSymbols::emit_symbols() {
             r.t0 = t.t0;
             r.sym_dt = (double)_symbol_records * _rec_dt;
             r.t_dec = now;
-            const int pol = _sync_word.empty() || _sync[(size_t)p].pol == 0 ? 1 : _sync[(size_t)p].pol;
+            const int pol =
+                _sync_word.empty() || _sync[(size_t)p].pol == 0 ? 1 : _sync[(size_t)p].pol;
             for (long long i = 0; i < n; ++i)
                 r.sign[i] = (int8_t)(pol * t.sym[t.sym.size() - (size_t)n + (size_t)i]);
             rows.push_back(r);
@@ -303,6 +305,13 @@ void GnssNavSymbols::get_status_callback(kotekan::connectionInstance& conn) {
             rows.push_back({{"prn", _prn[(size_t)p]},
                             {"n_sym", t.n_sym},
                             {"n_restart", t.n_restart},
+                            {"n_end",
+                             {{"gap", t.n_end[gnss::NavSymbolTrack::END_GAP]},
+                              {"period", t.n_end[gnss::NavSymbolTrack::END_PERIOD]},
+                              {"pairing", t.n_end[gnss::NavSymbolTrack::END_PAIRING]},
+                              {"lost", t.n_end[gnss::NavSymbolTrack::END_LOST]},
+                              {"slot", t.n_end[gnss::NavSymbolTrack::END_SLOT]},
+                              {"input", t.n_end[gnss::NavSymbolTrack::END_INPUT]}}},
                             {"t0", t.t0},
                             {"t_last", t.t_last},
                             {"stream_id", std::llround(t.t0 * 1000.0)},

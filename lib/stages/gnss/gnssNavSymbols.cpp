@@ -37,7 +37,7 @@ double symbol_edge_frac(double cp_arg, double doppler_hz, long long seq, long lo
     return to_edge < span ? to_edge / span : 1.0;
 }
 
-void NavSymbolTrack::reset() {
+void NavSymbolTrack::reset(End why) {
     _next_seq = -1;
     n_records = 0;
     n_boundary = 0;
@@ -47,7 +47,7 @@ void NavSymbolTrack::reset() {
     _have_sq = false;
     _phase = 0.0;
     carrier_hz = 0.0;
-    restart();
+    restart(why);
 }
 
 bool NavSymbolTrack::end_if_lost(double min_snr_db) {
@@ -59,14 +59,16 @@ bool NavSymbolTrack::end_if_lost(double min_snr_db) {
     }
     if (!_snr_reached)
         return false;
-    restart();
+    restart(END_LOST);
     return true;
 }
 
-void NavSymbolTrack::restart() {
+void NavSymbolTrack::restart(End why) {
     _snr_reached = false;
-    if (n_sym > 0)
+    if (n_sym > 0) {
         ++n_restart;
+        ++n_end[why];
+    }
     n_sym = 0;
     sym.clear();
     soft.clear();
@@ -83,7 +85,7 @@ void NavSymbolTrack::restart() {
 
 void NavSymbolTrack::push(const Rec& r) {
     if (_next_seq >= 0 && r.seq != _next_seq)
-        restart();
+        restart(END_GAP);
     _next_seq = r.seq + _rec_samples;
     ++n_records;
     _pow_data += EMA_W_REC * (std::norm(r.data) - _pow_data);
@@ -115,7 +117,7 @@ void NavSymbolTrack::end_period(const Sym& s, int n_rec) {
     // A period spans its records, plus one when its ends split records. Any other length means
     // a boundary was missed or doubled, and the count is lost.
     if (n_rec < _period_records - (_short_ok ? 1 : 0) || n_rec > _period_records + 1) {
-        restart();
+        restart(END_PERIOD);
         return;
     }
     if (_pilot) {
@@ -159,7 +161,7 @@ void NavSymbolTrack::end_period(const Sym& s, int n_rec) {
                 const double e[2] = {_pair_e[0], _pair_e[1]};
                 const long long n[2] = {_pair_n[0], _pair_n[1]};
                 const long long np = _n_period;
-                restart();
+                restart(END_PAIRING);
                 _pair_e[0] = e[0];
                 _pair_e[1] = e[1];
                 _pair_n[0] = n[0];

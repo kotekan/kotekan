@@ -149,6 +149,7 @@ BOOST_AUTO_TEST_CASE(gap_restarts) {
     for (long long r = 505; r < 1000; ++r)
         t.push(sky.record(r));
     BOOST_CHECK_EQUAL(t.n_restart, 1);
+    BOOST_CHECK_EQUAL(t.n_end[NavSymbolTrack::END_GAP], 1);
     // The first boundary after the gap, at boundary0 + 510, starts symbol 52; symbol 53 is the
     // new stream's symbol 0.
     BOOST_CHECK_CLOSE(t.t0, 1000.0 + (sky.boundary0 + 520) * REC_DT, 1e-9);
@@ -168,7 +169,24 @@ BOOST_AUTO_TEST_CASE(missed_boundary_restarts) {
     }
     // Symbols 40 and 41 run together; the stream restarts with symbol 42, so 43 is its first.
     BOOST_CHECK_EQUAL(t.n_restart, 1);
+    BOOST_CHECK_EQUAL(t.n_end[NavSymbolTrack::END_PERIOD], 1);
     BOOST_CHECK_EQUAL(errors(t, sky.symbols, 43), 0);
+}
+
+// The caller's resets count by the reason it gives, and only for a stream with decisions.
+BOOST_AUTO_TEST_CASE(resets_count_by_reason) {
+    Sky sky;
+    sky.symbols = random_symbols(200, 7);
+    NavSymbolTrack t(SYM_REC, 1, REC_SAMP, REC_DT, true, OFFSET, 1000);
+    t.reset(NavSymbolTrack::END_INPUT); // nothing decided yet
+    for (long long r = 0; r < 300; ++r)
+        t.push(sky.record(r));
+    BOOST_REQUIRE_GT(t.n_sym, 0);
+    t.reset(NavSymbolTrack::END_SLOT);
+    t.reset(NavSymbolTrack::END_INPUT); // again nothing decided since
+    BOOST_CHECK_EQUAL(t.n_restart, 1);
+    BOOST_CHECK_EQUAL(t.n_end[NavSymbolTrack::END_SLOT], 1);
+    BOOST_CHECK_EQUAL(t.n_end[NavSymbolTrack::END_INPUT], 0);
 }
 
 namespace {
@@ -267,6 +285,12 @@ BOOST_AUTO_TEST_CASE(no_pilot_loss_of_signal_ends_the_stream) {
     }
     BOOST_CHECK_EQUAL(ended, 1);
     BOOST_CHECK_GE(t.n_restart, 1);
+    // One end for the loss; the noise before the level is reached again may end others.
+    BOOST_CHECK_EQUAL(t.n_end[NavSymbolTrack::END_LOST], 1);
+    long long ends = 0;
+    for (long long n : t.n_end)
+        ends += n;
+    BOOST_CHECK_EQUAL(ends, t.n_restart);
     BOOST_CHECK_GT(t.t0, 1000.0 + 4000 * REC_DT);
     // The 600 decisions held are all after the satellite came back (750 symbols ago).
     BOOST_CHECK_EQUAL(errors(t, sky.symbols, gw_first_symbol(t, sky)), 0);

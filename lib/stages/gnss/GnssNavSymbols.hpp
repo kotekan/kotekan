@@ -29,7 +29,8 @@
  * pilot or data record has no job, or whose PRN changes, starts a new stream.
  *
  * @par REST
- * GET `<unique_name>/get_status`: one row per slot with decisions, {prn, n_sym, n_restart, t0,
+ * GET `<unique_name>/get_status`: one row per slot with decisions, {prn, n_sym, n_restart, n_end
+ * (the streams ended, by why: {gap, period, pairing, lost, slot, input}), t0,
  * t_last (the start of symbol n_sym - 1, host-labelled UTC), stream_id, snr_db, residual_deg,
  * carrier_hz, data_pilot_db, n_records, n_boundary, nav_obs} (t0 the stream's start, host-labelled
  * UTC, and stream_id it in ms, as out_buf's rows), nav_obs in the combiner's form (bit_export)
@@ -85,8 +86,8 @@
  *                       from then on out_buf's rows and get_status's bits and soft carry the TRUE
  *                       sign (decision x polarity). A later sync of the other sign is a slip: the
  *                       polarity follows it. A stream's first sync, and one off the
- *                       @c sync_period grid of the last, is taken only with at most one error. A new stream starts unresolved
- *                       (polarity 0: decisions as decided). get_status adds sync: {polarity,
+ *                       @c sync_period grid of the last, is taken only with at most one error. A
+ * new stream starts unresolved (polarity 0: decisions as decided). get_status adds sync: {polarity,
  *                       n_sync, n_flip, last (stream index of the newest sync's first symbol),
  *                       last_err}.
  * @conf sync_max_errors Int (default 2). Mismatched symbols a sync may have.

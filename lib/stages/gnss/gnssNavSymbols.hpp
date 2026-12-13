@@ -42,7 +42,8 @@ namespace gnss {
  *
  * A record that does not follow the previous one, a period of the wrong length, a change of
  * pairing, or @ref reset starts a new stream: the decisions so far are dropped, and symbol 0 is
- * the second whole symbol after it, the first one being its reference's lead.
+ * the second whole symbol after it, the first one being its reference's lead. @ref n_end counts
+ * the streams each of these ends.
  */
 class NavSymbolTrack {
 public:
@@ -66,8 +67,13 @@ public:
 
     /// Add the next record.
     void push(const Rec& r);
-    /// Start a new stream (the satellite lost its pilot or data, or its slot changed).
-    void reset();
+    /// Why a stream ended: a record that did not follow on, a period of the wrong length, a change
+    /// of pairing, a loss of signal (@ref end_if_lost), a new satellite in the slot, or a record
+    /// without the satellite's pilot or data.
+    enum End { END_GAP, END_PERIOD, END_PAIRING, END_LOST, END_SLOT, END_INPUT, N_END };
+
+    /// Start a new stream, for @p why (END_SLOT or END_INPUT).
+    void reset(End why);
     /// End the stream once its decisions' SNR, having reached @p min_snr_db, falls below it, so
     /// that the decisions after a loss of signal start a new stream: without a pilot the sign
     /// rides the phase reference, which a loss can turn half a cycle. True if it ended one.
@@ -80,9 +86,10 @@ public:
     /// Their projections on the decision axis, in units of the reference's amplitude over a
     /// symbol (+-1 for data and pilot of equal power, as L5's).
     std::deque<float> soft;
-    long long n_restart = 0;   ///< streams started after the first
-    double residual_rad = 0.0; ///< with a pilot: the measured offset beyond offset_rad
-    double carrier_hz = 0.0;   ///< without one: the carrier the frequency-locked loop measures
+    long long n_restart = 0;     ///< streams started after the first
+    long long n_end[N_END] = {}; ///< streams with decisions ended, by why
+    double residual_rad = 0.0;   ///< with a pilot: the measured offset beyond offset_rad
+    double carrier_hz = 0.0;     ///< without one: the carrier the frequency-locked loop measures
 
     /// The decisions' SNR, dB, from the mean and spread of the soft values' magnitude.
     double snr_db() const;
@@ -97,7 +104,7 @@ private:
         std::complex<double> data, pilot;
         double t_start;
     };
-    void restart();
+    void restart(End why);
     void end_period(const Sym& s, int n_rec);
     bool _snr_reached = false; ///< this stream's SNR has reached end_if_lost's level
     void end_symbol(const Sym& s);
