@@ -543,11 +543,11 @@ endif()
 target_include_directories(test_basebandReadout PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
                                                         ${KOTEKAN_SOURCE_DIR}/lib/utils)
 
-# test_basebandDumpBeamformer - tests for the basebandDumpBeamformer stage
-add_executable(test_basebandDumpBeamformer test_basebandDumpBeamformer.cpp)
+# test_basebandBeamReadout - tests for the basebandBeamReadout stage and its requests
+add_executable(test_basebandBeamReadout test_basebandBeamReadout.cpp)
 if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
     target_link_libraries(
-        test_basebandDumpBeamformer
+        test_basebandBeamReadout
         PRIVATE libexternal
                 kotekan_stages
                 kotekan_libs
@@ -557,7 +557,7 @@ if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
                 kotekan_metadata)
 else()
     target_link_libraries(
-        test_basebandDumpBeamformer
+        test_basebandBeamReadout
         PRIVATE libexternal
                 kotekan_stages
                 kotekan_libs
@@ -567,8 +567,26 @@ else()
                 kotekan_metadata
                 -Wl,--no-whole-archive)
 endif()
-target_include_directories(test_basebandDumpBeamformer PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
-                                                               ${KOTEKAN_SOURCE_DIR}/lib/utils)
+target_include_directories(test_basebandBeamReadout PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
+                                                            ${KOTEKAN_SOURCE_DIR}/lib/utils)
+
+# test_BasebandFileRaw - the baseband dump file: frames written and appended
+add_executable(test_BasebandFileRaw test_BasebandFileRaw.cpp)
+if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+    target_link_libraries(test_BasebandFileRaw PRIVATE libexternal kotekan_libs kotekan_utils
+                                                       kotekan_core -Wl,-all_load kotekan_metadata)
+else()
+    target_link_libraries(
+        test_BasebandFileRaw
+        PRIVATE libexternal
+                kotekan_libs
+                kotekan_utils
+                kotekan_core
+                -Wl,--whole-archive
+                kotekan_metadata
+                -Wl,--no-whole-archive)
+endif()
+target_include_directories(test_BasebandFileRaw PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/utils)
 
 # test_bufferRecv - tests for bufferRecv stage
 add_executable(test_bufferRecv test_bufferRecv.cpp)

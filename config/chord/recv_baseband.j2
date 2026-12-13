@@ -8,7 +8,7 @@
 # num_dishes: the dump frames carry all num_elements = 2 * num_dishes inputs.
 # baseband_samples_per_frame: time samples per dump frame; a frame holds one frequency.
 # Both are set in telescope.j2, where pathfinder.j2 takes them from too.
-{% from "telescope.j2" import num_dishes, baseband_samples_per_frame, bb_num_beams, bb_dump_port %}
+{% from "telescope.j2" import num_dishes, baseband_samples_per_frame, bb_num_beams, bb_dump_port, bb_dump_samples_per_frame %}
 
 ---
 {% include "common.j2" %}
@@ -21,7 +21,7 @@ cpu_affinity: [0,1,2,3,4,5,6,7]
 # Pools
 baseband_pool:
     kotekan_metadata_pool: BasebandMetadata
-    num_metadata_objects: {{ 17 * 8192 }}
+    num_metadata_objects: {{ 9 * 8192 }}
 
 # Dump frames from every X-engine half: int4x2_swapped_withoffset
 # [1, baseband_samples_per_frame, 2, num_elements/2] {F, T, P, D}, 512 KiB each. Shape must
@@ -70,13 +70,13 @@ write_baseband:
 ## Triggered dumps of the beams (bb.j2)
 
 # A request with "beamformed" gives beams in place of the inputs: int8
-# [2, baseband_samples_per_frame, 2] {P, T, C}, one beam of one frequency per frame, 16 KiB
+# [2, bb_dump_samples_per_frame, 2] {P, T, C}, one beam of one frequency per frame, 32 KiB
 # each. Shape must match the X-engine's baseband_beam_buffer_<n>.
 baseband_beam_recv_buffer:
     kotekan_buffer: ndarray
-    num_frames: {{ 16 * 8192 }}
+    num_frames: {{ 8 * 8192 }}
     value_type: int8
-    extents: [2, {{ baseband_samples_per_frame }}, 2]
+    extents: [2, {{ bb_dump_samples_per_frame }}, 2]
     dimnames: ["P", "T", "C"]
     metadata_pool: baseband_pool
 
@@ -89,15 +89,17 @@ buffer_recv_baseband_beams:
     drop_frames: false
     connection_timeout: 600
 
-# Files as above, under beams/triggered:
-# baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data, each frame as its
-# BasebandMetadata, which names the beam, followed by the beam. The frames of a dump's beams
-# follow one another in the file of a frequency. The writer takes the bytes of a time sample
-# from num_elements: 4 for a beam.
+# One file per event, under beams/triggered: baseband_raw_<event_id>/baseband_<event_id>_0.data
+# (frequencies_per_file is above every freq_id). Each frame is its BasebandMetadata, which
+# names the frequency and the beam, followed by the beam; frames are in the order they
+# arrive. A file per frequency would be 7424 files for an 8-node dump, about 11 ms each to
+# create, sync and close on cs00. The writer takes the bytes of a time sample from
+# num_elements: 4 for a beam.
 write_baseband_beams:
     kotekan_stage: BasebandWriter
     log_level: info
     in_buf: baseband_beam_recv_buffer
     root_path: /mnt/cs00/data/beams/triggered
-    samples_per_data_set: {{ baseband_samples_per_frame }}
+    samples_per_data_set: {{ bb_dump_samples_per_frame }}
     num_elements: 4
+    frequencies_per_file: 8192
