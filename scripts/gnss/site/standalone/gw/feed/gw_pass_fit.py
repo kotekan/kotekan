@@ -498,7 +498,7 @@ def build_arcs(lib, t0, t1, path=DECODED):
     dict(prn, catnum, name, shell, w, toe_gpst, eph); it is valid toe - 100 s .. toe + 600 s."""
     import guowang1202_nav as gn
 
-    pages = {}
+    ephs = {}
     with open(path) as fh:
         for line in fh:
             try:
@@ -510,14 +510,13 @@ def build_arcs(lib, t0, t1, path=DECODED):
             bits = np.frombuffer(d["payload"].encode(), dtype=np.uint8) - 48
             if is_fill((bits, d["page"])):
                 continue
-            iss = gn.Ephemeris.issue_of(d["sow"])
-            pages.setdefault((d["prn"], iss), {})[d["page"]] = bits
+            sf = gn.Subframe(0, 1, d["page"], d["sow"], bits)
+            ephs.setdefault(d["prn"], gn.Ephemeris(shell=50)).add(sf)
     arcs = {}
-    for (prn, toe), pg in sorted(pages.items()):
-        if not all(k in pg for k in (1, 2, 3, 4)):
+    issues = [(prn, toe, e) for prn, e in sorted(ephs.items()) for toe in sorted(e.pages)]
+    for prn, toe, eph in issues:
+        if not all(k in eph.pages[toe] for k in (1, 2, 3, 4)):
             continue
-        eph = gn.Ephemeris(shell=50)
-        eph.pages[toe] = pg
         w = eph.words(toe)
         g_toe = gpst_bdt(int(w["week"]), toe)
         u_toe = g_toe - GPS_UTC + GPS_EPOCH

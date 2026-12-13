@@ -20,6 +20,7 @@ drift. Ephemeris assembles one issue from the four pages and evaluates it.
 Self-test: python3 guowang1202_nav.py (encode, corrupt, decode, and evaluate an ephemeris).
 """
 
+import itertools
 import math
 from dataclasses import dataclass, field
 
@@ -184,25 +185,106 @@ WORDS = {
 }
 
 
+CLOCK_WORDS = ("week", "toc_count", "af0", "af1", "issue_tag")
+# The orbit words' payload bits on each page: (first, width).
+ORBIT_BITS = {
+    pg: [(w[1], w[2]) for k, w in WORDS.items() if w[0] == pg and k not in CLOCK_WORDS]
+    for pg in (1, 2, 3, 4)
+}
+# An issue whose page versions all put it farther than this from its previous issue's arc
+# (a manoeuvre) takes the most-seen ones, m.
+NEAREST_MAX_M = 1000.0
+
+
+def orbit_key(page, payload):
+    """The orbit words' bits of a page, as a string: a page's version within an issue."""
+    return "".join(str(int(b)) for f, n in ORBIT_BITS[page] for b in payload[f : f + n])
+
+
 @dataclass
 class Ephemeris:
     """One sender's ephemeris and clock from the four pages of one issue. `shell` is 50 or 86
     (the inclination shell; the satellite's TLE says which). Pages are keyed by the issue, the
-    BDT 5-minute boundary their subframe follows (a page is rewritten 12 s after it)."""
+    BDT 5-minute boundary their subframe follows (a page is rewritten 12 s after it).
+
+    A page's orbit words can change within an issue (12-12/13: some page of 38 % of issues
+    carried two or more versions, 0.1 m to thousands of km apart). Each page holds its
+    most-seen version, the first seen of a tie, with that version's newest payload (the clock
+    words change every cycle); `words` takes, where a page has several versions, the
+    combination that puts the issue nearest its previous issue's arc (that rule put none of
+    576 such issues > 10 m off the position both neighbouring issues agreed on; the most-seen
+    put 1.4 % > 100 m off, the last seen 12 %)."""
 
     shell: int
     pages: dict = field(default_factory=dict)  # issue toe -> {page: payload}
+    versions: dict = field(
+        default_factory=dict
+    )  # toe -> {page: {orbit_key: [n, payload]}}
+    nearest: dict = field(default_factory=dict)  # toe -> {page: payload}, words' choice
 
     @staticmethod
     def issue_of(sow):
         return ((sow - 12) // 300) * 300
 
     def add(self, sf):
-        self.pages.setdefault(self.issue_of(sf.sow), {})[sf.page] = sf.payload
+        toe = self.issue_of(sf.sow)
+        v = self.versions.setdefault(toe, {}).setdefault(sf.page, {})
+        k = orbit_key(sf.page, sf.payload)
+        if k not in v:
+            v[k] = [0, None]
+            # A new version can change this issue's choice and so every later one's.
+            for t in [t for t in self.nearest if t >= toe]:
+                del self.nearest[t]
+        v[k][0] += 1
+        v[k][1] = sf.payload
+        self.pages.setdefault(toe, {})[sf.page] = max(v.values(), key=lambda c: c[0])[1]
+
+    def forget(self, before):
+        """Drop the issues before `before`."""
+        for d in (self.pages, self.versions, self.nearest):
+            for t in [t for t in d if t < before]:
+                del d[t]
+
+    def _complete(self, toe):
+        return all(k in self.pages.get(toe, {}) for k in (1, 2, 3, 4))
+
+    def _pick(self, toe):
+        """Issue `toe`'s pages: where a page has several versions and the previous issue is
+        complete, the combination whose position at toe + 150 s lies nearest the previous
+        issue's on either shell (the four most-seen versions of each page)."""
+        v = self.versions.get(toe, {})
+        if (
+            len(v) < 4
+            or all(len(x) == 1 for x in v.values())
+            or not self._complete(toe - 300)
+        ):
+            return self.pages[toe]
+        if toe not in self.nearest:
+            t = toe + 150
+            prev = self.words(toe - 300)
+            ref = {sh: Ephemeris(shell=sh).position(prev, t) for sh in SHELL}
+            opts = [
+                sorted(v[pg].values(), key=lambda c: -c[0])[:4] for pg in (1, 2, 3, 4)
+            ]
+            best, best_m = self.pages[toe], NEAREST_MAX_M
+            for combo in itertools.product(*opts):
+                p = {pg: c[1] for pg, c in zip((1, 2, 3, 4), combo)}
+                w = self._words(p, toe)
+                m = min(
+                    np.linalg.norm(Ephemeris(shell=sh).position(w, t) - ref[sh])
+                    for sh in SHELL
+                )
+                if m < best_m:
+                    best, best_m = p, m
+            self.nearest[toe] = best
+        return self.nearest[toe]
 
     def words(self, toe):
         """The words of issue `toe`, which must have all four pages."""
-        p = self.pages[toe]
+        return self._words(self._pick(toe), toe)
+
+    @staticmethod
+    def _words(p, toe):
         w = {
             k: (_s if sg else _u)(p[pg], first, width) * scale
             for k, (pg, first, width, sg, scale) in WORDS.items()
@@ -299,6 +381,38 @@ def _selftest():
     w.update(toe=300000.0, e=1e-4)
     r = np.linalg.norm(eph.position(w, 300000.0))
     assert abs(r - (RE + 1150e3) * (1 - 1e-4)) < 1.0, r
+
+    # Two versions of page 3 in the next issue, the most-seen one ~750 m along track: words
+    # takes the one that continues the previous issue's arc.
+    def put(p, name, value):
+        pg, first, width, sg, scale = WORDS[name]
+        v = int(round(value / scale)) % (1 << width)
+        p[first : first + width] = [int(b) for b in format(v, "0%db" % width)]
+
+    def issue(m0):
+        pp = {pg: np.zeros(PAYLOAD_BITS, dtype=int) for pg in (1, 2, 3, 4)}
+        put(pp[3], "M0", m0)
+        put(pp[3], "e", 1e-4)
+        return pp
+
+    n = math.sqrt(MU / (RE + SHELL[50][0]) ** 3)
+    eph = Ephemeris(shell=50)
+    for toe, pp, reps in (
+        (300000, issue(1.0), 1),
+        (300300, issue(1.0 + n * 300), 1),
+        (300300, issue(1.0 + n * 300 + 1e-4), 3),
+    ):
+        for pg in (1, 2, 3, 4):
+            for _ in range(reps):
+                eph.add(Subframe(0, 1, pg, toe + 12 + 3 * (pg - 1), pp[pg]))
+    assert len(eph.versions[300300][3]) == 2
+    t = 300450
+
+    def off(w):
+        return np.linalg.norm(eph.position(w, t) - eph.position(eph.words(300000), t))
+
+    assert off(eph._words(eph.pages[300300], 300300)) > 500
+    assert off(eph.words(300300)) < 1.0
     print(
         "guowang1202_nav self-test OK: 6/6 subframes through noise and an inverted stream"
     )
