@@ -599,11 +599,17 @@ def main():
                     "code_len": args.code_length,
                     "chip_rate_hz": args.chip_rate_hz,
                     # Phase: cycles on this arc (0 at an arc start). Ambiguous by an integer;
-                    # the arc id says when the ambiguity changed.
+                    # the arc id says when the ambiguity changed. With adr_abs the arc starts
+                    # at the received phase's fraction instead: adr_cycles is the received
+                    # phase up to adr_abs_mod cycles, from an origin common to the chain's
+                    # PRNs within the run adr_origin_hop names.
                     "adr_cycles": adr,
                     "trim_cycles": trim,
                     "adr_m": (adr * lam) if adr is not None else None,
                     "adr_arc": arc,
+                    "adr_abs": r.get("adr_abs"),
+                    "adr_abs_mod": r.get("adr_abs_mod"),
+                    "adr_origin_hop": r.get("adr_origin_hop"),
                     "adr_records": nrec,
                     "code_resid_m": code_resid_m,  # measured minus model range (CMC input)
                     "code_resid_sign": CODE_RESID_SIGN,

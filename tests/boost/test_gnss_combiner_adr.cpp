@@ -115,6 +115,76 @@ Result run(int sum_records, double sigma, int n, int blank_len = 0) {
     return r;
 }
 
+// adr_absolute: the tracker's commanded phase Phi_cmd(k) = 0.3 + k * DBIG cycles, shipped as
+// float32 increments (slot 15, rounded by 0.0015 cycles: 6 cycles over 4000 records if summed
+// as shipped) and as the replica phase psi = (ang0 - phi0)/2pi, with an arbitrary NCO share
+// phi0. The received phase is Phi_cmd(k) - phase(k). From record @p jump_at on, psi is moved
+// a third of a cycle, as a carrier trim would.
+struct AbsResult {
+    double dist_max = 0.0; // largest distance of adr_cycles - truth from a multiple of mod
+    int slips = 0;         // changes of that multiple
+    int abs_emits = 0;     // emits with adr_abs
+    int rel_emits = 0;     // emits on an arc without it
+};
+
+AbsResult run_abs(int sum_records, bool full_cycle, int n, int jump_at = -1) {
+    constexpr double DBIG = 48549.123456;
+    kotekan::Config config;
+    config.update_config(json{{"log_level", "error"},
+                              {"c",
+                               {{"n_elements", 1},
+                                {"n_prn", 1},
+                                {"fft_len", 64},
+                                {"integration_length", 20},
+                                {"adr_full_cycle", full_cycle},
+                                {"adr_sum_records", sum_records},
+                                {"adr_absolute", true}}}});
+    static int runs = 0;
+    gnss::CombinerChain chain(config, "/c", "abs" + std::to_string(runs++));
+    const gnss::RestGet status = chain.rest_verbs().at(0).get;
+    const int stride = gnss::record_stride(1);
+    std::vector<float> rec(stride), out(stride);
+    const double mod = full_cycle ? 1.0 : 0.5;
+    const auto phi_cmd = [](int k) { return 0.3 + k * DBIG; };
+    AbsResult r;
+    long prev_m = 0;
+    for (int k = 0; k < n; ++k) {
+        std::fill(rec.begin(), rec.end(), 0.0f);
+        const cd a = std::polar(1.0, 2.0 * M_PI * phase(k));
+        rec[gnss::REC_PRN] = 5.0f;
+        rec[gnss::REC_P_RE] = (float)a.real();
+        rec[gnss::REC_P_IM] = (float)a.imag();
+        rec[gnss::REC_P_ENERGY] = 1.0f;
+        rec[gnss::REC_NCHAN] = 1.0f;
+        rec[gnss::REC_CPHASE] = (float)DBIG;
+        const double nco = std::remainder(0.37 * k * k / 1000.0, 1.0); // cycles
+        double psi = std::fmod(phi_cmd(k), 1.0) + (jump_at >= 0 && k >= jump_at ? 0.33 : 0.0);
+        rec[gnss::REC_PHI0] = (float)(2.0 * M_PI * nco);
+        rec[gnss::REC_ANG0] = (float)(2.0 * M_PI * (psi + nco - std::floor(psi + nco)));
+        const double utc = T0 + k * DT;
+        std::memcpy(&rec[gnss::RECORD_UTC_SLOT], &utc, sizeof(utc));
+        if (!chain.ingest(rec.data(), k))
+            continue;
+        chain.emit(out.data());
+        const json row = status({}).at(0);
+        if (!row.at("adr_abs").get<bool>()) {
+            r.rel_emits += row.at("adr_arc").get<int>() > 0;
+            continue;
+        }
+        BOOST_CHECK_EQUAL(row.at("adr_abs_mod").get<double>(), mod);
+        BOOST_CHECK_EQUAL(row.at("adr_origin_hop").get<long long>(), 0);
+        const int ke = (int)std::lround((row.at("utc").get<double>() - T0) / DT);
+        const double err = (row.at("adr_cycles").get<double>() - (phi_cmd(ke) - phase(ke))) / mod;
+        const long m = std::lround(err);
+        if (r.abs_emits > 0)
+            r.slips += (int)std::abs(m - prev_m);
+        prev_m = m;
+        r.dist_max = std::max(r.dist_max, mod * std::abs(err - m));
+        r.abs_emits++;
+    }
+    return r;
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_CASE(per_record_adr_follows_the_phase) {
@@ -231,4 +301,31 @@ BOOST_AUTO_TEST_CASE(adr_capture_around_an_input_gap) {
     BOOST_CHECK_EQUAL(dv[(n - 1) * nd], K_GAP + N); // the last record's hop
     BOOST_CHECK_EQUAL(dv[(n - 1) * nd + 4], 1.0);   // the arc held through the capture
     std::filesystem::remove_all(dir);
+}
+
+// adr_absolute: adr_cycles is the received phase up to whole cycles (half cycles squared), with
+// no drift from slot 15's rounding. Block sums take the residual as the block's mean (0.03).
+BOOST_AUTO_TEST_CASE(adr_absolute_is_the_received_phase) {
+    for (int sum_records : {1, 4}) {
+        const AbsResult r = run_abs(sum_records, true, 4000);
+        BOOST_TEST_MESSAGE("full, sum_records " << sum_records << ": dist_max " << r.dist_max);
+        BOOST_CHECK_GT(r.abs_emits, 1900);
+        BOOST_CHECK_EQUAL(r.slips, 0);
+        BOOST_CHECK_LT(r.dist_max, sum_records > 1 ? 0.03 : 1e-3);
+    }
+    const AbsResult sq = run_abs(1, false, 4000);
+    BOOST_TEST_MESSAGE("squared: dist_max " << sq.dist_max);
+    BOOST_CHECK_GT(sq.abs_emits, 1900);
+    BOOST_CHECK_EQUAL(sq.slips, 0);
+    BOOST_CHECK_LT(sq.dist_max, 1e-3);
+}
+
+// A replica phase that stops agreeing with slot 15 ends the arc's absolute status; the ADR goes
+// on, relative.
+BOOST_AUTO_TEST_CASE(adr_absolute_ends_on_a_disagreement) {
+    const AbsResult r = run_abs(1, true, 4000, 2000);
+    BOOST_CHECK_GT(r.abs_emits, 900);
+    BOOST_CHECK_LT(r.abs_emits, 1100);
+    BOOST_CHECK_GT(r.rel_emits, 900);
+    BOOST_CHECK_LT(r.dist_max, 1e-3);
 }

@@ -110,11 +110,14 @@ buffer_frames:
     search_buf: 32
 # Keys at the kotekan config's root (site_render's root_config). The ADR capture (KV 12-11, "capture first, then
 # fix"): every combiner writes its records ~1 s either side of each bladeRF dropout, at most 20 per run, to the
-# local disk (the files are ~5-15 MB each, one per combiner per dropout).
+# local disk (the files are ~5-15 MB each, one per combiner per dropout). adr_absolute (KV 12-13, for the beam-phase
+# single difference): every ADR arc starts at the received phase's fraction (get_status adr_abs, adr_abs_mod,
+# adr_origin_hop; GnssCoherentCombiner's _adr_absolute).
 root_config:
     adr_capture_dir: /var/tmp/kvand-sa/adrcap
     adr_capture_records: 1000
     adr_capture_max: 20
+    adr_absolute: true
 # CHORD's GuoWang locks seed the site's table (KV 12-11: CHORD searches GuoWang down to the horizon and seeds the
 # standalone with its dead-reckon solution, so the site tracks it and its nav bits flow). CHORD's broker writes the file
 # in the site stream's schema; gw_nav_table reads it with --site-stream alone, and ignores it while missing or stale.

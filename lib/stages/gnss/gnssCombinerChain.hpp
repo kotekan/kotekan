@@ -305,7 +305,8 @@ private:
     // whole cycles are unknowable (a shorter gap is spanned by the product). A record of zeros
     // (bladeRFInput's fill for lost samples) has no phase: it adds its commanded increment only,
     // and the next record with a phase measures the residual across it, up to the same 50 ms.
-    // Each arc starts at zero with its own integer ambiguity.
+    // Each arc starts at zero with its own integer ambiguity, or under adr_absolute at the
+    // received phase's fraction (see _adr_absolute).
     std::vector<double> _trim_cyc; ///< commanded-trim integral this arc (cycles, slot 19), on
                                    ///< _adr_cyc's arc so downstream can subtract it
     std::vector<double> _adr_cyc;  ///< accumulated carrier phase this arc (cycles; double, as
@@ -328,6 +329,29 @@ private:
     /// increment) and its capture UTC.
     std::vector<std::complex<double>> _adr_ref;
     std::vector<double> _adr_ref_utc;
+    /// adr_absolute: every arc starts at the received phase's fraction, so adr_cycles is the
+    /// received carrier phase up to whole cycles (half cycles without adr_full_cycle), from an
+    /// origin common to every PRN of the chain within one run. The replica's own phase at a
+    /// record, psi = (REC_ANG0 - REC_PHI0)/2pi mod 1 at the record's reference sample, is
+    /// anchored at absolute sample 0; an arc starts at psi - arg(A)/2pi (the first block's sum
+    /// under adr_sum_records), and each commanded increment is moved to psi's exact change
+    /// (slot 15 is float32 of a product rounded in double: ~0.01 cycles at a 48 MHz offset).
+    /// An arc whose psi goes missing, or whose increment disagrees with psi's change by a
+    /// quarter cycle or more (a carrier trim, which psi includes and slot 15 does not), stays
+    /// relative from there.
+    bool _adr_absolute;
+    std::vector<uint8_t> _adr_abs; ///< this arc is absolute
+    std::vector<double> _adr_psi;  ///< psi at the arc's previous record (cycles)
+    std::vector<double> _adr_psi0; ///< psi at the arc's first record until its first block
+                                   ///< closes (adr_sum_records > 1); NaN when not pending
+    std::vector<uint8_t> _abs_warned;
+    long long _origin_hop = -1; ///< first hop this process ingested: names the run, whose
+                                ///< carrier origin (LO phase, sample-0 alignment) is common
+                                ///< to every PRN
+    long long _st_origin_hop = -1;
+    /// adr_absolute: move @p dcmd to psi's change since the previous record, or end the arc's
+    /// absolute status.
+    void adr_correct(int p, double psi, double& dcmd);
     /// Capture UTC of the emit these snapshots belong to, the epoch every observable is tagged
     /// with. The wall clock at poll time is not it: pipeline latency and emit jitter would enter
     /// any phase difference as f*dt_jitter (~6 Hz on a 2 kHz Doppler at 0.1 s of jitter).
@@ -336,6 +360,7 @@ private:
     std::vector<double> _st_trim; ///< REST snapshot of _trim_cyc, at emit
     std::vector<double> _st_adr_lock;
     std::vector<int> _st_adr_arc, _st_adr_n;
+    std::vector<uint8_t> _st_adr_abs;
     std::vector<int> _st_deep_rec; ///< records in the chosen deep window (= full window unless the
                                    ///< auto-coherence ladder found a shorter, more coherent one)
 

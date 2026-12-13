@@ -11,6 +11,7 @@
 #include <cmath>     // for hypot, sqrt
 #include <cstdio>    // for fopen, fwrite, fclose
 #include <cstring>   // for memcpy
+#include <limits>    // for numeric_limits
 #include <string>    // for string
 #include <thread>    // for thread
 
@@ -33,6 +34,11 @@ namespace gnss {
 static constexpr double DEEP_RATE_MAX_HZ = 25.0;
 // The longest span the ADR's phase product bridges: a record spacing, or a run of zero records.
 static constexpr double ADR_MAX_GAP_S = 0.050;
+static constexpr double NO_PSI = std::numeric_limits<double>::quiet_NaN();
+
+static double frac(double x) {
+    return x - std::floor(x);
+}
 // Peak/median the rate search must reach before its rate is applied.
 static constexpr double DEEP_RATE_MIN_Q = 10.0;
 
@@ -264,6 +270,12 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _adr_blk_trim.assign(_n_prn, 0.0);
     _adr_ref.assign(_n_prn, {0.0, 0.0});
     _adr_ref_utc.assign(_n_prn, 0.0);
+    _adr_absolute = config.get_default<bool>(cfg_path, "adr_absolute", false);
+    _adr_abs.assign(_n_prn, 0);
+    _adr_psi.assign(_n_prn, NO_PSI);
+    _adr_psi0.assign(_n_prn, NO_PSI);
+    _abs_warned.assign(_n_prn, 0);
+    _st_adr_abs.assign(_n_prn, 0);
     _st_utc.assign(_n_prn, 0.0);
     _st_adr.assign(_n_prn, 0.0);
     _st_trim.assign(_n_prn, 0.0);
@@ -367,6 +379,8 @@ std::vector<RestVerb> CombinerChain::rest_verbs() {
 
 bool CombinerChain::ingest(const float* in, long long cur_hop) {
     win_hop = cur_hop;
+    if (_origin_hop < 0)
+        _origin_hop = cur_hop;
     // The cost clock starts after the input wait: blocking on input is idle time, and
     // counting it would make an under-loaded stage look saturated.
     const double _t_ingest0 = current_time();
@@ -499,6 +513,12 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 // of a product with it would read the signs of its zeros, half a cycle for some
                 // phasors, so it carries only the commanded increment.
                 const bool blank = (gr == 0.0 && gi == 0.0);
+                // The replica's carrier phase at this record (adr_absolute; see the hpp).
+                const double psi =
+                    std::isfinite(ref[gnss::REC_ANG0])
+                        ? frac(((double)ref[gnss::REC_ANG0] - (double)ref[gnss::REC_PHI0])
+                               / (2.0 * M_PI))
+                        : NO_PSI;
 
                 // Accumulated carrier phase (ADR). Phi_rx = Phi_cmd - arg(A)/2pi
                 // (gnssRecord.hpp), accumulated in per-record increments so neither half
@@ -515,8 +535,10 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     // 15): bounded and float-exact, with nothing to unwrap. The commanded-trim
                     // increment (slot 19) follows the ADR's arc lifecycle, so downstream can
                     // subtract trim_cycles from adr_cycles per arc.
-                    const double dcmd = ref[gnss::REC_CPHASE];
+                    double dcmd = ref[gnss::REC_CPHASE];
                     const double dtrim = ref[gnss::REC_TRIM_INC];
+                    if (_adr_abs[p] || std::isfinite(_adr_psi0[p]))
+                        adr_correct(p, psi, dcmd);
                     if (_adr_sum_records > 1) {
                         adr_block(p, A, dcmd, dtrim);
                     } else if (blank) {
@@ -551,8 +573,21 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 } else if (!blank) {
                     // Arc start: the phase is ambiguous by an integer number of cycles,
                     // so every arc begins at zero and downstream levels each arc on its
-                    // own (the standard carrier-phase ambiguity, one per arc).
+                    // own (the standard carrier-phase ambiguity, one per arc). Under
+                    // adr_absolute it begins at the received phase's fraction instead, the
+                    // first block's when records are summed (adr_block).
                     _adr_cyc[p] = 0.0;
+                    _adr_abs[p] = 0;
+                    _adr_psi[p] = psi;
+                    _adr_psi0[p] = NO_PSI;
+                    if (_adr_absolute && std::isfinite(psi)) {
+                        if (_adr_sum_records > 1) {
+                            _adr_psi0[p] = psi;
+                        } else {
+                            _adr_cyc[p] = frac(psi - std::arg(A) / (2.0 * M_PI));
+                            _adr_abs[p] = 1;
+                        }
+                    }
                     _trim_cyc[p] = 0.0;
                     _res_cyc[p] = 0.0;
                     _adr_arc[p] += 1;
@@ -1187,6 +1222,7 @@ void CombinerChain::emit(float* out) {
     {
         std::lock_guard<std::mutex> lk(_st_mtx);
         _st_pow_hop = win_hop; // one window, one hop -- not per PRN
+        _st_origin_hop = _origin_hop;
         for (int p = 0; p < _n_prn; ++p) {
             const float* rec = out + (size_t)p * _rec_stride;
             _st_prn[p] = (int)std::lround(rec[0]);
@@ -1241,6 +1277,7 @@ void CombinerChain::emit(float* out) {
             _st_trim[p] = _adr_ok[p] ? _trim_cyc[p] + _adr_blk_trim[p] : 0.0;
             _st_adr_arc[p] = _adr_arc[p];
             _st_adr_n[p] = _adr_ok[p] ? _adr_n[p] : 0;
+            _st_adr_abs[p] = _adr_ok[p] && _adr_abs[p];
             _st_adr_lock[p] = (_adr_ok[p] && _adr_t0[p] > 0.0) ? (utc_e - _adr_t0[p]) : 0.0;
         }
     }
@@ -1372,6 +1409,14 @@ void CombinerChain::adr_block(int p, std::complex<double> a, double dcmd, double
     if (!blank && std::norm(_adr_blk_prev[p]) > 0.0)
         dres = std::arg(_adr_blk[p] * std::conj(_adr_blk_prev[p])) / (2.0 * M_PI);
     _adr_cyc[p] += _adr_blk_cmd[p] - dres;
+    // adr_absolute: the arc's first block sets its fraction, the first record's psi less the
+    // block's phase. The block's commanded increments run from that record to this one, so the
+    // ADR is the received phase at this record, the residual taken as the block's mean.
+    if (!blank && std::isfinite(_adr_psi0[p])) {
+        _adr_cyc[p] += frac(_adr_psi0[p] - std::arg(_adr_blk[p]) / (2.0 * M_PI));
+        _adr_psi0[p] = NO_PSI;
+        _adr_abs[p] = 1;
+    }
     _res_cyc[p] += dres;
     _trim_cyc[p] += _adr_blk_trim[p];
     _adr_n[p] += _adr_blk_n[p];
@@ -1380,6 +1425,23 @@ void CombinerChain::adr_block(int p, std::complex<double> a, double dcmd, double
     _adr_blk[p] = {0.0, 0.0};
     _adr_blk_n[p] = 0;
     _adr_blk_cmd[p] = _adr_blk_trim[p] = 0.0;
+}
+
+void CombinerChain::adr_correct(int p, double psi, double& dcmd) {
+    const double e = std::remainder(psi - _adr_psi[p] - dcmd, 1.0);
+    _adr_psi[p] = psi;
+    if (std::isfinite(e) && std::abs(e) < 0.25) {
+        dcmd += e;
+        return;
+    }
+    if (!_abs_warned[p]) {
+        WARN_NON_OO("GnssCoherentCombiner {:s}: slot {:d}: slot 15 and the replica phase disagree "
+                    "by {:.3f} cycles; the arc stays relative",
+                    _name, p, e);
+        _abs_warned[p] = 1;
+    }
+    _adr_abs[p] = 0;
+    _adr_psi0[p] = NO_PSI;
 }
 
 nlohmann::json CombinerChain::get_records() {
@@ -1499,6 +1561,12 @@ nlohmann::json CombinerChain::get_status() {
                          // remove the carrier loop's known transients.
                          {"trim_cycles", _st_trim[p]},
                          {"adr_arc", _st_adr_arc[p]},
+                         // adr_absolute: adr_cycles is the received phase up to adr_abs_mod
+                         // cycles, from an origin common to the chain's PRNs within the run
+                         // that adr_origin_hop names (its first hop).
+                         {"adr_abs", (bool)_st_adr_abs[p]},
+                         {"adr_abs_mod", _adr_full_cycle ? 1.0 : 0.5},
+                         {"adr_origin_hop", _st_origin_hop},
                          {"adr_records", _st_adr_n[p]},
                          {"adr_lock_s", _st_adr_lock[p]}});
     // bit_export: the last emit's per-bit decisions (nav_obs; see NavObs for the timing
