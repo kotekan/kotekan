@@ -113,10 +113,6 @@ void Receiver::reset() {
     }
 }
 
-uint8_t Receiver::off() const {
-    return OFF | (mode_ == Mode::mask ? REJECT_BIT : 0);
-}
-
 void Receiver::set_mode(Mode mode, double now) {
     std::lock_guard<std::mutex> lock(lock_);
     mode_ = mode;
@@ -124,7 +120,7 @@ void Receiver::set_mode(Mode mode, double now) {
         for (auto& fr : queue_)
             for (auto& [c, code] : fr.state)
                 if (code == PENDING)
-                    code = off();
+                    code = OFF;
         release(now);
     }
 }
@@ -176,7 +172,7 @@ void Receiver::write(uint64_t s, double now) {
 
 int Receiver::initial(int c, int64_t f) {
     if (mode_ != Mode::wait)
-        return off();
+        return OFF;
     const auto it = early_.find({c, f});
     if (it != early_.end())
         return code_of(it->second);

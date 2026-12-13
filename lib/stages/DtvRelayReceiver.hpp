@@ -47,7 +47,7 @@ struct Params {
 /// Throws std::invalid_argument naming every constraint the parameters break.
 void check_params(const Params& p);
 
-enum class Mode { wait, mask, pass };
+enum class Mode { wait, pass };
 
 /// An array of an .npy file: the numpy descr, the shape and the raw bytes.
 struct NpyArray {
@@ -88,8 +88,8 @@ public:
              const std::vector<int>* detector_list = nullptr,
              const std::vector<int>* sister_freq_ids = nullptr);
 
-    /// wait: the release rules. mask: every relayed bin masked at once. pass: every relayed
-    /// bin passed through. Waiting frames are resolved the same way.
+    /// wait: the release rules. pass: every relayed bin passed through, code OFF with no
+    /// reject bit. Waiting frames are resolved the same way.
     void set_mode(Mode mode, double now);
     /// An F-engine resync: the queued frames leave, waiting channels masked EPOCH, and the
     /// state clears.
@@ -143,7 +143,6 @@ private:
     };
 
     void reset();
-    uint8_t off() const;
     int initial(int c, int64_t f);
     void check_alarms(double now);
     std::string accept_locked(const Packet& p, double now);
