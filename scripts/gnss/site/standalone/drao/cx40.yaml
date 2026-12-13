@@ -55,9 +55,10 @@ mirror_relay: 10.222.0.56
 # mirror_grid_offset_ns (CHORD's channel-sample grid, ns past an even GPS second; it changes at every F-engine
 # start), stage_cores GnssMirrorBand [6] / GnssMirrorCheck [7] and mirror_freq_ids [6233, 6338].
 mirror: false
-# The nav-symbol feed (GnssNavSymbolSend) straight to CHORD's navrelay on the gnss VM (KV 12-10, coord: navrelay on
-# 0.0.0.0:12080 since 18:22Z), not through sa-chord-tunnel's ssh -L, which cannot reconnect since the Kerberos change.
-navsym_relay: 10.222.0.56
+# The nav-symbol feed (GnssNavSymbolSend) straight to CHORD's navrelay, which runs on cx40 itself since 12-13 ~16:00Z
+# (KV; coord's gnss-navrelay on 127.0.0.1:12080; before, on the gnss VM at 10.222.0.56), not through sa-chord-tunnel's
+# ssh -L. Set, so the tunnel unit is not rendered.
+navsym_relay: 127.0.0.1
 # Bundle units not rendered here. gnss-viewer: the older viewer, retired (KV 12-10; sa-sky serves :8090).
 drop_units: [gnss-viewer.service]
 # Stages pinned to their own idle isolated cores (node cores, not mapped). On the pool (8-15, 70-90% busy)
