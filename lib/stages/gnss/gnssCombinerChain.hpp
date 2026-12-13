@@ -298,8 +298,10 @@ private:
     // Phi_rx = Phi_cmd - arg(A)/2pi (gnssRecord.hpp): Phi_cmd's increment arrives in slot 15
     // and arg(A)'s comes from a cross-record phase product, so neither needs unwrapping. An arc
     // breaks on an inactive record or a record spacing of 50 ms or more, because unobserved
-    // whole cycles are unknowable (a shorter gap is spanned by the product); each arc starts at
-    // zero with its own integer ambiguity.
+    // whole cycles are unknowable (a shorter gap is spanned by the product). A record of zeros
+    // (samples lost upstream, filled with zeros) has no phase: it adds its commanded increment
+    // only, and the next record with a phase measures the residual across it, up to the same
+    // 50 ms. Each arc starts at zero with its own integer ambiguity.
     std::vector<double> _trim_cyc; ///< commanded-trim integral this arc (cycles, slot 19), on
                                    ///< _adr_cyc's arc so downstream can subtract it
     std::vector<double> _adr_cyc;  ///< accumulated carrier phase this arc (cycles; double, as
@@ -313,6 +315,10 @@ private:
     std::vector<int> _adr_arc;    ///< arc id: ++ on every continuity break (slip counter)
     std::vector<int> _adr_n;      ///< records accumulated in this arc
     std::vector<uint8_t> _adr_ok; ///< phase continuity currently held
+    /// The arc's last record with a phase (the reference of the next increment) and its
+    /// capture UTC.
+    std::vector<std::complex<double>> _adr_ref;
+    std::vector<double> _adr_ref_utc;
     /// Capture UTC of the emit these snapshots belong to, the epoch every observable is tagged
     /// with. The wall clock at poll time is not it: pipeline latency and emit jitter would enter
     /// any phase difference as f*dt_jitter (~6 Hz on a 2 kHz Doppler at 0.1 s of jitter).

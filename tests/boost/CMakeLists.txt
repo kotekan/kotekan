@@ -148,6 +148,12 @@ target_include_directories(test_gnss_n2project_math PRIVATE ../../lib/stages ../
 
 # GnssN2Project lane_inchannel / lane_protect arithmetic against the offline reference on real
 # lane-dump channels (testdata/lane_inchannel): header-only.
+# The combiner's per-record ADR across records of zeros.
+add_executable(test_gnss_combiner_adr test_gnss_combiner_adr.cpp)
+target_link_libraries(test_gnss_combiner_adr PRIVATE libexternal kotekan_stages kotekan_libs
+                                                     kotekan_utils kotekan_core kotekan_metadata)
+target_include_directories(test_gnss_combiner_adr PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 add_executable(test_gnss_lane_inchannel test_gnss_lane_inchannel.cpp)
 target_include_directories(test_gnss_lane_inchannel PRIVATE ../../lib/stages ../../lib/stages/gnss)
 target_compile_definitions(test_gnss_lane_inchannel
