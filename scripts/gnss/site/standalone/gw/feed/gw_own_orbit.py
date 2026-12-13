@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""GuoWang own orbits: each satellite's orbit fitted to its own decoded broadcast issues, forecast onto
-the TLE table's passes (gw_nav_table.py --own-orbit takes them in place of the TLE records).
+"""GuoWang own orbits: each satellite's orbit fitted to its own decoded broadcast issues, forecast over its
+passes of the next HORIZON_S (gw_nav_table.py --own-orbit takes them in place of the TLE records they span).
 
-    gw_own_orbit.py --tle-table gw_ephem_tle.json --out gw_own_orbit.json [--state gw_own_orbit_state.json]
+    gw_own_orbit.py --out gw_own_orbit.json [--state gw_own_orbit_state.json]
 
 A broadcast issue is good to ~1 cm, but only over toe - 100 .. toe + 600 s, so a pass starts on the TLE
 (~0.4 km along track, ~11 Hz of Doppler at 1-2 h) until its first issue decodes (p50 34 s, p90 67 s), and a
@@ -22,9 +22,10 @@ The clock: the newest issue's af0 + af1 extrapolated, with clk_sigma_s from CLK_
 extrapolated pass to pass, 48 h: |error| p90 64 ns at 1-3 h, 258 ns at 6-12 h, 1.7 us at 12-24 h).
 
 Every EVERY_S the issues of the last WINDOW_S are read (gw_pass_fit.build_arcs: decoded.jsonl, attributed to
-their library satellite by TLE within 20 km), a satellite whose newest issue changed is refitted, and every
-TLE record of a fitted satellite within MAX_AGE_S of its fit epoch is written with the forecast's ITRS
-position and velocity on the record's own grid.
+their library satellite by TLE within 20 km), a satellite whose newest issue changed is refitted, and each
+fitted satellite's passes over CHORD (guowang_passes.SITE; the site receiver is beside it) in the next
+HORIZON_S and within MAX_AGE_S of its fit are written: ITRS position and velocity on the GPST GRID_S grid,
+padded PAD_S beyond the horizon, so that one file serves every table built for the site.
 """
 import argparse
 import ctypes
@@ -46,6 +47,11 @@ FIT_SPAN_S = 6 * 3600.0
 MAX_AGE_S = 30 * 3600.0
 WINDOW_S = FIT_SPAN_S + MAX_AGE_S
 EVERY_S = 300.0
+HORIZON_S = 6 * 3600.0
+VIS_STEP_S = 30.0
+EL_MIN_DEG = -3.0
+PAD_S = 120.0
+GRID_S = 10.0
 GROUP_GAP_S = 1200.0  # issues further apart start a new pass
 ARC = (-100.0, 600.0)
 SAMPLE_S = 50.0
@@ -378,28 +384,61 @@ class Sat:
         return out
 
 
-def records(L, sats, tle, now_gpst):
-    """The TLE table's records of the fitted satellites within MAX_AGE_S of their fit, the forecast in
-    place of the TLE: ITRS position and velocity (+-0.5 s) on the record's grid, the newest issue's
-    clock (without the receiver's offset) at its middle."""
+def site_ecef():
+    """CHORD's position (guowang_passes.SITE): ECEF (m), lat and lon (rad)."""
+    import guowang_passes as gp
+    from gnss_ephemeris import _ecef_of_llh
+
+    S = gp.SITE
+    return np.array(_ecef_of_llh(S["lat"], S["lon"], S["h"])), math.radians(S["lat"]), math.radians(S["lon"])
+
+
+def elevation_deg(rx, lat, lon, P):
+    up = np.array([math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)])
+    d = P - rx
+    return np.degrees(np.arcsin(d @ up / np.linalg.norm(d, axis=1)))
+
+
+def passes(L, s, u0, u1, site):
+    """The satellite's passes in [u0, u1] (unix) from its standing fit: [(g0, g1)] GPST on the GRID_S
+    grid, padded PAD_S beyond where it is above EL_MIN_DEG."""
+    rx, lat, lon = site
+    u = np.arange(u0, u1, VIS_STEP_S)
+    if not len(u):
+        return []
+    up = elevation_deg(rx, lat, lon, s.forecast(L, u)) > EL_MIN_DEG
     out = []
-    for r in tle.get("records", []):
-        s = sats.get(r.get("catnum"))
-        if s is None or s.fit is None or r["t1_gpst"] < now_gpst:
+    for run in np.split(np.arange(len(u)), np.where(np.diff(up.astype(int)) != 0)[0] + 1):
+        if not up[run[0]]:
             continue
+        g0 = float(u[run[0]] - PAD_S + G.GPS_UTC - G.GPS_EPOCH)
+        g1 = float(u[run[-1]] + PAD_S + G.GPS_UTC - G.GPS_EPOCH)
+        out.append((math.floor(g0 / GRID_S) * GRID_S, math.ceil(g1 / GRID_S) * GRID_S))
+    return out
+
+
+def records(L, sats, now_u, site):
+    """Each fitted satellite's passes of the next HORIZON_S within MAX_AGE_S of its fit: ITRS position and
+    velocity (+-0.5 s) on the GRID_S grid, and the newest issue's clock (without the receiver's offset)
+    at the pass's middle with its rate."""
+    out = []
+    for s in sats.values():
         f = s.fit
-        age = 0.5 * (r["t0_gpst"] + r["t1_gpst"]) - f["epoch_gpst"]
-        if age > MAX_AGE_S:
-            continue
-        g = r["t0_gpst"] + r["dt"] * np.arange(len(r["pos"]))
-        u = unix_of_gpst(g)
-        uu = np.concatenate([u, u - 0.5, u + 0.5])
-        q = s.forecast(L, uu).reshape(3, len(u), 3)
-        clk = f["eph"].clock(f["w"], f["toe"] + age)
-        out.append(dict(catnum=s.cat, prn=r["prn"], t0_gpst=r["t0_gpst"], t1_gpst=r["t1_gpst"], dt=r["dt"],
-                        pos=np.round(q[0], 3).tolist(), vel=np.round(q[2] - q[1], 4).tolist(),
-                        clk_s=clk, clk_sigma_s=clk_sigma_s(age), fit_epoch_gpst=f["epoch_gpst"],
-                        age_s=round(age, 1), source="own"))
+        u1 = min(now_u + HORIZON_S, unix_of_gpst(f["epoch_gpst"] + MAX_AGE_S))
+        # from an hour back, so that a pass under way is whole
+        for g0, g1 in passes(L, s, now_u - 3600.0, u1, site):
+            if g1 < now_u + G.GPS_UTC - G.GPS_EPOCH:
+                continue
+            g = np.arange(g0, g1 + 0.5 * GRID_S, GRID_S)
+            u = unix_of_gpst(g)
+            q = s.forecast(L, np.concatenate([u, u - 0.5, u + 0.5])).reshape(3, len(u), 3)
+            mid = 0.5 * (g0 + g1)
+            age = mid - f["epoch_gpst"]
+            out.append(dict(catnum=s.cat, prn=f["prn"], name=f["name"], t0_gpst=g0, t1_gpst=float(g[-1]), dt=GRID_S,
+                            pos=np.round(q[0], 3).tolist(), vel=np.round(q[2] - q[1], 4).tolist(),
+                            clk_s=f["eph"].clock(f["w"], f["toe"] + age), clk_rate=f["w"]["af1"], clk_ref_gpst=mid,
+                            clk_sigma_s=clk_sigma_s(age), fit_epoch_gpst=f["epoch_gpst"], age_s=round(age, 1),
+                            source="own"))
     return out
 
 
@@ -412,7 +451,6 @@ def write(doc, path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tle-table", required=True, help="gw_ephem_table.py's output (the passes to forecast)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--state", help="the manoeuvre boundaries, kept across restarts")
     ap.add_argument("--cache-dir", default=os.path.join(G.SITE_RUN, "gw", "orbit"),
@@ -424,6 +462,7 @@ def main():
         print(time.strftime("%H:%M:%S ", time.gmtime()) + msg, flush=True)
 
     L = lib(a.cache_dir)
+    site = site_ecef()
     sats = {}
     if a.state and os.path.exists(a.state):
         with open(a.state) as fh:
@@ -431,12 +470,6 @@ def main():
                 sats.setdefault(int(c), Sat(int(c))).since_gpst = g
     while True:
         t0 = time.time()
-        try:
-            with open(a.tle_table) as fh:
-                tle = json.load(fh)
-        except (OSError, ValueError) as e:
-            log("TLE table unreadable: %s" % e)
-            tle = None
         arcs = G.build_arcs(G.library(), t0 - WINDOW_S, t0)
         n_fit = 0
         for cat, A in arcs.items():
@@ -450,9 +483,8 @@ def main():
                 log("%s: fit failed (%s)" % (A[-1]["name"], e))
         now_gpst = t0 + G.GPS_UTC - G.GPS_EPOCH
         fitted = {c: s for c, s in sats.items() if s.fit is not None and now_gpst - s.fit["epoch_gpst"] < MAX_AGE_S}
-        recs = records(L, fitted, tle, now_gpst) if tle else []
-        write(dict(schema="gw-own-orbit/1", generated_unix=round(time.time(), 1),
-                   tle_created_unix=tle.get("created_unix") if tle else None,
+        recs = records(L, fitted, t0, site)
+        write(dict(schema="gw-own-orbit/2", generated_unix=round(time.time(), 1),
                    fits={str(c): s.summary() for c, s in sorted(fitted.items())}, records=recs), a.out)
         if a.state:
             write(dict(since_gpst={str(c): s.since_gpst for c, s in sats.items() if np.isfinite(s.since_gpst)}),

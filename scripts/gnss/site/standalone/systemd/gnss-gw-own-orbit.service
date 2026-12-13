@@ -1,15 +1,15 @@
 [Unit]
-Description=GuoWang own orbits: each satellite's numerical orbit fitted to its decoded broadcast issues, forecast onto the TLE table's passes for gw_nav_table --own-orbit (gw_own_orbit.py)
+Description=GuoWang own orbits: each satellite's numerical orbit fitted to its decoded broadcast issues, forecast over its passes of the next 6 h for gw_nav_table --own-orbit (gw_own_orbit.py)
 PartOf=gnss.target
 After=gnss-kotekan.service
 
 [Service]
 Type=simple
 WorkingDirectory=/home/lwlab/gnss/bladerf/gw/feed
-# Reads gw/decoded.jsonl, the library, the table builder's element sets and gw/gw_ephem_tle.json; writes
+# Reads gw/decoded.jsonl, the library and the table builder's element sets; writes
 # gw/gw_own_orbit.json every 5 minutes (gw_nav_table ignores it once 15 minutes old). Builds orbit_rk.so
 # into gw/orbit on its first start. No kotekan or broker contact: restart any time.
-ExecStart=/usr/bin/python3 -u gw_own_orbit.py --tle-table /home/lwlab/gnss/bladerf/gw/gw_ephem_tle.json --out /home/lwlab/gnss/bladerf/gw/gw_own_orbit.json --state /home/lwlab/gnss/bladerf/gw/gw_own_orbit_state.json
+ExecStart=/usr/bin/python3 -u gw_own_orbit.py --out /home/lwlab/gnss/bladerf/gw/gw_own_orbit.json --state /home/lwlab/gnss/bladerf/gw/gw_own_orbit_state.json
 StandardOutput=append:/home/lwlab/gnss/bladerf/gw/gw_own_orbit.log
 StandardError=inherit
 Restart=on-failure

@@ -419,25 +419,38 @@ class Build(unittest.TestCase):
 
 
 
-def own_rec(catnum, t0=1000.0, n=31, clk_s=2e-7):
+def own_xyz(t):
+    """A forecast's motion (quadratic, so cubic Hermite reproduces it)."""
+    tau = np.asarray(t, float) - 1000.0
+    pos = np.stack([7e6 + 7e3 * tau, 2.0 * tau**2, np.zeros_like(tau)], 1)
+    vel = np.stack([np.full_like(tau, 7e3), 4.0 * tau, np.zeros_like(tau)], 1)
+    return pos, vel
+
+
+def own_rec(catnum, t0=995.0, t1=1305.0):
+    """A forecast pass off the TLE records' grid (5 s from it)."""
+    t = np.arange(t0, t1 + 5.0, 10.0)
+    pos, vel = own_xyz(t)
     return dict(
         catnum=catnum,
         prn=1586,
         t0_gpst=t0,
-        t1_gpst=t0 + 10.0 * (n - 1),
+        t1_gpst=float(t[-1]),
         dt=10.0,
-        pos=[[7e6 + k + 0.5, 0.0, 0.0] for k in range(n)],
-        vel=[[0.0, 7e3, 1.0]] * n,
-        clk_s=clk_s,
+        pos=pos.tolist(),
+        vel=vel.tolist(),
+        clk_s=2e-7,
+        clk_rate=1e-11,
+        clk_ref_gpst=1100.0,
         clk_sigma_s=3e-8,
         fit_epoch_gpst=900.0,
-        age_s=250.0,
         source="own",
     )
 
 
 class Own(unittest.TestCase):
-    """with_own(): satellite 2's TLE record replaced by its forecast; satellite 1 has an arc."""
+    """with_own(): satellite 2's TLE record (1000..1300) replaced by the forecast pass that spans
+    it; satellite 1's forecast starts after its record does; satellite 1 has an arc."""
 
     def setUp(self):
         self.tle = dict(
@@ -445,17 +458,20 @@ class Own(unittest.TestCase):
         )
         self.nav = [arc_rec(1, 1100.0, 1200.0, 4.0e-6)]
         self.own = dict(
-            generated_unix=5000.0, records=[own_rec(2), own_rec(1, t0=1010.0)]
+            generated_unix=5000.0, records=[own_rec(2), own_rec(1, t0=1005.0)]
         )
 
-    def test_a_forecast_replaces_the_tle_record_on_its_grid(self):
+    def test_a_forecast_replaces_the_tle_record_it_spans(self):
         t = nt.with_own(self.tle, self.own, 0.47e-6, 5100.0)
         r1, r2 = t["records"]
-        self.assertNotIn("source", r1)  # satellite 1's forecast is on another grid
+        self.assertNotIn("source", r1)
         self.assertEqual(r2["source"], "own")
-        self.assertEqual(r2["pos"], own_rec(2)["pos"])
-        self.assertAlmostEqual(r2["clk_s"], 2e-7 + 0.47e-6)
+        pos, vel = own_xyz(1000.0 + 10.0 * np.arange(31))
+        np.testing.assert_allclose(np.array(r2["pos"]), pos, atol=1e-3)
+        np.testing.assert_allclose(np.array(r2["vel"]), vel, atol=1e-4)
+        self.assertAlmostEqual(r2["clk_s"], 2e-7 + 1e-11 * 50.0 + 0.47e-6, delta=1e-15)
         self.assertEqual((r2["name"], r2["clk_sigma_s"]), ("DIGUI-2", 3e-8))
+        self.assertEqual((r2["t0_gpst"], r2["dt"], len(r2["pos"])), (1000.0, 10.0, 31))
         self.assertEqual(self.tle["records"][1]["pos"], tle_rec(2)["pos"])
 
     def test_a_stale_or_missing_forecaster_leaves_the_tle(self):
@@ -468,7 +484,7 @@ class Own(unittest.TestCase):
         t = nt.with_own(self.tle, self.own, 0.0, 5100.0)
         doc = nt.build(t, self.nav, [term(2, 1050.0, 1150.0, -125e-6)])
         r = by_cat(doc)[(2, "own")][0]
-        self.assertEqual((r["clk_s"], r["clk_sigma_s"]), (2e-7, 3e-8))
+        self.assertEqual(r["clk_sigma_s"], 3e-8)
         self.assertNotIn("corr", r)
         self.assertEqual(doc["site_corr"], dict(tle_records=0, arcs=0))
 

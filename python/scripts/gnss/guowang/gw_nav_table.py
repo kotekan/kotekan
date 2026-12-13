@@ -267,28 +267,58 @@ def arc_check(checks, r):
     return None
 
 
+def hermite(rec, t):
+    """A gridded record's position and velocity at GPST times t (within it): cubic Hermite on its
+    pos and vel."""
+    P, V = np.array(rec["pos"]), np.array(rec["vel"])
+    x = (np.asarray(t, float) - rec["t0_gpst"]) / rec["dt"]
+    k = np.clip(np.floor(x).astype(int), 0, len(P) - 2)
+    s = (x - k)[:, None]
+    h = rec["dt"]
+    p0, p1, v0, v1 = P[k], P[k + 1], V[k], V[k + 1]
+    pos = (
+        (2 * s**3 - 3 * s**2 + 1) * p0
+        + (s**3 - 2 * s**2 + s) * h * v0
+        + (-2 * s**3 + 3 * s**2) * p1
+        + (s**3 - s**2) * h * v1
+    )
+    vel = (
+        (6 * s**2 - 6 * s) * p0
+        + (3 * s**2 - 4 * s + 1) * h * v0
+        + (-6 * s**2 + 6 * s) * p1
+        + (3 * s**2 - 2 * s) * h * v1
+    ) / h
+    return pos, vel
+
+
 def with_own(tle, own, offset_s, now):
-    """The TLE table with each record that the own-orbit forecaster (--own-orbit) covers on the
-    same grid in its place: the forecast's position and velocity, and the newest issue's clock
-    (+ offset_s, as an arc's) with the forecaster's sigma. The TLE table itself once the
-    forecaster's file is OWN_STALE_S old."""
+    """The TLE table with each record that one of the own-orbit forecaster's (--own-orbit) passes
+    spans in its place, on the record's own grid: the forecast's position and velocity, and the
+    newest issue's clock at the record's middle (+ offset_s, as an arc's) with the forecaster's
+    sigma. The TLE table itself once the forecaster's file is OWN_STALE_S old."""
     if own is None or now - own.get("generated_unix", 0.0) > OWN_STALE_S:
         return tle
-    by = {(o["catnum"], o["t0_gpst"], o["t1_gpst"]): o for o in own.get("records", [])}
+    by = {}
+    for o in own.get("records", []):
+        by.setdefault(o["catnum"], []).append(o)
     recs = []
     for r in tle["records"]:
-        o = by.get((r.get("catnum"), r["t0_gpst"], r["t1_gpst"]))
-        if o is not None and len(o["pos"]) == len(r["pos"]):
-            r = dict(
-                r,
-                pos=o["pos"],
-                vel=o["vel"],
-                clk_s=o["clk_s"] + offset_s,
-                clk_sigma_s=o["clk_sigma_s"],
-                source="own",
-                own_fit_epoch_gpst=o["fit_epoch_gpst"],
-                own_age_s=o["age_s"],
-            )
+        for o in by.get(r.get("catnum"), ()):
+            if o["t0_gpst"] <= r["t0_gpst"] and r["t1_gpst"] <= o["t1_gpst"]:
+                t = r["t0_gpst"] + r["dt"] * np.arange(len(r["pos"]))
+                pos, vel = hermite(o, t)
+                mid = 0.5 * (r["t0_gpst"] + r["t1_gpst"])
+                r = dict(
+                    r,
+                    pos=np.round(pos, 3).tolist(),
+                    vel=np.round(vel, 4).tolist(),
+                    clk_s=o["clk_s"] + o["clk_rate"] * (mid - o["clk_ref_gpst"]) + offset_s,
+                    clk_sigma_s=o["clk_sigma_s"],
+                    source="own",
+                    own_fit_epoch_gpst=o["fit_epoch_gpst"],
+                    own_age_s=round(mid - o["fit_epoch_gpst"], 1),
+                )
+                break
         recs.append(r)
     return dict(tle, records=recs)
 
