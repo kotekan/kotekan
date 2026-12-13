@@ -15,10 +15,12 @@
 #include <memory>     // for __shared_ptr_access, shared_ptr
 #include <ratio>      // for ratio
 #include <stddef.h>   // for size_t
+#include <stdexcept>  // for invalid_argument
 #include <sys/stat.h> // for mkdir, S_IRGRP, S_IROTH, S_IRWXU, S_IXGRP, S_IXOTH
 #include <thread>     // for sleep_for, thread
 #include <tuple>      // for forward_as_tuple
-#include <utility>    // for pair, piecewise_construct
+#include <utility>    // for pair, piecewise_construct, move
+#include <vector>     // for vector
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -51,14 +53,30 @@ BasebandWriter::BasebandWriter(Config& config, const std::string& unique_name,
     _frame_size = config.get<uint32_t>(unique_name, "samples_per_data_set")
                       * config.get<uint32_t>(unique_name, "num_elements")
                   + metadata_size;
+    if (in_buf->frame_size + metadata_size != _frame_size)
+        throw std::invalid_argument(fmt::format(
+            fmt("BasebandWriter: the frames of {:s} are {:d} bytes, but samples_per_data_set * "
+                "num_elements is {:d}."),
+            in_buf->buffer_name, in_buf->frame_size, _frame_size - metadata_size));
     in_buf->register_consumer(unique_name);
 }
 
 
 void BasebandWriter::main_thread() {
-    frameID frame_id(in_buf);
     std::thread closing_thread(&BasebandWriter::close_old_events, this);
+    try {
+        write_frames();
+    } catch (...) {
+        // A thread that is still running ends the process when it is destroyed
+        stop_closing_thread(closing_thread);
+        throw;
+    }
+    stop_closing_thread(closing_thread);
+}
 
+
+void BasebandWriter::write_frames() {
+    frameID frame_id(in_buf);
     auto period_start = std::chrono::steady_clock::now();
     unsigned int frames_in_period = 0;
 
@@ -102,7 +120,10 @@ void BasebandWriter::main_thread() {
         // Mark the buffer and move on
         in_buf->mark_frame_empty(unique_name, frame_id++);
     }
+}
 
+
+void BasebandWriter::stop_closing_thread(std::thread& closing_thread) {
     {
         std::lock_guard<std::mutex> lk(mtx);
         closing_stop = true;
@@ -124,6 +145,8 @@ void BasebandWriter::write_data(Buffer* in_buf, int frame_id) {
 
     // Lock the event->freq->file map
     std::unique_lock lk(mtx);
+    // A file that is being closed is opened again only once its last frames are written
+    file_closed.wait(lk, [&]() { return closing_files.count({event_id, freq_id}) == 0; });
     active_event_dumps_metric.set(baseband_events.size());
 
     const std::string event_directory_name =
@@ -171,8 +194,6 @@ void BasebandWriter::close_old_events() {
     // Do not run the loop more often than once a minute
     const int sweep_cadence_s = std::max(60.0, round(_dump_timeout / 2));
     while (!stop_thread) {
-        double now = current_time();
-        DEBUG("Run file-closing thread {:.1f}", now);
         std::unique_lock lk(mtx);
         if (stop_closing.wait_for(lk, std::chrono::seconds(sweep_cadence_s),
                                   [this]() { return closing_stop; })) {
@@ -180,14 +201,19 @@ void BasebandWriter::close_old_events() {
             return;
         }
 
-        // Otherwise, we've waited long enough and can do the sweep
+        // Otherwise, we've waited long enough and can do the sweep. The idle files are taken
+        // out of the map and closed without the lock: a close writes the last frames of the
+        // file and waits for them to reach the disk.
+        const double now = current_time();
+        DEBUG("Run file-closing thread {:.1f}", now);
+        std::vector<std::pair<uint64_t, EventFiles::node_type>> idle;
         for (auto event_it = baseband_events.begin(); event_it != baseband_events.end();) {
             for (auto event_freq = event_it->second.begin();
                  event_freq != event_it->second.end();) {
                 // close the frequency file that's been inactive for over a minute
                 if (now - event_freq->second.last_updated > _dump_timeout) {
-                    INFO("Closing {}", event_freq->second.file.name);
-                    event_freq = event_it->second.erase(event_freq);
+                    closing_files.insert({event_it->first, event_freq->first});
+                    idle.emplace_back(event_it->first, event_it->second.extract(event_freq++));
                 } else {
                     ++event_freq;
                 }
@@ -199,6 +225,46 @@ void BasebandWriter::close_old_events() {
             }
         }
         active_event_dumps_metric.set(baseband_events.size());
+        lk.unlock();
+
+        size_t num_closed = 0;
+        bool complete = true;
+        bool stopping = false;
+        std::string failed_file;
+        while (num_closed < idle.size() && complete && !stopping) {
+            auto& [event_id, file] = idle[num_closed++];
+            INFO("Closing {}", file.mapped().file.name);
+            complete = file.mapped().file.close();
+            if (!complete)
+                failed_file = file.mapped().file.name;
+            {
+                std::lock_guard<std::mutex> closed_lk(mtx);
+                closing_files.erase({event_id, file.key()});
+                stopping = closing_stop;
+            }
+            file_closed.notify_all();
+        }
+
+        // On a stop or a failure, the files not closed go back to the map for the destructor
+        if (num_closed < idle.size()) {
+            {
+                std::lock_guard<std::mutex> back_lk(mtx);
+                for (size_t i = num_closed; i < idle.size(); ++i) {
+                    closing_files.erase({idle[i].first, idle[i].second.key()});
+                    baseband_events[idle[i].first].insert(std::move(idle[i].second));
+                }
+            }
+            file_closed.notify_all();
+        }
+
+        if (!complete) {
+            try {
+                FATAL_ERROR("Cannot write to file {:s}, maybe out of disk space?", failed_file);
+            } catch (const FatalError&) {
+                // FATAL_ERROR has started the shutdown; this thread only ends
+                return;
+            }
+        }
     }
     DEBUG("File-closing thread done");
 }

@@ -17,8 +17,11 @@
 #include <condition_variable> // for condition_variable
 #include <cstdint>            // for uint32_t, uint64_t
 #include <mutex>              // for mutex
+#include <set>                // for set
 #include <string>             // for string
+#include <thread>             // for thread
 #include <unordered_map>      // for unordered_map
+#include <utility>            // for pair
 
 /**
  * @class BasebandWriter
@@ -46,11 +49,11 @@
  *         The number of events with any raw files still open
  *
  * @metric kotekan_writer_write_time_seconds
- *         The write time of the raw writer. An exponential moving average over ~10
- *         samples.
+ *         The time to hand a frame to its file, which does not wait for the disk and
+ *         writes small frames in groups. An exponential moving average over ~10 samples.
  *
  * @metric kotekan_writer_bytes_total
- *         Number of bytes written to files since the start of this stage
+ *         Number of bytes taken for the files since the start of this stage
  *
  * @note The on-disk file format is summarized in
  *       docs/sphinx/user/file_formats/chime_archive.rst. Any change to the
@@ -64,6 +67,12 @@ public:
     void main_thread() override;
 
 private:
+    /// Write the frames of `in_buf` until the stage stops
+    void write_frames();
+
+    /// Tell the file-closing thread to exit, and wait for it
+    void stop_closing_thread(std::thread& closing_thread);
+
     /**
      * @brief write a frame of data into a baseband dump file
      *
@@ -94,13 +103,21 @@ private:
         BasebandFileRaw file;
         double last_updated;
     };
+    /// The files of an event, by frequency
+    using EventFiles = std::unordered_map<uint32_t, BasebandWriterDestination>;
     /// The set of active baseband dump files, keyed by their event id to
     /// frequency map
-    std::unordered_map<uint64_t, std::unordered_map<uint32_t, BasebandWriterDestination>>
-        baseband_events;
+    std::unordered_map<uint64_t, EventFiles> baseband_events;
 
-    /// synchronizes access to the event map
+    /// The files that the file-closing thread has taken out of the map and is closing, by
+    /// event and frequency
+    std::set<std::pair<uint64_t, uint32_t>> closing_files;
+
+    /// synchronizes access to the event map and `closing_files`
     std::mutex mtx;
+
+    /// notifies `write_data` that a file has left `closing_files`
+    std::condition_variable file_closed;
 
     /// notifies the file-closing thread (i.e., running `close_old_events`)
     std::condition_variable stop_closing;
