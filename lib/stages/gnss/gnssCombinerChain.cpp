@@ -31,6 +31,8 @@ namespace gnss {
 // the harmonics alias inside it (100 Hz to 4.6 Hz, 200 Hz to 9.2 Hz), so if fold amplitudes
 // drop, check for picks near 4.6 Hz steps.
 static constexpr double DEEP_RATE_MAX_HZ = 25.0;
+// The longest span the ADR's phase product bridges: a record spacing, or a run of zero records.
+static constexpr double ADR_MAX_GAP_S = 0.050;
 // Peak/median the rate search must reach before its rate is applied.
 static constexpr double DEEP_RATE_MIN_Q = 10.0;
 
@@ -260,6 +262,8 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _adr_blk_n.assign(_n_prn, 0);
     _adr_blk_cmd.assign(_n_prn, 0.0);
     _adr_blk_trim.assign(_n_prn, 0.0);
+    _adr_ref.assign(_n_prn, {0.0, 0.0});
+    _adr_ref_utc.assign(_n_prn, 0.0);
     _st_utc.assign(_n_prn, 0.0);
     _st_adr.assign(_n_prn, 0.0);
     _st_trim.assign(_n_prn, 0.0);
@@ -485,12 +489,16 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
             // dropped record would alias the product). Squared: cancels nav bits and overlay
             // chips.
             const double dt_c = utc_p - car_prev_utc[p];
-            if (car_prev_utc[p] > 0.0 && dt_c > 0.0 && dt_c < 0.050) {
+            if (car_prev_utc[p] > 0.0 && dt_c > 0.0 && dt_c < ADR_MAX_GAP_S) {
                 const std::complex<double> prod1 = A * std::conj(car_prev[p]);
                 const std::complex<double> prod = prod1 * prod1;
                 car_S[p] += prod;
                 car_dt[p] += dt_c;
                 car_n[p] += 1;
+                // A record of zeros (bladeRFInput's fill for lost samples) has no phase. arg()
+                // of a product with it would read the signs of its zeros, half a cycle for some
+                // phasors, so it carries only the commanded increment.
+                const bool blank = (gr == 0.0 && gi == 0.0);
 
                 // Accumulated carrier phase (ADR). Phi_rx = Phi_cmd - arg(A)/2pi
                 // (gnssRecord.hpp), accumulated in per-record increments so neither half
@@ -511,6 +519,10 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     const double dtrim = ref[gnss::REC_TRIM_INC];
                     if (_adr_sum_records > 1) {
                         adr_block(p, A, dcmd, dtrim);
+                    } else if (blank) {
+                        _adr_cyc[p] += dcmd;
+                        _trim_cyc[p] += dtrim;
+                        _adr_n[p] += 1;
                     } else {
                         // dres is subtracted: arg(A) is the despread residual in the
                         // r2c-flipped internal convention, like the NCO and the trim, while
@@ -519,14 +531,24 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                         // invisible while the carrier loop holds the residual near zero.
                         // On a pilot whose replica carries the overlay, A keeps its sign and
                         // the plain product (+-0.5 cycles per record) gives whole cycles.
-                        const double dres = _adr_full_cycle ? std::arg(prod1) / (2.0 * M_PI)
-                                                            : std::arg(prod) / (2.0 * M_PI * 2.0);
+                        // The product is against the arc's last record with a phase, so it
+                        // spans any zero records since.
+                        const std::complex<double> r1 = A * std::conj(_adr_ref[p]);
+                        const double dres = _adr_full_cycle
+                                                ? std::arg(r1) / (2.0 * M_PI)
+                                                : std::arg(r1 * r1) / (2.0 * M_PI * 2.0);
                         _adr_cyc[p] += dcmd - dres;
                         _res_cyc[p] += dres;
                         _trim_cyc[p] += dtrim;
                         _adr_n[p] += 1;
                     }
-                } else {
+                    if (!blank) {
+                        _adr_ref[p] = A;
+                        _adr_ref_utc[p] = utc_p;
+                    } else if (utc_p - _adr_ref_utc[p] >= ADR_MAX_GAP_S) {
+                        _adr_ok[p] = 0; // too long without a phase to span
+                    }
+                } else if (!blank) {
                     // Arc start: the phase is ambiguous by an integer number of cycles,
                     // so every arc begins at zero and downstream levels each arc on its
                     // own (the standard carrier-phase ambiguity, one per arc).
@@ -537,6 +559,8 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     _adr_t0[p] = utc_p;
                     _adr_n[p] = 0;
                     _adr_ok[p] = 1;
+                    _adr_ref[p] = A;
+                    _adr_ref_utc[p] = utc_p;
                     // adr_sum_records: this record opens the arc's first block.
                     _adr_blk[p] = A;
                     _adr_blk_n[p] = 1;
@@ -1341,14 +1365,18 @@ void CombinerChain::adr_block(int p, std::complex<double> a, double dcmd, double
     _adr_blk_trim[p] += dtrim;
     if (++_adr_blk_n[p] < _adr_sum_records)
         return;
+    // A block of zero records (lost samples) has no phase: it carries the commanded increments
+    // only, and the next block is measured against the last one that had a phase.
+    const bool blank = (std::norm(_adr_blk[p]) == 0.0);
     double dres = 0.0;
-    if (std::norm(_adr_blk_prev[p]) > 0.0)
+    if (!blank && std::norm(_adr_blk_prev[p]) > 0.0)
         dres = std::arg(_adr_blk[p] * std::conj(_adr_blk_prev[p])) / (2.0 * M_PI);
     _adr_cyc[p] += _adr_blk_cmd[p] - dres;
     _res_cyc[p] += dres;
     _trim_cyc[p] += _adr_blk_trim[p];
     _adr_n[p] += _adr_blk_n[p];
-    _adr_blk_prev[p] = _adr_blk[p];
+    if (!blank)
+        _adr_blk_prev[p] = _adr_blk[p];
     _adr_blk[p] = {0.0, 0.0};
     _adr_blk_n[p] = 0;
     _adr_blk_cmd[p] = _adr_blk_trim[p] = 0.0;

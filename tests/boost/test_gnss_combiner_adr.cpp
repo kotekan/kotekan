@@ -41,12 +41,21 @@ struct Result {
     double err_max = 0.0; // largest |adr_cycles - truth| once the arc has its first increment
     int slips = 0;        // whole-cycle steps in that error
     int emits = 0;        // emits checked
+    int arcs = 0;         // arc ids seen
 };
+
+// Zero records (bladeRFInput's fill for lost samples): @p len of every BLANK_EVERY after record
+// 100, at phases that cover every quadrant.
+constexpr int BLANK_EVERY = 300;
+bool blank(int k, int len) {
+    return len > 0 && k > 100 && k % BLANK_EVERY < len;
+}
 
 // One pilot PRN through a full-cycle combiner: unit prompt at phase(k) plus complex noise of
 // @p sigma per component. The ADR is the commanded sum less the prompt's phase change since the
-// arc's first record (record 1: record 0 has no predecessor).
-Result run(int sum_records, double sigma, int n) {
+// arc's first record (record 1: record 0 has no predecessor). @p blank_len zero records per
+// BLANK_EVERY (see blank()); the error is not checked over a zero run and the blocks after it.
+Result run(int sum_records, double sigma, int n, int blank_len = 0) {
     kotekan::Config config;
     config.update_config(json{{"log_level", "warn"},
                               {"c",
@@ -67,9 +76,12 @@ Result run(int sum_records, double sigma, int n) {
     std::normal_distribution<double> g;
     Result r;
     long prev_cycles = 0;
+    int last_arc = -1;
     for (int k = 0; k < n; ++k) {
         std::fill(rec.begin(), rec.end(), 0.0f);
-        const cd a = std::polar(1.0, 2.0 * M_PI * phase(k)) + sigma * cd(g(rng), g(rng));
+        cd a = std::polar(1.0, 2.0 * M_PI * phase(k)) + sigma * cd(g(rng), g(rng));
+        if (blank(k, blank_len))
+            a = 0.0;
         rec[gnss::REC_PRN] = 5.0f;
         rec[gnss::REC_P_RE] = (float)a.real();
         rec[gnss::REC_P_IM] = (float)a.imag();
@@ -83,8 +95,14 @@ Result run(int sum_records, double sigma, int n) {
         chain.emit(out.data());
         const json row = status({}).at(0);
         const int ke = (int)std::lround((row.at("utc").get<double>() - T0) / DT);
+        const int arc = row.at("adr_arc").get<int>();
+        if (arc != last_arc && arc > 0)
+            r.arcs++;
+        last_arc = arc;
         if (ke < 1 + 2 * sum_records)
             continue; // the arc's first block has not closed
+        if (blank_len > 0 && ke > 100 && ke % BLANK_EVERY < blank_len + 2 * sum_records)
+            continue; // the residual across the zero run is not measured yet
         const double truth = DCMD * (ke - 1) - (phase(ke) - phase(1));
         const double err = row.at("adr_cycles").get<double>() - truth;
         const long cycles = std::lround(err);
@@ -121,6 +139,27 @@ BOOST_AUTO_TEST_CASE(block_sum_holds_where_single_records_slip) {
     BOOST_TEST_MESSAGE("slips: 1 record " << one.slips << ", 4 records " << four.slips);
     BOOST_CHECK_GE(one.slips, 10);
     BOOST_CHECK_EQUAL(four.slips, 0);
+}
+
+// 24 zero records (a 25 ms dropout) every 300: the arc spans each run without a slip. arg() of a
+// product with a zero record reads its zeros' signs, half a cycle for a phasor in the third
+// quadrant, which slipped some arcs by half a cycle at every dropout.
+BOOST_AUTO_TEST_CASE(adr_spans_zero_records) {
+    for (int sum_records : {1, 4}) {
+        const Result r = run(sum_records, 0.0, 4000, 24);
+        BOOST_TEST_MESSAGE("sum_records " << sum_records << ": err_max " << r.err_max);
+        BOOST_CHECK_GT(r.emits, 500);
+        BOOST_CHECK_EQUAL(r.arcs, 1);
+        BOOST_CHECK_LT(r.err_max, sum_records > 1 ? 0.03 : 1e-4);
+    }
+}
+
+// 60 zero records outlast ADR_MAX_GAP_S: the arc breaks at each run.
+BOOST_AUTO_TEST_CASE(adr_breaks_on_a_long_zero_run) {
+    for (int sum_records : {1, 4}) {
+        const Result r = run(sum_records, 0.0, 1000, 60);
+        BOOST_CHECK_EQUAL(r.arcs, 1 + 3); // runs at 300, 600, 900
+    }
 }
 
 // The input stage notes a zero-filled run at record 100's first sample: the chain writes its ring
