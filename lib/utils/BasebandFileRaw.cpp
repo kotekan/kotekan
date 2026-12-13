@@ -66,6 +66,10 @@ bool BasebandFileRaw::close() {
         ERROR("Failed to sync file {:s}.data: {:s}", name, strerror(errno));
         complete = false;
     }
+#ifdef __linux__
+    // A dump is not read back here: do not keep it in the page cache
+    posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+#endif
     if (::close(fd) < 0) {
         ERROR("Failed to close file {:s}.data: {:s}", name, strerror(errno));
         complete = false;
@@ -156,15 +160,13 @@ bool BasebandFileRaw::write_at(const char* bytes, const size_t size, const uint6
 bool BasebandFileRaw::start_writeout(const uint64_t offset, const uint64_t size) {
 #ifdef __linux__
     // Start to write the frames out and do not wait for them: on a network file system the
-    // wait is a round trip to the server for each write. Then drop the pages of the file
-    // that are written out, so that a dump does not fill the page cache.
+    // wait is a round trip to the server for each write. The pages are dropped at close:
+    // on NFS, dropping them here makes each write wait for a COMMIT.
     if (sync_file_range(fd, offset, size, SYNC_FILE_RANGE_WRITE) < 0) {
         ERROR("Failed to start the write-out of file {:s}.data: {:s}", name, strerror(errno));
         write_failed = true;
         return false;
     }
-    if (offset > 0)
-        posix_fadvise(fd, 0, offset, POSIX_FADV_DONTNEED);
 #else
     (void)offset;
     (void)size;
