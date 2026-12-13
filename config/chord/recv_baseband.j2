@@ -89,11 +89,12 @@ buffer_recv_baseband_beams:
     drop_frames: false
     connection_timeout: 600
 
-# Files as above, under beams/triggered:
-# baseband_raw_<event_id>/baseband_<event_id>_<freq_id>.data, each frame as its
-# BasebandMetadata, which names the beam, followed by the beam. The frames of a dump's beams
-# follow one another in the file of a frequency. The writer takes the bytes of a time sample
-# from num_elements: 4 for a beam.
+# One file per event, under beams/triggered: baseband_raw_<event_id>/baseband_<event_id>_0.data
+# (frequencies_per_file is above every freq_id). Each frame is its BasebandMetadata, which
+# names the frequency and the beam, followed by the beam; frames are in the order they
+# arrive. A file per frequency would be 7424 files for an 8-node dump, about 11 ms each to
+# create, sync and close on cs00. The writer takes the bytes of a time sample from
+# num_elements: 4 for a beam.
 write_baseband_beams:
     kotekan_stage: BasebandWriter
     log_level: info
@@ -101,3 +102,4 @@ write_baseband_beams:
     root_path: /mnt/cs00/data/beams/triggered
     samples_per_data_set: {{ bb_dump_samples_per_frame }}
     num_elements: 4
+    frequencies_per_file: 8192
