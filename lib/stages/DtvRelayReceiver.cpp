@@ -727,15 +727,22 @@ void DtvRelayReceiver::network_loop() {
     for (const int s : sockets)
         fds.push_back({s, POLLIN, 0});
     uint8_t raw[256];
+    bool warned = false;
     while (!network_stop) {
         if (poll(fds.data(), fds.size(), 200) <= 0)
             continue;
         for (const auto& fd : fds) {
-            ssize_t n;
+            ssize_t n = 0;
             while (!network_stop && (n = recv(fd.fd, raw, sizeof(raw), 0)) >= 0) {
                 const auto reason = receiver->packet(raw, n, monotonic_seconds());
                 if (!reason.empty())
                     refused_metric.labels({reason}).inc();
+            }
+            if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                if (!warned)
+                    WARN("DtvRelayReceiver: recv failed: {:s}", strerror(errno));
+                warned = true;
+                refused_metric.labels({"recv_error"}).inc();
             }
         }
     }

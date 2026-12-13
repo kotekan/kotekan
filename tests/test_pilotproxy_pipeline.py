@@ -410,6 +410,48 @@ def test_pathfinder_relay_unicast():
         assert "relay_fanout" not in receiver
 
 
+def test_chime_relay_unicast():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chime"))
+    template = env.get_template("chime_upgrade_2numa.j2")
+    multicast = dict(RELAY_UNICAST, dtv_enabled=True)
+    del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
+    multicast = yaml.safe_load(template.render(**multicast))
+    config = yaml.safe_load(template.render(dtv_enabled=True, **RELAY_UNICAST))
+    for numa in ("numa_0", "numa_1"):
+        assert "relay_multicast" not in multicast[numa]["receive_dtv_relay"]
+        assert "relay_multicast" not in multicast[numa]["send_dtv_relay"]
+        assert "relay_fanout" not in multicast[numa]["send_dtv_relay"]
+        sender = config[numa]["send_dtv_relay"]
+        assert sender["relay_multicast"] is False
+        assert sender["relay_fanout"] == {"29": ["10.10.0.2"]}
+        receiver = config[numa]["receive_dtv_relay"]
+        assert receiver["relay_multicast"] is False
+        assert receiver["relay_sister_freq_ids"] == [2870]
+        assert "relay_fanout" not in receiver
+
+
+GATE_ONLY = {
+    "pathfinder": ("config/chord", "pathfinder.j2", {}),
+    "chime": ("config/chime", "chime_upgrade_2numa.j2", {"dtv_enabled": True}),
+    "fengine": ("config/fengine", "chord.j2", {"dtv_apply_mask": True}),
+}
+
+
+@pytest.mark.parametrize("site", sorted(GATE_ONLY))
+def test_gate_without_relay(site):
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    directory, name, settings = GATE_ONLY[site]
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
+    config = yaml.safe_load(env.get_template(name).render(dtv_gate=True, **settings))
+    # DtvRfiMask writes each gate buffer and N2Accumulate reads it, with no relay between
+    written = sorted(_values(config, "out_dtv_gate_buf"))
+    assert written and written == sorted(_values(config, "in_dtv_gate_buf"))
+    assert not [s for s in _values(config, "kotekan_stage") if s.startswith("DtvRelay")]
+
+
 def test_pathfinder_relay_unicast_check_config():
     pytest.importorskip("jinja2")
     from kotekan import runner

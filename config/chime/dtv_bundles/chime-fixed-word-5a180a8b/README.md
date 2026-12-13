@@ -18,7 +18,7 @@ pilot-proxy bind-fixed-words --bundle-dir exported --words projects/chime_atsc/f
 pilot-proxy validate-runtime-weight-bundle --bundle-dir bound
 ```
 
-The weights and pilot profiles of these six channels are byte-identical to those of `chime-first-56005bb7` (kotekan#1880). Only the contract (core 6.0.0) and the words differ.
+The weights and pilot profiles of these six channels are byte-identical to those of the bundle added in kotekan#1880. Only the contract (core 6.0.0) and the words differ.
 
 ## Words
 

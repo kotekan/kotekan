@@ -239,7 +239,8 @@ private:
  * @conf relay_mask_control      Bool. Relay and gate the control, channel 37, like a calibrated
  *       channel (default false). Set it with DtvRfiMask's mask_control, on every node.
  * @conf detector_permanent_freq_ids List of int. Optional: the detector's list on this node,
- *       which must be P restricted to the node's bins.
+ *       which must be P restricted to the node's bins. Unset, nothing is checked; no site
+ *       template sets it.
  * @conf relay_sister_freq_ids   List of int. Optional: the only bins that wait for the relay.
  *       Every other bin keeps the local gate byte, as without the relay, and only the groups of
  *       channels with a listed bin are joined. Unset, every bin of a relayed channel waits.
@@ -273,7 +274,7 @@ private:
  *         Channel-frames released, by code: kept, dtv, no_decision, gap, timeout,
  *         queue_end, link_down, epoch, off.
  * @metric kotekan_dtvrelayreceiver_refused_packets_total{reason}
- *         format, epoch, hash, channel or ahead.
+ *         format, epoch, hash, channel, ahead, or recv_error for a failed receive.
  * @metric kotekan_dtvrelayreceiver_late_decisions_total
  *         Decisions that arrived for frames already masked by a rule.
  * @metric kotekan_dtvrelayreceiver_link_down{channel}  1 while the channel is in link-down.
