@@ -21,6 +21,7 @@ Base: `develop` at `5df58af6b`.
 | #2018 | `jbm/bb-stokes` | `ffe3b3519` | 2026-12-11 | 2026-12-12 | cudaBasebandBeamPower: four polarization products in place of the summed power; sumBBBeamPower: one frame per beam with its own cadence, truncation and write switch (`/updatable_config/bb_beam_outputs`), `beam_id` in chordMetadata and in its byte format |
 | #2019 | `jbm/bb-fixed-pointing` | `b2356c958` | 2026-12-11 | 2026-12-12 | setBBBeams: a tracking beam can have a fixed pointing (`az_deg`, `el_deg`); choco's tracking job sends them |
 | #2022 | `jbm/bb-beam-dump` | `6e112ae5f` | 2026-12-11 | 2026-12-12 | basebandBeamReadout: a dump request with `beamformed` gives the beams, read from a host ring of the GPU's beams; open requests overlap, a dump is best effort, and the readout waits up to `max_request_ahead_s` for samples ahead of the ring. The PR was rewritten on 2026-12-12: `chord` no longer carries its `basebandDumpBeamformer` |
+| #2024 | `jbm/bb-dump-write` | `5e5fd251b` | 2026-12-13 | 2026-12-13 | BasebandFileRaw: no wait for each frame to reach the disk, and each file's frames written in groups of up to 512 KiB; a dump of baseband beams was written to cs00 at 3 MB/s |
 | #1984 | `jbm/eigen-baseline-mask` | `c31210990` | 2026-12-03 | 2026-12-11 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
