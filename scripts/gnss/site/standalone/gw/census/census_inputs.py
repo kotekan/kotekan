@@ -582,3 +582,44 @@ def elements_path(t_unix, site_dir, vm_dir):
     """The newest OMM CSV fetched at or before t_unix in either cache (the site's or the VM's)."""
     cand = [p for u, p in omm_sets(site_dir, vm_dir) if u <= t_unix]
     return cand[-1] if cand else None
+
+
+def decoded_window(path, t0, t1):
+    """{code: [(t_unix, page, sow, payload bits)]} of the decoded-subframe log (gw_nav_table --log,
+    appended in time order) with t_unix in [t0, t1]: a binary search on byte offsets, then a read
+    from there. {} when the log is missing."""
+    out = {}
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return out
+    with fh:
+        fh.seek(0, 2)
+        lo, hi = 0, fh.tell()
+        while hi - lo > 65536:
+            mid = (lo + hi) // 2
+            fh.seek(mid)
+            fh.readline()
+            try:
+                t = json.loads(fh.readline())["t_unix"]
+            except (ValueError, KeyError):
+                t = None
+            if t is not None and t >= t0:
+                hi = mid
+            else:
+                lo = mid
+        fh.seek(lo)
+        if lo:
+            fh.readline()
+        for line in fh:
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            t = d.get("t_unix", 0.0)
+            if t > t1:
+                break
+            if t >= t0:
+                bits = np.frombuffer(d["payload"].encode(), dtype=np.uint8) - 48
+                out.setdefault(int(d["prn"]), []).append((t, int(d["page"]), int(d["sow"]), bits))
+    return out

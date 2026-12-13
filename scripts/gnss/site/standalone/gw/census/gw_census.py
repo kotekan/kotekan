@@ -68,6 +68,9 @@ GATE_SWITCH_MIN = 2  # switch latitudes (gate_crossing edges) before a gate is l
 THETA_POP_MIN = 10
 THETA_POP_TOL_US = 1.0
 PROVISIONAL_RE = re.compile(r"\bOBJECT\b")  # catalogue placeholder names ('GUOWANG-30 OBJECT C')
+# A track is its sender's whose position a broadcast issue decoded during it puts this close (gw_nav_table's
+# MATCH_M; 6146 of 6208 consistent issues 12-09..12-13 lay within 2 km of their sender, the rest were stale sets).
+ATTRIB_M = 20e3
 SLOT_RULE_TIMEOUT_S = 240  # the slot rule takes 0.6 s (12-09); the unit's TimeoutStartSec is 600
 
 
@@ -396,9 +399,11 @@ class Census:
     def attribute(self, t_lo, t_hi, holders, sats, cat_of, geo, gt, now):
         """{name: [rows]}: each PRN's locked rows in [t_lo, t_hi] given to its holders by Doppler
         (gw_pass_fit.satellite_passes); rows matching no holder, in runs of TRACK_MIN_S that ended
-        since u_done, are tested against every object in the sky (foreign)."""
+        since u_done, go to the sender the broadcast issues decoded during them name, else are tested
+        against every object in the sky by Doppler (foreign)."""
         R_all = self.buf["rows"]
         out = {}
+        dec = I.decoded_window(os.path.join(self.a.run_dir, "gw", "decoded.jsonl"), t_lo, t_hi)
         m = (R_all["t"] >= t_lo) & (R_all["t"] <= t_hi) & ~np.isin(R_all["prn"], I.PROBE_PRNS)
         for prn in np.unique(R_all["prn"][m]):
             R = I.select_rows(R_all, m & (R_all["prn"] == prn))
@@ -414,17 +419,78 @@ class Census:
                     used[idx] = True
                     out.setdefault(name, []).append(dict(prn=int(prn), t=R["t"][idx], cn0=R["cn0_prompt_dbhz"][idx],
                                                          dop=R["dop_rec_hz"][idx]))
-            self.foreign(int(prn), R, ~used, sats, cat_of, geo, gt, now)
+            for name, idx in self.foreign(int(prn), R, ~used, sats, cat_of, geo, gt, now, dec.get(int(prn), []),
+                                          holders.get(int(prn), ())):
+                out.setdefault(name, []).append(dict(prn=int(prn), t=R["t"][idx], cn0=R["cn0_prompt_dbhz"][idx],
+                                                     dop=R["dop_rec_hz"][idx]))
         return out
 
-    def foreign(self, prn, R, free, sats, cat_of, geo, gt, now):
+    def issue_senders(self, lines, t0, t1, sats, name_of, geo, gt):
+        """{name: n issues} of the catalogue objects that the broadcast issues among lines (one code's
+        decoded subframes) whose pages were all decoded in [t0, t1] put within ATTRIB_M of where
+        they say they are (either shell). Fill pages carry no orbit; a mis-dated issue (toe outside
+        the window) is skipped."""
+        import guowang1202_nav as gn
+        import guowang_passes as gp
+        from skyfield.framelib import itrs
+
+        eph = gn.Ephemeris(shell=50)
+        for tu, page, sow, bits in lines:
+            if t0 <= tu <= t1 and not G.is_fill((bits, page)):
+                eph.add(gn.Subframe(0, 1, page, sow, bits))
+        out = {}
+        for toe in sorted(eph.pages):
+            if not all(k in eph.pages[toe] for k in (1, 2, 3, 4)):
+                continue
+            w = eph.words(toe)
+            u = G.gpst_bdt(int(w["week"]), toe) - G.GPS_UTC + G.GPS_EPOCH
+            if not t0 - 900.0 <= u <= t1 + 900.0:
+                continue
+            P = [gn.Ephemeris(shell=sh).position(w, toe) for sh in gn.SHELL]
+            k = int(np.clip(np.searchsorted(gt, u), 0, len(gt) - 1))
+            tt = gp.ts_unix(G.ts(), [u])
+            best = None
+            for cat, L in geo.items():
+                if L["el"][k] < -5.0 or cat not in sats:
+                    continue
+                q = sats[cat].at(tt).frame_xyz(itrs).m[:, 0]
+                d = min(float(np.linalg.norm(p - q)) for p in P)
+                if d < ATTRIB_M and (best is None or d < best[0]):
+                    best = (d, cat)
+            if best is not None:
+                n = name_of.get(best[1], str(best[1]))
+                out[n] = out.get(n, 0) + 1
+        return out
+
+    def foreign(self, prn, R, free, sats, cat_of, geo, gt, now, lines=(), holders=()):
+        """Rows of prn matching no holder by Doppler, in runs of TRACK_MIN_S that ended since u_done: a run
+        goes to the sender its decoded broadcast issues name (issue_senders): returned as [(name, row
+        indices)] when that is a holder of the code (its elements too far off for the Doppler match:
+        DIGUI-138's 12-08 set, 0.75 s along track by 12-13), else an unexpected_sender event; a run with no
+        issue is tested against every object in the sky by Doppler."""
         idx = np.where(free)[0]
+        held = []
         if not len(idx):
-            return
+            return held
         name_of = {c: n for n, c in cat_of.items()}
         for g in np.split(idx, np.where(np.diff(R["t"][idx]) > G.SPLIT_GAP_S)[0] + 1):
             t = R["t"][g]
             if t[-1] - t[0] < K.TRACK_MIN_S or len(g) < K.TRACK_MIN_ROWS or not self.st["u_done"] <= t[-1] < self.t_b:
+                continue
+            span = "%s-%s %d rows" % (short(t[0]), hms(t[-1]), len(g))
+            by_issue = self.issue_senders(lines, t[0], t[-1], sats, name_of, geo, gt) if len(lines) else {}
+            if by_issue:
+                name = max(by_issue, key=by_issue.get)
+                if name in holders:
+                    held.append((name, g))
+                    self.event(now, "holder_by_issue", name, prn=prn, track=span, issues=by_issue)
+                    continue
+                self.st["foreign"].append(dict(prn=prn, t0=float(t[0]), t1=float(t[-1]), n=int(len(g)), names=[name],
+                                               by="issue"))
+                self.event(now, "unexpected_sender", name, prn=prn, track=span, by="issue", issues=by_issue)
+                s = self.st["sats"].get(name)
+                if s is not None:
+                    s["unexpected"] = (s["unexpected"] + [[float(t[0]), prn, "site"]])[-8:]
                 continue
             k = int(np.clip(np.searchsorted(gt, 0.5 * (t[0] + t[-1])), 0, len(gt) - 1))
             cats = []
@@ -435,7 +501,6 @@ class Census:
                         cats.append(cat)
             names = [name_of.get(c, str(c)) for c in cats]
             self.st["foreign"].append(dict(prn=prn, t0=float(t[0]), t1=float(t[-1]), n=int(len(g)), names=names))
-            span = "%s-%s %d rows" % (short(t[0]), hms(t[-1]), len(g))
             if len(names) == 1:
                 self.event(now, "unexpected_sender", names[0], prn=prn, track=span)
                 s = self.st["sats"].get(names[0])
@@ -443,6 +508,7 @@ class Census:
                     s["unexpected"] = (s["unexpected"] + [[float(t[0]), prn, "site"]])[-8:]
             else:
                 self.event(now, "ambiguous_track" if names else "unknown_track", None, prn=prn, sats=names or None, track=span)
+        return held
 
     # ------------------------------------------------------------------ model
     def update_eta(self, h, acquire_snr):

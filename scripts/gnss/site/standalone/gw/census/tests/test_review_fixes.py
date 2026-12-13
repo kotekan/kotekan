@@ -349,5 +349,65 @@ class OmmSetsTest(unittest.TestCase):
         self.assertTrue(p.startswith(a))  # the same fetch in both: the site's copy
 
 
+DECODED_269 = os.path.join(HERE, "fixtures", "decoded_269.jsonl")
+TOE_269 = 1796855996.0  # 12-09 21:59:56Z: an issue of DIGUI-132 (67240, code 269), 58 m from its TLE
+OMM_269 = os.path.join(HERE, "fixtures", "omm_269")  # the 12-09 16:25Z set's DIGUI-132 and the four above
+
+
+class IssueSenderTest(unittest.TestCase):
+    """issue_senders() on decoded pages of code 269 and the 12-09 16:25Z elements; foreign()'s routing."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.empty = tempfile.mkdtemp()
+        cls.c = T.census(tempfile.mkdtemp(), "--omm-dir", OMM_269, "--vm-omm-dir", cls.empty)
+        _, cls.sats = cls.c.elements(P("2026-12-10T00:00:00"))
+        cls.name_of = {67240: "DIGUI-132", 67065: "DIGUI-125", 67063: "DIGUI-123", 66412: "DIGUI-96",
+                       65173: "DIGUI-67"}
+        cls.gt = np.arange(TOE_269 - 900.0, TOE_269 + 900.0, 10.0)
+        cls.geo = K.sample(cls.sats, cls.gt, K.site_frame())
+        cls.lines = I.decoded_window(DECODED_269, TOE_269 - 400.0, TOE_269 + 400.0)[269]
+
+    def test_the_log_window_reads_only_its_times(self):
+        w = I.decoded_window(DECODED_269, TOE_269, TOE_269 + 60.0)[269]
+        self.assertTrue(w and all(TOE_269 <= x[0] <= TOE_269 + 60.0 for x in w))
+        self.assertEqual(I.decoded_window(DECODED_269 + ".missing", 0.0, 1e10), {})
+
+    def test_a_decoded_issue_names_its_sender(self):
+        got = self.c.issue_senders(self.lines, TOE_269 - 400.0, TOE_269 + 400.0, self.sats, self.name_of, self.geo,
+                                   self.gt)
+        self.assertEqual(list(got), ["DIGUI-132"])
+
+    def test_no_object_near_the_issue_names_no_one(self):
+        sats = {c: s for c, s in self.sats.items() if c != 67240}
+        got = self.c.issue_senders(self.lines, TOE_269 - 400.0, TOE_269 + 400.0, sats, self.name_of, self.geo,
+                                   self.gt)
+        self.assertEqual(got, {})
+
+    def routed(self, holders, by_issue):
+        c = T.census(tempfile.mkdtemp(), "--omm-dir", OMM_269, "--vm-omm-dir", self.empty)
+        c.st["sats"].update({"DIGUI-132": S.bootstrap("DIGUI-132", 67240, None)})
+        t = TOE_269 + np.arange(300.0)
+        R = dict(t=t, dop_rec_hz=np.zeros(300), cn0_prompt_dbhz=np.full(300, 45.0))
+        c.st["u_done"], c.t_b = t[0], t[-1] + 1.0
+        c.events = []
+        c.issue_senders = lambda *a: by_issue
+        held = c.foreign(269, R, np.ones(300, bool), self.sats, {"DIGUI-132": 67240}, self.geo, self.gt, T.NOW,
+                         [(0.0, 1, 0, None)], holders)
+        return c, held
+
+    def test_a_holder_named_by_its_issues_gets_the_track(self):
+        c, held = self.routed(("DIGUI-132",), {"DIGUI-132": 2})
+        self.assertEqual([(n, len(g)) for n, g in held], [("DIGUI-132", 300)])
+        self.assertEqual([e["kind"] for e in c.events], ["holder_by_issue"])
+        self.assertEqual(c.st["foreign"], [])
+
+    def test_another_object_named_by_its_issues_is_an_unexpected_sender(self):
+        c, held = self.routed(("DIGUI-96",), {"DIGUI-132": 2})
+        self.assertEqual(held, [])
+        self.assertEqual([(e["kind"], e["sat"], e["by"]) for e in c.events], [("unexpected_sender", "DIGUI-132", "issue")])
+        self.assertEqual(c.st["foreign"][0]["names"], ["DIGUI-132"])
+
+
 if __name__ == "__main__":
     unittest.main()
