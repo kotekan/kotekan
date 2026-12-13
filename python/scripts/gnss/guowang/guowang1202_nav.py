@@ -238,12 +238,11 @@ class Ephemeris:
         v[k][0] += 1
         v[k][1] = sf.payload
         self.pages.setdefault(toe, {})[sf.page] = max(v.values(), key=lambda c: c[0])[1]
-
-    def forget(self, before):
-        """Drop the issues before `before`."""
-        for d in (self.pages, self.versions, self.nearest):
-            for t in [t for t in d if t < before]:
-                del d[t]
+        # Issues a caller dropped from pages leave the other maps too.
+        if len(self.versions) > len(self.pages):
+            for d in (self.versions, self.nearest):
+                for t in [t for t in d if t not in self.pages]:
+                    del d[t]
 
     def _complete(self, toe):
         return all(k in self.pages.get(toe, {}) for k in (1, 2, 3, 4))
@@ -413,6 +412,9 @@ def _selftest():
 
     assert off(eph._words(eph.pages[300300], 300300)) > 500
     assert off(eph.words(300300)) < 1.0
+    del eph.pages[300000]
+    eph.add(Subframe(0, 1, 1, 300312, issue(1.0)[1]))
+    assert 300000 not in eph.versions and 300000 not in eph.nearest
     print(
         "guowang1202_nav self-test OK: 6/6 subframes through noise and an inverted stream"
     )

@@ -618,7 +618,8 @@ def main():
             )
         # Forget subframes and issues more than 20 minutes old.
         for prn in ephs:
-            ephs[prn].forget(now_sow - 1200)
+            for toe in [t for t in ephs[prn].pages if t < now_sow - 1200]:
+                del ephs[prn].pages[toe]
         seen = {k for k in seen if k[1] >= now_sow - 1200}
         time.sleep(a.every)
 
