@@ -34,4 +34,5 @@ The PR branches carry the site config they need, so config/chord in `chord` is `
 | `004bcbd8d` | `config/chord/{bb,telescope,pathfinder,recv}.j2` | recv1 writes the beam products below `/mnt/cs00/data/beams` (`incoherent_search`, `tracking`, `fixed`, `pointing`); a second `sumBBBeamPower` with `/updatable_config/bb_fixed_outputs` sends the beams with a fixed pointing to their own port and directory |
 | `4025c240f` | `config/chord/{telescope,pathfinder,bb,dtv,incoherent}.j2` | The X-engines send to recv1 and the baseband receiver at their 25 GbE data-network addresses (`recv_ip` 10.225.0.51, `baseband_recv_ip` 10.225.0.49 in `telescope.j2`) |
 | `7ea202789` | `config/chord/{pathfinder,recv}.j2` | N2AutoSpectrum reads the subset N2; the X-engines no longer send the full N2 |
+| `5d4dfe65a` | `config/chord/recv.j2` | `join_timeout` 300 s on `hdf5_N2_write_subset`, which finalizes its open file on exit (~115 s) |
 | `838828e36` | `lib/stages/N2AutoSpectrum.{cpp,hpp}`, `tests/boost/test_N2AutoSpectrum.cpp` | N2AutoSpectrum leaves the Missing elements' columns NaN for a DishInputs input; chord-only by choice, no PR to `develop` |
