@@ -3,10 +3,10 @@
 CHORD would apply to the table's TLE record over the next --horizon-s, with that horizon's sigma.
 
 The same fit as gw_pass_feed (gw_pass_fit: theta - theta_lib = clk_off + dt * rdot_i / c over the
-pass's rows, with the previous pass as a prior), but run every second on the rows so far and gated
-on the predicted error over the horizon alone: a correction refreshed every second only has to hold
-for the next few seconds, and that is good to ~0.01-0.05 us within tens of full-precision rows
-(kotekan.fp1), long before clk_off and dt separate.
+pass's rows and their carrier Doppler, with the previous pass as a prior), but run every second on the
+rows so far and gated on the predicted error over the horizon alone: a correction refreshed every
+second only has to hold for the next few seconds, and that is good to ~0.01-0.05 us within tens of
+full-precision rows (kotekan.fp1), long before clk_off and dt separate.
 
 The receiver clock comes from 5 s bins of the GPS L5/L2C code residuals, as gw_pass_fit.rx_clock,
 extrapolated along the newest segment's line for at most CLK_EXTRAP_S past its last bin. The priors
@@ -215,7 +215,8 @@ class Stream(F.Feed):
                  prn=int(code), name=name, catnum=cat,
                  tle_epoch_gpst=round(G.tle_epoch_unix(sat) - G.GPS_EPOCH + G.GPS_UTC, 3),
                  first_lock_gpst=round(P["first_lock"] - G.GPS_EPOCH + G.GPS_UTC, 1),
-                 n_rows=int(f["n_rows"]), model=f["model"], prior=bool(prior), theta_lib_us=float(P["th_lib"]),
+                 n_rows=int(f["n_rows"]), n_dop=int(f.get("n_dop", 0)), model=f["model"], prior=bool(prior),
+                 theta_lib_us=float(P["th_lib"]),
                  clk_off_us=round(f["clk_off_us"], 4), dt_s=round(f["dt_s"], 5),
                  horizon_s=self.a.horizon_s, sig_h_us=round(sig, 4), rx_const_us=ref)
         if ref is not None:
@@ -253,7 +254,9 @@ def main():
     ap.add_argument("--every-s", type=float, default=1.0)
     ap.add_argument("--omm-dir", default=F.VM_OMM_DIR, help="the element sets (the VM table builder's)")
     ap.add_argument("--clock-offset-us", type=float, default=G.CLOCK_OFFSET_US)
+    ap.add_argument("--no-doppler", action="store_true", help="theta rows only (gw_pass_fit.DOPPLER off)")
     a = ap.parse_args()
+    G.DOPPLER = not a.no_doppler
     a.out, a.gate_us = None, None  # Feed's file-output fields, unused here
     G.elements_at = F.newest_elements(a.omm_dir)
     G.CLOCK_OFFSET_US = a.clock_offset_us

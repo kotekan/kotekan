@@ -33,6 +33,14 @@ along_dt_s, an inertial shift; u . v_ecef is off by up to ~300 m/s), each row we
 sigma^2 = FLOOR^2 + qb^2 / 3 (qb the float32-Doppler bound, live_theta.py). Two variants are
 fitted for comparison: + dR * u.rhat / c, and + a clock rate.
 
+The clk_dt fit also takes each row's carrier Doppler (DOPPLER; --no-doppler for theta alone): the
+measured Doppler dop_rec_hz - carrier_hz_resid less the TLE's, -f_c/c * rdot / (1 + rdot_i/c), is
+f0 + dt * d/dt(-f_c/c * rdot_i), with f0 the pass's frequency offset (a prior 0 +- F0_PRIOR_HZ),
+at DOP_SIG_HZ per row. clk_off and dt separate only as rdot_i turns, f0 and dt as soon as the
+Doppler rate changes. A search-driven row's dop_rec_hz is the table's, and carrier_hz_resid the
+carrier measured against it: doppler_rows takes such rows only with DOP_SEARCH_ROWS. dop_rec_hz is
+float32: at GuoWang's 23 kHz its spacing is 0.002 Hz.
+
 Validation against the broadcast orbits: every issue in decoded.jsonl (four pages, not a fill
 sender) matched to its satellite and shell as gw_nav_table.sender does gives, inside its arc, the
 arrival the table's arc predicts (clock af0 + af1 (t - toc) plus --clock-offset-us 0.47). The
@@ -104,10 +112,14 @@ def t_of(line):
 # --------------------------------------------------------------------------- rows
 
 
+# search_snr marks a row the search drove (doppler_rows)
+ROW_KEYS = ("t", "rec_hop", "cp_rec_chips", "dop_rec_hz", "doppler_hz", "carrier_hz_resid", "cn0_prompt_dbhz",
+            "cn0_coh_dbhz", "sat_clk_s", "dll_disc", "search_snr")
+
+
 def load_gw_rows(path, t0, t1):
     """Locked gw_1202 rows in [t0, t1) as {prn: dict of arrays}."""
-    keys = ("t", "rec_hop", "cp_rec_chips", "dop_rec_hz", "doppler_hz", "carrier_hz_resid", "cn0_prompt_dbhz",
-            "cn0_coh_dbhz", "sat_clk_s", "dll_disc")
+    keys = ROW_KEYS
     per = {}
     with open(path) as f:
         for line in f:
@@ -371,6 +383,22 @@ def look(state_fn, g_rx):
                 ur=np.einsum("ij,ij->i", u, rhat), un=np.einsum("ij,ij->i", u, nh), tropo=tropo, p=pr, v=vr)
 
 
+def doppler_tle(state_fn, g_rx, L, h=0.5):
+    """The carrier Doppler (Hz) at reception GPST g_rx, -f_c/c * d(rho)/dt = -f_c/c * rdot / (1 +
+    rdot_i/c) with L = look(state_fn, g_rx), and its partial by along_dt_s (Hz per s),
+    -f_c/c * d(rdot_i)/dt by central difference over +-h s at L's light time."""
+    rx = site()[3]
+    th = W_E * L["rho"] / C
+    rdi = []
+    for s in (h, -h):
+        p, v = state_fn(g_rx + s - L["rho"] / C)
+        pr = rotz(p, -th)
+        d = pr - rx
+        u = d / np.linalg.norm(d, axis=1)[:, None]
+        rdi.append(np.einsum("ij,ij->i", u, rotz(v, -th) + np.cross([0.0, 0.0, W_E], pr)))
+    return -CARR / C * L["rdot"] / (1.0 + L["rdot_i"] / C), -CARR / C * (rdi[0] - rdi[1]) / (2 * h)
+
+
 BORESIGHT = (180.0, 62.70)  # CHORD's dish pointing (guowang_passes.BORESIGHT), az/el deg
 
 
@@ -548,21 +576,33 @@ def arc_clock_s(a, g):
 # --------------------------------------------------------------------------- the fit
 
 
-def wfit(A, y, sig, clip=4.0, iters=5):
-    """Weighted least squares with clipping at clip x the MAD of the normalised residuals:
-    (sol, errors scaled by max(chi, 1), keep, chi, unweighted rms of the kept rows)."""
+def wfit(A, y, sig, clip=4.0, iters=5, blk=None, prior=None):
+    """Weighted least squares with clipping at clip x the MAD of the normalised residuals, each block
+    of rows (blk: 0 theta, 1 Doppler; None: all theta) on its own, and Gaussian priors as pseudo-rows
+    prior = (Ap, yp), already normalised and never clipped. The final solve and the covariance weight
+    each block by 1 / max(chi_b, 1), the priors with the theta block: (sol, errors, keep, chi of the
+    theta block, unweighted rms of the kept theta rows, cov, chi of the Doppler block or None)."""
+    blk = np.zeros(len(y), int) if blk is None else blk
+    Ap, yp = prior if prior is not None else (np.zeros((0, A.shape[1])), np.zeros(0))
     Aw, yw = A / sig[:, None], y / sig
     keep = np.ones(len(y), bool)
     for _ in range(iters):
-        sol, *_ = np.linalg.lstsq(Aw[keep], yw[keep], rcond=None)
+        sol, *_ = np.linalg.lstsq(np.vstack([Aw[keep], Ap]), np.append(yw[keep], yp), rcond=None)
         res = yw - Aw @ sol
-        s = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
-        keep = np.abs(res) < clip * max(s, 1e-6)
-    sol, *_ = np.linalg.lstsq(Aw[keep], yw[keep], rcond=None)
+        for b in np.unique(blk):
+            m = blk == b
+            s = 1.4826 * np.median(np.abs(res[keep & m] - np.median(res[keep & m])))
+            keep[m] = np.abs(res[m]) < clip * max(s, 1e-6)
+    sol, *_ = np.linalg.lstsq(np.vstack([Aw[keep], Ap]), np.append(yw[keep], yp), rcond=None)
     res = yw - Aw @ sol
-    chi = float(res[keep].std())
-    cov = np.linalg.inv(Aw[keep].T @ Aw[keep]) * max(chi, 1.0) ** 2
-    return sol, np.sqrt(np.diag(cov)), keep, chi, float((y - A @ sol)[keep].std()), cov
+    chi = {b: float(res[keep & (blk == b)].std()) if (keep & (blk == b)).any() else 1.0 for b in np.unique(blk)}
+    sc = np.array([max(chi[b], 1.0) for b in blk])
+    c0 = max(chi.get(0, 1.0), 1.0)
+    M = np.vstack([Aw[keep] / sc[keep, None], Ap / c0])
+    sol, *_ = np.linalg.lstsq(M, np.append(yw[keep] / sc[keep], yp / c0), rcond=None)
+    cov = np.linalg.inv(M.T @ M)
+    k0 = keep & (blk == 0)
+    return sol, np.sqrt(np.diag(cov)), keep, chi.get(0, 0.0), float((y - A @ sol)[k0].std()), cov, chi.get(1)
 
 
 MODELS = {"clk_dt": ("clk", "dt"), "clk_dt_dR": ("clk", "dt", "dR"), "clk_dt_rate": ("clk", "dt", "rate")}
@@ -574,28 +614,78 @@ def design(L, t, model, t_ref):
     return np.stack([cols[c] for c in MODELS[model]], 1)
 
 
+# The Doppler block (clk_dt only): each row's measured carrier Doppler less the TLE's (make_pass),
+# dres = f0 + dt * drate, with f0 (Hz) the pass's frequency offset, fitted with the theta rows.
+# DOPPLER = False is the theta-only fit. Per row the Doppler scatters 0.12-0.18 Hz (MAD) about the
+# broadcast arcs' at >= 10 deg (12-12/13); a block chi over 1 widens DOP_SIG_HZ in wfit. f0 against the
+# TLE is -0.2..+0.5 Hz (p10..p90) over whole passes.
+DOPPLER = True
+DOP_MIN_ROWS = 5
+DOP_SIG_HZ = 0.2
+DOP_DLL_MAX = 0.5  # chip: a row with a pegged DLL is not tracking
+DOP_SEARCH_ROWS = True  # carrier_hz_resid measures the carrier on search-driven rows too (12-13 replay: dt 15 ms p50)
+F0_PRIOR_HZ = 1.0  # sigma of a prior f0 = 0, or None for none
+
+
+def stack(P, sel, model):
+    """The rows a fit of `model` takes: the theta rows sel, then (DOPPLER, clk_dt) the Doppler rows
+    among them, with an f0 column: (A, y, sig, blk), blk 0 theta, 1 Doppler."""
+    A = design(P["L"], P["t"], model, P["t_ref"])[sel]
+    y, sig = P["y"][sel], P["sig"][sel]
+    blk = np.zeros(len(y), int)
+    d = sel & P["dok"] if DOPPLER and model == "clk_dt" and "dok" in P else np.zeros(len(P["t"]), bool)
+    if d.sum() < DOP_MIN_ROWS:
+        return A, y, sig, blk
+    Ad = np.zeros((int(d.sum()), A.shape[1] + 1))
+    Ad[:, 1], Ad[:, -1] = P["drate"][d], 1.0
+    A = np.vstack([np.hstack([A, np.zeros((len(y), 1))]), Ad])
+    return (A, np.append(y, P["dres"][d]), np.append(sig, np.full(len(Ad), DOP_SIG_HZ)),
+            np.append(blk, np.ones(len(Ad), int)))
+
+
+def f0_prior(A, blk):
+    """The f0 prior (F0_PRIOR_HZ) as a pseudo-row (Ap, yp) for stack's rows: none without Doppler rows."""
+    if not (blk == 1).any() or F0_PRIOR_HZ is None:
+        return np.zeros((0, A.shape[1])), np.zeros(0)
+    Ap = np.zeros((1, A.shape[1]))
+    Ap[0, -1] = 1.0 / F0_PRIOR_HZ
+    return Ap, np.zeros(1)
+
+
+def doppler_terms(out, sol, e, keep, blk, chi_d):
+    """f0 and the Doppler rows' count and chi into a fit's output."""
+    if (blk == 1).any():
+        out.update(f0_hz=float(sol[-1]), f0_err_hz=float(e[-1]), n_dop=int((keep & (blk == 1)).sum()),
+                   chi_dop=round(chi_d, 2))
+    else:
+        out["n_dop"] = 0
+
+
 def fit_pass(P, model="clk_dt", sel=None):
-    """The pass's terms under `model`: dict(clk_off_us, dt_s, [dR_m], [rate_ns_s], errors, rms_us,
-    chi, n_rows, dt_halves_s, rd_span_mps)."""
+    """The pass's terms under `model`: dict(clk_off_us, dt_s, [dR_m], [rate_ns_s], [f0_hz], errors,
+    rms_us, chi, n_rows, n_dop, dt_halves_s, rd_span_mps)."""
     m = np.ones(len(P["t"]), bool) if sel is None else sel
-    A = design(P["L"], P["t"], model, P["t_ref"])[m]
-    y, sig, t = P["y"][m], P["sig"][m], P["t"][m]
-    sol, e, keep, chi, rms, cov = wfit(A, y, sig)
+    A, y, sig, blk = stack(P, m, model)
+    t = P["t"][m]
+    sol, e, keep, chi, rms, cov, chi_d = wfit(A, y, sig, blk=blk, prior=f0_prior(A, blk))
+    k0 = keep[blk == 0]
     names = MODELS[model]
-    out = dict(model=model, n_rows=int(keep.sum()), n_in=int(m.sum()), chi=round(chi, 2), rms_us=round(rms, 3),
-               fit_window_utc=[iso(t[keep].min()), iso(t[keep].max())])
+    out = dict(model=model, n_rows=int(k0.sum()), n_in=int(m.sum()), chi=round(chi, 2), rms_us=round(rms, 3),
+               fit_window_utc=[iso(t[k0].min()), iso(t[k0].max())])
     unit = {"clk": ("clk_off_us", "clk_err_us"), "dt": ("dt_s", "dt_err_s"), "dR": ("dR_m", "dR_err_m"),
             "rate": ("rate_ns_s", "rate_err_ns_s")}
     for j, nm in enumerate(names):
         out[unit[nm][0]], out[unit[nm][1]] = float(sol[j]), float(e[j])
-    rd = P["L"]["rdot_i"][m][keep]
+    doppler_terms(out, sol, e, keep, blk, chi_d)
+    rd = P["L"]["rdot_i"][m][k0]
     out["rd_span_mps"] = float(np.ptp(rd)) if len(rd) else 0.0
     out["sol"], out["cov"] = sol, cov
-    if keep.sum() >= 60 and model == "clk_dt":
-        mid = np.median(t[keep])
+    if k0.sum() >= 60 and model == "clk_dt":
+        At, yt, st = A[blk == 0][:, :2], y[blk == 0], sig[blk == 0]
+        mid = np.median(t[k0])
         hs = []
-        for h in (keep & (t < mid), keep & (t >= mid)):
-            s, *_ = np.linalg.lstsq(A[h] / sig[h, None], y[h] / sig[h], rcond=None)
+        for h in (k0 & (t < mid), k0 & (t >= mid)):
+            s, *_ = np.linalg.lstsq(At[h] / st[h, None], yt[h] / st[h], rcond=None)
             hs.append(float(s[1]))
         out["dt_halves_s"] = hs
     return out
@@ -603,26 +693,18 @@ def fit_pass(P, model="clk_dt", sel=None):
 
 def fit_prior(P, sel, prior):
     """clk_dt fit of the rows sel with Gaussian priors prior = (clk_us, clk_sig_us, dt_s, dt_sig_s)
-    as two pseudo-rows (never clipped); same output as fit_pass."""
-    A = design(P["L"], P["t"], "clk_dt", P["t_ref"])[sel]
-    y, sig = P["y"][sel], P["sig"][sel]
+    as pseudo-rows (never clipped); same output as fit_pass."""
+    A, y, sig, blk = stack(P, sel, "clk_dt")
     c0, cs, d0, ds = prior
-    Ap = np.array([[1.0 / cs, 0.0], [0.0, 1.0 / ds]])
+    Ap = np.zeros((2, A.shape[1]))
+    Ap[0, 0], Ap[1, 1] = 1.0 / cs, 1.0 / ds
     yp = np.array([c0 / cs, d0 / ds])
-    Aw, yw = A / sig[:, None], y / sig
-    keep = np.ones(len(y), bool)
-    for _ in range(5):
-        sol, *_ = np.linalg.lstsq(np.vstack([Aw[keep], Ap]), np.append(yw[keep], yp), rcond=None)
-        res = yw - Aw @ sol
-        s_ = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
-        keep = np.abs(res) < 4.0 * max(s_, 1e-6)
-    sol, *_ = np.linalg.lstsq(np.vstack([Aw[keep], Ap]), np.append(yw[keep], yp), rcond=None)
-    chi = float((yw - Aw @ sol)[keep].std())
-    M = np.vstack([Aw[keep], Ap])
-    cov = np.linalg.inv(M.T @ M) * max(chi, 1.0) ** 2
-    e = np.sqrt(np.diag(cov))
-    return dict(model="clk_dt", sol=sol, cov=cov, clk_off_us=float(sol[0]), clk_err_us=float(e[0]), dt_s=float(sol[1]),
-                dt_err_s=float(e[1]), n_rows=int(keep.sum()), chi=round(chi, 2))
+    Af, yf = f0_prior(A, blk)
+    sol, e, keep, chi, rms, cov, chi_d = wfit(A, y, sig, blk=blk, prior=(np.vstack([Ap, Af]), np.append(yp, yf)))
+    out = dict(model="clk_dt", sol=sol, cov=cov, clk_off_us=float(sol[0]), clk_err_us=float(e[0]), dt_s=float(sol[1]),
+               dt_err_s=float(e[1]), n_rows=int((keep & (blk == 0)).sum()), chi=round(chi, 2))
+    doppler_terms(out, sol, e, keep, blk, chi_d)
+    return out
 
 
 def along_shift_s(sat_old, sat_new, g):
@@ -640,7 +722,7 @@ def along_shift_s(sat_old, sat_new, g):
 def predict_us(P, f, idx=None):
     """The fit's model of y at the pass's rows (linear in the terms)."""
     A = design(P["L"], P["t"], f["model"], P["t_ref"])
-    v = A @ f["sol"]
+    v = A @ f["sol"][: A.shape[1]]
     return v if idx is None else v[idx]
 
 
@@ -657,8 +739,21 @@ def entry_theta(entry):
     return 0.0 if th is None else float(th)
 
 
+def doppler_rows(R):
+    """The rows whose carrier Doppler is a measurement: the DLL on the code (|dll_disc| under
+    DOP_DLL_MAX) and closed loop (no search_snr), or with DOP_SEARCH_ROWS a search-driven row with a
+    prompt C/N0. dop_rec_hz is the Doppler the record ran (the table's on a search-driven row) and
+    carrier_hz_resid the carrier error measured against it."""
+    closed = ~np.isfinite(R["search_snr"])
+    if DOP_SEARCH_ROWS:
+        closed |= np.isfinite(R["cn0_prompt_dbhz"])
+    return closed & (np.abs(R["dll_disc"]) < DOP_DLL_MAX)
+
+
 def make_pass(R, ck, idx, entry, sat):
-    """The pass's rows with clock, theta and TLE geometry: dict(t, g, tms, y, sig, qb, L, t_ref, el).
+    """The pass's rows with clock, theta and TLE geometry: dict(t, g, tms, y, sig, qb, L, t_ref, el),
+    and the Doppler block's rows: dres (measured carrier Doppler, dop_rec_hz - carrier_hz_resid, less
+    the TLE's), drate (its partial by along_dt_s) and dok (doppler_rows).
     theta is modulo the 2 ms frame, so y = theta - theta_lib carries no 1 ms branch from theta_lib."""
     sub = {k: v[idx] for k, v in R.items()}
     tg, tms, qb, tfr = arrivals(sub, ck[idx])
@@ -671,9 +766,12 @@ def make_pass(R, ck, idx, entry, sat):
     y = wrap_us(y - med, FRAME_US) + med
     t_unix = tg - GPS_UTC + GPS_EPOCH
     keep = L["el"] >= EL_MIN
+    D, dD = doppler_tle(grid.state, tg, L)
     P = dict(t=t_unix[keep], g=tg[keep], tms=tms[keep], y=y[keep], qb=qb[keep], th_lib=th_lib,
              sig=np.sqrt(FLOOR ** 2 + qb[keep] ** 2 / 3), cn0=sub["cn0_prompt_dbhz"][keep],
-             sat_clk_s=sub["sat_clk_s"][keep], dll=sub["dll_disc"][keep])
+             sat_clk_s=sub["sat_clk_s"][keep], dll=sub["dll_disc"][keep],
+             dres=(sub["dop_rec_hz"] - sub["carrier_hz_resid"] - D)[keep], drate=dD[keep])
+    P["dok"] = doppler_rows(sub)[keep] & np.isfinite(P["dres"])
     P["L"] = {k: v[keep] for k, v in L.items()}
     P["el"] = P["L"]["el"]
     P["sep"] = boresight_sep(P["L"]["p"])
@@ -741,7 +839,7 @@ def sigma_pred_max(f, rd):
     if f["model"] != "clk_dt":
         return float("nan")
     a = np.stack([np.ones(len(rd)), K_US * rd], 1)
-    return float(np.sqrt(np.max(np.einsum("ij,jk,ik->i", a, f["cov"], a))))
+    return float(np.sqrt(np.max(np.einsum("ij,jk,ik->i", a, f["cov"][:2, :2], a))))
 
 
 def summarise(f):
@@ -923,7 +1021,7 @@ def run(a):
             v["meas_minus_arc_good_sd_us"] = round(float(np.std(Tg["mma"])), 3)
             sel = np.zeros(len(P["t"]), bool)
             sel[Tg["m"]] = True
-            Pt = dict(P, y=np.zeros(len(P["t"])), sig=np.ones(len(P["t"])))
+            Pt = dict(P, y=np.zeros(len(P["t"])), sig=np.ones(len(P["t"])), dok=np.zeros(len(P["t"]), bool))
             Pt["y"][Tg["m"]] = Tg["y_arc"] + ref
             for mdl, fm in fits.items():
                 ft = fit_pass(Pt, mdl, sel)
@@ -1001,6 +1099,7 @@ def run(a):
             r.pop(k)
     out = dict(schema="gw-pass-fit/0", generated_utc=iso(time.time()), day=day, since_utc=iso(t0), until_utc=iso(t1),
                model="theta - theta_lib = clk_off + dt * rdot_i / c (+ dR * u.rhat / c, + rate * (t - t_ref))",
+               doppler=dict(on=DOPPLER, sig_hz=DOP_SIG_HZ, f0_prior_hz=F0_PRIOR_HZ, search_rows=DOP_SEARCH_ROWS),
                clock_offset_us=CLOCK_OFFSET_US, receiver_constant_meas_minus_arc_us=round(ref, 3),
                issues=len(iss), issues_bad=sorted([list(map(int, b)) for b in bad]),
                floor_us=FLOOR, el_min_deg=EL_MIN,
@@ -1061,7 +1160,11 @@ def main():
     ap.add_argument("--until", default="04:30")
     ap.add_argument("--codes", help="comma list (default: every tracked code)")
     ap.add_argument("--out", default=HERE)
-    return run(ap.parse_args())
+    ap.add_argument("--no-doppler", action="store_true", help="theta rows only (the fit before the Doppler block)")
+    a = ap.parse_args()
+    global DOPPLER
+    DOPPLER = not a.no_doppler
+    return run(a)
 
 
 if __name__ == "__main__":

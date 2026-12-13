@@ -58,8 +58,7 @@ REF_MIN_ROWS = 100
 HEARTBEAT_S = 60.0
 ARCS_EVERY_S = 300.0
 CORR_SIG_MIN_US, CORR_SIG_MAX_US = G.CORR_SIG_MIN_US, G.CORR_SIG_MAX_US
-ROW_KEYS = ("t", "rec_hop", "cp_rec_chips", "dop_rec_hz", "doppler_hz", "carrier_hz_resid", "cn0_prompt_dbhz",
-            "cn0_coh_dbhz", "sat_clk_s", "dll_disc")
+ROW_KEYS = G.ROW_KEYS
 
 
 _elements_at = G.elements_at
@@ -368,7 +367,9 @@ def main():
     ap.add_argument("--clock-offset-us", type=float, default=G.CLOCK_OFFSET_US,
                     help="the table's arc offset (gw_nav_table --clock-offset-us): the terms' convention")
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--no-doppler", action="store_true", help="theta rows only (gw_pass_fit.DOPPLER off)")
     a = ap.parse_args()
+    G.DOPPLER = not a.no_doppler
     G.elements_at = newest_elements(a.omm_dir)
     G.CLOCK_OFFSET_US = a.clock_offset_us  # arc_truth's arc arrivals, so rx_const and the terms follow it
     feed = Feed(a)
