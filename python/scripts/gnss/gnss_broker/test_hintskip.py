@@ -101,10 +101,11 @@ def joint_rate(n_sats, clk_rate, ref_hz=CHIP_HZ):
         deadreckon.joint_read, deadreckon._log_rl = saved
 
 
-def handover(q, clk_sigma_s=0.0, best=None):
+def handover(q, clk_sigma_s=0.0, best=None, integ=None):
     """A model-born PRN 3 turned into a locked, held search seed on a chain with a search, then
-    one dr_seed pass with --hint-skip-dr: (ctx, log lines, the seed's phase before)."""
-    argkw = {"lock_q": 2.2, "hint_skip_dr": True}
+    one dr_seed pass with --hint-skip-dr: (ctx, log lines, the seed's phase before). integ:
+    PRN 3's last integrity residual, chips."""
+    argkw = {"lock_q": 2.2, "hint_skip_dr": True, "dr_max_integrity_chips": 1.0}
     _o, _c, _l, ctx = run_dr_seed(make_rx("fed"), "trk", {3: 0.0, 9: 0.0}, argkw=argkw)
     ctx.dr_state["seeded"].discard(3)
     ctx.cp_held = {3}
@@ -113,6 +114,8 @@ def handover(q, clk_sigma_s=0.0, best=None):
     ctx.hold.q[3] = q
     ctx.dr_state["clk_meas_t"] = ctx.t0
     ctx.drp.pd[("G", 3)]["clk_sigma_s"] = clk_sigma_s
+    if integ is not None:
+        ctx.dr_state["integ"] = {3: (integ, ctx.t0)}
     before = ctx.seeds[3]["code_phase_at_ref_chips"]
     lines = []
     saved = deadreckon._log, deadreckon._log_rl, deadreckon.seed_phase_at_ref
@@ -147,6 +150,13 @@ def handover_checks():
     check(3 not in ctx.dr_state["seeded"], "so does one the model cannot seed")
     ctx, lines, _b = handover(3.0, best={3: (20.0,)})
     check(3 not in ctx.dr_state["seeded"], "and one detected this cycle")
+    ctx, lines, _b = handover(3.0, integ=-4534.06)
+    check(
+        3 not in ctx.dr_state["seeded"] and not any("HANDOVER PRN 3" in m for m in lines),
+        "and one whose search code phase the model misses by more than the integrity bar",
+    )
+    ctx, lines, _b = handover(3.0, integ=0.2)
+    check(3 in ctx.dr_state["seeded"], "one the model agrees with is taken over")
 
 
 def drift_checks():

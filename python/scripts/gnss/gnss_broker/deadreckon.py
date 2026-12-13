@@ -189,10 +189,22 @@ def dr_clock_solve(ctx):
             if _held_s >= ctx.args.dr_solve_refused_rebootstrap_s:
                 # Forced re-bootstrap: clear the clock and leave raw_clk standing, so
                 # dr_clock_quality snaps to this refused median in the same cycle. A re-roll,
-                # not a measurement.
+                # not a measurement. It draws from the satellites a tracker holds locked
+                # when there are any: their offsets are measurements, while a detection the
+                # search pulls out of noise lands anywhere on the code (qzss_l5 12-13: J201
+                # locked, PRN 196's noise drew the clock 4534 chips off, and every handover
+                # then slewed J201 off its code).
+                _locked = [(p, d) for p, d in ctx.drp.offs if _dr_locked(ctx, p)]
+                if _locked:
+                    _ref = _locked[0][1]
+                    _cl = sorted(
+                        ((d - _ref + ctx.code_len / 2) % ctx.code_len) - ctx.code_len / 2
+                        for _, d in _locked
+                    )
+                    ctx.drp.raw_clk = (_cl[len(_cl) // 2] + _ref) % ctx.code_len
                 _log(
                     "clock solve REFUSED for %.0f s (MAD %.0f, bound %.0f) -- "
-                    "FORCING A RE-BOOTSTRAP off %d sats. This is a RE-ROLL, not "
+                    "FORCING A RE-BOOTSTRAP off %d %ssats. This is a RE-ROLL, not "
                     "a measurement: holding a clock the sky disagrees with is "
                     "self-sustaining, so a fresh draw is strictly better than a "
                     "latch. Was %s"
@@ -200,7 +212,8 @@ def dr_clock_solve(ctx):
                         _held_s,
                         _mad,
                         ctx.args.dr_max_solve_mad_chips,
-                        len(ctx.drp.offs),
+                        len(_locked or ctx.drp.offs),
+                        "locked " if _locked else "",
                         ("%.2f chips" % ctx.dr_state["clk"])
                         if ctx.dr_state.get("clk") is not None
                         else "UNSET",
@@ -1379,6 +1392,19 @@ def dr_can_seed(ctx, prn):
     )
 
 
+def _dr_locked(ctx, prn):
+    """dr_seed's lock test: fleet q >= lock_q or prompt power >= lock_prompt_hold x the noise
+    probes'. False where this cycle has no reading of prn."""
+    hold = getattr(ctx, "hold", None)
+    if hold is None:
+        return False
+    q, p = hold.q.get(prn), hold.prev.get(prn)
+    lock_q = getattr(ctx.args, "lock_q", 0.0)
+    return (lock_q > 0.0 and (q or 0.0) >= lock_q) or (p or 0.0) >= getattr(
+        ctx.args, "lock_prompt_hold", float("inf")
+    )
+
+
 def dr_owns_unhinted(ctx, prn):
     """--hint-skip-dr: the search no longer hints prn and the model owns its seed, because it
     is locked and the model can seed it (dr_can_seed). Locked is dr_seed's test: fleet q >=
@@ -1390,20 +1416,22 @@ def dr_owns_unhinted(ctx, prn):
     another state (joint_read's mode): until then its detections are its clock. Nor while its
     NH joint fit (--nh-joint apply) has not resolved: its detections are the votes, and the
     fit refuses those from a search window that missed the satellites (overlay sidebands), so
-    it needs the satellites searched again once the window is right."""
+    it needs the satellites searched again once the window is right. Nor is a satellite
+    handed over whose last integrity residual (its search code phase against the model)
+    is over dr_max_integrity_chips: the model would slew its seed off the lock it has."""
     if not getattr(ctx.args, "hint_skip_dr", False) or not dr_can_seed(ctx, prn):
+        return False
+    _integ = (ctx.dr_state.get("integ") or {}).get(prn)
+    if _integ is not None and abs(_integ[0]) > ctx.args.dr_max_integrity_chips:
         return False
     if getattr(ctx.args, "nh_joint", "off") == "apply" and ctx.cpt.nh_common is None:
         return False
     if "clk" in ctx.joint_consume and joint_which(ctx.args) == TRK_STATE:
         if (ctx.dr_state.get("jsrc") or {}).get("mode") != "trk":
             return False
-    q, p = ctx.hold.q.get(prn), ctx.hold.prev.get(prn)
-    if q is None and p is None:
+    if ctx.hold.q.get(prn) is None and ctx.hold.prev.get(prn) is None:
         return prn in ctx.dr_state["seeded"]
-    return (ctx.args.lock_q > 0.0 and (q or 0.0) >= ctx.args.lock_q) or (
-        p or 0.0
-    ) >= ctx.args.lock_prompt_hold
+    return _dr_locked(ctx, prn)
 
 
 def dr_joint_clk(ctx):

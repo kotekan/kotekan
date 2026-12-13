@@ -505,6 +505,24 @@ def test_confirmed_clock_never_rerolled():
         _logged("FORCING A RE-BOOTSTRAP", n),
         "unconfirmed clock: the 300-s re-roll still fires",
     )
+    # with a tracker lock on one satellite the re-roll draws from it alone: here PRN 2 is
+    # locked and PRN 1's search detection is noise 3000 chips off (qzss_l5 12-13: J201 and
+    # PRN 196), whose two-satellite median would be the noise
+    for locked, want in ((False, TRUE_CLK + 3000.0), (True, TRUE_CLK + 0.3)):
+        c3 = _l5()
+        c3.args.lock_q, c3.args.lock_prompt_hold = 2.2, 3.0
+        c3.hold = NS(q={2: 3.0} if locked else {}, prev={})
+        _cycle(c3, 100.0, _good(3))
+        n = len(LOGS)
+        for k in range(160):
+            _cycle(c3, 102.0 + 2 * k, [TRUE_CLK + 3000.0, TRUE_CLK + 0.3])
+        d = abs((c3.dr_state["clk"] - want + L5_LEN / 2) % L5_LEN - L5_LEN / 2)
+        check(
+            _logged("FORCING A RE-BOOTSTRAP off 1 locked sats" if locked else "FORCING A RE-BOOTSTRAP off 2 sats", n)
+            and d < 1.0,
+            "re-roll %s a lock: the clock lands on %s"
+            % ("with" if locked else "without", "the locked satellite" if locked else "the median"),
+        )
 
 
 # ---- the copy paths ---------------------------------------------------------------------------
