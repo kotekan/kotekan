@@ -191,6 +191,9 @@ hdf5_N2_write_subset:
     blocksize_p: 0
     num_file_t: 40
     late_frame_grace_seconds: 30
+    # Finalizing the open file on exit takes ~115 s; the default 60 s aborts
+    # kotekan and leaves the file in .partial/.
+    join_timeout: 300
 
 
 # DTV products, 448 frames per file: 28 frames of ~43 s from each of the 16 halves, about 20
