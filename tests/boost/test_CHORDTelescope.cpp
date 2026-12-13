@@ -1332,7 +1332,7 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
 
     const CHORDTelescope& tel5 = get_telescope(json_config);
     feed_pos_m = tel5.get_feed_positions_m(8, ElementOrder::CHORDBeamformer);
-    tel5.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, tel_phases);
+    tel5.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, fs_mask, tel_phases);
 
     for (int i = 0; i < 8; i++) {
         check_close_float(std::norm(tel_phases.at(i)), 1.0, 1.0e-12, 1.0e-12, "|e^i*phase|", "1");
