@@ -26,7 +26,8 @@ using json = nlohmann::json;
 
 BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
 
-static const int frame_bytes = 1000;
+// Two frames to a write, so that the file is written in groups and on close
+static const int frame_bytes = BasebandFileRaw::write_bytes / 2 - 200;
 
 static uint8_t sample(int frame, int i) {
     return uint8_t(7 * frame + 3 * i + 1);

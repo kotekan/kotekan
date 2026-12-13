@@ -71,6 +71,8 @@ Frames are appended as a 1-byte valid flag, the serialized
 ``BasebandMetadata``, and the raw baseband payload. An event's files are
 closed after ``dump_timeout`` (default 60 s) without new data;
 ``max_frames_per_second`` (default 0 = off) throttles the write rate.
+The frames of a file are written in groups of up to 512 KiB, the last
+when the file is closed: a file is complete only once it is closed.
 
 VisSharedMemWriter
 ==================

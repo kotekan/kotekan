@@ -11,11 +11,14 @@
 
 #include <stdint.h> // for uint32_t, uint64_t, int32_t
 #include <string>   // for string, basic_string
+#include <vector>   // for vector
 
 /** @brief A CHIME baseband file in raw format
  *
  * The class creates and manages writes to a baseband dump file for a single frequency. It also
- * manages the lock file.
+ * manages the lock file. Frames are written to the file in groups of up to `write_bytes`, since
+ * each write to a network file system costs a round trip to the server, and the file is
+ * complete only once the object is destroyed.
  *
  * The output has the following structure:
  *  - 1st byte is set to `1` if data is present (or is implicitly zero).
@@ -31,7 +34,16 @@ public:
 
     ~BasebandFileRaw();
 
+    /**
+     * @brief Add a frame to the file.
+     *
+     * @return 1 if the frame is taken, 0 if a write to the file failed, -1 if the file was
+     *         corrupt when it was opened.
+     **/
     int32_t write_frame(const BasebandFrameView& frame);
+
+    /// The most bytes written to the file at a time, unless a frame is larger
+    static constexpr uint64_t write_bytes = 512 * 1024;
 
     // File name (used for debugging)
     const std::string name;
@@ -47,6 +59,13 @@ private:
 
     uint64_t write_index;
     uint32_t metadata_size;
+
+    /// Write the frames in `pending` to the file
+    int32_t flush();
+
+    /// Frames not written to the file yet, at most `frames_per_write`
+    const uint64_t frames_per_write;
+    std::vector<char> pending;
 };
 
 #endif // BASEBAND_FILE_RAW_HPP
