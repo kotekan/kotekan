@@ -7,6 +7,9 @@
 #include "Config.hpp"
 #include "DtvRelayReceiver.hpp"
 #include "DtvRelaySender.hpp"
+#include "N2FrameDesc.hpp"
+#include "N2FrameView.hpp"
+#include "N2Metadata.hpp"
 #include "N2Util.hpp"
 #include "NDArray.hpp"
 #include "StageFactory.hpp"
@@ -27,6 +30,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1851,6 +1855,305 @@ BOOST_AUTO_TEST_CASE(stage_on_the_control_s_pilot_node_follows_its_local_byte) {
                         == (mask_control ? std::vector<int>{0, 0, 1} : std::vector<int>{0, 1, 1}));
         }
     }
+}
+
+// DtvRfiMask, DtvRelayReceiver and N2Accumulate on one switch
+
+namespace {
+
+/// The relay bundle, qualified for masking, so that DtvRfiMask can be switched on.
+nlohmann::json qualified_bundle() {
+    nlohmann::json b = bundle();
+    for (auto& p : b["profiles"])
+        p["fine_calibration"]["provenance"] = {
+            {"mask_qualification",
+             {{"test_report_sha256", std::string(64, 'a')}, {"reviewer", "test"}}}};
+    return b;
+}
+
+/// Start a frame at seq, with a fresh metadata object.
+std::shared_ptr<chordMetadata> start_frame(Buffer* buffer, int slot, int64_t seq, int64_t period) {
+    BOOST_REQUIRE(buffer->wait_for_empty_frame("test", slot));
+    buffer->allocate_new_metadata_object(slot);
+    auto meta = get_chord_metadata(buffer, slot);
+    meta->set_from_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
+    meta->set_fpga_seq_num(seq);
+    meta->set_time_downsampling_fpga(period);
+    meta->set_coarse_freq(stage_freq);
+    meta->set_freq_upchan_factor(std::vector<int>(stage_freq.size(), 1));
+    return meta;
+}
+
+/// DtvRfiMask writes the local gate of the stage_freq bins, DtvRelayReceiver the gate that
+/// N2Accumulate reads, all three on /dtv_mask_enabled. One N2Accumulate bin is one frame of
+/// two correlations.
+struct JointPipeline {
+    static constexpr int nf = 4, nt = 2, sub = N_F / nt, elements = 64;
+    static constexpr int corr_size = nt * nf * 10 * 16 * 16 * 2, counts_size = nt * nf * 8 * 8;
+    const std::string profiles, record_dir;
+    const uint64_t hash;
+    kotekan::Config config;
+    std::shared_ptr<metadataPool> pool, n2_pool;
+    std::vector<std::unique_ptr<Buffer>> owned;
+    std::map<std::string, Buffer*> buf;
+    kotekan::bufferContainer buffers;
+    std::unique_ptr<kotekan::Stage> mask, relay, accumulate;
+    int64_t first = 0;
+
+    JointPipeline() :
+        profiles(write_bundle(qualified_bundle(), "joint")),
+        record_dir("/tmp/test_dtv_relay_joint_records_" + std::to_string(getpid())),
+        hash(bundle_hash(profiles, weights_of(profiles))),
+        pool(metadataPool::create(64, sizeof(chordMetadata), "joint_pool", "chordMetadata")),
+        n2_pool(metadataPool::create(16, sizeof(N2Metadata), "joint_n2_pool", "N2Metadata")) {
+        chordMetadata chord_metadata;
+        N2Metadata n2_metadata;
+        BOOST_REQUIRE_EQUAL(system(("mkdir -p " + record_dir).c_str()), 0);
+        const std::vector<std::pair<std::string, size_t>> sizes = {
+            {"rfi", N_F / 8 * nf},
+            {"stat", nf * 2 * sizeof(uint64_t)},
+            {"local_gate", nt * nf},
+            {"gate", nt * nf},
+            {"corr", corr_size * sizeof(int32_t)},
+            {"counts", counts_size * sizeof(int32_t)},
+            {"rficounts", nt * nf * sizeof(int32_t)},
+            {"plcounts", nt * nf * sizeof(int32_t)},
+            {"framemask", nt * nf}};
+        for (const auto& [name, size] : sizes) {
+            owned.emplace_back(std::make_unique<Buffer>(4, size, pool, name, "standard", 0, false,
+                                                        false, std::vector<int>{}, true));
+            buf[name] = owned.back().get();
+        }
+        owned.emplace_back(std::make_unique<Buffer>(
+            8,
+            kotekan::N2FrameDesc::calculate_frame_size(
+                elements, 0, kotekan::N2FrameDesc::get_num_prod(elements, N2Layout::FullUpperTri)),
+            n2_pool, "vis", "N2", 0, false, false, std::vector<int>{}, true));
+        buf["vis"] = owned.back().get();
+
+        nlohmann::json cfg = base_config();
+        // Pathfinder freq IDs reach 4095: CHIMETelescope fixes 2048-point FFTs, so use the
+        // generic telescope with Pathfinder's 8192-point FFT
+        cfg["telescope"]["name"] = "ICETelescope";
+        cfg["telescope"]["fft_length"] = 8192;
+        cfg["telescope"]["num_local_freq"] = 1;
+        cfg["dtv_mask_enabled"] = {
+            {"kotekan_update_endpoint", "json"}, {"enabled", false}, {"valid_at_time_ns", 0}};
+        cfg["mask"] = {{"num_local_freq", nf},
+                       {"num_times", N_F},
+                       {"rfi_buf", "rfi"},
+                       {"stat_buf", "stat"},
+                       {"out_dtv_gate_buf", "local_gate"},
+                       {"pilot_profiles_path", profiles},
+                       {"enabled_updatable_config", "/dtv_mask_enabled"}};
+        cfg["relay"] = {{"in_dtv_gate_buf", "local_gate"},
+                        {"out_dtv_gate_buf", "gate"},
+                        {"corr_buf", "corr"},
+                        {"stat_buf", "stat"},
+                        {"relay_instrument", "pathfinder"},
+                        {"pilot_profiles_path", profiles},
+                        {"relay_bundle_hash", fmt::format("{:#x}", hash)},
+                        {"relay_port", 20000 + getpid() % 20000},
+                        {"relay_multicast", false},
+                        {"relay_interface", "127.0.0.1"},
+                        {"link_down_frames", 10},
+                        {"record_dir", record_dir},
+                        {"record_name", "joint"},
+                        {"enabled_updatable_config", "/dtv_mask_enabled"}};
+        cfg["accumulate"] = {{"num_freq_per_n2k_frame", nf},
+                             {"num_subintegrations_per_bin", nt},
+                             {"packet_loss_is_scalar", true},
+                             {"samples_per_data_set", N_F},
+                             {"sub_integration_ntime", sub},
+                             {"variance_mode", "EvenOddPosDef"},
+                             {"input_order", "CHIMEBeamformer"},
+                             {"in_buf", "corr"},
+                             {"in_counts_buf", "counts"},
+                             {"in_rficounts_buf", "rficounts"},
+                             {"in_plcounts_buf", "plcounts"},
+                             {"in_rfiframemask_buf", "framemask"},
+                             {"in_dtv_gate_buf", "gate"},
+                             {"out_buf", "vis"},
+                             {"dtv_mask_enabled_updatable_config", "/dtv_mask_enabled"}};
+        config.update_config(cfg);
+        Telescope::instance(config);
+        kotekan::configUpdater::instance().apply_config(config);
+        first =
+            Telescope::instance().to_seq(N2::current_system_time_ns() + 60'000'000'000) / N_F + 1;
+
+        const auto gate_desc = kotekan::GenericNDArray::describe(kotekan::uint8, "dtv_gate",
+                                                                 {nt, nf}, {"Tc", "F"}, {sub, 1});
+        buf["rfi"]->ensure_frame_desc(
+            kotekan::GenericNDArray::describe(kotekan::uint1x8, "RFImask", {N_F / 1024, nf, 128},
+                                              {"T8hi128", "F", "T8lo128"}, {1024, 1, 8}));
+        buf["stat"]->ensure_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::uint64, "dtv_stat", {nf, 2}, {"F", "S"}, {1, 1}));
+        buf["local_gate"]->ensure_frame_desc(gate_desc);
+        buf["gate"]->ensure_frame_desc(gate_desc);
+        buf["corr"]->ensure_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::int32, "n2k_correlation", {nt, nf, 10, 16, 16, 2},
+            {"Tc", "F", "DPhi", "DPlo1", "DPlo2", "C"}, {sub, 1, 16, 1, 1, 1}));
+        buf["counts"]->ensure_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::int32, "n2k_counts", {nt, nf, 1, 8, 8},
+            {"Tc", "F", "D8Phi", "D8Plo1", "D8Plo2"}, {sub, 1, 64, 8, 8}));
+        buf["rficounts"]->ensure_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::int32, "RFImask_counts", {nt, nf}, {"Tc", "F"}, {sub, 1}));
+        buf["plcounts"]->ensure_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::int32, "pl_lost_counts_scalar", {nt, nf}, {"Tc", "F"}, {sub, 1}));
+        buf["framemask"]->ensure_frame_desc(kotekan::GenericNDArray::describe(
+            kotekan::uint8, "RFIFrameMask", {nt, nf}, {"Tc", "F"}, {sub, 1}));
+        buf["vis"]->ensure_frame_desc(std::make_shared<kotekan::N2FrameDesc>(
+            elements, 0, kotekan::N2FrameDesc::get_num_prod(elements, N2Layout::FullUpperTri),
+            N2Layout::FullUpperTri));
+        for (auto& b : owned)
+            buffers.add_buffer(b->buffer_name, b.get());
+        for (const auto* name :
+             {"rfi", "stat", "corr", "counts", "rficounts", "plcounts", "framemask"})
+            buf[name]->register_producer("test");
+        buf["vis"]->register_consumer("test");
+        auto makers = kotekan::StageFactoryRegistry::get_registered_stages();
+        mask.reset(makers.at("DtvRfiMask")->create(config, "/mask", buffers));
+        relay.reset(makers.at("DtvRelayReceiver")->create(config, "/relay", buffers));
+        accumulate.reset(makers.at("N2Accumulate")->create(config, "/accumulate", buffers));
+        for (auto* stage : {mask.get(), relay.get(), accumulate.get()})
+            stage->start();
+    }
+
+    /// Stop the stages, so that the receiver writes its record.
+    void stop() {
+        for (auto& b : owned)
+            b->send_shutdown_signal();
+        for (auto* stage : {mask.get(), relay.get(), accumulate.get()}) {
+            if (!stage)
+                continue;
+            stage->stop();
+            stage->join();
+            kotekan::prometheus::Metrics::instance().remove_stage_metrics(stage->get_unique_name());
+        }
+        mask.reset();
+        relay.reset();
+        accumulate.reset();
+    }
+
+    ~JointPipeline() {
+        stop();
+        remove_bundle(profiles);
+        BOOST_CHECK_EQUAL(system(("rm -rf " + record_dir).c_str()), 0);
+    }
+
+    int64_t seq(int k) const {
+        return (first + k) * N_F;
+    }
+
+    int64_t frame_ns(int k) const {
+        return Telescope::instance().to_time_ns(seq(k));
+    }
+
+    /// DtvRfiMask's inputs for frame k: no RFI, and every statistic row keeps.
+    void mask_frame(int k) {
+        const int slot = k % 4;
+        start_frame(buf["rfi"], slot, seq(k), 1024);
+        std::memset(buf["rfi"]->frames[slot], 0xff, buf["rfi"]->frame_size);
+        start_frame(buf["stat"], slot, seq(k), N_F);
+        auto* pair = reinterpret_cast<uint64_t*>(buf["stat"]->frames[slot]);
+        for (int f = 0; f < nf; ++f) {
+            pair[2 * f] = 1;
+            pair[2 * f + 1] = 1;
+        }
+        buf["rfi"]->mark_frame_full("test", slot);
+        buf["stat"]->mark_frame_full("test", slot);
+    }
+
+    /// N2Accumulate's inputs for frame k: random visibilities, no loss and no RFI.
+    void correlate_frame(int k) {
+        const int slot = k % 4;
+        std::mt19937 rng(k);
+        std::uniform_int_distribution<int32_t> value(-1000, 1000);
+        for (const auto* name : {"corr", "counts", "rficounts", "plcounts", "framemask"}) {
+            auto meta = start_frame(buf[name], slot, seq(k), sub);
+            if (std::string(name) == "framemask") {
+                meta->set_rfi_frame_excision_enabled(true);
+                meta->set_rfi_frame_excision_thresholds({{3.0f, 0.1f}});
+            }
+        }
+        auto* c = reinterpret_cast<int32_t*>(buf["corr"]->frames[slot]);
+        for (int i = 0; i < corr_size; ++i)
+            c[i] = value(rng);
+        auto* n = reinterpret_cast<int32_t*>(buf["counts"]->frames[slot]);
+        for (int i = 0; i < counts_size; ++i)
+            n[i] = sub;
+        std::memset(buf["rficounts"]->frames[slot], 0, buf["rficounts"]->frame_size);
+        std::memset(buf["plcounts"]->frames[slot], 0, buf["plcounts"]->frame_size);
+        std::memset(buf["framemask"]->frames[slot], 1, buf["framemask"]->frame_size);
+        for (const auto* name : {"corr", "counts", "rficounts", "plcounts", "framemask"})
+            buf[name]->mark_frame_full("test", slot);
+    }
+
+    struct Output {
+        N2MetadataFormat meta;
+        bool zero; ///< every visibility is 0
+    };
+
+    /// The output frames of N2Accumulate's bin k, one per frequency in order.
+    std::vector<Output> bin(int k) {
+        std::vector<Output> out;
+        for (int f = 0; f < nf; ++f) {
+            const int slot = (k * nf + f) % 8;
+            BOOST_REQUIRE(buf["vis"]->wait_for_full_frame("test", slot));
+            N2FrameView view(buf["vis"], slot);
+            bool zero = true;
+            for (const auto& v : view.vis)
+                zero = zero && v == N2::cfloat(0, 0);
+            out.push_back({*get_N2_metadata(buf["vis"], slot), zero});
+            buf["vis"]->mark_frame_empty("test", slot);
+        }
+        return out;
+    }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(remote_sister_unresolved_at_a_switch_with_n2_behind) {
+    // On for frames 1 and 2, off from frame 3. Channel 29's pilot is remote and sends nothing,
+    // so its sister bin 2870 waits in frames 1 and 2 until the switch has gone off.
+    // N2Accumulate is one frame behind when the second switch is posted.
+    JointPipeline p;
+    post(true, p.frame_ns(1));
+    p.mask_frame(0);
+    p.mask_frame(1);
+    p.correlate_frame(0);
+    const auto bin0 = p.bin(0);
+    post(false, p.frame_ns(3));
+    p.mask_frame(2);
+    p.mask_frame(3);
+    std::vector<std::vector<JointPipeline::Output>> bins = {bin0};
+    for (int k = 1; k < 4; ++k) {
+        p.correlate_frame(k);
+        bins.push_back(p.bin(k));
+    }
+    for (int k = 0; k < 4; ++k) {
+        const bool on = k == 1 || k == 2;
+        for (int f = 0; f < JointPipeline::nf; ++f) {
+            const int freq = stage_freq[f];
+            BOOST_TEST_CONTEXT("frame " << k << ", freq " << freq) {
+                const auto& out = bins[k][f];
+                BOOST_CHECK_EQUAL(out.meta.fpga_start_tick, p.seq(k));
+                BOOST_CHECK_EQUAL(out.meta.n_dtv_mask_enabled_fpga_ticks, on ? N_F : 0);
+                // 2870 is gated while on: nothing of it reaches the visibilities
+                const bool gated = on && freq == 2870;
+                BOOST_CHECK_EQUAL(out.meta.n_valid_fpga_ticks, gated ? 0 : N_F);
+                BOOST_CHECK_EQUAL(out.zero, gated);
+            }
+        }
+    }
+    p.stop();
+    const auto rec = read_record(p.record_dir + "/joint_" + std::to_string(p.seq(0)) + ".npz");
+    BOOST_CHECK(rec["seq"] == nlohmann::json({p.seq(0), p.seq(1), p.seq(2), p.seq(3)}));
+    BOOST_CHECK(rec["codes"]
+                == nlohmann::json({{OFF, OFF, OFF, NOT_RELAYED},
+                                   {KEPT, KEPT, TIMEOUT | X, NOT_RELAYED},
+                                   {KEPT, KEPT, TIMEOUT | X, NOT_RELAYED},
+                                   {OFF, OFF, OFF, NOT_RELAYED}}));
 }
 
 #endif // WITH_SSL
