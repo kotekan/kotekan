@@ -89,12 +89,10 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     _profile_info(config.get_default<bool>(unique_name, "profile_info", false)),
     _rfi_first_stage_config_path(config.get_default<std::string>(
         unique_name, "rfi_first_stage_enabled_updatable_config", "")),
-    _rfi_first_stage_enabled(true), _next_rfi_first_stage_enabled(true),
-    _next_rfi_first_stage_valid_at_seq(std::numeric_limits<int64_t>::max()),
+    _rfi_first_stage_enabled(true), _rfi_first_stage_switch(true),
     _dtv_mask_config_path(
         config.get_default<std::string>(unique_name, "dtv_mask_enabled_updatable_config", "")),
-    _dtv_mask_enabled(false), _next_dtv_mask_enabled(false),
-    _next_dtv_mask_valid_at_seq(std::numeric_limits<int64_t>::max()), _tel(Telescope::instance()),
+    _dtv_mask_enabled(false), _dtv_mask_switch(false), _tel(Telescope::instance()),
     _input_order(config.get_default<ElementOrder>(unique_name, "input_order",
                                                   _tel.fiducial_element_order())),
     _output_order(config.get_default<ElementOrder>(unique_name, "output_order",
@@ -683,24 +681,11 @@ void N2Accumulate::main_thread() {
 
         const auto& coarse_freq = frame_metadata->get_coarse_freq();
 
-        // Apply a pending first-stage excision switch from the first frame starting at or
-        // after its valid seq, the rule cudaRFISKtilde applies. This matches the GPU while
-        // each n2k frame covers one voltage frame.
-        {
-            std::lock_guard<std::mutex> lock(_rfi_first_stage_mutex);
-            if (seq0 >= _next_rfi_first_stage_valid_at_seq) {
-                _rfi_first_stage_enabled = _next_rfi_first_stage_enabled;
-                _next_rfi_first_stage_valid_at_seq = std::numeric_limits<int64_t>::max();
-            }
-        }
-        // The same rule for the DTV mask, which DtvRfiMask applies per n2k frame.
-        {
-            std::lock_guard<std::mutex> lock(_dtv_mask_mutex);
-            if (seq0 >= _next_dtv_mask_valid_at_seq) {
-                _dtv_mask_enabled = _next_dtv_mask_enabled;
-                _next_dtv_mask_valid_at_seq = std::numeric_limits<int64_t>::max();
-            }
-        }
+        // First-stage excision by frame start time, the rule cudaRFISKtilde applies. This
+        // matches the GPU while each n2k frame covers one voltage frame.
+        _rfi_first_stage_enabled = _rfi_first_stage_switch.at(_tel.to_time_ns(seq0));
+        // The DTV mask, by frame start time as DtvRfiMask applies it per n2k frame.
+        _dtv_mask_enabled = _dtv_mask_switch.at(_tel.to_time_ns(seq0));
 
         // Accumulate each visibility sample in the in_frame
         // t_outer
@@ -949,20 +934,21 @@ bool N2Accumulate::receive_rfi_first_stage_enabled(nlohmann::json& update) {
         return false;
     }
     // Same rule as cudaRFISKtilde: 0 means from startup, a time before the stream start is
-    // refused (it would underflow in to_seq) and true is returned so kotekan keeps running.
-    int64_t seq = 0;
-    if (time_ns != 0) {
-        if (time_ns < _tel.to_time_ns(0)) {
-            WARN("Got invalid start time: {:d} - keeping the current first-stage excision state",
-                 time_ns);
-            return true;
-        }
-        seq = _tel.to_seq(time_ns);
+    // refused and true is returned so kotekan keeps running.
+    if (time_ns != 0 && time_ns < _tel.to_time_ns(0)) {
+        WARN("Got invalid start time: {:d} - keeping the current first-stage excision state",
+             time_ns);
+        return true;
     }
-    INFO("Recording first-stage RFI excision {:s} from seq {:d}", enabled ? "on" : "off", seq);
-    std::lock_guard<std::mutex> lock(_rfi_first_stage_mutex);
-    _next_rfi_first_stage_enabled = enabled;
-    _next_rfi_first_stage_valid_at_seq = seq;
+    if (!_rfi_first_stage_switch.post(enabled, time_ns)) {
+        ERROR("N2Accumulate: {:d} first-stage RFI excision switches already wait; refusing "
+              "another",
+              N2::SwitchSchedule::max_pending);
+        return false;
+    }
+    INFO("Recording first-stage RFI excision {:s} from the first frame starting at or after {:d} "
+         "ns",
+         enabled ? "on" : "off", time_ns);
     return true;
 }
 
@@ -979,20 +965,20 @@ bool N2Accumulate::receive_dtv_mask_enabled(nlohmann::json& update) {
         WARN("Failed to read update to {:s}: {:s}", _dtv_mask_config_path, e.what());
         return false;
     }
-    std::lock_guard<std::mutex> lock(_dtv_mask_mutex);
     if (!posted) {
-        _dtv_mask_enabled = _next_dtv_mask_enabled = enabled;
+        _dtv_mask_switch.reset(enabled);
         return true;
     }
     // Same rule as DtvRfiMask, so both switch at the same frame
     time_ns = N2::switch_time_ns(time_ns, N2::current_system_time_ns());
     update["valid_at_time_ns"] = time_ns;
-    // to_seq underflows before the stream start
-    const int64_t seq = time_ns < _tel.to_time_ns(0) ? 0 : _tel.to_seq(time_ns);
-    INFO("Recording the DTV mask {:s} from time {:d} ns, seq {:d}", enabled ? "on" : "off", time_ns,
-         seq);
-    _next_dtv_mask_enabled = enabled;
-    _next_dtv_mask_valid_at_seq = seq;
+    if (!_dtv_mask_switch.post(enabled, time_ns)) {
+        ERROR("N2Accumulate: {:d} DTV mask switches already wait; refusing another",
+              N2::SwitchSchedule::max_pending);
+        return false;
+    }
+    INFO("Recording the DTV mask {:s} from the first frame starting at or after {:d} ns",
+         enabled ? "on" : "off", time_ns);
     return true;
 }
 

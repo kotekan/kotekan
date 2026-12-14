@@ -221,8 +221,12 @@ stop. ``0``, or a time the node's system clock has passed, applies from the
 next whole 5 s at least 1 s ahead on that clock. The first stage to get the
 POST resolves the time and the other keeps it, so ``N2Accumulate``, downstream
 of ``DtvRfiMask``, records the switch at the frame where the data change. Both
-log the resolved time; ``GET /config`` shows the value as posted. The configured value
-applies from startup, whatever its ``valid_at_time_ns``. POST
+log the resolved time; ``GET /config`` shows the value as posted. Each stage keeps
+every POST until it applies, and a POST cancels the switches posted for its time or
+later, so stages running at different speeds agree on every frame. Re-posting a
+value at a later time therefore leaves an earlier switch to that value in force;
+to move a switch later, post the opposite value for the old time first. The
+configured value applies from startup, whatever its ``valid_at_time_ns``. POST
 ``{"enabled": true}`` or ``{"enabled": false}`` to ``/dtv_write_enabled`` to
 start or stop sending; the change applies to whole frames. A restart returns
 both to off. The ``DtvRfiMask`` log line ``DTV mask on``
@@ -304,7 +308,10 @@ waits until every relayed channel on the node is resolved:
 
 - a packet for frame ``f`` masks every waiting frame at or before ``f - 2``
   (gap);
-- a frame still waiting 2 frame periods after its write is masked (timeout);
+- a frame still waiting 2 frame periods after its write is masked by the next poll
+  (timeout). The time is the earliest at which a poll may mask it, equality
+  included; a decision processed before that poll is used and counted in
+  ``kotekan_dtvrelayreceiver_overdue_decisions_total``;
 - when all but two frames of the correlation buffer are full and waiting on the
   receiver, the oldest waiting frame is masked (end of queue). The two are the
   correlator's next write and the frame ``N2Accumulate`` holds for its pair, so
@@ -313,15 +320,21 @@ waits until every relayed channel on the node is resolved:
 - after 3 writes with no packet of a channel, frames masked by the timeout or
   the end of the queue are counted as link-down, and an error is logged after
   1 s; link-down masks nothing early;
-- a frame once masked stays masked, and the late decision is counted.
+- a frame once masked stays masked. A decision for it that arrives after it has
+  left the queue, while it is among the 8 newest frames, is counted as late: a
+  diagnostic, which misses a decision for a frame masked while still queued.
 
-``/dtv_mask_enabled`` switches the receiver with the gate: while off, a frame
-gets the local gate unchanged. The metrics are
+``/dtv_mask_enabled`` switches the receiver with the gate, from the first frame
+starting at or after the switch time: a frame that starts while it is off gets
+the local gate unchanged, and a frame that starts while it is on waits for its
+decision or a rule even after the switch goes off. The metrics are
 ``kotekan_dtvrelayreceiver_released_total{channel, code}`` (code ``kept``,
 ``dtv``, ``no_decision``, ``gap``, ``timeout``, ``queue_end``, ``link_down``,
 ``epoch`` or ``off``), ``kotekan_dtvrelayreceiver_refused_packets_total{reason}``
 (``recv_error`` counts failed receives),
 ``kotekan_dtvrelayreceiver_late_decisions_total``,
+``kotekan_dtvrelayreceiver_overdue_decisions_total``,
+``kotekan_dtvrelayreceiver_record_errors_total{reason}``,
 ``kotekan_dtvrelayreceiver_link_down{channel}``,
 ``kotekan_dtvrelayreceiver_link_down_alarms_total{channel}`` and
 ``kotekan_dtvrelayreceiver_waiting_frames``.
@@ -332,12 +345,18 @@ it does not follow ``/dtv_mask_enabled``: a shadow run records with the switch o
 and no bin is masked. With ``record_dir``
 (``dtv_relay_record_dir``) the receiver writes what it releases for the
 dtv-relay analysis (``analysis/records.py``): one ``.npz`` per
-``record_frames`` frames (default 8192), named
+``record_frames`` frames (default 8192) of one epoch, named
 ``<record_name>_<seq of the first frame>.npz``, with ``name``, ``coarse_freq``,
 ``seq``, ``codes`` (the per-bin code row), ``channels`` (the local relayed
-channels), ``t_write`` and ``t_arrival`` (monotonic seconds of the first packet
-carrying a decision for each frame and channel, NaN without one). A separate
-thread writes the files, and the last one at shutdown.
+channels), ``t_write``, ``t_release``, ``t_deadline`` (when the timeout fell due,
+infinity without one), ``t_arrival`` (monotonic seconds of the first packet
+carrying a decision for each frame and channel, NaN without one), ``t_decision``
+(when the pilot's decision set the code, NaN when a rule or the switch set it),
+``epoch`` and ``run`` (the UNIX time in ns at which the receiver started). A
+separate thread writes the files and never replaces one: a taken name is logged
+and the file written as ``<record_name>_<seq of the first frame>_<run>.npz``. At
+most 4 files wait for it, and a further one is dropped and counted, so the gate
+never waits for the disk; at shutdown every waiting file is written.
 
 ``relay_sister_freq_ids`` (``dtv_relay_sister_freq_ids``) limits the relay to the
 listed bins, for example one sister bin for a first run. Every other bin keeps

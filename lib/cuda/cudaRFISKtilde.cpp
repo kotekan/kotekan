@@ -1,5 +1,6 @@
 #include "Config.hpp"            // for Config
 #include "DataType.hpp"          // for uint1x8_t
+#include "N2Util.hpp"            // for SwitchSchedule
 #include "NDArray.hpp"           // for NDArray
 #include "NDArrayRingBuffer.hpp" // for NDArrayRingBuffer, extent_t, read_descriptor_t
 #include "Telescope.hpp"
@@ -22,7 +23,6 @@
 #include <functional>         // for function
 #include <limits>             // for numeric_limits
 #include <memory>             // for allocator, shared_ptr, __shared_ptr_access
-#include <mutex>              // for mutex
 #include <numeric>            // for gcd
 #include <string>             // for basic_string, string
 #include <sys/types.h>        // for uint, ulong
@@ -67,7 +67,9 @@ using kotekan::round_up;
  * @conf enabled_updatable_config         string  Optional path to an updatable config block
  *      with fields `enabled` (bool) and `valid_at_time_ns` (int64), switching first-stage
  *      excision on or off from the first frame starting at or after that instrument time.
- *      A time of 0 means from startup. N2Accumulate applies the same rule to record the switch.
+ *      A time of 0 means from startup. Every update is kept until it applies, and cancels the
+ *      updates for its time or later (N2::SwitchSchedule). N2Accumulate applies the same rule
+ *      to record the switch.
  * @conf rfi_first_stage_excision_exempt_freq_ids  vector of int  Default empty. Coarse
  *      frequency IDs exempt from first-stage excision: while excision is enabled, their rows
  *      of the RFI mask are set all-good after the SK kernel. Their SKtilde is still computed.
@@ -111,10 +113,7 @@ private:
     //    SKbar       skKernel
     //    SKbartilde  skKernel
 
-    /**
-     * @brief Update the enabled status from the "next_*"
-     * value if the correct sequence number has been reached.
-     */
+    /// Set excision_enabled for the frame starting at seq_num
     void pre_execute_update_enabled(int64_t seq_num);
 
     // Parameters
@@ -130,13 +129,10 @@ private:
     // If false, the SK kernel skips the RFI mask computation and an all-good mask is
     // produced instead, so no samples are excised in the correlator. The SKtilde
     // statistics are still computed for second-stage excision (RfiFrameMask).
-    // Each command instance keeps its own copy, fed from the same updatable config block;
-    // `next_*` hold a pending update.
+    // Each command instance keeps its own copy, fed from the same updatable config block.
     const std::string enabled_config_path;
     bool excision_enabled;
-    std::mutex apply_mask_toggle_mutex;
-    bool next_excision_enabled = true;
-    int64_t next_enabled_valid_at_seq = std::numeric_limits<int64_t>::max();
+    N2::SwitchSchedule excision_switch;
     // Channels exempt from first-stage excision, resolved to runs [first, last] of local
     // channels on the first frame
     const std::vector<int> excision_exempt_freq_ids;
@@ -190,6 +186,7 @@ cudaRFISKtilde::cudaRFISKtilde(kotekan::Config& config, const std::string& uniqu
     enabled_config_path(
         config.get_default<std::string>(unique_name, "enabled_updatable_config", "")),
     excision_enabled(config.get_default<bool>(unique_name, "excision_enabled", true)),
+    excision_switch(excision_enabled),
     excision_exempt_freq_ids(config.get_default<std::vector<int>>(
         unique_name, "rfi_first_stage_excision_exempt_freq_ids", {})),
     rfi_samples_per_bf_sample(
@@ -542,20 +539,14 @@ void cudaRFISKtilde::finalize_frame() {
 }
 
 inline void cudaRFISKtilde::pre_execute_update_enabled(int64_t seq_num) {
-
-    // Acquire the lock so these don't get updated out from under us
-    std::lock_guard<std::mutex> lock(apply_mask_toggle_mutex);
-
-    // Update the `enabled` flag if we're in its valid region
-    if (seq_num >= next_enabled_valid_at_seq) {
-        // WARN, not INFO, so a transition shows at the production log level
-        if (next_excision_enabled != excision_enabled && get_instance_num() == 0)
-            WARN("First-stage RFI excision {:s} from seq {:d}",
-                 next_excision_enabled ? "on" : "off", seq_num);
-        excision_enabled = next_excision_enabled;
-        // Set the `next` valid time to the distant future so we don't copy again.
-        next_enabled_valid_at_seq = std::numeric_limits<int64_t>::max();
-    }
+    // the frame's start time is needed only while a switch waits
+    const bool enabled =
+        excision_switch.at(excision_switch.waiting() ? Telescope::instance().to_time_ns(seq_num)
+                                                     : std::numeric_limits<int64_t>::min());
+    // WARN, not INFO, so a transition shows at the production log level
+    if (enabled != excision_enabled && get_instance_num() == 0)
+        WARN("First-stage RFI excision {:s} from seq {:d}", enabled ? "on" : "off", seq_num);
+    excision_enabled = enabled;
 }
 
 bool cudaRFISKtilde::receive_excision_enabled(nlohmann::json& json) {
@@ -572,32 +563,24 @@ bool cudaRFISKtilde::receive_excision_enabled(nlohmann::json& json) {
         return false;
     }
 
-    // 0 means from startup. A time before the stream start would underflow in `to_seq`
-    // (unsigned subtraction); refuse it. Return true: a false return stops kotekan.
-    int64_t seq_num = 0;
-    if (new_time_ns != 0) {
-        if (new_time_ns < Telescope::instance().to_time_ns(0)) {
-            WARN("Got invalid start time: {:d} - keeping the current first-stage excision state",
-                 new_time_ns);
-            return true;
-        }
-        seq_num = Telescope::instance().to_seq(new_time_ns);
+    // 0 means from startup. A time before the stream start is refused, keeping the current
+    // state. Return true: a false return stops kotekan.
+    if (new_time_ns != 0 && new_time_ns < Telescope::instance().to_time_ns(0)) {
+        WARN("Got invalid start time: {:d} - keeping the current first-stage excision state",
+             new_time_ns);
+        return true;
     }
-
-    std::string time_str =
-        fmt::format("t_inst = {:d} s + {:d} ns (seq {:d})", new_time_ns / 1'000'000'000,
-                    new_time_ns % 1'000'000'000, seq_num);
+    if (!excision_switch.post(new_enabled, new_time_ns)) {
+        ERROR("{:d} first-stage RFI excision switches already wait; refusing another",
+              N2::SwitchSchedule::max_pending);
+        return false;
+    }
 
     if (get_instance_num() == 0)
-        INFO("{:s} first-stage RFI excision at: {:s}", new_enabled ? "Enabling" : "Disabling",
-             time_str);
-
-    // Update the values. Must acquire the lock, and only touch the "next" values.
-    {
-        std::lock_guard<std::mutex> lock(apply_mask_toggle_mutex);
-        next_excision_enabled = new_enabled;
-        next_enabled_valid_at_seq = seq_num;
-    }
+        INFO("{:s} first-stage RFI excision from the first frame starting at or after t_inst = "
+             "{:d} s + {:d} ns",
+             new_enabled ? "Enabling" : "Disabling", new_time_ns / 1'000'000'000,
+             new_time_ns % 1'000'000'000);
 
     return true;
 }

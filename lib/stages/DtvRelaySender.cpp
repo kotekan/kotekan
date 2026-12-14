@@ -140,7 +140,11 @@ DtvRelaySender::~DtvRelaySender() {
 
 void DtvRelaySender::open_relay(const std::vector<int>& freq) {
     coarse_freq = freq;
-    bound = dtv_relay::bound_pilots(roles, coarse_freq);
+    try {
+        bound = dtv_relay::bound_pilots(roles, coarse_freq);
+    } catch (const std::invalid_argument& e) {
+        FATAL_ERROR("DtvRelaySender: {:s}", e.what());
+    }
     in_addr local{};
     if (inet_pton(AF_INET, interface.c_str(), &local) != 1)
         FATAL_ERROR("DtvRelaySender relay_interface {:s} is not an IPv4 address", interface);

@@ -93,7 +93,8 @@ struct Roles {
 
 /// Roles of a fine_decision_v3 bundle (pilot_profiles.json) under P. The control, channel 37,
 /// is treated like a calibrated channel with mask_control; otherwise it is bound but neither
-/// relayed nor masked. Throws std::invalid_argument on a bundle the detector refuses.
+/// relayed nor masked. Throws std::invalid_argument on a bundle the detector refuses, and on a
+/// physical_channel or receiver_channel_id that is not a JSON integer.
 Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& permanent,
                    bool mask_control = false);
 
@@ -102,7 +103,8 @@ std::vector<int> bin_channels(int instrument, int coarse_freq);
 /// Relayed channels with bins on a node, in order.
 std::vector<int> local_channels(int instrument, const Roles& roles,
                                 const std::vector<int>& coarse_freq);
-/// Local index of each relayed pilot bound on a node, by channel.
+/// Local index of each relayed pilot bound on a node, by channel. Throws std::invalid_argument
+/// when coarse_freq lists a freq more than once.
 std::map<int, int> bound_pilots(const Roles& roles, const std::vector<int>& coarse_freq);
 /// relay_bundle_hash of an installed bundle: the first 8 bytes, big-endian, of SHA-256 over
 /// pilot_profiles.json then weights.bin. Throws std::runtime_error when a file cannot be read.

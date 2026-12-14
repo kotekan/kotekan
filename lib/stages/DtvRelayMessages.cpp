@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <netinet/in.h>
 #ifdef WITH_SSL
 #include <openssl/evp.h> // for EVP_Digest, EVP_sha256
@@ -97,6 +98,18 @@ std::optional<Packet> decode(const uint8_t* data, size_t size) {
     return p;
 }
 
+namespace {
+
+/// A bundle field that must be a JSON integer: a fraction or a string is refused, not rounded.
+int integer(const nlohmann::json& value, const std::string& name) {
+    if (!value.is_number_integer() || value.get<int64_t>() < std::numeric_limits<int>::min()
+        || value.get<int64_t>() > std::numeric_limits<int>::max())
+        throw std::invalid_argument(name + " must be an integer, not " + value.dump());
+    return value.get<int>();
+}
+
+} // namespace
+
 Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& permanent,
                    bool mask_control) {
     Roles roles;
@@ -104,7 +117,7 @@ Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& pe
     if (!pilot_profiles.contains("profiles"))
         return roles;
     for (const auto& row : pilot_profiles.at("profiles")) {
-        const int c = row.at("physical_channel").get<int>();
+        const int c = integer(row.at("physical_channel"), "physical_channel");
         const nlohmann::json cal = row.value("fine_calibration", nlohmann::json::object());
         const std::string name = "channel " + std::to_string(c);
         if (c < FIRST_CHANNEL || c > CONTROL_CHANNEL)
@@ -112,7 +125,8 @@ Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& pe
         const std::string status = cal.value("status", "");
         const bool has_rid =
             row.contains("receiver_channel_id") && !row.at("receiver_channel_id").is_null();
-        const int rid = has_rid ? row.at("receiver_channel_id").get<int>() : -1;
+        const int rid =
+            has_rid ? integer(row.at("receiver_channel_id"), name + " receiver_channel_id") : -1;
         if (channels.count(c) || (has_rid && receivers.count(rid)))
             throw std::invalid_argument(
                 name + ": a physical_channel or receiver_channel_id is in the bundle twice");
@@ -181,6 +195,11 @@ std::vector<int> local_channels(int instrument, const Roles& roles,
 }
 
 std::map<int, int> bound_pilots(const Roles& roles, const std::vector<int>& coarse_freq) {
+    // a pilot's dtv_stat row would depend on which copy of its freq is taken
+    for (auto it = coarse_freq.begin(); it != coarse_freq.end(); ++it)
+        if (std::find(it + 1, coarse_freq.end(), *it) != coarse_freq.end())
+            throw std::invalid_argument("coarse_freq lists freq " + std::to_string(*it)
+                                        + " more than once");
     std::map<int, int> out;
     for (const auto& [c, rid] : roles.pilots) {
         const auto it = std::find(coarse_freq.begin(), coarse_freq.end(), rid);
