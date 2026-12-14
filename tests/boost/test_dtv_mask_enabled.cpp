@@ -50,6 +50,44 @@ BOOST_AUTO_TEST_CASE(switch_time_rounds_up_to_whole_5_s) {
     BOOST_CHECK_EQUAL(N2::switch_time_ns(N2::switch_time_ns(0, early), late), next);
 }
 
+BOOST_AUTO_TEST_CASE(switch_schedule_state_is_the_last_transition_at_or_before_the_frame) {
+    N2::SwitchSchedule fast(false), slow(false);
+    for (auto* s : {&fast, &slow}) {
+        BOOST_CHECK(s->post(true, 100));
+        BOOST_CHECK(s->post(false, 300));
+    }
+    // fast reads frames up to 200 before the next posts, slow none
+    BOOST_CHECK(!fast.at(99));
+    BOOST_CHECK(fast.at(100));
+    BOOST_CHECK(fast.at(200));
+    for (auto* s : {&fast, &slow}) {
+        BOOST_CHECK(s->post(true, 300));  // backs out the switch off at 300
+        BOOST_CHECK(s->post(false, 500)); // and schedules one later
+    }
+    for (const int64_t t : {99, 100, 200, 300, 499, 500}) {
+        const bool on = t >= 100 && t < 500;
+        BOOST_CHECK_EQUAL(slow.at(t), on);
+        if (t >= 200)
+            BOOST_CHECK_EQUAL(fast.at(t), on);
+    }
+    // a post of the state already in effect changes nothing
+    BOOST_CHECK(fast.post(false, 600));
+    BOOST_CHECK(!fast.at(700));
+}
+
+BOOST_AUTO_TEST_CASE(switch_schedule_refuses_a_post_beyond_its_bound) {
+    N2::SwitchSchedule s(false);
+    for (size_t i = 0; i < N2::SwitchSchedule::max_pending; ++i)
+        BOOST_REQUIRE(s.post(i % 2 == 0, 100 + int64_t(i)));
+    BOOST_CHECK(!s.post(true, 1000));
+    // a post that cancels waiting transitions is still taken
+    BOOST_CHECK(s.post(true, 100 + int64_t(N2::SwitchSchedule::max_pending) - 1));
+    BOOST_CHECK(s.waiting());
+    BOOST_CHECK(s.at(1000));
+    BOOST_CHECK(!s.waiting());
+    BOOST_CHECK(s.post(false, 2000));
+}
+
 /// DtvRfiMask and N2Accumulate on one /dtv_mask_enabled block, with frames of the same span.
 struct SwitchPipeline {
     // DtvRfiMask frames of 8192 samples span 4 * 8192 FPGA ticks; N2Accumulate takes two
@@ -64,7 +102,9 @@ struct SwitchPipeline {
     Buffer rfi, dtv, mask_out, corr, counts, rficounts, plcounts, framemask, vis;
     kotekan::bufferContainer buffers;
     std::unique_ptr<kotekan::Stage> mask, accumulate;
-    // Set by wait_for_whole_5_s, which runs between the two stages' callbacks
+    // Set by wait_for_whole_5_s, which runs between the two stages' callbacks and waits only
+    // with delay_accumulate
+    bool delay_accumulate = false;
     int boundary_calls = 0;
     int64_t passed_time_ns = -1, before_wait_ns = -1, after_wait_ns = -1;
 
@@ -189,7 +229,7 @@ struct SwitchPipeline {
     /// On a POST, record the time DtvRfiMask passed on, then wait until just after the next
     /// whole 5 s, so N2Accumulate reads its clock on the other side of it.
     bool wait_for_whole_5_s(nlohmann::json& update) {
-        if (boundary_calls++ == 0)
+        if (boundary_calls++ == 0 || !delay_accumulate)
             return true;
         const int64_t step = 5'000'000'000;
         passed_time_ns = update.at("valid_at_time_ns").get<int64_t>();
@@ -257,11 +297,48 @@ struct SwitchPipeline {
             b->mark_frame_full("test", index);
         }
     }
+
+    /// Give N2Accumulate one frame, which fills one bin, and return the bin's metadata.
+    N2MetadataFormat accumulate_bin(int index, int64_t seq) {
+        accumulate_frame(index, seq);
+        BOOST_REQUIRE(vis.wait_for_full_frame("test", index));
+        const N2MetadataFormat meta = *get_N2_metadata(&vis, index);
+        BOOST_CHECK_EQUAL(meta.fpga_start_tick, seq);
+        vis.mark_frame_empty("test", index);
+        return meta;
+    }
+
+    /// The DTV mask enabled ticks of the bin of one frame.
+    int64_t enabled_ticks(int index, int64_t seq) {
+        return accumulate_bin(index, seq).n_dtv_mask_enabled_fpga_ticks;
+    }
 };
 
+void start_rest_server() {
+    static bool started = false;
+    if (!started)
+        kotekan::restServer::instance().start("127.0.0.1", 0);
+    started = true;
+}
+
+void post(const std::string& endpoint, bool enabled, int64_t valid_at_time_ns) {
+    start_rest_server();
+    const auto reply = restClient::instance().make_request_blocking(
+        endpoint, nlohmann::json{{"enabled", enabled}, {"valid_at_time_ns", valid_at_time_ns}},
+        "127.0.0.1", kotekan::restServer::instance().port());
+    BOOST_REQUIRE_MESSAGE(reply.first, reply.second);
+}
+
+/// The first frame of span ticks that starts a minute or more from now.
+int64_t future_frame_seq(int64_t span) {
+    const auto& tel = Telescope::instance();
+    return (int64_t(tel.to_seq(N2::current_system_time_ns() + 60'000'000'000)) / span + 1) * span;
+}
+
 BOOST_AUTO_TEST_CASE(both_stages_switch_at_the_same_frame) {
-    kotekan::restServer::instance().start("127.0.0.1", 0);
+    start_rest_server();
     SwitchPipeline p;
+    p.delay_accumulate = true;
     p.mask->start();
     p.accumulate->start();
 
@@ -274,9 +351,9 @@ BOOST_AUTO_TEST_CASE(both_stages_switch_at_the_same_frame) {
     BOOST_REQUIRE_LT(now % step, offset + 200'000'000);
     // The next whole 5 s at least 1 s ahead
     const int64_t switch_ns = (now / step + 2) * step;
-    const int64_t switch_seq = Telescope::instance().to_seq(switch_ns);
+    const auto& tel = Telescope::instance();
     // Frames 0 and 1 start before the switch, frame 3 after it.
-    const int64_t seq0 = (switch_seq / p.span - 2) * p.span;
+    const int64_t seq0 = (int64_t(tel.to_seq(switch_ns)) / p.span - 2) * p.span;
 
     // DtvRfiMask is ahead of N2Accumulate in the stream when the POST arrives.
     BOOST_CHECK(!p.mask_frame(0, seq0));
@@ -291,15 +368,64 @@ BOOST_AUTO_TEST_CASE(both_stages_switch_at_the_same_frame) {
     BOOST_CHECK_EQUAL(p.config.get<int64_t>("/dtv_mask_enabled", "valid_at_time_ns"), 0);
 
     for (int k = 1; k < 4; ++k)
-        BOOST_CHECK_EQUAL(p.mask_frame(k, seq0 + k * p.span), seq0 + k * p.span >= switch_seq);
+        BOOST_CHECK_EQUAL(p.mask_frame(k, seq0 + k * p.span),
+                          tel.to_time_ns(seq0 + k * p.span) >= switch_ns);
     for (int k = 0; k < 4; ++k) {
         p.accumulate_frame(k, seq0 + k * p.span);
         BOOST_REQUIRE(p.vis.wait_for_full_frame("test", k));
         auto meta = get_N2_metadata(&p.vis, k);
         BOOST_CHECK_EQUAL(meta->fpga_start_tick, seq0 + k * p.span);
         BOOST_CHECK_EQUAL(meta->n_dtv_mask_enabled_fpga_ticks,
-                          seq0 + k * p.span >= switch_seq ? p.span : 0);
+                          tel.to_time_ns(seq0 + k * p.span) >= switch_ns ? p.span : 0);
         p.vis.mark_frame_empty("test", k);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(both_stages_switch_at_the_first_frame_starting_at_or_after_the_time) {
+    // A switch 1 ns before, at and 1 ns after the start of frame 1
+    for (const int64_t offset : {-1, 0, 1}) {
+        SwitchPipeline p;
+        p.mask->start();
+        p.accumulate->start();
+        const int64_t seq0 = future_frame_seq(p.span);
+        post("/dtv_mask_enabled", true, Telescope::instance().to_time_ns(seq0 + p.span) + offset);
+        const int first_on = offset > 0 ? 2 : 1;
+        for (int k = 0; k < 3; ++k) {
+            BOOST_CHECK_EQUAL(p.mask_frame(k, seq0 + k * p.span), k >= first_on);
+            BOOST_CHECK_EQUAL(p.enabled_ticks(k, seq0 + k * p.span), k >= first_on ? p.span : 0);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_later_post_keeps_a_switch_a_slower_stage_has_not_reached) {
+    SwitchPipeline p;
+    p.mask->start();
+    p.accumulate->start();
+    const auto& tel = Telescope::instance();
+    const int64_t seq0 = future_frame_seq(p.span);
+    post("/dtv_mask_enabled", true, tel.to_time_ns(seq0 + p.span));
+    BOOST_CHECK(!p.mask_frame(0, seq0));
+    BOOST_CHECK(p.mask_frame(1, seq0 + p.span));
+    // N2Accumulate is one frame behind DtvRfiMask when the disable arrives
+    BOOST_CHECK_EQUAL(p.enabled_ticks(0, seq0), 0);
+    post("/dtv_mask_enabled", false, tel.to_time_ns(seq0 + 3 * p.span));
+    BOOST_CHECK(p.mask_frame(2, seq0 + 2 * p.span));
+    BOOST_CHECK(!p.mask_frame(3, seq0 + 3 * p.span));
+    for (int k = 1; k < 4; ++k)
+        BOOST_CHECK_EQUAL(p.enabled_ticks(k, seq0 + k * p.span), k < 3 ? p.span : 0);
+}
+
+BOOST_AUTO_TEST_CASE(an_earlier_post_backs_out_a_scheduled_switch) {
+    SwitchPipeline p;
+    p.mask->start();
+    p.accumulate->start();
+    const auto& tel = Telescope::instance();
+    const int64_t seq0 = future_frame_seq(p.span);
+    post("/dtv_mask_enabled", true, tel.to_time_ns(seq0 + 2 * p.span));
+    post("/dtv_mask_enabled", false, tel.to_time_ns(seq0 + p.span));
+    for (int k = 0; k < 4; ++k) {
+        BOOST_CHECK(!p.mask_frame(k, seq0 + k * p.span));
+        BOOST_CHECK_EQUAL(p.enabled_ticks(k, seq0 + k * p.span), 0);
     }
 }
 
