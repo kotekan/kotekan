@@ -9,6 +9,7 @@
 
 #include "Config.hpp"
 #include "DtvRelayMessages.hpp"
+#include "N2Util.hpp"
 #include "Stage.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
@@ -260,8 +261,9 @@ private:
  *       (default 2).
  * @conf alarm_s                 Float. Seconds of link-down before the alarm (default 1).
  * @conf enabled_updatable_config Optional path to the /dtv_mask_enabled block. On: the rules;
- *       off: pass. A POST applies from the first frame at or after valid_at_time_ns, as in
- *       DtvRfiMask. Without it the rules always apply. Not followed in the shadow mode.
+ *       off: pass. A POST applies from the first frame starting at or after valid_at_time_ns,
+ *       and every POST is kept until it applies, as in DtvRfiMask. Without it the rules always
+ *       apply. Not followed in the shadow mode.
  * @conf relay_mode              String. apply (the default) or shadow.
  * @conf record_dir              String. Directory of the records; empty (the default) is off.
  * @conf record_name             String. Name of the records (default: the stage name, with
@@ -341,9 +343,9 @@ private:
     std::thread writer;
 
     std::string enabled_config_path;
-    std::mutex enabled_mutex;
-    bool enabled = true, next_enabled = true, enabled_config_read = false;
-    int64_t next_enabled_valid_at_seq = std::numeric_limits<int64_t>::max();
+    /// Whether the rules apply, by frame start time
+    N2::SwitchSchedule enabled_switch{true};
+    bool enabled_config_read = false;
 
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& released_metric;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& refused_metric;

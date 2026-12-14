@@ -7,6 +7,7 @@
 #include "Config.hpp"
 #include "DtvRelayReceiver.hpp"
 #include "DtvRelaySender.hpp"
+#include "N2Util.hpp"
 #include "NDArray.hpp"
 #include "StageFactory.hpp"
 #include "Telescope.hpp"
@@ -17,6 +18,8 @@
 #include "dtv_relay_python_fixtures.hpp"
 #include "kotekanLoggingFixture.hpp"
 #include "prometheusMetrics.hpp"
+#include "restClient.hpp"
+#include "restServer.hpp"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -743,6 +746,7 @@ struct StagePipeline {
     std::string path;
     uint64_t hash;
     int64_t epoch = 0;
+    int64_t first = 1000; ///< frame number of frame 0
 
     explicit StagePipeline(const nlohmann::json& settings = nlohmann::json::object(),
                            bool enabled = true, std::vector<int> freq_ = stage_freq,
@@ -808,7 +812,18 @@ struct StagePipeline {
     }
 
     int64_t seq(int i) const {
-        return (1000 + i) * N_F;
+        return (first + i) * N_F;
+    }
+
+    /// Start the frames a minute or more from now, so that a switch posted for them is ahead.
+    void start_in_the_future() {
+        first =
+            Telescope::instance().to_seq(N2::current_system_time_ns() + 60'000'000'000) / N_F + 1;
+    }
+
+    /// The start time of frame i.
+    int64_t frame_ns(int i) const {
+        return Telescope::instance().to_time_ns(seq(i));
     }
 
     /// Give the stage local gate frame i and its statistic, and wait for them to be taken.
@@ -914,6 +929,19 @@ struct StagePipeline {
 
 bool has_metric(const std::string& line) {
     return kotekan::prometheus::Metrics::instance().serialize().find(line) != std::string::npos;
+}
+
+/// POST /dtv_mask_enabled.
+void post(bool enabled, int64_t valid_at_time_ns) {
+    static bool started = false;
+    if (!started)
+        kotekan::restServer::instance().start("127.0.0.1", 0);
+    started = true;
+    const auto reply = restClient::instance().make_request_blocking(
+        "/dtv_mask_enabled",
+        nlohmann::json{{"enabled", enabled}, {"valid_at_time_ns", valid_at_time_ns}}, "127.0.0.1",
+        kotekan::restServer::instance().port());
+    BOOST_REQUIRE_MESSAGE(reply.first, reply.second);
 }
 
 } // namespace
@@ -1104,6 +1132,37 @@ BOOST_AUTO_TEST_CASE(stage_shadow_runs_the_rules_while_the_switch_is_off) {
     BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total" + stage
                            + "channel=\"29\",code=\"timeout\"} 1\n"));
     BOOST_CHECK(!has_metric("code=\"off\"}"));
+}
+
+BOOST_AUTO_TEST_CASE(stage_switches_at_the_first_frame_starting_at_or_after_the_time) {
+    // A switch 1 ns before, at and 1 ns after the start of frame 1; 29 is flagged throughout
+    for (const int64_t offset : {-1, 0, 1}) {
+        BOOST_TEST_CONTEXT("offset " << offset << " ns") {
+            StagePipeline p(nlohmann::json::object(), false);
+            p.start_in_the_future();
+            p.stage->start();
+            post(true, p.frame_ns(1) + offset);
+            const int first_on = offset > 0 ? 2 : 1;
+            for (int k = 0; k < 3; ++k) {
+                p.fill(k, {1, 1, 1, 1});
+                p.send(k, 29, FLAG, FLAG);
+                BOOST_CHECK(p.gate(k) == (std::vector<int>{1, 1, k < first_on, 1}));
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(stage_keeps_a_switch_posted_before_the_previous_one_applied) {
+    StagePipeline p(nlohmann::json::object(), false);
+    p.start_in_the_future();
+    p.stage->start();
+    post(true, p.frame_ns(1));
+    post(false, p.frame_ns(3));
+    for (int k = 0; k < 4; ++k) {
+        p.fill(k, {1, 1, 1, 1});
+        p.send(k, 29, FLAG, FLAG);
+        BOOST_CHECK(p.gate(k) == (std::vector<int>{1, 1, k == 0 || k == 3, 1}));
+    }
 }
 
 namespace {

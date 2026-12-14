@@ -644,16 +644,17 @@ bool DtvRelayReceiver::receive_enabled(nlohmann::json& json) {
         WARN("Failed to read update to {:s}: {:s}", enabled_config_path, e.what());
         return false;
     }
-    std::lock_guard<std::mutex> lock(enabled_mutex);
     if (!posted) {
-        enabled = next_enabled = new_enabled;
+        enabled_switch.reset(new_enabled);
         return true;
     }
     time_ns = N2::switch_time_ns(time_ns, N2::current_system_time_ns());
     json["valid_at_time_ns"] = time_ns;
-    const auto& tel = Telescope::instance();
-    next_enabled = new_enabled;
-    next_enabled_valid_at_seq = time_ns < tel.to_time_ns(0) ? 0 : tel.to_seq(time_ns);
+    if (!enabled_switch.post(new_enabled, time_ns)) {
+        ERROR("DtvRelayReceiver: {:d} DTV mask switches already wait; refusing another",
+              N2::SwitchSchedule::max_pending);
+        return false;
+    }
     return true;
 }
 
@@ -767,18 +768,12 @@ void DtvRelayReceiver::take_frame(int frame_id, int stat_id, double now) {
             epoch = e;
         }
     }
-    {
-        std::lock_guard<std::mutex> lock(enabled_mutex);
-        if (seq >= next_enabled_valid_at_seq) {
-            enabled = next_enabled;
-            next_enabled_valid_at_seq = std::numeric_limits<int64_t>::max();
-        }
-        // the shadow mode never changes the gate, so its rules run whatever the switch says
-        const bool on = enabled || shadow;
-        if (on != (receiver->mode() == dtv_relay::Mode::wait)) {
-            INFO("DTV relay {:s} from seq {:d}", on ? "on" : "off", seq);
-            receiver->set_mode(on ? dtv_relay::Mode::wait : dtv_relay::Mode::pass, now);
-        }
+    // the switch at the frame's start sets the frame's mode; the shadow mode never changes the
+    // gate, so its rules run whatever the switch says
+    const bool on = enabled_switch.at(Telescope::instance().to_time_ns(seq)) || shadow;
+    if (on != (receiver->mode() == dtv_relay::Mode::wait)) {
+        INFO("DTV relay {:s} from seq {:d}", on ? "on" : "off", seq);
+        receiver->set_mode(on ? dtv_relay::Mode::wait : dtv_relay::Mode::pass, now);
     }
     const uint8_t* data = in_buf->frames[frame_id];
     Local local{seq / receiver->n_f(), receiver->mode() != dtv_relay::Mode::wait,
