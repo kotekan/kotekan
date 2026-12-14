@@ -148,9 +148,10 @@ void Receiver::write(uint64_t s, double now) {
              now,
              params_.timeout > 0 ? now + params_.timeout * period_
                                  : std::numeric_limits<double>::infinity(),
+             {},
              {}};
     for (const int c : local_)
-        fr.state[c] = initial(c, f);
+        initial(fr, c);
     for (auto it = early_.begin(); it != early_.end();)
         it = it->first.second <= f ? early_.erase(it) : std::next(it);
     for (auto it = arrival_.begin(); it != arrival_.end();) // frames never written
@@ -163,15 +164,21 @@ void Receiver::write(uint64_t s, double now) {
     release(now);
 }
 
-int Receiver::initial(int c, int64_t f) {
-    if (mode_ != Mode::wait)
-        return OFF;
-    const auto it = early_.find({c, f});
-    if (it != early_.end())
-        return code_of(it->second);
-    if (latest_[c] && *latest_[c] >= f + 2)
-        return GAP | REJECT_BIT; // the packets that carry f have passed
-    return PENDING;
+void Receiver::initial(Frame& fr, int c) {
+    if (mode_ != Mode::wait) {
+        fr.state[c] = OFF;
+        return;
+    }
+    const auto it = early_.find({c, fr.f});
+    if (it != early_.end()) {
+        fr.state[c] = code_of(it->second);
+        if (it->second != NONE)
+            fr.decided[c] = fr.t;
+    } else if (latest_[c] && *latest_[c] >= fr.f + 2) {
+        fr.state[c] = GAP | REJECT_BIT; // the packets that carry f have passed
+    } else {
+        fr.state[c] = PENDING;
+    }
 }
 
 bool Receiver::queue_end(double now) {
@@ -247,7 +254,8 @@ std::string Receiver::accept_locked(const Packet& p, double now) {
     heard_.insert(c);
     silent_[c] = 0;
     if (down_[c]) {
-        down_[c].reset(); // any packet ends link-down
+        check_alarms(now); // an alarm already due is raised before the link-down ends
+        down_[c].reset();  // any packet ends link-down
         alarmed_.erase(c);
     }
     latest_[c] = latest_[c] ? std::max(*latest_[c], f) : f;
@@ -269,8 +277,11 @@ void Receiver::decide(int c, int64_t f, uint8_t decision, double now) {
         if (fr.f == f) {
             if (fr.state[c] == PENDING) {
                 fr.state[c] = code_of(decision); // NONE masks: nothing else carries f
-                if (decision != NONE && fr.deadline <= now)
-                    overdue_++;
+                if (decision != NONE) {
+                    fr.decided[c] = now;
+                    if (fr.deadline <= now)
+                        overdue_++;
+                }
                 return;
             }
             break;
@@ -288,7 +299,7 @@ void Receiver::release(double now) {
 }
 
 void Receiver::emit(const Frame& fr, double now) {
-    Release out{fr.f, epoch_, {}, fr.t, now, fr.deadline, {}};
+    Release out{fr.f, epoch_, {}, fr.t, now, fr.deadline, {}, fr.decided};
     for (const auto& [c, code] : fr.state) {
         const uint8_t base = code & 0x0F;
         if (RULES.count(base))
@@ -621,9 +632,9 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     std::replace(record_name.begin(), record_name.end(), '/', '_');
     record_name = config.get_default<std::string>(unique_name, "record_name", record_name);
     // the bytes of a recorded frame: seq, t_write, t_release, t_deadline, its code row, and
-    // t_arrival for at most every channel
+    // t_arrival and t_decision for at most every channel
     const int64_t frame_bytes = 32 + gate_desc->get_extent(1)
-                                + 8 * (dtv_relay::CONTROL_CHANNEL - dtv_relay::FIRST_CHANNEL + 1);
+                                + 16 * (dtv_relay::CONTROL_CHANNEL - dtv_relay::FIRST_CHANNEL + 1);
     const int64_t frames = config.get_default<int64_t>(unique_name, "record_frames", 8192);
     if (frames < 1 || frames > (int64_t(1) << 30) / frame_bytes)
         FATAL_ERROR("DtvRelayReceiver record_frames {:d} must be in 1 to {:d}, 1 GiB of records",
@@ -855,8 +866,10 @@ void DtvRelayReceiver::record(const dtv_relay::Receiver::Release& r,
     rec.t_release.push_back(r.t_release);
     rec.t_deadline.push_back(r.t_deadline);
     for (const int c : receiver->local()) {
-        const auto it = r.arrival.find(c);
-        rec.t_arrival.push_back(it == r.arrival.end() ? NAN : it->second);
+        const auto arrival = r.arrival.find(c);
+        rec.t_arrival.push_back(arrival == r.arrival.end() ? NAN : arrival->second);
+        const auto decision = r.decision.find(c);
+        rec.t_decision.push_back(decision == r.decision.end() ? NAN : decision->second);
     }
     if (rec.seq.size() >= record_frames)
         flush_record(false);
@@ -892,6 +905,7 @@ void DtvRelayReceiver::flush_record(bool last) {
                  {"t_release", "<f8", {T}, raw_bytes(rec.t_release)},
                  {"t_deadline", "<f8", {T}, raw_bytes(rec.t_deadline)},
                  {"t_arrival", "<f8", {T, C}, raw_bytes(rec.t_arrival)},
+                 {"t_decision", "<f8", {T, C}, raw_bytes(rec.t_decision)},
                  {"epoch", "<i8", {}, raw_bytes(epoch_id)},
                  {"run", "<i8", {}, raw_bytes(run_id)}}};
     rec = Record();

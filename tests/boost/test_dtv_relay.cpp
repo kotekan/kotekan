@@ -595,6 +595,42 @@ BOOST_AUTO_TEST_CASE(queue_end_waits_for_a_released_frame_to_be_published) {
     BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}, {1, QUEUE_END | X}}));
 }
 
+BOOST_AUTO_TEST_CASE(link_down_alarm_is_raised_before_a_late_packet_ends_it) {
+    // no poll for 1.5 s of link-down, then the first packet after the outage
+    Rx rx({29}, params(0, 3));
+    for (int i = 0; i < 3; ++i)
+        rx.write(i); // link-down from the third silent write, at 2 T
+    BOOST_REQUIRE(rx.r->link_down().count(29) && rx.alarms.empty());
+    rx.packet(2, K, K, 2 * T + 1.5);
+    BOOST_CHECK(rx.r->link_down().empty());
+    BOOST_REQUIRE_EQUAL(rx.alarms.size(), 1u);
+    BOOST_CHECK_CLOSE(rx.alarms[0].seconds, 1.5, 1e-9);
+}
+
+BOOST_AUTO_TEST_CASE(arrival_and_decision_are_kept_apart) {
+    // frame 1 is written while off, behind frame 0; its bit arrives but decides nothing, and
+    // the same packet, carrying nothing for frame 0, masks it by the gap rule
+    Rx rx({29}, params(2, 10));
+    rx.write(0, 0);
+    rx.r->set_mode(Mode::pass);
+    rx.write(1, T);
+    rx.packet(1, K, N, 1.1 * T);
+    BOOST_REQUIRE(rx.codes() == (Codes{{0, GAP | X}, {1, OFF}}));
+    BOOST_CHECK(rx.out[0].arrival.empty() && rx.out[0].decision.empty());
+    BOOST_CHECK_EQUAL(rx.out[1].arrival.at(29), 1.1 * T);
+    BOOST_CHECK(rx.out[1].decision.empty());
+    // a decision is timed when it sets the code: at its packet, or at the write for an early one
+    rx.r->set_mode(Mode::wait);
+    rx.write(2, 2.7 * T);
+    rx.packet(2, F, N, 2.8 * T);
+    rx.packet(3, K, F, 2.9 * T);
+    rx.write(3, 3 * T);
+    BOOST_REQUIRE(rx.codes().at(2) == (DTV | X) && rx.codes().at(3) == KEPT);
+    BOOST_CHECK_EQUAL(rx.out[2].decision.at(29), 2.8 * T);
+    BOOST_CHECK_EQUAL(rx.out[3].arrival.at(29), 2.9 * T);
+    BOOST_CHECK_EQUAL(rx.out[3].decision.at(29), 3 * T);
+}
+
 BOOST_AUTO_TEST_CASE(write_must_advance) {
     Rx rx;
     rx.write(5);
@@ -1270,8 +1306,9 @@ nlohmann::json read_record(const std::string& path) {
                              "z = np.load(sys.argv[1], allow_pickle=False)\n"
                              "d = {k: z[k].tolist() for k in z.files}\n"
                              "d['dtypes'] = {k: z[k].dtype.str for k in z.files}\n"
-                             "d['t_arrival'] = [[None if x != x else x for x in r] for r in "
-                             "d['t_arrival']]\n"
+                             "for k in ('t_arrival', 't_decision'):\n"
+                             "    if k in d:\n"
+                             "        d[k] = [[None if x != x else x for x in r] for r in d[k]]\n"
                              "if 't_deadline' in d:\n"
                              "    d['t_deadline'] = [x if abs(x) < 1e300 else str(x) for x in "
                              "d['t_deadline']]\n"
@@ -1324,6 +1361,7 @@ BOOST_AUTO_TEST_CASE(stage_records_each_released_frame) {
                                                                      {"t_release", "<f8"},
                                                                      {"t_deadline", "<f8"},
                                                                      {"t_arrival", "<f8"},
+                                                                     {"t_decision", "<f8"},
                                                                      {"epoch", "<i8"},
                                                                      {"run", "<i8"}})
         BOOST_CHECK_EQUAL(first["dtypes"][k], dtype);
@@ -1334,7 +1372,13 @@ BOOST_AUTO_TEST_CASE(stage_records_each_released_frame) {
         const double t = first["t_write"][i];
         BOOST_CHECK_GE(first["t_release"][i].get<double>(), t);
         BOOST_CHECK_CLOSE(first["t_deadline"][i].get<double>() - t, 2 * 0.04194304, 1e-6);
+        // the local pilot's decision is set at the write, 29's at its packet
+        BOOST_CHECK_EQUAL(first["t_decision"][i][0].get<double>(), t);
+        BOOST_CHECK_GE(first["t_decision"][i][1].get<double>(), t);
     }
+    // 29 timed out: no decision set its code
+    BOOST_CHECK(last["t_decision"][0][0].is_number());
+    BOOST_CHECK(last["t_decision"][0][1].is_null());
     for (int i = 0; i < 2; ++i) {
         const double t = first["t_write"][i];
         for (int j = 0; j < 2; ++j) { // the local pilot's own decision and 29's packet

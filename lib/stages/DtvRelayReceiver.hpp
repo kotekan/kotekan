@@ -87,6 +87,10 @@ public:
         double t_write, t_release, t_deadline;
         /// per local channel, the first packet that carried a decision for the frame
         std::map<int, double> arrival;
+        /// per local channel whose code came from the pilot's decision (KEPT, DTV or
+        /// UNDECIDED), when that decision set it: at its packet, or at the write for a decision
+        /// that came before the frame
+        std::map<int, double> decision;
     };
     struct Alarm {
         int channel;
@@ -152,12 +156,13 @@ private:
     struct Frame {
         int64_t f;
         double t, deadline;
-        std::map<int, int> state; ///< channel -> code, or PENDING
+        std::map<int, int> state;      ///< channel -> code, or PENDING
+        std::map<int, double> decided; ///< channel -> when the pilot's decision set its code
         bool pending() const;
     };
 
     void reset();
-    int initial(int c, int64_t f);
+    void initial(Frame& fr, int c);
     void check_alarms(double now);
     std::string accept_locked(const Packet& p, double now);
     void decide(int c, int64_t f, uint8_t decision, double now);
@@ -231,12 +236,13 @@ private:
  * <record_name>_<seq of the first frame>.npz, with name, coarse_freq [F], seq [T], codes uint8
  * [T, F] (the decision_frame row), channels [C] (the local relayed channels), t_write [T],
  * t_release [T], t_deadline [T] (when the timeout fell due, infinity with none), t_arrival [T, C]
- * (monotonic seconds of the first packet carrying a decision for the frame, NaN without one), epoch
- * (the packets' epoch, ns) and run (UNIX ns at which the stage opened the relay). A new epoch
- * starts a new file. A separate thread writes the files, never over an existing one: a taken name
- * is logged and the file is written as <record_name>_<seq of the first frame>_<run>.npz. At most 4
- * files wait for the thread; a further one is dropped and counted, so the gate never waits for the
- * disk. At shutdown every waiting file is written.
+ * (monotonic seconds of the first packet carrying a decision for the frame, NaN without one),
+ * t_decision [T, C] (monotonic seconds at which the pilot's decision set the channel's code, NaN
+ * when a rule or the switch set it), epoch (the packets' epoch, ns) and run (UNIX ns at which the
+ * stage opened the relay). A new epoch starts a new file. A separate thread writes the files, never
+ * over an existing one: a taken name is logged and the file is written as <record_name>_<seq of the
+ * first frame>_<run>.npz. At most 4 files wait for the thread; a further one is dropped and
+ * counted, so the gate never waits for the disk. At shutdown every waiting file is written.
  *
  * @buffer in_dtv_gate_buf  The local gate from DtvRfiMask.
  *         @buffer_format   NDArray uint8 [Tc, F], named dtv_gate, covering one frame of N_f
@@ -367,7 +373,7 @@ private:
         int64_t epoch = 0;
         std::vector<int64_t> seq;
         std::vector<uint8_t> codes;
-        std::vector<double> t_write, t_release, t_deadline, t_arrival;
+        std::vector<double> t_write, t_release, t_deadline, t_arrival, t_decision;
     };
     /// A record file waiting for the writer: its name, the name to use if that one is taken,
     /// and its arrays.
