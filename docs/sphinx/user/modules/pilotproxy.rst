@@ -367,7 +367,8 @@ waits.
 ``dtv_relay_timing`` sets the receiver's ``spare_frames``, ``timeout_frames``,
 ``link_down_frames``, ``ahead_frames`` and ``alarm_s`` (see
 ``DtvRelayReceiver``), for example ``{"ahead_frames": 4}`` when packets from a
-pilot node that runs ahead are refused as ``ahead``.
+pilot node that runs ahead are refused as ``ahead``. Any other key, a misspelled
+one included, stops the render with the key named.
 
 
 DTV relay sender
