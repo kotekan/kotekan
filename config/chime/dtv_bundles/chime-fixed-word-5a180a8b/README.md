@@ -18,7 +18,11 @@ pilot-proxy bind-fixed-words --bundle-dir exported --words projects/chime_atsc/f
 pilot-proxy validate-runtime-weight-bundle --bundle-dir bound
 ```
 
-The weights and pilot profiles of these six channels are byte-identical to those of the bundle added in kotekan#1880. Only the contract (core 6.0.0) and the words differ.
+Against the bundle added in kotekan#1880 (`chime-first-56005bb7`, 24 channels):
+
+- Weights: the six coefficient banks are byte-identical to that bundle's banks of the same channels. `weights.bin` holds only these six, so it is a different file.
+- Pilot profiles: all six profile records differ. Each has the `fine_decision_v3` `fine_calibration` with its fixed word in place of the `fine_decision_v1` one, and no `positive_excess_half_threshold_num`/`_den`. Channels 21, 23, 25, 29 and 37 also have a new `weight_bank_index` and `weight_bank_offset_bytes` (2688, 3456, 4224, 5760, 8832 to 384, 768, 1152, 1536, 1920); channel 14 stays at offset 0.
+- The contract is core 6.0.0.
 
 ## Words
 
@@ -36,7 +40,7 @@ The weights and pilot profiles of these six channels are byte-identical to those
 - The five channels are the ones within the 5-year observing budget at their words (`within_budget` in the table; 3.48, 2.25, 2.37, 2.75 and 1.98 years).
 - Control word: the same rule applied to channel 37 at the control's own noise, with random-phase coupling (no transmitter). The PilotProxy table has no channel-37 row, so the word is given with `--control-word-q16`. It is recorded, and masks only with `mask_control`.
 - `summed_inputs` is 2048, the receiver profile's input count, which the words assume.
-- Reviewer: the name `bind-fixed-words` requires. No `--qualify`, so the reviewer is recorded but no channel is qualified.
+- Reviewer: the name `bind-fixed-words` requires. Without `--qualify` it is not written into any bundle file: `pilot_profiles.json` carries the reviewer only inside a channel's `mask_qualification` record, which this bundle has none of. The reviewer of this bundle is kept only in the command above.
 
 ## Use
 
