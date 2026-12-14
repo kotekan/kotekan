@@ -549,6 +549,22 @@ BOOST_AUTO_TEST_CASE(writer_never_blocks) {
     BOOST_CHECK_EQUAL(rx.r->counts().at(QUEUE_END), 999u);
 }
 
+BOOST_AUTO_TEST_CASE(queue_end_waits_for_a_released_frame_to_be_published) {
+    // two frames wait and the stage needs a slot, but a packet releases frame 0 first
+    Rx rx({29}, chime(0, 100));
+    rx.r->write(0, 0);
+    rx.r->write(N_F, T);
+    const auto raw = encode({PATHFINDER, 29, FRAME0_NS, 0, HASH, K, N});
+    BOOST_REQUIRE(rx.r->packet(raw.data(), raw.size(), 1.1 * T).empty());
+    rx.r->queue_end(1.2 * T);
+    rx.drain();
+    BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}}));
+    BOOST_CHECK_EQUAL(rx.r->queue_size(), 1u);
+    rx.r->queue_end(1.3 * T); // published: frame 1 may leave now
+    rx.drain();
+    BOOST_CHECK(rx.codes() == (Codes{{0, KEPT}, {1, QUEUE_END | X}}));
+}
+
 BOOST_AUTO_TEST_CASE(write_must_advance) {
     Rx rx;
     rx.write(5);

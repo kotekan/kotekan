@@ -99,8 +99,9 @@ public:
     /// The correlator writes frame s.
     void write(uint64_t s, double now);
     /// The correlator needs a slot: the oldest frame leaves, waiting channels masked QUEUE_END,
-    /// or LINK_DOWN while the channel is in link-down.
-    void queue_end(double now);
+    /// or LINK_DOWN while the channel is in link-down. Returns false, freeing nothing, while
+    /// released frames wait for take_released(): the caller publishes them and decides again.
+    bool queue_end(double now);
     /// Per-frame timeout, and the link-down alarm.
     void poll(double now);
     /// A datagram. Returns an empty string when accepted, else the reason it was refused.

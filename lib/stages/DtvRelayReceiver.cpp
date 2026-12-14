@@ -174,10 +174,10 @@ int Receiver::initial(int c, int64_t f) {
     return PENDING;
 }
 
-void Receiver::queue_end(double now) {
+bool Receiver::queue_end(double now) {
     std::lock_guard<std::mutex> lock(lock_);
-    if (queue_.empty())
-        return;
+    if (queue_.empty() || !released_.empty())
+        return false;
     Frame old = queue_.front();
     queue_.pop_front();
     for (auto& [c, code] : old.state)
@@ -185,6 +185,7 @@ void Receiver::queue_end(double now) {
             code = (down_[c] ? LINK_DOWN : QUEUE_END) | REJECT_BIT;
     emit(old, now);
     release(now);
+    return true;
 }
 
 void Receiver::poll(double now) {
@@ -907,11 +908,16 @@ void DtvRelayReceiver::main_thread() {
         receiver->poll(now);
         if (!emit(out_id))
             break;
-        if (room_needed()) {
-            receiver->queue_end(now);
+        if (room_needed() && !receiver->queue_end(now)) {
+            // a gate released by the network thread since the emit waits: publish it, then
+            // recompute the pressure
             if (!emit(out_id))
                 break;
+            if (room_needed())
+                receiver->queue_end(now);
         }
+        if (!emit(out_id))
+            break;
         for (const auto& a : receiver->take_alarms()) {
             ERROR("DTV relay: channel {:d} in link-down for {:.2f} s", a.channel, a.seconds);
             alarm_metric.labels({std::to_string(a.channel)}).inc();
