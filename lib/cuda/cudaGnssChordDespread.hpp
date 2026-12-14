@@ -138,10 +138,10 @@ cudaError_t launch_correlate_nm(const unsigned char* data, const float* chan_sca
  * PrnCtl::rot). The head lane is the prompt, zeroed from hop m_head on. Inactive slots,
  * uncovered channels and the gated head region get 0x88 (0+0j). Values clamp to [-7,7]: -8
  * corrupts the N^2 (n2k's negate_4bit).
- * The scale is 7/(3*rms) per (lane, channel), rms = sqrt(energy row / n_hops), except that the
- * P_HEAD lane divides by the job's m_head. The path-B consumer (GnssN2RecordAssemble)
- * recomputes the scale from the energy rows over hops_per_record and divides it out; for the
- * P_HEAD lane its scale differs from this one.
+ * The scale is 7/(3*rms) per (lane, channel), rms = sqrt(energy row / n_hops), the P_HEAD lane
+ * taking the P lane's (row 1). The path-B consumer (GnssN2RecordAssemble) recomputes the scale
+ * from the energy rows over hops_per_record, row 1 for P_HEAD, and divides it out, so every lane
+ * comes back exact (the head too, as the tracker's sum over its hops).
  *
  * The replica's imag is negated before quantizing, the path-B counterpart of
  * @ref DespreadParams::conj_data: the N^2 kernel has no conjugate flag and the antenna input is

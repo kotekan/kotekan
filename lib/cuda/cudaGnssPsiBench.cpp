@@ -1198,7 +1198,9 @@ int main(int argc, char** argv) {
                 }
             // 0x88 by region over the chain's bytes: lanes beyond n_slot, inactive slots, the
             // uncovered channel, the head lane past m_head, and the live rest (natural zeros).
-            size_t z[5] = {0, 0, 0, 0, 0}, tot[5] = {0, 0, 0, 0, 0};
+            // The live head lane is the prompt lane's byte (one scale for both): h_bad counts
+            // the hops before m_head where they differ.
+            size_t z[5] = {0, 0, 0, 0, 0}, tot[5] = {0, 0, 0, 0, 0}, h_bad = 0, h_n = 0;
             for (int m = 0; m < n_hops; ++m)
                 for (int c = 0; c < n_chan; ++c)
                     for (int lane = 0; lane < n_lanes; ++lane) {
@@ -1216,6 +1218,11 @@ int main(int argc, char** argv) {
                         ++tot[region];
                         if (byte_at(Bv, m, c, lane) == 0x88)
                             ++z[region];
+                        if (region == 4 && t == 3) {
+                            const int lane_p = slot * fc.lps + (fc.lps == 4 ? 1 : 0);
+                            ++h_n;
+                            h_bad += byte_at(Bv, m, c, lane) != byte_at(Bv, m, c, lane_p);
+                        }
                     }
             // Energy rows of the active specs.
             std::vector<char> used(n_job, 0);
@@ -1253,8 +1260,8 @@ int main(int argc, char** argv) {
                         s_bad += (sp < 0) && !std::isnan(es_b[i]);
                     }
                 }
-            const bool ok = (n_diff == 0) && (e_same == e_n) && (s_bad == 0) && z[0] == tot[0]
-                            && z[1] == tot[1] && z[2] == tot[2] && z[3] == tot[3];
+            const bool ok = (n_diff == 0) && (e_same == e_n) && (s_bad == 0) && (h_bad == 0)
+                            && z[0] == tot[0] && z[1] == tot[1] && z[2] == tot[2] && z[3] == tot[3];
             if (!ok)
                 ++n_fail;
             printf("   %-44s bytes differ %zu / %zu", fc.name, n_diff, synth_len);
@@ -1267,6 +1274,7 @@ int main(int argc, char** argv) {
                    "%zu/%zu inactive %zu/%zu uncovered %zu/%zu head-gated %zu/%zu live %zu/%zu",
                    e_same, e_n, e_rel, z[0], tot[0], z[1], tot[1], z[2], tot[2], z[3], tot[3], z[4],
                    tot[4]);
+            printf("; head != P %zu/%zu", h_bad, h_n);
             if (fc.first)
                 printf("; scale rows wrong %zu", s_bad);
             printf(" %s\n", ok ? "OK" : "FAIL");

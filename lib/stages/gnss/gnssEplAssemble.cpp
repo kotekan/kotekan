@@ -107,9 +107,11 @@ int assemble_epl(const CtlView& ctl, const TilesView& tiles, uint8_t* out, size_
                     const int32_t* slice = tiles.slice(r, c);
                     const bool conj_c = c < 64 && ((conj_mask >> c) & 1ULL);
 
-                    // The pack's scale, for the E, P and L lanes; the pack takes the P_HEAD
-                    // lane's rms over its m_head hops instead of hops_per_record.
-                    const double e0 = ienergy[(size_t)(job_scale + t) * n_chan + c];
+                    // The pack's scale: the row's energy over hops_per_record, the P_HEAD lane on
+                    // the P lane's (launch_pack44). Its correlation then comes back as the head's
+                    // own sum, and its energy row below is the head's replica energy.
+                    const int ts = (t == gnss_gpu::ROW_PH) ? gnss_gpu::ROW_P : t;
+                    const double e0 = ienergy[(size_t)(job_scale + ts) * n_chan + c];
                     const double rms = (e0 > 0.0) ? std::sqrt(e0 / (double)hops_per_record) : 0.0;
                     const double s = (rms > 0.0) ? 7.0 / (3.0 * rms) : 0.0;
 

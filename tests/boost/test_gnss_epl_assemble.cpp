@@ -132,6 +132,49 @@ BOOST_AUTO_TEST_CASE(scale_by_first_running_record) {
     }
 }
 
+// The P_HEAD lane is packed on the P lane's scale (launch_pack44, launch_psi_pack), so it is
+// undone with the P energy of the slot's first running record, not its own head energy: the head
+// then comes back as its own sum over the head hops. Its energy row stays the record's own head
+// energy, so PH_energy / P_energy is still the head's share.
+BOOST_AUTO_TEST_CASE(head_lane_is_undone_with_the_prompt_scale) {
+    const std::vector<uint8_t> ctl = make_ctl();
+    std::vector<int32_t> tiles((size_t)N_REC * N_CHAN * N_TILE * TILE);
+    for (size_t i = 0; i < tiles.size(); ++i)
+        tiles[i] = (int32_t)(i % 4093) - 2000;
+    const size_t nb = frame_bytes(N_PRN, N_CHAN, ROWS_PLAIN, N_LIVE);
+    std::vector<uint8_t> out(nb, 0);
+    const TilesView tv{tiles.data(), (size_t)N_CHAN * N_TILE * TILE, 0, N_CHAN, N_TILE};
+    assemble_epl({ctl.data()}, tv, out.data(), nb, N_PRN, LANES_FULL, N_ELEM, N_LIVE, HOPS);
+
+    const auto* pc = (const PrnCtl*)(ctl.data() + off_prnctl());
+    const auto* en = (const double*)(ctl.data() + off_corr(N_PRN));
+    const auto* opc = (const PrnCtl*)(out.data() + off_prnctl());
+    const auto* oen = (const double*)(out.data() + off_energy(N_PRN, N_CHAN, ROWS_PLAIN, N_LIVE));
+    const auto* corr = (const double*)(out.data() + off_corr(N_PRN));
+    const int lr = lane_of_row(LANES_FULL, ROW_PH);
+    BOOST_REQUIRE(lr >= 0);
+    const int e = 21;
+    for (int p = 0; p < N_PRN; ++p)
+        for (int c = 0; c < N_CHAN; ++c) {
+            const double eP0 = en[(size_t)(pc[p].job0 + ROW_P) * N_CHAN + c]; // record 0 runs
+            const double eH0 = en[(size_t)(pc[p].job0 + ROW_PH) * N_CHAN + c];
+            BOOST_REQUIRE(eP0 != eH0);
+            const double s = 7.0 / (3.0 * std::sqrt(eP0 / HOPS));
+            for (int r = 0; r < N_REC; ++r) {
+                const int32_t* v =
+                    &tiles[((size_t)r * N_CHAN + c) * N_TILE * TILE + (e >> 4) * TILE
+                           + 32 * ((N_ELEM + LANES_FULL * p + lr) & 15) + 2 * (e & 15)];
+                const size_t orow = (size_t)(opc[r * N_PRN + p].job0 + ROW_PH);
+                const size_t oi = ((orow * N_CHAN + c) * N_LIVE + e) * 2;
+                BOOST_CHECK_CLOSE(corr[oi], v[0] / s, 1e-12);
+                BOOST_CHECK_CLOSE(corr[oi + 1], v[1] / s, 1e-12);
+                // the emitted energy row is this record's own head energy, not a scale's
+                BOOST_CHECK_EQUAL(oen[orow * N_CHAN + c],
+                                  en[(size_t)(pc[r * N_PRN + p].job0 + ROW_PH) * N_CHAN + c]);
+            }
+        }
+}
+
 // A second-Nyquist-zone channel (conj_mask) assembles as the conjugate of the same tiles
 // assembled plainly; the other channels and every energy are untouched.
 BOOST_AUTO_TEST_CASE(second_zone_channel_is_conjugated) {

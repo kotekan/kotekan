@@ -476,13 +476,13 @@ namespace {
 /// P_HEAD lane is the prompt gated to hops [0, m_head): the N^2 integrates over its whole time
 /// axis, so a time-gated replica needs its own lane.
 ///
-/// Scale: s = 7 / (3 * rms) per (lane, channel), rms = sqrt(energy row / n_hops), with row 3
-/// (the head energy) over the job's m_head hops instead. The row is the slot's energy_scale row
-/// when that is set, else this record's energy row, which hop 0's thread then sets it to (a
-/// thread reading it meanwhile gets that value either way). The path-B consumer recomputes s
-/// from the energy rows and divides it out; it matches this s for E/P/L but not for P_HEAD (see
-/// launch_pack44). Values clamp to [-7,7]: -8 corrupts the whole N^2 launch (n2k's
-/// negate_4bit).
+/// Scale: s = 7 / (3 * rms) per (lane, channel), rms = sqrt(energy row / n_hops). The P_HEAD
+/// lane takes the P lane's scale (row 1): its samples are the prompt's, gated to the head hops,
+/// so the path-B consumer's division by the prompt's scale returns the head itself, and the lane
+/// clips no more often than the prompt's. The row is the slot's energy_scale row when that is
+/// set, else this record's energy row, which hop 0's thread then sets it to (a thread reading it
+/// meanwhile gets that value either way).
+/// Values clamp to [-7,7]: -8 corrupts the whole N^2 launch (n2k's negate_4bit).
 __global__ void gnss_pack44_kernel(
     const float2* __restrict__ wave, const double* __restrict__ energy,
     double* __restrict__ energy_scale, const gnss_cuda::DespreadJob* __restrict__ jobs,
@@ -511,14 +511,22 @@ __global__ void gnss_pack44_kernel(
             else if (m == 0)
                 *srow = E;
         }
+        if (t == 3) {
+            // P_HEAD is quantised on P's scale: its samples are the prompt's.
+            E = energy[(size_t)(4 * spec + 1) * n_chan + c];
+            if (energy_scale) {
+                const double eP = energy_scale[(size_t)(4 * slot + 1) * n_chan + c];
+                if (!isnan(eP))
+                    E = eP;
+            }
+        }
         const gnss_cuda::DespreadJob j = jobs[spec];
         const bool covered = (j.chan_mask >> c) & 1ULL;
         const bool live = (t != 3) || (m < j.m_head);
         if (covered && live) {
             const int wrow = (t == 3) ? 1 : t; // P_HEAD packs the prompt
             const float2 w = wave[((size_t)(3 * spec + wrow) * n_chan + c) * n_hops + m];
-            const int nh = (t == 3) ? (j.m_head > 0 ? j.m_head : 1) : n_hops;
-            const float rms = sqrtf((float)(E / nh));
+            const float rms = sqrtf((float)(E / n_hops));
             if (rms > 0.0f) {
                 const float s = 7.0f / (3.0f * rms);
                 int qr = __float2int_rn(s * w.x);

@@ -481,17 +481,17 @@ __global__ __launch_bounds__(MAXT, MAXT == 512 ? 2 : 1) void gnss_psi_pack_kerne
     constexpr bool EXACT = (!ROT) && (LPS == 4);
 
     // The pack's scale per lane, exactly as gnss_pack44_kernel forms it: rms over n_hops, the
-    // head lane over this job's m_head. From the scale row now, or from this block's totals
+    // head lane on the prompt's scale. From the scale row now, or from this block's totals
     // after the reduction.
     float s[4] = {0.f, 0.f, 0.f, 0.f};
     if (prescale) {
 #pragma unroll
-        for (int t = 0; t < 4; ++t) {
+        for (int t = 0; t < 3; ++t) {
             const double E = srow[(size_t)t * n_chan];
-            const int nh = (t == 3) ? (job.m_head > 0 ? job.m_head : 1) : p.n_hops;
-            const float rms = sqrtf((float)(E / nh));
+            const float rms = sqrtf((float)(E / p.n_hops));
             s[t] = (rms > 0.0f) ? 7.0f / (3.0f * rms) : 0.0f;
         }
+        s[3] = s[1];
     }
 
     double e[VT][4];
@@ -613,11 +613,11 @@ __global__ __launch_bounds__(MAXT, MAXT == 512 ? 2 : 1) void gnss_psi_pack_kerne
         return;
     __syncthreads();
 #pragma unroll
-    for (int t = 0; t < 4; ++t) {
-        const int nh = (t == 3) ? (job.m_head > 0 ? job.m_head : 1) : p.n_hops;
-        const float rms = sqrtf((float)(sh_tot[t] / nh));
+    for (int t = 0; t < 3; ++t) {
+        const float rms = sqrtf((float)(sh_tot[t] / p.n_hops));
         s[t] = (rms > 0.0f) ? 7.0f / (3.0f * rms) : 0.0f;
     }
+    s[3] = s[1];
 #pragma unroll
     for (int k = 0; k < HPT; ++k) {
         const int mh = m + k * MAXT;

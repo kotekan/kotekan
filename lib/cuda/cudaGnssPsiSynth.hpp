@@ -125,10 +125,10 @@ cudaError_t launch_psi_waveform(const DespreadJob* jobs, const PsiJob* pjobs, co
  * synth[((m*frame_chan_stride + chan_map[c])*lane_pitch + lane_base + lane)]; lanes whose slot
  * is >= n_slot or whose slot2spec is -1, uncovered channels (chan_mask) and the P_HEAD lane at
  * hops >= m_head are 0x88. The quantisation is gnss_pack44_kernel's: s = 7/(3*rms), rms =
- * sqrt(E_row/n_hops) (the P_HEAD lane: sqrt(E_row3/max(m_head,1))), qr = rn(s*w.x),
+ * sqrt(E_row/n_hops) (the P_HEAD lane: the P lane's, row 1), qr = rn(s*w.x),
  * qi = rn(-s*w.y) (the conjugate), clamped to [-7,7], byte ((qr+8)<<4)|((qi+8)&0xf). Under
  * lanes_per_slot 2 lane 0 packs the prompt and lane 1 the prompt gated to hops < m_head with
- * row 3's scale; under 4 the lanes are E, P, L, P_HEAD.
+ * the prompt's scale; under 4 the lanes are E, P, L, P_HEAD.
  *
  * Grid: one block per (slot, channel) with the hop lanes of launch_psi_waveform (so the energy
  * rows are reduced in the same order and are bit-identical to that kernel's), plus sweeper
@@ -148,8 +148,8 @@ cudaError_t launch_psi_waveform(const DespreadJob* jobs, const PsiJob* pjobs, co
  * @param energy_scale nullptr: the scale comes from this launch's own energy reduction. Else
  *                     in/out [n_slot][4][n_chan] double, rows E/P/L/P_HEAD per slot
  *                     (cudaGnssInject's d_energy0): a slot's set rows give its scale, as
- *                     launch_pack44's energy_scale, with THIS record's job.m_head for the
- *                     head lane; rows still NaN (unset) are scaled from this launch's own
+ *                     launch_pack44's energy_scale, the head lane on row 1 (P's);
+ *                     rows still NaN (unset) are scaled from this launch's own
  *                     energy and set to it (an uncovered channel's to 0).
  * @param energy       out [4*n_spec][n_chan] double rows E/P/L/P_HEAD as launch_psi_waveform
  *                     writes them (an uncovered channel's rows are 0), for every spec an
