@@ -319,8 +319,10 @@ waits until every relayed channel on the node is resolved:
   1 s; link-down masks nothing early;
 - a frame once masked stays masked, and the late decision is counted.
 
-``/dtv_mask_enabled`` switches the receiver with the gate: while off, a frame
-gets the local gate unchanged. The metrics are
+``/dtv_mask_enabled`` switches the receiver with the gate, from the first frame
+starting at or after the switch time: a frame that starts while it is off gets
+the local gate unchanged, and a frame that starts while it is on waits for its
+decision or a rule even after the switch goes off. The metrics are
 ``kotekan_dtvrelayreceiver_released_total{channel, code}`` (code ``kept``,
 ``dtv``, ``no_decision``, ``gap``, ``timeout``, ``queue_end``, ``link_down``,
 ``epoch`` or ``off``), ``kotekan_dtvrelayreceiver_refused_packets_total{reason}``

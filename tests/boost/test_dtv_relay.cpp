@@ -418,16 +418,31 @@ BOOST_AUTO_TEST_CASE(epoch_change_clears_the_queue) {
     BOOST_CHECK_EQUAL(rx.r->refused().at("epoch"), 1u);
 }
 
-BOOST_AUTO_TEST_CASE(operator_switch_passes_every_relayed_bin) {
+BOOST_AUTO_TEST_CASE(operator_switch_passes_the_frames_written_after_it) {
     Rx rx({29}, params(0, 10));
     rx.write(0);
-    rx.r->set_mode(Mode::pass, 0.5 * T);
-    rx.write(1);
-    BOOST_CHECK(rx.codes() == (Codes{{0, OFF}, {1, OFF}})); // passed through: no reject bit
-    rx.r->set_mode(Mode::wait, 1.5 * T);
+    rx.r->set_mode(Mode::pass);
+    rx.write(1); // passed through, behind frame 0, which still waits for its own decision
+    BOOST_CHECK(rx.out.empty());
+    rx.packet(1, K, F, 1.1 * T);
+    BOOST_CHECK(rx.codes() == (Codes{{0, DTV | X}, {1, OFF}})); // OFF: no reject bit
+    rx.r->set_mode(Mode::wait);
     rx.write(2);
     rx.packet(2, F, K);
     BOOST_CHECK_EQUAL(rx.codes().at(2), DTV | X);
+}
+
+BOOST_AUTO_TEST_CASE(frame_waiting_at_a_switch_off_is_masked_at_its_timeout) {
+    // frame 1 waits for channel 29 when the switch goes off at frame 2
+    Rx rx({29}, params(2, 10));
+    rx.write(0);
+    rx.packet(0, F);
+    rx.write(1);
+    rx.r->set_mode(Mode::pass);
+    rx.write(2);
+    BOOST_CHECK(rx.codes() == (Codes{{0, DTV | X}}));
+    rx.poll(3 * T);
+    BOOST_CHECK(rx.codes() == (Codes{{0, DTV | X}, {1, TIMEOUT | X}, {2, OFF}}));
 }
 
 BOOST_AUTO_TEST_CASE(acceptance_refuses_and_changes_nothing) {
@@ -1163,6 +1178,40 @@ BOOST_AUTO_TEST_CASE(stage_keeps_a_switch_posted_before_the_previous_one_applied
         p.send(k, 29, FLAG, FLAG);
         BOOST_CHECK(p.gate(k) == (std::vector<int>{1, 1, k == 0 || k == 3, 1}));
     }
+}
+
+BOOST_AUTO_TEST_CASE(stage_frame_waiting_at_a_switch_off_finishes_under_its_own_mode) {
+    // on for frames 0 and 1, off from frame 2; frame 1 has no decision for 29
+    StagePipeline p(nlohmann::json::object(), false);
+    p.start_in_the_future();
+    p.stage->start();
+    post(true, p.frame_ns(0));
+    p.fill(0, {1, 1, 1, 1});
+    p.send(0, 29, FLAG);
+    post(false, p.frame_ns(2));
+    p.fill(1, {1, 1, 1, 1});
+    p.fill(2, {1, 1, 1, 1});
+    BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 0, 1}));
+    BOOST_CHECK(p.gate(1) == (std::vector<int>{1, 1, 0, 1})); // masked at its timeout
+    BOOST_CHECK(p.gate(2) == (std::vector<int>{1, 1, 1, 1}));
+    BOOST_CHECK(has_metric("kotekan_dtvrelayreceiver_released_total{stage_name=\"/relay\","
+                           "channel=\"29\",code=\"timeout\"} 1\n"));
+}
+
+BOOST_AUTO_TEST_CASE(stage_shadow_passes_the_local_gate_through_every_switch) {
+    StagePipeline p({{"relay_mode", "shadow"}}, false);
+    p.start_in_the_future();
+    p.stage->start();
+    post(true, p.frame_ns(1));
+    post(false, p.frame_ns(3));
+    for (int k = 0; k < 5; ++k) {
+        const std::vector<uint8_t> local = {uint8_t(k % 2), 1, uint8_t(k == 2), 1};
+        p.fill(k, local);
+        if (k != 1) // no decision for 29 at frame 1: it times out
+            p.send(k, 29, FLAG, FLAG);
+        BOOST_CHECK(p.gate(k) == std::vector<int>(local.begin(), local.end()));
+    }
+    BOOST_CHECK(!has_metric("code=\"off\"}"));
 }
 
 namespace {

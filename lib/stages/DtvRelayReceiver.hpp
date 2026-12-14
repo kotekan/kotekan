@@ -89,9 +89,10 @@ public:
              const std::vector<int>* detector_list = nullptr,
              const std::vector<int>* sister_freq_ids = nullptr);
 
-    /// wait: the release rules. pass: every relayed bin passed through, code OFF with no
-    /// reject bit. Waiting frames are resolved the same way.
-    void set_mode(Mode mode, double now);
+    /// The mode of the frames written from now on. wait: the release rules. pass: every
+    /// relayed bin passed through, code OFF with no reject bit. A frame already written keeps
+    /// its own mode and waits for its decision or a rule.
+    void set_mode(Mode mode);
     /// An F-engine resync: the queued frames leave, waiting channels masked EPOCH, and the
     /// state clears.
     void set_epoch(int64_t epoch, double now);
@@ -205,10 +206,13 @@ private:
  * N2Accumulate holds for its pair, so the correlator never waits on this stage. With 4 frames, a
  * frame waits one frame period.
  *
- * Under /dtv_mask_enabled off (the pass mode), a frame written while off gets the local gate
- * unchanged. In the shadow mode (relay_mode: shadow) the rules run and are counted and recorded,
- * but every frame gets the local gate unchanged. The shadow mode changes no gate, so it does not
- * follow the switch: its rules run while /dtv_mask_enabled is off.
+ * /dtv_mask_enabled sets the mode of each frame from the frame's start time, as in DtvRfiMask.
+ * A frame that starts while it is off (the pass mode) gets the local gate unchanged. A frame
+ * that starts while it is on keeps waiting after the switch goes off, and gets its decision or
+ * a rule's mask; no frame is kept because of the switch. In the shadow mode (relay_mode: shadow)
+ * the rules run and are counted and recorded, but every frame gets the local gate unchanged.
+ * The shadow mode changes no gate, so it does not follow the switch: its rules run while
+ * /dtv_mask_enabled is off.
  *
  * With record_dir, the stage records each released frame for the dtv-relay analysis
  * (analysis/records.py): an .npz of record_frames frames at a time, named

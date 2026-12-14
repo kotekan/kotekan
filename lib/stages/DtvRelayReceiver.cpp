@@ -113,16 +113,9 @@ void Receiver::reset() {
     }
 }
 
-void Receiver::set_mode(Mode mode, double now) {
+void Receiver::set_mode(Mode mode) {
     std::lock_guard<std::mutex> lock(lock_);
     mode_ = mode;
-    if (mode != Mode::wait) {
-        for (auto& fr : queue_)
-            for (auto& [c, code] : fr.state)
-                if (code == PENDING)
-                    code = OFF;
-        release(now);
-    }
 }
 
 void Receiver::set_epoch(int64_t epoch, double now) {
@@ -256,8 +249,6 @@ std::string Receiver::accept_locked(const Packet& p, double now) {
         down_[c].reset(); // any packet ends link-down
         alarmed_.erase(c);
     }
-    if (mode_ != Mode::wait)
-        return "";
     latest_[c] = latest_[c] ? std::max(*latest_[c], f) : f;
     decide(c, f, p.this_frame);
     decide(c, f - 1, p.prev_frame);
@@ -773,7 +764,7 @@ void DtvRelayReceiver::take_frame(int frame_id, int stat_id, double now) {
     const bool on = enabled_switch.at(Telescope::instance().to_time_ns(seq)) || shadow;
     if (on != (receiver->mode() == dtv_relay::Mode::wait)) {
         INFO("DTV relay {:s} from seq {:d}", on ? "on" : "off", seq);
-        receiver->set_mode(on ? dtv_relay::Mode::wait : dtv_relay::Mode::pass, now);
+        receiver->set_mode(on ? dtv_relay::Mode::wait : dtv_relay::Mode::pass);
     }
     const uint8_t* data = in_buf->frames[frame_id];
     Local local{seq / receiver->n_f(), receiver->mode() != dtv_relay::Mode::wait,
