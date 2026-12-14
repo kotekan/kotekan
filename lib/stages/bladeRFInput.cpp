@@ -7,6 +7,7 @@
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
 #include "gnssInputGap.hpp"      // for note_input_gap
+#include "gnssLoSynth.hpp"       // for fracn_lo_err_hz
 #include "kotekanLogging.hpp"    // for DEBUG, INFO, WARN, ERROR, FATAL_ERROR
 #include "prometheusMetrics.hpp" // for Metrics, Counter, Gauge
 #include "restServer.hpp"        // for connectionInstance, HTTP_RESPONSE, restServer
@@ -86,6 +87,7 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
         return;
     }
     _freq = std::llround(freq * 1e6);
+    _lo_pfd_hz = std::llround(config.get_default<double>(unique_name, "lo_synth/pfd_hz", 0.0));
     _sample_rate = std::llround(sample_bw * 1e6);
     _oversample = _sample_rate > MAX_STANDARD_RATE;
     // 0 when not set, in this block or a parent one.
@@ -387,6 +389,9 @@ bool bladeRFInput::configure_device() {
     else
         INFO("Tuned to {:d} Hz, gain mode {:s}, bias tee {:s}", _freq, _gain_mode_name,
              _bias_tee ? "on" : "off");
+    if (_lo_pfd_hz > 0)
+        INFO("The synthesized LO is {:+.6f} Hz from {:d} Hz (PFD {:d} Hz)",
+             gnss::fracn_lo_err_hz(_freq, _lo_pfd_hz), _freq, _lo_pfd_hz);
 
     // The RX mux is an FPGA register that survives closing and re-opening the device.
     status = bladerf_set_rx_mux(dev, BLADERF_RX_MUX_BASEBAND);
@@ -448,6 +453,8 @@ void bladeRFInput::get_config_callback(kotekan::connectionInstance& conn) {
     reply["fpga_version"] = fpga_version;
     reply["fw_version"] = fw_version;
     reply["freq"] = _freq;
+    if (_lo_pfd_hz > 0)
+        reply["lo_err_hz"] = gnss::fracn_lo_err_hz(_freq, _lo_pfd_hz);
     reply["sample_rate"] = _actual_sample_rate;
     reply["oversample"] = _oversample;
     if (_set_bandwidth)

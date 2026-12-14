@@ -86,6 +86,9 @@
  *                         port, in MHz. Above 0, the VCTCXO is phase-locked to it; the stage
  *                         stops kotekan if it does not lock at startup or loses the lock
  *                         later. 0 turns the PLL off, so the VCTCXO runs free.
+ * @conf   lo_synth        Object (optional, usually top-level). With @c pfd_hz, get_config
+ *                         reports lo_err_hz, the synthesized LO minus @c freq
+ *                         (gnssLoSynth.hpp), which the carrier NCOs correct for.
  * @conf   num_buffers     Int (default 64). libbladeRF sync-interface buffers.
  * @conf   buffer_size     Int (default 32768). Samples per libbladeRF buffer, and per read.
  * @conf   num_transfers   Int (default 32). USB transfers in flight; less than
@@ -202,6 +205,8 @@ private:
     std::string _fpga_image;
     /// LO frequency, in Hz.
     uint64_t _freq;
+    /// The LO synthesizer's PFD frequency in Hz (lo_synth), or 0 when not configured.
+    int64_t _lo_pfd_hz;
     /// Requested and actual sample rate, in samples/s.
     uint32_t _sample_rate;
     uint32_t _actual_sample_rate = 0;

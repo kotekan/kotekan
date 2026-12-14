@@ -5,6 +5,7 @@
 #include "dspPfbPrototype.hpp"
 #include "gnssGpuChain.hpp"
 #include "gnssPrnMap.hpp"        // for parse_track_prn_map
+#include "gnssLoSynth.hpp" // for lo_carrier_corr_hz
 #include "gnssSeedTransport.hpp" // for propagate_seed
 #include "gnssSignal.hpp"
 #include "kotekanLogging.hpp"
@@ -134,7 +135,7 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
         FATAL_ERROR("cudaGnssChordTrack: psi_synth supports neither I/Q input nor "
                     "pfb_time_order");
     replica = std::make_unique<gnss::ChannelizedReplicaBank>(
-        *sig, chz, f_offset_hz, prns,
+        *sig, chz, f_offset_hz + gnss::lo_carrier_corr_hz(config, cfg_path), prns,
         config.get_default<std::vector<int>>(cfg_path, "bds3s_prns", {}));
     // FDMA (GLONASS L2OF): each slot's carrier offset from the descriptor's, before the despread
     // reads the bank. Empty for a CDMA signal.

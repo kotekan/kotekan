@@ -1,6 +1,7 @@
 #define BOOST_TEST_MODULE "test_gnss_band_plan"
 
 #include "gnssBandPlan.hpp" // for covering_channels, occupied_band, half_bandwidth_hz
+#include "gnssLoSynth.hpp"  // for fracn_lo_err_hz
 #include "gnssSignal.hpp"   // for GPS_L1CA, SignalDescriptor, Modulation
 
 #include <algorithm> // for reverse
@@ -109,4 +110,12 @@ BOOST_AUTO_TEST_CASE(out_of_band_grid_returns_empty) {
     // A grid sitting at L2 (1227.6 MHz) does not carry an L1 signal.
     auto grid = uniform_grid(1227.6e6, 0.2e6, 21);
     BOOST_CHECK(covering_channels(grid, gnss::GPS_L1CA, 5000.0).empty());
+}
+
+// The AD9361's fractional-N word: 1225 MHz lands 0.309945 Hz low on a 76.8 MHz PFD, a
+// multiple of 9.6 MHz exactly.
+BOOST_AUTO_TEST_CASE(lo_synth_error) {
+    BOOST_CHECK_SMALL(gnss::fracn_lo_err_hz(1225000000, 76800000) + 0.309945, 1e-6);
+    BOOST_CHECK_EQUAL(gnss::fracn_lo_err_hz(1228800000, 76800000), 0.0);
+    BOOST_CHECK_SMALL(gnss::fracn_lo_err_hz(1225000000, 38400000) - 0.262261, 1e-6);
 }

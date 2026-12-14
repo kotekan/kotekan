@@ -30,6 +30,13 @@ telescope:
 # shared with the searches and combiners, the bladeRF's USB reads fell behind and dropped samples.
 cpu_affinity: [6, 7, 8, 9, 15, 16, 17, 18]
 
+# The AD9361 RX synthesizer (38.4 MHz reference doubled to a 76.8 MHz PFD) lands bladerf_input's
+# 1225 MHz 0.309945 Hz low. The carrier NCOs correct for it; the frequency grid stays on the
+# nominal LO (gnssLoSynth.hpp).
+lo_synth:
+    input: /bladerf_input
+    pfd_hz: 76.8e6
+
 # The channelization, read by fftwEngine and by every GNSS stage (gnss::Channelization).
 sample_rate: 122.88e6
 spectrum_length: 64

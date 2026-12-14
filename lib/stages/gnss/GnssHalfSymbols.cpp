@@ -6,6 +6,7 @@
 #include "dspPfbPrototype.hpp"         // for window_from_string
 #include "gnssChannelizedDespread.hpp" // for split_despread
 #include "gnssPrnMap.hpp"              // for parse_track_prn_map
+#include "gnssLoSynth.hpp"             // for lo_carrier_corr_hz
 #include "gnssRecord.hpp"              // for record_stride, REC_*, RECORD_UTC_SLOT
 #include "gnssSignal.hpp"              // for signal_by_name
 #include "kotekanLogging.hpp"          // for FATAL_ERROR, INFO, WARN
@@ -107,7 +108,8 @@ GnssHalfSymbols::GnssHalfSymbols(Config& config, const std::string& unique_name,
         return;
     }
     _sig = sig;
-    _f_offset = config.get<double>(unique_name, "f_offset");
+    _f_offset = config.get<double>(unique_name, "f_offset")
+                + gnss::lo_carrier_corr_hz(config, unique_name);
     _bds3s_prns = config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {});
     _slots_prns = prns;
     _slots_pairs = config.get<std::vector<std::vector<int>>>(unique_name, "pairs");

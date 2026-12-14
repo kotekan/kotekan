@@ -6,6 +6,7 @@
 #include "configUpdater.hpp"     // for configUpdater
 #include "dspPfbPrototype.hpp"   // for window_from_string
 #include "gnssPrnMap.hpp"        // for parse_search_prn_map
+#include "gnssLoSynth.hpp"       // for lo_carrier_corr_hz
 #include "gnssSeedTransport.hpp" // for detection_phase
 #include "gnssSignal.hpp"        // for SignalDescriptor, signal_by_name
 #include "kotekanLogging.hpp"    // for INFO, FATAL_ERROR
@@ -172,7 +173,9 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
             num_taps,     dsp::window_from_string(win),
             iq,           config.get_default<bool>(unique_name, "pfb_time_order", false)};
         _replica =
-            std::make_unique<gnss::ChannelizedReplicaBank>(*sig, chz, f_offset, _prns, _bds3s_prns);
+            std::make_unique<gnss::ChannelizedReplicaBank>(
+                *sig, chz, f_offset + gnss::lo_carrier_corr_hz(config, unique_name), _prns,
+                _bds3s_prns);
     } catch (const std::exception& e) {
         FATAL_ERROR("GnssChannelizedSearch: {:s}", e.what());
         return;
