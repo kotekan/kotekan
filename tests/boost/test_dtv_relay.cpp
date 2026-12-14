@@ -822,6 +822,9 @@ BOOST_AUTO_TEST_CASE(membership_and_groups) {
     BOOST_CHECK_EQUAL(group(29), "239.77.0.29");
 }
 
+// The stages below hash the bundle at startup, which needs OpenSSL.
+#ifdef WITH_SSL
+
 // The stage, between a local gate and N2Accumulate's gate input
 
 namespace {
@@ -1849,3 +1852,5 @@ BOOST_AUTO_TEST_CASE(stage_on_the_control_s_pilot_node_follows_its_local_byte) {
         }
     }
 }
+
+#endif // WITH_SSL

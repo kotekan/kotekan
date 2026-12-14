@@ -241,15 +241,15 @@ private:
  *
  * With record_dir, the stage records each released frame for the dtv-relay analysis
  * (analysis/records.py): an .npz of at most record_frames frames of one epoch, named
- * <record_name>_<seq of the first frame>.npz, with name, coarse_freq [F], seq [T], codes uint8
+ * `<record_name>_<seq of the first frame>.npz`, with name, coarse_freq [F], seq [T], codes uint8
  * [T, F] (the decision_frame row), channels [C] (the local relayed channels), t_write [T],
  * t_release [T], t_deadline [T] (when the timeout fell due, infinity with none), t_arrival [T, C]
  * (monotonic seconds of the first packet carrying a decision for the frame, NaN without one),
  * t_decision [T, C] (monotonic seconds at which the pilot's decision set the channel's code, NaN
  * when a rule or the switch set it), epoch (the packets' epoch, ns) and run (UNIX ns at which the
  * stage opened the relay). A new epoch starts a new file. A separate thread writes the files, never
- * over an existing one: a taken name is logged and the file is written as <record_name>_<seq of the
- * first frame>_<run>.npz. At most 4 files wait for the thread; a further one is dropped and
+ * over an existing one: a taken name is logged and the file is written as `<record_name>_<seq of
+ * the first frame>_<run>.npz`. At most 4 files wait for the thread; a further one is dropped and
  * counted, so the gate never waits for the disk. At shutdown every waiting file is written.
  *
  * @buffer in_dtv_gate_buf  The local gate from DtvRfiMask.
