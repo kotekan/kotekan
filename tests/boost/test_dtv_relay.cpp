@@ -111,8 +111,10 @@ struct Rx {
         t = t < 0 ? i * T : t;
         r->write(i * N_F, t);
         while (r->queue_size() > 0
-               && r->queue_size() >= size_t(r->params().c - r->params().spare - 1))
+               && r->queue_size() >= size_t(r->params().c - r->params().spare - 1)) {
+            drain(); // as the stage publishes released frames before it frees a slot
             r->queue_end(t);
+        }
         drain();
     }
     bool packet(int64_t i, uint8_t this_frame, uint8_t prev = N, double t = -1, int c = 29,
