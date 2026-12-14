@@ -19,5 +19,13 @@
     "title": "Galileo flagged out of service",
     "note": "Its broadcast ephemeris sets signal health 1 (out of service) on E1-B, E5a and E5b, yet it transmits normally: it is tracked here on E5a, E5b and E6, and its F/NAV, I/NAV and E6-B C/NAV decode.",
     "chord": "locks (2026-12-06)"
+  },
+  "E22": {
+    "tag": "silent",
+    "title": "E22 (GSAT0204): decommissioned, silent",
+    "note": "No broadcast ephemeris (absent from IGS merged BRDC while unhealthy E14/E18 are present). CHORD 11-29 sidelobe pass (5.7 deg, cx19 unprojected): E5a/E5b < -25 dB of a healthy Galileo at the same offset; E6 < ~-17 dB (marginal unattributed excess); E1 out of band.",
+    "norad": 40545,
+    "silent": true,
+    "chord": "not heard on E5a, E5b or E6 (2026-11-29)"
   }
 }
