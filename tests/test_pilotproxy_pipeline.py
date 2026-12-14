@@ -1,7 +1,9 @@
 """Checks for complete, correctly timestamped PilotProxy captures."""
 
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -507,15 +509,45 @@ def test_pathfinder_relay_unicast():
         assert "relay_fanout" not in receiver
 
 
+CHIME_BUNDLE = ROOT / "config/chime/dtv_bundles/chime-fixed-word-5a180a8b"
+
+
+def chime_relay_unicast():
+    """RELAY_UNICAST for the installed CHIME bundle: its hash, and a sister bin of 29."""
+    profiles = (CHIME_BUNDLE / "pilot_profiles.json").read_bytes()
+    weights = (CHIME_BUNDLE / "weights.bin").read_bytes()
+    pilot = next(
+        row["receiver_channel_id"]
+        for row in json.loads(profiles)["profiles"]
+        if row["physical_channel"] == 29
+    )
+    sister = pilot - 1
+    # CHIME bin k spans 800 - 400 (k + 1/2) / 1024 to 800 - 400 (k - 1/2) / 1024 MHz, and
+    # channel 29 is 560 to 566 MHz
+    assert 560 <= 800 - 400 * (sister + 0.5) / 1024 < 800 - 400 * (sister - 0.5) / 1024
+    assert 800 - 400 * (sister - 0.5) / 1024 <= 566
+    return dict(
+        RELAY_UNICAST,
+        dtv_enabled=True,
+        dtv_runtime_bundle_dir=str(CHIME_BUNDLE),
+        dtv_relay_bundle_hash=hashlib.sha256(profiles + weights).hexdigest()[:16],
+        dtv_relay_sister_freq_ids=[sister],
+    )
+
+
 def test_chime_relay_unicast():
     jinja2 = pytest.importorskip("jinja2")
     yaml = pytest.importorskip("yaml")
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chime"))
     template = env.get_template("chime_upgrade_2numa.j2")
-    multicast = dict(RELAY_UNICAST, dtv_enabled=True)
+    settings = chime_relay_unicast()
+    # channel 29 is at 614 in the installed bundle
+    assert settings["dtv_relay_sister_freq_ids"] == [613]
+    assert settings["dtv_relay_bundle_hash"] == "f16bb6067923862c"
+    multicast = dict(settings)
     del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
     multicast = yaml.safe_load(template.render(**multicast))
-    config = yaml.safe_load(template.render(dtv_enabled=True, **RELAY_UNICAST))
+    config = yaml.safe_load(template.render(**settings))
     for numa in ("numa_0", "numa_1"):
         assert "relay_multicast" not in multicast[numa]["receive_dtv_relay"]
         assert "relay_multicast" not in multicast[numa]["send_dtv_relay"]
@@ -525,7 +557,11 @@ def test_chime_relay_unicast():
         assert sender["relay_fanout"] == {"29": ["10.10.0.2"]}
         receiver = config[numa]["receive_dtv_relay"]
         assert receiver["relay_multicast"] is False
-        assert receiver["relay_sister_freq_ids"] == [2870]
+        assert receiver["relay_sister_freq_ids"] == [613]
+        assert receiver["relay_bundle_hash"] == "f16bb6067923862c"
+        assert receiver["pilot_profiles_path"] == str(
+            CHIME_BUNDLE / "pilot_profiles.json"
+        )
         assert "relay_fanout" not in receiver
 
 
@@ -541,16 +577,14 @@ def test_relay_timing_reaches_every_receiver():
     jinja2 = pytest.importorskip("jinja2")
     yaml = pytest.importorskip("yaml")
     sites = (
-        ("config/chord", "pathfinder.j2", {}),
-        ("config/chime", "chime_upgrade_2numa.j2", {"dtv_enabled": True}),
+        ("config/chord", "pathfinder.j2", RELAY_UNICAST),
+        ("config/chime", "chime_upgrade_2numa.j2", chime_relay_unicast()),
     )
     for directory, name, settings in sites:
         env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
         template = env.get_template(name)
-        plain = yaml.safe_load(template.render(**RELAY_UNICAST, **settings))
-        config = yaml.safe_load(
-            template.render(**RELAY_UNICAST, **settings, dtv_relay_timing=TIMING)
-        )
+        plain = yaml.safe_load(template.render(**settings))
+        config = yaml.safe_load(template.render(**settings, dtv_relay_timing=TIMING))
         receivers = [
             s for s in _stages(config) if s.get("kotekan_stage") == "DtvRelayReceiver"
         ]
@@ -567,8 +601,8 @@ def test_relay_timing_reaches_every_receiver():
 
 
 RELAY_SITES = {
-    "pathfinder": ("config/chord/pathfinder.j2", {}),
-    "chime": ("config/chime/chime_upgrade_2numa.j2", {"dtv_enabled": True}),
+    "pathfinder": ("config/chord/pathfinder.j2", RELAY_UNICAST),
+    "chime": ("config/chime/chime_upgrade_2numa.j2", chime_relay_unicast()),
 }
 
 
@@ -579,7 +613,7 @@ def _load(site, **settings):
     from kotekan import config as kotekan_config
 
     path, defaults = RELAY_SITES[site]
-    options = json.dumps(dict(RELAY_UNICAST, **defaults, **settings))
+    options = json.dumps(dict(defaults, **settings))
     return kotekan_config.load_config_file(
         str(ROOT / path), return_dict=True, jinja_options=options
     )
@@ -645,18 +679,41 @@ def test_gate_without_relay(site):
     assert not [s for s in _values(config, "kotekan_stage") if s.startswith("DtvRelay")]
 
 
-def test_pathfinder_relay_unicast_check_config():
-    pytest.importorskip("jinja2")
-    from kotekan import runner
+def check_config(template, settings):
+    """Run kotekan --check-config on a site template with these variables.
 
-    binary = runner.KotekanRunner.kotekan_binary()
+    The site configs need a build with DPDK and CUDA. The GPU job names its binary in
+    PILOTPROXY_TEST_BINARY and must run the check; any other build without those stages
+    reports the check as unsupported.
+    """
+    pytest.importorskip("jinja2")
+    binary = os.environ.get("PILOTPROXY_TEST_BINARY")
+    required = bool(binary)
+    if not binary:
+        from kotekan import runner
+
+        binary = runner.KotekanRunner.kotekan_binary()
     if not binary or not Path(binary).exists():
-        pytest.skip("no kotekan binary")
-    stages = runner.KotekanRunner.kotekan_config().get("available_stages", [])
-    if not {"dpdkCore", "cudaProcess"} <= set(stages):
-        pytest.skip("the Pathfinder config needs a build with DPDK and CUDA")
-    template = ROOT / "config/chord/pathfinder.j2"
-    command = [binary, "--check-config", "-c", str(template)]
-    command += ["-e", json.dumps(RELAY_UNICAST)]
+        message = "unsupported: no kotekan binary"
+        if required:
+            pytest.fail(message)
+        pytest.skip(message)
+    version = json.loads(subprocess.check_output([binary, "--version-json"]))
+    missing = {"dpdkCore", "cudaProcess"} - set(version.get("available_stages", []))
+    if missing:
+        message = f"unsupported: {template} needs a build with {sorted(missing)}"
+        if required:
+            pytest.fail(message)
+        pytest.skip(message)
+    command = [binary, "--check-config", "-c", str(ROOT / template)]
+    command += ["-e", json.dumps(settings)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_pathfinder_relay_unicast_check_config():
+    check_config("config/chord/pathfinder.j2", RELAY_UNICAST)
+
+
+def test_chime_relay_unicast_check_config():
+    check_config("config/chime/chime_upgrade_2numa.j2", chime_relay_unicast())
