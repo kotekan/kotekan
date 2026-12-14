@@ -747,6 +747,20 @@ BOOST_AUTO_TEST_CASE(bundle_roles_with_mask_control) {
     BOOST_CHECK_THROW(bundle_roles(b, {}, true), std::invalid_argument);
 }
 
+BOOST_AUTO_TEST_CASE(a_frequency_listed_twice_is_refused) {
+    for (const std::vector<int>& freq :
+         {std::vector<int>{2531, 2048, 2531}, std::vector<int>{2048, 2531, 2048}}) {
+        std::string message;
+        try {
+            bound_pilots(ROLES, freq);
+        } catch (const std::invalid_argument& e) {
+            message = e.what();
+        }
+        BOOST_CHECK_MESSAGE(message.find(std::to_string(freq[0])) != std::string::npos,
+                            "refused with \"" + message + "\"");
+    }
+}
+
 BOOST_AUTO_TEST_CASE(masked_control_is_relayed_like_a_calibrated_channel) {
     const Roles roles = bundle_roles(bundle(), {}, true);
     BOOST_CHECK(bound_pilots(roles, {3115}) == (std::map<int, int>{{37, 0}}));

@@ -102,7 +102,8 @@ std::vector<int> bin_channels(int instrument, int coarse_freq);
 /// Relayed channels with bins on a node, in order.
 std::vector<int> local_channels(int instrument, const Roles& roles,
                                 const std::vector<int>& coarse_freq);
-/// Local index of each relayed pilot bound on a node, by channel.
+/// Local index of each relayed pilot bound on a node, by channel. Throws std::invalid_argument
+/// when coarse_freq lists a freq more than once.
 std::map<int, int> bound_pilots(const Roles& roles, const std::vector<int>& coarse_freq);
 /// relay_bundle_hash of an installed bundle: the first 8 bytes, big-endian, of SHA-256 over
 /// pilot_profiles.json then weights.bin. Throws std::runtime_error when a file cannot be read.

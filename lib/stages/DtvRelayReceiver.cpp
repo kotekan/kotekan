@@ -694,17 +694,19 @@ void DtvRelayReceiver::open_relay(const std::vector<int>& freq) {
     run = N2::current_system_time_ns();
     if (!record_dir.empty())
         writer = std::thread(&DtvRelayReceiver::writer_loop, this);
+    std::map<int, int> pilots;
     try {
         receiver = std::make_unique<dtv_relay::Receiver>(
             instrument, epoch, coarse_freq, roles, bundle_hash, permanent, params,
             dtv_relay::Mode::wait, dtv_relay::FRAME_SECONDS,
             detector_list ? &*detector_list : nullptr,
             sister_freq_ids ? &*sister_freq_ids : nullptr);
+        pilots = dtv_relay::bound_pilots(roles, coarse_freq);
     } catch (const std::exception& e) {
         FATAL_ERROR("DtvRelayReceiver: {:s}", e.what());
     }
     // the local pilots of channels that wait here
-    for (const auto& [c, i] : dtv_relay::bound_pilots(roles, coarse_freq))
+    for (const auto& [c, i] : pilots)
         if (std::count(receiver->local().begin(), receiver->local().end(), c))
             bound[c] = i;
     for (const int c : receiver->local())

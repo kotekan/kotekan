@@ -181,6 +181,11 @@ std::vector<int> local_channels(int instrument, const Roles& roles,
 }
 
 std::map<int, int> bound_pilots(const Roles& roles, const std::vector<int>& coarse_freq) {
+    // a pilot's dtv_stat row would depend on which copy of its freq is taken
+    for (auto it = coarse_freq.begin(); it != coarse_freq.end(); ++it)
+        if (std::find(it + 1, coarse_freq.end(), *it) != coarse_freq.end())
+            throw std::invalid_argument("coarse_freq lists freq " + std::to_string(*it)
+                                        + " more than once");
     std::map<int, int> out;
     for (const auto& [c, rid] : roles.pilots) {
         const auto it = std::find(coarse_freq.begin(), coarse_freq.end(), rid);
