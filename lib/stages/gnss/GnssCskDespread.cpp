@@ -3,6 +3,7 @@
 #include "GnssChanMetadata.hpp" // for get_gnss_chan_metadata, metadata_is_gnss_chan
 #include "StageFactory.hpp"     // for REGISTER_KOTEKAN_STAGE
 #include "dspPfbPrototype.hpp"  // for window_from_string
+#include "gnssLoSynth.hpp"      // for lo_carrier_corr_hz
 #include "gnssRecord.hpp"       // for record_stride, REC_*, RECORD_UTC_SLOT
 #include "gnssSignal.hpp"       // for signal_by_name
 #include "guowang1202Code.hpp"  // for generate_gw1202_code, GW1202_*
@@ -89,7 +90,9 @@ GnssCskDespread::GnssCskDespread(Config& config, const std::string& unique_name,
             iq,
             config.get_default<bool>(unique_name, "pfb_time_order", false)};
         _bank = std::make_unique<gnss::ChannelizedReplicaBank>(
-            *sig, chz, config.get<double>(unique_name, "f_offset"), prns,
+            *sig, chz,
+            config.get<double>(unique_name, "f_offset")
+                + gnss::lo_carrier_corr_hz(config, unique_name), prns,
             config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {}));
     } catch (const std::exception& e) {
         FATAL_ERROR("GnssCskDespread[{:s}]: {:s}", unique_name, e.what());

@@ -4,6 +4,7 @@
 #include "StageFactory.hpp"            // for REGISTER_KOTEKAN_STAGE
 #include "dspPfbPrototype.hpp"         // for window_from_string
 #include "gnssChannelizedDespread.hpp" // for split_despread
+#include "gnssLoSynth.hpp"             // for lo_carrier_corr_hz
 #include "gnssRecord.hpp"              // for record_stride, REC_*, RECORD_UTC_SLOT
 #include "gnssSignal.hpp"              // for signal_by_name
 #include "kotekanLogging.hpp"          // for FATAL_ERROR, INFO, WARN
@@ -121,7 +122,9 @@ GnssHalfSymbols::GnssHalfSymbols(Config& config, const std::string& unique_name,
             iq,
             config.get_default<bool>(unique_name, "pfb_time_order", false)};
         _bank = std::make_unique<gnss::ChannelizedReplicaBank>(
-            *sig, chz, config.get<double>(unique_name, "f_offset"), bank_prns,
+            *sig, chz,
+            config.get<double>(unique_name, "f_offset")
+                + gnss::lo_carrier_corr_hz(config, unique_name), bank_prns,
             config.get_default<std::vector<int>>(unique_name, "bds3s_prns", {}));
     } catch (const std::exception& e) {
         FATAL_ERROR("GnssHalfSymbols[{:s}]: {:s}", unique_name, e.what());

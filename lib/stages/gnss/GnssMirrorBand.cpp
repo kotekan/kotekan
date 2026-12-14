@@ -2,6 +2,7 @@
 
 #include "GnssChanMetadata.hpp" // for get_gnss_chan_metadata, metadata_is_gnss_chan
 #include "StageFactory.hpp"     // for REGISTER_KOTEKAN_STAGE
+#include "gnssLoSynth.hpp"      // for lo_err_hz
 #include "kotekanLogging.hpp"   // for FATAL_ERROR, INFO
 
 #include <cmath>      // for llround, fabs
@@ -36,6 +37,7 @@ GnssMirrorBand::GnssMirrorBand(Config& config, const std::string& unique_name,
 
     _sample_rate = config.get<double>(unique_name, "sample_rate");
     _lo_hz = config.get<double>(unique_name, "freq") * 1e6;
+    _lo_err_hz = gnss::lo_err_hz(config, unique_name);
     _carrier_hz = config.get<double>(unique_name, "carrier_hz");
     _channel_hz = config.get<double>(unique_name, "channel_hz");
     try {
@@ -163,7 +165,8 @@ void GnssMirrorBand::get_clock_callback(kotekan::connectionInstance& conn) {
     std::lock_guard<std::mutex> lk(_m);
     nlohmann::json j = {{"gpst0_ns", nullptr},       {"grid_offset_ns", _grid_offset_ns},
                         {"shift_samples", _shift},   {"sample_rate", _sample_rate},
-                        {"lo_hz", _lo_hz},           {"carrier_hz", _carrier_hz},
+                        {"lo_hz", _lo_hz},           {"lo_err_hz", _lo_err_hz},
+                        {"carrier_hz", _carrier_hz},
                         {"channel_hz", _channel_hz}};
     if (_gpst0_ns >= 0)
         j["gpst0_ns"] = _gpst0_ns;

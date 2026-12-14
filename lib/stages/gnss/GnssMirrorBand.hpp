@@ -39,7 +39,9 @@
  * Until then they go out with sample_seq -1.
  *
  * A satellite's rotation (gnss::MirrorBand::rotation_cycles) is twice its carrier phase
- * relative to carrier_hz at the sample's time.
+ * relative to carrier_hz at the sample's time. The LO runs at lo_hz + lo_err_hz (get_clock,
+ * gnss::lo_err_hz): a phase measured from a combiner's adr_cycles (mirror_phase.py) already
+ * includes the -lo_err_hz cycles per second; a predicted one must add them.
  *
  * @buffer in_buf  int8 I/Q samples (bladeRFInput). Each frame starts at a multiple of the block
  *     length from sample 0, which makes the mirror's phase absolute.
@@ -92,7 +94,7 @@ private:
     Buffer* _direct_buf = nullptr;
     std::unique_ptr<gnss::MirrorBand> _band;
     size_t _blocks; ///< blocks per frame
-    double _sample_rate, _lo_hz, _carrier_hz, _channel_hz;
+    double _sample_rate, _lo_hz, _lo_err_hz, _carrier_hz, _channel_hz;
     int64_t _period_ns; ///< 1 / channel_hz
 
     std::mutex _m; ///< guards the clock
