@@ -159,7 +159,8 @@ SELF_TEST_CASES = [
     (["config/fengine/include/dtv_chord.j2"], True, True, False),
     (["config/chime/dtv.j2"], True, True, False),
     (["config/chime/chime_upgrade_2numa.j2"], True, True, False),
-    (["config/chord/dtv.j2"], True, True, False),  # Pathfinder --check-config in the GPU job
+    # Pathfinder --check-config runs in the GPU job.
+    (["config/chord/dtv.j2"], True, True, False),
     (["config/chord/pathfinder.j2"], True, True, False),
     (["tests/test_pilotproxy_pipeline.py"], True, True, False),
     (["docs/sphinx/index.rst", "README.md"], False, False, False),
