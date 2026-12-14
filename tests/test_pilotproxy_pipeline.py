@@ -469,6 +469,56 @@ def test_relay_timing_reaches_every_receiver():
         ]
 
 
+RELAY_SITES = {
+    "pathfinder": ("config/chord/pathfinder.j2", {}),
+    "chime": ("config/chime/chime_upgrade_2numa.j2", {"dtv_enabled": True}),
+}
+
+
+def _load(site, **settings):
+    """A site config as the kotekan loader reads it (render, then YAML)."""
+    pytest.importorskip("jinja2")
+    pytest.importorskip("yaml")
+    from kotekan import config as kotekan_config
+
+    path, defaults = RELAY_SITES[site]
+    options = json.dumps(dict(RELAY_UNICAST, **defaults, **settings))
+    return kotekan_config.load_config_file(
+        str(ROOT / path), return_dict=True, jinja_options=options
+    )
+
+
+def _receivers(config):
+    return [s for s in _stages(config) if s.get("kotekan_stage") == "DtvRelayReceiver"]
+
+
+@pytest.mark.parametrize("site", sorted(RELAY_SITES))
+def test_relay_timing_keeps_shadow_mode_and_gate(site):
+    plain = _load(site, dtv_relay_mode="shadow")
+    config = _load(site, dtv_relay_mode="shadow", dtv_relay_timing=TIMING)
+    receivers = _receivers(config)
+    assert len(receivers) == 2
+    for receiver in receivers:
+        assert receiver["relay_mode"] == "shadow"
+        assert receiver["timeout_frames"] == 1.5
+        for key in TIMING:
+            del receiver[key]
+    # apart from the timing keys the config, gate buffers included, is unchanged
+    assert config == plain
+
+
+@pytest.mark.parametrize("site", sorted(RELAY_SITES))
+@pytest.mark.parametrize(
+    "timing",
+    [{"relay_mode": "apply"}, {"timeout_frame": 1.5}, {"ahead_frames": 4, "mode": 1}],
+)
+def test_relay_timing_refuses_other_keys(site, timing):
+    jinja2 = pytest.importorskip("jinja2")
+    bad = next(k for k in timing if k not in TIMING)
+    with pytest.raises(jinja2.exceptions.UndefinedError, match=f"unknown key {bad}"):
+        _load(site, dtv_relay_mode="shadow", dtv_relay_timing=timing)
+
+
 def _stages(tree):
     """Every block of a rendered config that names a kotekan_stage."""
     if isinstance(tree, dict):
