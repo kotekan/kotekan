@@ -308,7 +308,10 @@ waits until every relayed channel on the node is resolved:
 
 - a packet for frame ``f`` masks every waiting frame at or before ``f - 2``
   (gap);
-- a frame still waiting 2 frame periods after its write is masked (timeout);
+- a frame still waiting 2 frame periods after its write is masked by the next poll
+  (timeout). The time is the earliest at which a poll may mask it, equality
+  included; a decision processed before that poll is used and counted in
+  ``kotekan_dtvrelayreceiver_overdue_decisions_total``;
 - when all but two frames of the correlation buffer are full and waiting on the
   receiver, the oldest waiting frame is masked (end of queue). The two are the
   correlator's next write and the frame ``N2Accumulate`` holds for its pair, so
@@ -328,6 +331,7 @@ decision or a rule even after the switch goes off. The metrics are
 ``epoch`` or ``off``), ``kotekan_dtvrelayreceiver_refused_packets_total{reason}``
 (``recv_error`` counts failed receives),
 ``kotekan_dtvrelayreceiver_late_decisions_total``,
+``kotekan_dtvrelayreceiver_overdue_decisions_total``,
 ``kotekan_dtvrelayreceiver_link_down{channel}``,
 ``kotekan_dtvrelayreceiver_link_down_alarms_total{channel}`` and
 ``kotekan_dtvrelayreceiver_waiting_frames``.

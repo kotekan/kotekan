@@ -39,7 +39,7 @@ namespace dtv_relay {
 struct Params {
     int c = 4;            ///< C, slots of the queue between the correlator and N2Accumulate
     int spare = 1;        ///< slots the correlator needs free for its next write
-    double timeout = 2.0; ///< frame periods after a write before an undecided frame is masked
+    double timeout = 2.0; ///< frame periods after a write before a poll may mask a frame
     int k = 3;            ///< K, writes with no packet of a channel before link-down
     int ahead = 2;        ///< F, frames past the newest written frame a packet may name
     double alarm = 1.0;   ///< seconds of link-down before the alarm
@@ -67,6 +67,11 @@ void write_npz(const std::string& path, const std::vector<NpyArray>& arrays);
  * with the reason as the code. Every call takes the monotonic time in seconds, and a lock
  * serialises the calls of the network and frame threads. Errors of the caller (a write that
  * does not advance, bad parameters or roles) throw std::invalid_argument.
+ *
+ * The timeout is the time from which a poll may mask a frame, not a deadline: a frame is due
+ * timeout x period after its write, equality included, and the first poll at or after that
+ * time masks every channel still waiting. Until that poll, a decision that arrives is used, and
+ * if the frame was already due it is counted in overdue().
  */
 class Receiver {
 public:
@@ -123,6 +128,7 @@ public:
     std::map<std::pair<int, uint8_t>, uint64_t> by_channel(); ///< by (channel, code)
     std::map<std::string, uint64_t> refused();                ///< by reason
     uint64_t late();
+    uint64_t overdue(); ///< decisions used for frames already due at their timeout
     size_t early_size();
     Mode mode();
 
@@ -149,7 +155,7 @@ private:
     int initial(int c, int64_t f);
     void check_alarms(double now);
     std::string accept_locked(const Packet& p, double now);
-    void decide(int c, int64_t f, uint8_t decision);
+    void decide(int c, int64_t f, uint8_t decision, double now);
     void release(double now);
     void emit(const Frame& fr, double now);
 
@@ -171,7 +177,7 @@ private:
     std::map<uint8_t, uint64_t> counts_;
     std::map<std::pair<int, uint8_t>, uint64_t> by_channel_;
     std::map<std::string, uint64_t> refused_;
-    uint64_t late_ = 0;
+    uint64_t late_ = 0, overdue_ = 0;
     std::vector<Release> released_;
     std::vector<Alarm> alarms_;
 
@@ -259,8 +265,10 @@ private:
  *       (the default) lets the kernel choose.
  * @conf spare_frames            Int. Slots the correlator needs free (default 1, at most the
  *       corr_buf frames less 3).
- * @conf timeout_frames          Float. Frame periods before an undecided frame is masked
- *       (default 2; 0 is off).
+ * @conf timeout_frames          Float. Frame periods after a frame's write from which a poll may
+ *       mask it (default 2; 0 is off). The frame is due at that time, equality included; the
+ *       first poll at or after it masks the channels still waiting, and a decision processed
+ *       before that poll is used and counted as overdue. The stage polls about every 1 ms.
  * @conf link_down_frames        Int. K, writes with no packet before link-down (default 3).
  * @conf ahead_frames            Int. F, frames past the newest write a packet may name
  *       (default 2).
@@ -283,6 +291,8 @@ private:
  *         format, epoch, hash, channel, ahead, or recv_error for a failed receive.
  * @metric kotekan_dtvrelayreceiver_late_decisions_total
  *         Decisions that arrived for frames already masked by a rule.
+ * @metric kotekan_dtvrelayreceiver_overdue_decisions_total
+ *         Decisions used for frames already due at their timeout, before the poll masked them.
  * @metric kotekan_dtvrelayreceiver_link_down{channel}  1 while the channel is in link-down.
  * @metric kotekan_dtvrelayreceiver_link_down_alarms_total{channel}
  * @metric kotekan_dtvrelayreceiver_waiting_frames  Frames in the queue.
@@ -356,9 +366,10 @@ private:
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& refused_metric;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& alarm_metric;
     kotekan::prometheus::Counter& late_metric;
+    kotekan::prometheus::Counter& overdue_metric;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& link_down_metric;
     kotekan::prometheus::Gauge& waiting_metric;
-    uint64_t late_reported = 0;
+    uint64_t late_reported = 0, overdue_reported = 0;
 };
 
 #endif

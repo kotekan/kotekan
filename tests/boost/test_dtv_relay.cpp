@@ -549,6 +549,31 @@ BOOST_AUTO_TEST_CASE(writer_never_blocks) {
     BOOST_CHECK_EQUAL(rx.r->counts().at(QUEUE_END), 999u);
 }
 
+BOOST_AUTO_TEST_CASE(decision_processed_before_the_timeout_poll_is_used) {
+    // Packet 0 is lost; packet 1 carries the keep bits of frames 1 and 0, at 1.99, 2.00 and
+    // 2.01 frame periods after frame 0's write, before or after the poll at the same time.
+    for (const double a : {1.99, 2.00, 2.01}) {
+        for (const bool poll_first : {true, false}) {
+            BOOST_TEST_CONTEXT("arrival " << a << " T, poll first " << poll_first) {
+                Rx rx({29}, params(2, 10));
+                rx.write(0, 0);
+                rx.write(1, T);
+                if (poll_first)
+                    rx.poll(a * T);
+                rx.packet(1, K, K, a * T);
+                if (!poll_first)
+                    rx.poll(a * T);
+                // frame 0 is due from 2 T, the timeout included
+                const bool due = a >= 2.0;
+                BOOST_CHECK_EQUAL(rx.codes().at(0), poll_first && due ? TIMEOUT | X : KEPT);
+                BOOST_CHECK_EQUAL(rx.codes().at(1), KEPT);
+                BOOST_CHECK_EQUAL(rx.r->overdue(), !poll_first && due ? 1u : 0u);
+                BOOST_CHECK_EQUAL(rx.r->late(), poll_first && due ? 1u : 0u);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(queue_end_waits_for_a_released_frame_to_be_published) {
     // two frames wait and the stage needs a slot, but a packet releases frame 0 first
     Rx rx({29}, chime(0, 100));

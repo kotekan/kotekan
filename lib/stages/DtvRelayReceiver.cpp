@@ -251,8 +251,8 @@ std::string Receiver::accept_locked(const Packet& p, double now) {
         alarmed_.erase(c);
     }
     latest_[c] = latest_[c] ? std::max(*latest_[c], f) : f;
-    decide(c, f, p.this_frame);
-    decide(c, f - 1, p.prev_frame);
+    decide(c, f, p.this_frame, now);
+    decide(c, f - 1, p.prev_frame, now);
     for (auto& fr : queue_) // gap rule: no later packet can carry these frames
         if (fr.f <= f - 2 && fr.state[c] == PENDING)
             fr.state[c] = GAP | REJECT_BIT;
@@ -260,7 +260,7 @@ std::string Receiver::accept_locked(const Packet& p, double now) {
     return "";
 }
 
-void Receiver::decide(int c, int64_t f, uint8_t decision) {
+void Receiver::decide(int c, int64_t f, uint8_t decision, double now) {
     if (f > *newest_) {
         early_.emplace(std::make_pair(c, f), decision); // the first decision for a frame is used
         return;
@@ -269,6 +269,8 @@ void Receiver::decide(int c, int64_t f, uint8_t decision) {
         if (fr.f == f) {
             if (fr.state[c] == PENDING) {
                 fr.state[c] = code_of(decision); // NONE masks: nothing else carries f
+                if (decision != NONE && fr.deadline <= now)
+                    overdue_++;
                 return;
             }
             break;
@@ -375,6 +377,11 @@ std::map<std::string, uint64_t> Receiver::refused() {
 uint64_t Receiver::late() {
     std::lock_guard<std::mutex> lock(lock_);
     return late_;
+}
+
+uint64_t Receiver::overdue() {
+    std::lock_guard<std::mutex> lock(lock_);
+    return overdue_;
 }
 
 size_t Receiver::early_size() {
@@ -506,6 +513,8 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
                                                  unique_name, {"channel"})),
     late_metric(Metrics::instance().add_counter("kotekan_dtvrelayreceiver_late_decisions_total",
                                                 unique_name)),
+    overdue_metric(Metrics::instance().add_counter(
+        "kotekan_dtvrelayreceiver_overdue_decisions_total", unique_name)),
     link_down_metric(Metrics::instance().add_gauge("kotekan_dtvrelayreceiver_link_down",
                                                    unique_name, {"channel"})),
     waiting_metric(
@@ -925,10 +934,13 @@ void DtvRelayReceiver::main_thread() {
         const auto down = receiver->link_down();
         for (const int c : receiver->local())
             link_down_metric.labels({std::to_string(c)}).set(down.count(c));
-        const uint64_t late = receiver->late();
+        const uint64_t late = receiver->late(), overdue = receiver->overdue();
         if (late > late_reported)
             late_metric.inc(late - late_reported);
         late_reported = late;
+        if (overdue > overdue_reported)
+            overdue_metric.inc(overdue - overdue_reported);
+        overdue_reported = overdue;
         waiting_metric.set(receiver->queue_size());
     }
     network_stop = true;
