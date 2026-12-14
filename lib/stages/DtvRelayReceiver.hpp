@@ -67,13 +67,18 @@ bool write_npz(const std::string& path, const std::vector<NpyArray>& arrays);
  * Frames are written in order and leave in order, each once every local relayed channel is
  * resolved for it. A channel is kept only when its keep bit arrived; otherwise it is masked
  * with the reason as the code. Every call takes the monotonic time in seconds, and a lock
- * serialises the calls of the network and frame threads. Errors of the caller (a write that
- * does not advance, bad parameters or roles) throw std::invalid_argument.
+ * serialises the calls of the network and frame threads. Errors of the caller (a write off the
+ * frame grid or that does not advance, bad parameters or roles) throw std::invalid_argument.
  *
  * The timeout is the time from which a poll may mask a frame, not a deadline: a frame is due
  * timeout x period after its write, equality included, and the first poll at or after that
  * time masks every channel still waiting. Until that poll, a decision that arrives is used, and
  * if the frame was already due it is counted in overdue().
+ *
+ * Frames are numbered within an epoch; a write may skip frames, which are never released, and a
+ * frame waiting at the skip still leaves by its own decision or rule. A new receiver, as after
+ * a restart, starts with an empty queue: packets for frames before its first write decide
+ * nothing.
  */
 class Receiver {
 public:
@@ -110,7 +115,7 @@ public:
     /// An F-engine resync: the queued frames leave, waiting channels masked EPOCH, and the
     /// state clears.
     void set_epoch(int64_t epoch, double now);
-    /// The correlator writes frame s.
+    /// The correlator writes frame s, a multiple of N_f.
     void write(uint64_t s, double now);
     /// The correlator needs a slot: the oldest frame leaves, waiting channels masked QUEUE_END,
     /// or LINK_DOWN while the channel is in link-down. Returns false, freeing nothing, while

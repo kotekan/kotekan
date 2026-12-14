@@ -631,6 +631,14 @@ BOOST_AUTO_TEST_CASE(arrival_and_decision_are_kept_apart) {
     BOOST_CHECK_EQUAL(rx.out[3].decision.at(29), 3 * T);
 }
 
+BOOST_AUTO_TEST_CASE(write_must_be_on_the_frame_grid) {
+    Rx rx;
+    BOOST_CHECK_THROW(rx.r->write(5 * N_F + 1, 0), std::invalid_argument);
+    BOOST_CHECK_THROW(rx.r->write(uint64_t(-N_F), 0), std::invalid_argument);
+    rx.write(5);
+    BOOST_CHECK_EQUAL(rx.r->queue_size(), 1u);
+}
+
 BOOST_AUTO_TEST_CASE(write_must_advance) {
     Rx rx;
     rx.write(5);

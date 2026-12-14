@@ -132,6 +132,9 @@ void Receiver::set_epoch(int64_t epoch, double now) {
 
 void Receiver::write(uint64_t s, double now) {
     std::lock_guard<std::mutex> lock(lock_);
+    if (s % n_f_ || s > uint64_t(std::numeric_limits<int64_t>::max()))
+        throw std::invalid_argument("seq " + std::to_string(s) + " is not on the grid of "
+                                    + std::to_string(n_f_) + " samples");
     const int64_t f = s / n_f_;
     if (newest_ && f <= *newest_)
         throw std::invalid_argument("frame " + std::to_string(f) + " written after "
@@ -782,6 +785,9 @@ void DtvRelayReceiver::take_frame(int frame_id, int stat_id, double now) {
         || meta->get_coarse_freq().size() != size_t(gate_desc->get_extent(1)))
         FATAL_ERROR("DtvRelayReceiver frequency identity mismatch");
     const int64_t seq = meta->get_fpga_seq_num();
+    if (seq < 0 || seq % dtv_relay::frame_length(instrument))
+        FATAL_ERROR("DtvRelayReceiver gate frame at seq {:d} is not on the grid of {:d} samples",
+                    seq, dtv_relay::frame_length(instrument));
     const auto stat_meta = get_chord_metadata(stat_buf, stat_id);
     if (stat_meta->get_fpga_seq_num() != seq || !stat_meta->has_coarse_freq()
         || stat_meta->get_coarse_freq() != meta->get_coarse_freq())
