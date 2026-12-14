@@ -78,7 +78,7 @@ function ephqDot(app, sat) {
 function countTitle(x, tracked) {
     let t = `${x.up} above the horizon`;
     if (tracked) t += `: ${x.locked} locked, ${x.rows.length - x.locked} not locked (the rows)`;
-    if (x.silent.length) t += `, ${x.silent.length} silent during their last pass (⊘)`;
+    if (x.silent.length) t += `, ${x.silent.length} silent (⊘)`;
     if (x.unrecv.length) t += `, ${x.unrecv.length} with no signal this receiver tracks`;
     if (x.raising) t += `; and ${x.raising} more still raising their orbits, not counted`;
     return t;
@@ -154,7 +154,7 @@ export function renderSystems(app) {
             }).join("") + `</div>`;
             const names = list => list.map(e => esc(e.s.label || e.s.key)).join(", ");
             if (x.silent.length)
-                html += `<div class="note">⊘ silent during their last pass: ${names(x.silent)}</div>`;
+                html += `<div class="note">⊘ silent: ${names(x.silent)}</div>`;
             if (x.unrecv.length)
                 html += `<div class="note">no signal this receiver tracks: ${names(x.unrecv)}</div>`;
         } else if (!off && !app.demo) {
@@ -494,9 +494,10 @@ function passTime(t) {
 }
 
 // A GuoWang satellite silent on its last pass: the site census's newest judged pass (t), else the
-// library's last checked close pass.
+// library's last checked close pass. One --oddballs lists silent (listed) is silent throughout.
 export function silentNote(sat) {
     const s = sat.silent || {};
+    if (s.listed) return "⊘ silent: not transmitting (see ✱)";
     const when = s.t ? `last pass, ${passTime(s.t)}`
         : `last checked pass${s.checked ? ", " + s.checked : ""} (library)`;
     return `⊘ silent during ${when}` + (sat.predicted ? "; its predicted code is searched" : "");
