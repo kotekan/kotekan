@@ -513,7 +513,8 @@ class Elements:
 
     def mark_odd(self, sats):
         """Tag the --oddballs satellites ("odd": tag, title, note, chord), adding by catalogue
-        number those their constellation's elements lack."""
+        number those their constellation's elements lack. An entry with "silent": true is known
+        not to transmit: the satellite carries "silent" ({"listed": true}), drawn as GuoWang's."""
         reg = read_json(self.odd) if self.odd else None
         by_key = {s["key"]: s for s in sats}
         for key, e in (reg or {}).items():
@@ -538,6 +539,8 @@ class Elements:
                 s["odd"] = {
                     k: e[k] for k in ("tag", "title", "note", "chord") if k in e
                 }
+                if e.get("silent"):
+                    s["silent"] = {"listed": True}
 
 
 class Brdc:
