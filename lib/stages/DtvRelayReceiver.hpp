@@ -20,6 +20,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <limits>
@@ -56,8 +57,9 @@ struct NpyArray {
     std::vector<size_t> shape;
     std::string data;
 };
-/// Writes an uncompressed .npz, as numpy.savez does. Throws std::runtime_error.
-void write_npz(const std::string& path, const std::vector<NpyArray>& arrays);
+/// Writes an uncompressed .npz, as numpy.savez does, never over an existing file. Returns false,
+/// writing nothing, when path exists. Throws std::runtime_error when the write fails.
+bool write_npz(const std::string& path, const std::vector<NpyArray>& arrays);
 
 /**
  * @brief The receiver queue and its release rules, on a caller's clock.
@@ -78,8 +80,11 @@ public:
     /// A frame as it leaves the queue.
     struct Release {
         int64_t f;                    ///< frame number, s / N_f
+        int64_t epoch;                ///< the epoch the frame was written in
         std::map<int, uint8_t> codes; ///< per local channel
-        double t_write, t_release;
+        /// when the frame was written and released, and when its timeout fell due (infinity
+        /// with no timeout)
+        double t_write, t_release, t_deadline;
         /// per local channel, the first packet that carried a decision for the frame
         std::map<int, double> arrival;
     };
@@ -222,11 +227,16 @@ private:
  * /dtv_mask_enabled is off.
  *
  * With record_dir, the stage records each released frame for the dtv-relay analysis
- * (analysis/records.py): an .npz of record_frames frames at a time, named
- * <record_name>_<seq of the first frame>.npz, written by a separate thread, with name,
- * coarse_freq [F], seq [T], codes uint8 [T, F] (the decision_frame row), channels [C] (the local
- * relayed channels), t_write [T] and t_arrival [T, C] (monotonic seconds of the first packet
- * carrying a decision for the frame, NaN without one).
+ * (analysis/records.py): an .npz of at most record_frames frames of one epoch, named
+ * <record_name>_<seq of the first frame>.npz, with name, coarse_freq [F], seq [T], codes uint8
+ * [T, F] (the decision_frame row), channels [C] (the local relayed channels), t_write [T],
+ * t_release [T], t_deadline [T] (when the timeout fell due, infinity with none), t_arrival [T, C]
+ * (monotonic seconds of the first packet carrying a decision for the frame, NaN without one), epoch
+ * (the packets' epoch, ns) and run (UNIX ns at which the stage opened the relay). A new epoch
+ * starts a new file. A separate thread writes the files, never over an existing one: a taken name
+ * is logged and the file is written as <record_name>_<seq of the first frame>_<run>.npz. At most 4
+ * files wait for the thread; a further one is dropped and counted, so the gate never waits for the
+ * disk. At shutdown every waiting file is written.
  *
  * @buffer in_dtv_gate_buf  The local gate from DtvRfiMask.
  *         @buffer_format   NDArray uint8 [Tc, F], named dtv_gate, covering one frame of N_f
@@ -281,7 +291,8 @@ private:
  * @conf record_dir              String. Directory of the records; empty (the default) is off.
  * @conf record_name             String. Name of the records (default: the stage name, with
  *       '/' as '_').
- * @conf record_frames           Int. Frames per record file (default 8192, about 6 minutes).
+ * @conf record_frames           Int. Frames per record file (default 8192, about 6 minutes), at
+ *       least 1 and at most what keeps a file under 1 GiB.
  *
  * @par Metrics
  * @metric kotekan_dtvrelayreceiver_released_total{channel, code}
@@ -293,6 +304,9 @@ private:
  *         Decisions that arrived for frames already masked by a rule.
  * @metric kotekan_dtvrelayreceiver_overdue_decisions_total
  *         Decisions used for frames already due at their timeout, before the poll masked them.
+ * @metric kotekan_dtvrelayreceiver_record_errors_total{reason}
+ *         Record files dropped (the writer had 4 waiting), write_failed, or name_taken (written
+ *         under the run's name instead).
  * @metric kotekan_dtvrelayreceiver_link_down{channel}  1 while the channel is in link-down.
  * @metric kotekan_dtvrelayreceiver_link_down_alarms_total{channel}
  * @metric kotekan_dtvrelayreceiver_waiting_frames  Frames in the queue.
@@ -317,7 +331,9 @@ private:
     void open_relay(const std::vector<int>& freq);
     bool emit(int& out_id);
     void record(const dtv_relay::Receiver::Release& r, const std::vector<uint8_t>& row);
-    void flush_record(bool wait);
+    void flush_record(bool last);
+    void writer_loop();
+    void stop_writer();
     bool room_needed();
     void network_loop();
     bool receive_enabled(nlohmann::json& json);
@@ -346,16 +362,31 @@ private:
 
     bool shadow;
 
-    /// Frames of the record file being filled.
+    /// Frames of the record file being filled, all of one epoch.
     struct Record {
+        int64_t epoch = 0;
         std::vector<int64_t> seq;
         std::vector<uint8_t> codes;
-        std::vector<double> t_write, t_arrival;
+        std::vector<double> t_write, t_release, t_deadline, t_arrival;
     };
+    /// A record file waiting for the writer: its name, the name to use if that one is taken,
+    /// and its arrays.
+    struct Batch {
+        std::string path, path_if_taken;
+        std::vector<dtv_relay::NpyArray> arrays;
+    };
+    /// Record files that may wait for the writer; a further one is dropped.
+    static constexpr size_t max_batches = 4;
     std::string record_dir, record_name;
     size_t record_frames;
+    /// UNIX time in ns when the stage opened the relay, which identifies the run in the records
+    int64_t run = 0;
     Record rec;
     std::thread writer;
+    std::mutex batches_mutex;
+    std::condition_variable batches_cond;
+    std::deque<Batch> batches;
+    bool writer_stop = false;
 
     std::string enabled_config_path;
     /// Whether the rules apply, by frame start time
@@ -367,6 +398,7 @@ private:
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& alarm_metric;
     kotekan::prometheus::Counter& late_metric;
     kotekan::prometheus::Counter& overdue_metric;
+    kotekan::prometheus::MetricFamily<kotekan::prometheus::Counter>& record_error_metric;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& link_down_metric;
     kotekan::prometheus::Gauge& waiting_metric;
     uint64_t late_reported = 0, overdue_reported = 0;

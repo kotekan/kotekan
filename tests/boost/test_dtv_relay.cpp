@@ -27,7 +27,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -35,6 +37,7 @@
 #include <random>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <thread>
 #include <tuple>
 #include <unistd.h>
@@ -1267,6 +1270,9 @@ nlohmann::json read_record(const std::string& path) {
                              "d['dtypes'] = {k: z[k].dtype.str for k in z.files}\n"
                              "d['t_arrival'] = [[None if x != x else x for x in r] for r in "
                              "d['t_arrival']]\n"
+                             "if 't_deadline' in d:\n"
+                             "    d['t_deadline'] = [x if abs(x) < 1e300 else str(x) for x in "
+                             "d['t_deadline']]\n"
                              "print(json.dumps(d))\n";
     FILE* pipe = popen(("python3 " + script + " " + path).c_str(), "r");
     BOOST_REQUIRE(pipe);
@@ -1313,8 +1319,20 @@ BOOST_AUTO_TEST_CASE(stage_records_each_released_frame) {
                                                                      {"codes", "|u1"},
                                                                      {"channels", "<i8"},
                                                                      {"t_write", "<f8"},
-                                                                     {"t_arrival", "<f8"}})
+                                                                     {"t_release", "<f8"},
+                                                                     {"t_deadline", "<f8"},
+                                                                     {"t_arrival", "<f8"},
+                                                                     {"epoch", "<i8"},
+                                                                     {"run", "<i8"}})
         BOOST_CHECK_EQUAL(first["dtypes"][k], dtype);
+    BOOST_CHECK_EQUAL(first["epoch"], FRAME0_NS);
+    BOOST_CHECK_EQUAL(last["run"], first["run"]);
+    BOOST_CHECK_GT(first["run"].get<int64_t>(), 0);
+    for (int i = 0; i < 2; ++i) {
+        const double t = first["t_write"][i];
+        BOOST_CHECK_GE(first["t_release"][i].get<double>(), t);
+        BOOST_CHECK_CLOSE(first["t_deadline"][i].get<double>() - t, 2 * 0.04194304, 1e-6);
+    }
     for (int i = 0; i < 2; ++i) {
         const double t = first["t_write"][i];
         for (int j = 0; j < 2; ++j) { // the local pilot's own decision and 29's packet
@@ -1324,6 +1342,75 @@ BOOST_AUTO_TEST_CASE(stage_records_each_released_frame) {
     }
     BOOST_CHECK(last["t_arrival"][0][0].is_number());
     BOOST_CHECK(last["t_arrival"][0][1].is_null());
+    BOOST_CHECK_EQUAL(system(("rm -r " + dir).c_str()), 0);
+}
+
+BOOST_AUTO_TEST_CASE(stage_never_writes_over_a_record_and_splits_files_at_an_epoch) {
+    const std::string dir = "/tmp/test_dtv_relay_epoch_" + std::to_string(getpid());
+    BOOST_REQUIRE_EQUAL(system(("rm -rf " + dir + " && mkdir -p " + dir).c_str()), 0);
+    {
+        StagePipeline p({{"record_dir", dir}, {"record_name", "gpu0"}});
+        p.stage->start();
+        p.fill(0, {1, 1, 1, 1});
+        p.send(0, 29, KEEP);
+        BOOST_CHECK(p.gate(0));
+        p.fill(1, {1, 1, 1, 1});
+        p.send(1, 29, FLAG, KEEP);
+        BOOST_CHECK(p.gate(1));
+        // the F-engine restarts: a new epoch, whose frame count starts again
+        nlohmann::json cfg = base_config();
+        cfg["gps_time"]["frame0_nano"] = FRAME0_NS + 1;
+        kotekan::Config later;
+        later.update_config(cfg);
+        p.epoch = Telescope::instance(later).to_time_ns(0);
+        p.first -= 2; // the third frame given to the stage, at the first seq again
+        p.fill(2, {1, 1, 1, 1});
+        p.send(2, 29, FLAG);
+        BOOST_CHECK(p.gate(2));
+    }
+    const std::string first = dir + "/gpu0_" + std::to_string(1000 * N_F) + ".npz";
+    std::vector<std::string> files;
+    for (const auto& entry : std::filesystem::directory_iterator(dir))
+        files.push_back(entry.path().string());
+    BOOST_REQUIRE_EQUAL(files.size(), 2u);
+    const auto old = read_record(first);
+    BOOST_CHECK(old["seq"] == nlohmann::json({1000 * N_F, 1001 * N_F}));
+    BOOST_CHECK_EQUAL(old["epoch"], FRAME0_NS);
+    const std::string second = files[0] == first ? files[1] : files[0];
+    const auto rec = read_record(second);
+    BOOST_CHECK_EQUAL(second, first.substr(0, first.size() - 4) + "_"
+                                  + std::to_string(rec["run"].get<int64_t>()) + ".npz");
+    BOOST_CHECK(rec["seq"] == nlohmann::json({1000 * N_F}));
+    BOOST_CHECK_EQUAL(rec["epoch"], FRAME0_NS + 1);
+    BOOST_CHECK_EQUAL(rec["run"], old["run"]);
+    BOOST_CHECK(rec["codes"] == nlohmann::json({{KEPT, KEPT, DTV | X, NOT_RELAYED}}));
+    BOOST_CHECK_EQUAL(system(("rm -r " + dir).c_str()), 0);
+}
+
+BOOST_AUTO_TEST_CASE(stage_does_not_wait_for_a_slow_record_writer) {
+    // The first record file's write blocks on a FIFO until the test reads it. The gate keeps
+    // flowing while the next 4 files wait for the writer, and shutdown writes them.
+    const std::string dir = "/tmp/test_dtv_relay_slow_" + std::to_string(getpid());
+    BOOST_REQUIRE_EQUAL(system(("rm -rf " + dir + " && mkdir -p " + dir).c_str()), 0);
+    const std::string blocked = dir + "/gpu0_" + std::to_string(1000 * N_F) + ".npz";
+    BOOST_REQUIRE_EQUAL(mkfifo((blocked + ".tmp").c_str(), 0600), 0);
+    {
+        StagePipeline p({{"record_dir", dir}, {"record_name", "gpu0"}, {"record_frames", 1}});
+        p.stage->start();
+        for (int i = 0; i < 5; ++i) {
+            p.fill(i, {1, 1, 1, 1});
+            p.send(i, 29, KEEP, i ? KEEP : NONE);
+            BOOST_CHECK(p.gate(i) == (std::vector<int>{1, 1, 1, 1}));
+        }
+        BOOST_CHECK(!has_metric("kotekan_dtvrelayreceiver_record_errors_total{"));
+        std::ifstream fifo(blocked + ".tmp", std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(fifo)),
+                                std::istreambuf_iterator<char>());
+        BOOST_CHECK_GT(bytes.size(), 0u);
+    }
+    for (int i = 1; i < 5; ++i)
+        BOOST_CHECK(read_record(dir + "/gpu0_" + std::to_string((1000 + i) * N_F) + ".npz")["seq"]
+                    == nlohmann::json({(1000 + i) * N_F}));
     BOOST_CHECK_EQUAL(system(("rm -r " + dir).c_str()), 0);
 }
 
@@ -1567,6 +1654,16 @@ BOOST_AUTO_TEST_CASE(stages_stop_unless_the_bundle_hashes_to_relay_bundle_hash) 
     clean_up_stopped("relay");
     BOOST_CHECK_THROW(SenderPipeline({2531}, wrong), FatalError);
     clean_up_stopped("sender");
+}
+
+BOOST_AUTO_TEST_CASE(stage_refuses_a_record_size_that_is_not_positive_and_bounded) {
+    for (const int64_t frames : {int64_t(-1), int64_t(0), int64_t(1) << 40}) {
+        BOOST_TEST_CONTEXT("record_frames " << frames) {
+            BOOST_CHECK_THROW(StagePipeline({{"record_dir", "/tmp"}, {"record_frames", frames}}),
+                              FatalError);
+            clean_up_stopped("relay");
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(receiver_stops_on_a_bad_port_group_base_or_hash) {

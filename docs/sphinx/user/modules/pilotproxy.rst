@@ -332,6 +332,7 @@ decision or a rule even after the switch goes off. The metrics are
 (``recv_error`` counts failed receives),
 ``kotekan_dtvrelayreceiver_late_decisions_total``,
 ``kotekan_dtvrelayreceiver_overdue_decisions_total``,
+``kotekan_dtvrelayreceiver_record_errors_total{reason}``,
 ``kotekan_dtvrelayreceiver_link_down{channel}``,
 ``kotekan_dtvrelayreceiver_link_down_alarms_total{channel}`` and
 ``kotekan_dtvrelayreceiver_waiting_frames``.
@@ -342,12 +343,17 @@ it does not follow ``/dtv_mask_enabled``: a shadow run records with the switch o
 and no bin is masked. With ``record_dir``
 (``dtv_relay_record_dir``) the receiver writes what it releases for the
 dtv-relay analysis (``analysis/records.py``): one ``.npz`` per
-``record_frames`` frames (default 8192), named
+``record_frames`` frames (default 8192) of one epoch, named
 ``<record_name>_<seq of the first frame>.npz``, with ``name``, ``coarse_freq``,
 ``seq``, ``codes`` (the per-bin code row), ``channels`` (the local relayed
-channels), ``t_write`` and ``t_arrival`` (monotonic seconds of the first packet
-carrying a decision for each frame and channel, NaN without one). A separate
-thread writes the files, and the last one at shutdown.
+channels), ``t_write``, ``t_release``, ``t_deadline`` (when the timeout fell due,
+infinity without one), ``t_arrival`` (monotonic seconds of the first packet
+carrying a decision for each frame and channel, NaN without one), ``epoch`` and
+``run`` (the UNIX time in ns at which the receiver started). A separate thread
+writes the files and never replaces one: a taken name is logged and the file
+written as ``<record_name>_<seq of the first frame>_<run>.npz``. At most 4 files
+wait for it, and a further one is dropped and counted, so the gate never waits
+for the disk; at shutdown every waiting file is written.
 
 ``relay_sister_freq_ids`` (``dtv_relay_sister_freq_ids``) limits the relay to the
 listed bins, for example one sister bin for a first run. Every other bin keeps

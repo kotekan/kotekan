@@ -288,7 +288,7 @@ void Receiver::release(double now) {
 }
 
 void Receiver::emit(const Frame& fr, double now) {
-    Release out{fr.f, {}, fr.t, now, {}};
+    Release out{fr.f, epoch_, {}, fr.t, now, fr.deadline, {}};
     for (const auto& [c, code] : fr.state) {
         const uint8_t base = code & 0x0F;
         if (RULES.count(base))
@@ -435,7 +435,7 @@ std::string npy(const NpyArray& a) {
 
 } // namespace
 
-void write_npz(const std::string& path, const std::vector<NpyArray>& arrays) {
+bool write_npz(const std::string& path, const std::vector<NpyArray>& arrays) {
     // an uncompressed zip of one .npy per array, as numpy.savez writes
     std::string body, directory;
     for (const auto& a : arrays) {
@@ -470,7 +470,8 @@ void write_npz(const std::string& path, const std::vector<NpyArray>& arrays) {
     put_le(end, directory.size(), 4);
     put_le(end, body.size(), 4);
     put_le(end, 0, 2);
-    // written beside, then renamed, so a reader never sees part of a file
+    // written beside, then linked to its name, so a reader never sees part of a file and an
+    // existing file is never replaced
     const std::string tmp = path + ".tmp";
     {
         std::ofstream file(tmp, std::ios::binary);
@@ -478,8 +479,15 @@ void write_npz(const std::string& path, const std::vector<NpyArray>& arrays) {
         if (!file.flush())
             throw std::runtime_error("cannot write " + tmp);
     }
-    if (std::rename(tmp.c_str(), path.c_str()))
-        throw std::runtime_error("cannot rename " + tmp + ": " + strerror(errno));
+    const int linked = link(tmp.c_str(), path.c_str());
+    const int link_errno = errno;
+    std::remove(tmp.c_str());
+    if (linked && link_errno == EEXIST)
+        return false;
+    if (linked)
+        throw std::runtime_error("cannot link " + tmp + " to " + path + ": "
+                                 + strerror(link_errno));
+    return true;
 }
 
 } // namespace dtv_relay
@@ -515,6 +523,8 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
                                                 unique_name)),
     overdue_metric(Metrics::instance().add_counter(
         "kotekan_dtvrelayreceiver_overdue_decisions_total", unique_name)),
+    record_error_metric(Metrics::instance().add_counter(
+        "kotekan_dtvrelayreceiver_record_errors_total", unique_name, {"reason"})),
     link_down_metric(Metrics::instance().add_gauge("kotekan_dtvrelayreceiver_link_down",
                                                    unique_name, {"channel"})),
     waiting_metric(
@@ -610,9 +620,15 @@ DtvRelayReceiver::DtvRelayReceiver(Config& config, const std::string& unique_nam
     record_name = unique_name.substr(1);
     std::replace(record_name.begin(), record_name.end(), '/', '_');
     record_name = config.get_default<std::string>(unique_name, "record_name", record_name);
-    record_frames = config.get_default<size_t>(unique_name, "record_frames", 8192);
-    if (record_frames == 0)
-        FATAL_ERROR("DtvRelayReceiver record_frames must be positive");
+    // the bytes of a recorded frame: seq, t_write, t_release, t_deadline, its code row, and
+    // t_arrival for at most every channel
+    const int64_t frame_bytes = 32 + gate_desc->get_extent(1)
+                                + 8 * (dtv_relay::CONTROL_CHANNEL - dtv_relay::FIRST_CHANNEL + 1);
+    const int64_t frames = config.get_default<int64_t>(unique_name, "record_frames", 8192);
+    if (frames < 1 || frames > (int64_t(1) << 30) / frame_bytes)
+        FATAL_ERROR("DtvRelayReceiver record_frames {:d} must be in 1 to {:d}, 1 GiB of records",
+                    frames, (int64_t(1) << 30) / frame_bytes);
+    record_frames = frames;
 
     enabled_config_path =
         config.get_default<std::string>(unique_name, "enabled_updatable_config", "");
@@ -626,8 +642,7 @@ DtvRelayReceiver::~DtvRelayReceiver() {
     network_stop = true;
     if (network.joinable())
         network.join();
-    if (writer.joinable())
-        writer.join();
+    stop_writer();
     for (const int s : sockets)
         close(s);
 }
@@ -662,6 +677,9 @@ bool DtvRelayReceiver::receive_enabled(nlohmann::json& json) {
 void DtvRelayReceiver::open_relay(const std::vector<int>& freq) {
     coarse_freq = freq;
     epoch = Telescope::instance().to_time_ns(0);
+    run = N2::current_system_time_ns();
+    if (!record_dir.empty())
+        writer = std::thread(&DtvRelayReceiver::writer_loop, this);
     try {
         receiver = std::make_unique<dtv_relay::Receiver>(
             instrument, epoch, coarse_freq, roles, bundle_hash, permanent, params,
@@ -828,9 +846,14 @@ bool DtvRelayReceiver::emit(int& out_id) {
 
 void DtvRelayReceiver::record(const dtv_relay::Receiver::Release& r,
                               const std::vector<uint8_t>& row) {
+    if (!rec.seq.empty() && r.epoch != rec.epoch)
+        flush_record(false); // a file holds one epoch
+    rec.epoch = r.epoch;
     rec.seq.push_back(r.f * receiver->n_f());
     rec.codes.insert(rec.codes.end(), row.begin(), row.end());
     rec.t_write.push_back(r.t_write);
+    rec.t_release.push_back(r.t_release);
+    rec.t_deadline.push_back(r.t_deadline);
     for (const int c : receiver->local()) {
         const auto it = r.arrival.find(c);
         rec.t_arrival.push_back(it == r.arrival.end() ? NAN : it->second);
@@ -846,41 +869,81 @@ std::string raw_bytes(const std::vector<T>& v) {
     return std::string(reinterpret_cast<const char*>(v.data()), v.size() * sizeof(T));
 }
 
-void write_record(const std::string& path, const std::vector<dtv_relay::NpyArray>& arrays) {
-    try {
-        dtv_relay::write_npz(path, arrays);
-    } catch (const std::exception& e) {
-        ERROR_NON_OO("DtvRelayReceiver: {:s}", e.what());
-    }
-}
-
 } // namespace
 
-void DtvRelayReceiver::flush_record(bool wait) {
+void DtvRelayReceiver::flush_record(bool last) {
     if (rec.seq.empty())
         return;
     const size_t T = rec.seq.size(), F = coarse_freq.size(), C = receiver->local().size();
     // numpy reads the name as a 0-d unicode array, 4 bytes per character
     std::vector<uint32_t> name(record_name.begin(), record_name.end());
     const std::vector<int64_t> freq(coarse_freq.begin(), coarse_freq.end()),
-        channels(receiver->local().begin(), receiver->local().end());
-    const std::vector<dtv_relay::NpyArray> arrays = {
-        {"name", "<U" + std::to_string(name.size()), {}, raw_bytes(name)},
-        {"coarse_freq", "<i8", {F}, raw_bytes(freq)},
-        {"seq", "<i8", {T}, raw_bytes(rec.seq)},
-        {"codes", "|u1", {T, F}, raw_bytes(rec.codes)},
-        {"channels", "<i8", {C}, raw_bytes(channels)},
-        {"t_write", "<f8", {T}, raw_bytes(rec.t_write)},
-        {"t_arrival", "<f8", {T, C}, raw_bytes(rec.t_arrival)}};
-    const std::string path =
-        record_dir + "/" + record_name + "_" + std::to_string(rec.seq.front()) + ".npz";
+        channels(receiver->local().begin(), receiver->local().end()), run_id{run},
+        epoch_id{rec.epoch};
+    const std::string stem = record_dir + "/" + record_name + "_" + std::to_string(rec.seq.front());
+    Batch batch{stem + ".npz",
+                stem + "_" + std::to_string(run) + ".npz",
+                {{"name", "<U" + std::to_string(name.size()), {}, raw_bytes(name)},
+                 {"coarse_freq", "<i8", {F}, raw_bytes(freq)},
+                 {"seq", "<i8", {T}, raw_bytes(rec.seq)},
+                 {"codes", "|u1", {T, F}, raw_bytes(rec.codes)},
+                 {"channels", "<i8", {C}, raw_bytes(channels)},
+                 {"t_write", "<f8", {T}, raw_bytes(rec.t_write)},
+                 {"t_release", "<f8", {T}, raw_bytes(rec.t_release)},
+                 {"t_deadline", "<f8", {T}, raw_bytes(rec.t_deadline)},
+                 {"t_arrival", "<f8", {T, C}, raw_bytes(rec.t_arrival)},
+                 {"epoch", "<i8", {}, raw_bytes(epoch_id)},
+                 {"run", "<i8", {}, raw_bytes(run_id)}}};
     rec = Record();
+    {
+        std::lock_guard<std::mutex> lock(batches_mutex);
+        // the gate never waits for the writer; the last file at shutdown is always kept
+        if (batches.size() >= max_batches && !last) {
+            ERROR("DtvRelayReceiver: {:d} record files wait for the writer; dropping {:s}",
+                  batches.size(), batch.path);
+            record_error_metric.labels({"dropped"}).inc();
+            return;
+        }
+        batches.push_back(std::move(batch));
+    }
+    batches_cond.notify_one();
+}
+
+void DtvRelayReceiver::writer_loop() {
+    while (true) {
+        Batch batch;
+        {
+            std::unique_lock<std::mutex> lock(batches_mutex);
+            while (!writer_stop && batches.empty())
+                batches_cond.wait(lock);
+            if (batches.empty())
+                return;
+            batch = std::move(batches.front());
+            batches.pop_front();
+        }
+        try {
+            if (!dtv_relay::write_npz(batch.path, batch.arrays)) {
+                WARN("DtvRelayReceiver: record {:s} exists; writing {:s}", batch.path,
+                     batch.path_if_taken);
+                record_error_metric.labels({"name_taken"}).inc();
+                if (!dtv_relay::write_npz(batch.path_if_taken, batch.arrays))
+                    throw std::runtime_error(batch.path_if_taken + " exists too");
+            }
+        } catch (const std::exception& e) {
+            ERROR("DtvRelayReceiver: record not written: {:s}", e.what());
+            record_error_metric.labels({"write_failed"}).inc();
+        }
+    }
+}
+
+void DtvRelayReceiver::stop_writer() {
+    {
+        std::lock_guard<std::mutex> lock(batches_mutex);
+        writer_stop = true;
+    }
+    batches_cond.notify_one();
     if (writer.joinable())
         writer.join();
-    if (wait)
-        write_record(path, arrays);
-    else
-        writer = std::thread(write_record, path, arrays);
 }
 
 bool DtvRelayReceiver::room_needed() {
@@ -948,4 +1011,5 @@ void DtvRelayReceiver::main_thread() {
         network.join();
     if (receiver)
         flush_record(true);
+    stop_writer(); // writes every record file still waiting
 }
