@@ -166,13 +166,11 @@ struct Harness {
         }
     }
 
-    // Wait for the next output frame and check that it is beam `b`'s output frame
-    // `output_frame`; return the largest error over the noise
-    double check(int b, int64_t k, int64_t output_frame, double truncation = 0) {
+    const int32_t* wait_for_output(int b, int64_t k, int64_t output_frame) {
         timespec timeout;
         clock_gettime(CLOCK_REALTIME, &timeout);
         timeout.tv_sec += 5;
-        const int id = out_id++ % out.num_frames;
+        const int id = out_id % out.num_frames;
         BOOST_REQUIRE_EQUAL(out.wait_for_full_frame_timeout("test", id, timeout), 0);
         const int32_t* v = (const int32_t*)out.wait_for_full_frame("test", id);
         const auto meta = get_chord_metadata(&out, id);
@@ -182,13 +180,21 @@ struct Harness {
         BOOST_CHECK(meta->get_coarse_freq() == freq_ids);
         BOOST_CHECK_EQUAL(meta->get_name(), "bb_beam_power");
         BOOST_CHECK_EQUAL(meta->dims, 3);
+        return v;
+    }
 
+    // Check the samples in [begin, end) and require zeros outside that range.
+    // Return the largest error over the noise.
+    double check(int b, int64_t k, int64_t output_frame, double truncation = 0, int begin = 0,
+                 int end = num_times) {
+        const int32_t* v = wait_for_output(b, k, output_frame);
         double max_error = 0;
         for (int t = 0; t < num_times; ++t)
             for (int f = 0; f < num_freq; ++f) {
                 int64_t sum[4];
-                int count;
-                expected(b, k, output_frame, t, f, sum, count);
+                int count = 0;
+                if (begin <= t && t < end)
+                    expected(b, k, output_frame, t, f, sum, count);
                 double exact[4] = {0, 0, 0, 0};
                 for (int p = 0; p < 4 && count; ++p)
                     exact[p] = std::llround(double(sum[p]) * k / count);
@@ -204,7 +210,7 @@ struct Harness {
                         max_error = std::max(max_error, error / noise[p]);
                 }
             }
-        out.mark_frame_empty("test", id);
+        out.mark_frame_empty("test", out_id++ % out.num_frames);
         return max_error;
     }
 
@@ -263,9 +269,8 @@ BOOST_AUTO_TEST_CASE(test_sum) {
     BOOST_CHECK_LE(max_error, 0.5);
     // The truncation changed the values
     BOOST_CHECK_GT(max_error, 0.1);
-    // Beam 2's frame of 15, 16 and 17 has the two it was on for
-    h.frames.erase(15);
-    h.check(2, 3, 5);
+    // Beam 2 starts at bin 66, two bins into input frame 16.
+    h.check(2, 3, 5, 0, 2);
 
     // A change of the output ends the frame in the making
     h.feed(18);
@@ -273,20 +278,100 @@ BOOST_AUTO_TEST_CASE(test_sum) {
     update = beam_outputs({beam(false, 1), beam(false, 2), beam(true, 3)});
     BOOST_REQUIRE(stage.update_beam_outputs(update));
     h.feed(19);
-    h.frames.erase(19);
-    h.check(1, 2, 9, 0.5);
+    h.check(1, 2, 9, 0.5, 0, 2);
     BOOST_CHECK(h.no_output());
 
     json wrong_count = beam_outputs({beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(wrong_count));
     json zero = beam_outputs({beam(true, 0), beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(zero));
+    for (const auto& value : json::array({1.5, 2.0, true, "2"})) {
+        json invalid = update;
+        invalid["beam_outputs"][2]["num_times_per_output"] = value;
+        BOOST_CHECK(!stage.update_beam_outputs(invalid));
+    }
     json too_long = beam_outputs({beam(true, 32769, 0.5), beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(too_long));
     json negative = beam_outputs({beam(true, 1, -1), beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(negative));
     json missing = beam_outputs({{{"write", true}}, beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(missing));
+}
+
+BOOST_AUTO_TEST_CASE(test_reject_fractional_cadence_at_startup) {
+    json outputs = beam_outputs({beam(true, 1), beam(false, 1), beam(false, 1)});
+    outputs["beam_outputs"][0]["num_times_per_output"] = 1.5;
+    Harness h(outputs);
+    BOOST_CHECK_THROW(sumBBBeamPower(h.config, "/sum", h.bc), FatalError);
+}
+
+BOOST_AUTO_TEST_CASE(test_change_inside_input_frame) {
+    Harness h(beam_outputs({beam(true, 3), beam(true, 3), beam(false, 1)}));
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    h.feed(0);
+    h.wait_taken();
+    json update = beam_outputs({beam(true, 2), beam(false, 1), beam(false, 1)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    h.feed(1);
+    // The update arrives at bin 4. Both beams finish [3, 6) before changing.
+    h.check(0, 3, 0, 0, 0, 2);
+    h.check(0, 2, 0, 0, 3);
+    h.check(1, 3, 0, 0, 0, 2);
+    h.feed(2);
+    h.feed(3);
+    h.check(0, 2, 1);
+    BOOST_CHECK(h.no_output());
+}
+
+BOOST_AUTO_TEST_CASE(test_change_across_gap) {
+    Harness h(beam_outputs({beam(true, 6), beam(true, 6), beam(false, 1)}));
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    h.feed(0);
+    h.wait_taken();
+    json update = beam_outputs({beam(true, 4), beam(true, 4), beam(false, 1)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    h.feed(1);
+    h.wait_taken();
+    BOOST_CHECK(h.no_output());
+    // Cancel the pending change for beam 1 before the boundary.
+    update = beam_outputs({beam(true, 4), beam(true, 6), beam(false, 1)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    h.feed(2);
+    // The first common boundary is bin 12, in a missing frame.
+    h.feed(4);
+    h.check(0, 6, 0, 0, 0, 2);
+    h.feed(5);
+    h.check(1, 6, 0);
+    h.feed(6);
+    h.feed(7);
+    h.check(0, 4, 1);
+}
+
+BOOST_AUTO_TEST_CASE(test_truncation_per_sample) {
+    Harness h(beam_outputs({beam(true, 3), beam(false, 1), beam(false, 1)}));
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    std::vector<int16_t> values(num_times * num_beams * num_freq * 4, 2049);
+    h.feed_values(0, values);
+    h.wait_taken();
+    json update = beam_outputs({beam(true, 3, 1), beam(false, 1), beam(false, 1)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    h.feed_values(1, values);
+    h.feed_values(2, values);
+    // The sample spanning bins [3, 6) keeps all its bits. Only [6, 12) is rounded.
+    const int32_t* v = h.wait_for_output(0, 3, 0);
+    for (int i = 0; i < num_times * num_freq * 4; ++i)
+        BOOST_CHECK_EQUAL(v[i], i < 2 * num_freq * 4 ? 6147 : 6144);
+    h.out.mark_frame_empty("test", h.out_id++ % h.out.num_frames);
+    BOOST_CHECK(h.no_output());
 }
 
 BOOST_AUTO_TEST_CASE(test_empty_and_zero_bins) {
