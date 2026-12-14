@@ -100,6 +100,7 @@ public:
         const ptrdiff_t cases[][6] = {
             {16, 464, 8192, 256, 4 * 128, 3 * 128}, // the CHORD pathfinder, last frame of the ring
             {3, 5, 4096, 64, 200, 150},             // the ring wraps inside the frame
+            {2, 3, 9 * 320, 320, 47, 2 * 47 + 46},  // partial warp iteration and partial last block
             {2, 7, 8192, 8192, 128, 0},             // one output bin
         };
         for (const auto& c : cases) {
@@ -173,6 +174,15 @@ public:
             for (ptrdiff_t t = 0; t < 2 * num_times; ++t)
                 set(J, t, -128, -128);
             expect("Saturation", compare(J, mask, 1, 1, num_times, 64, 1, 0),
+                   {32767, 32767, 32767, 0});
+        }
+
+        {
+            // Twice the sum of 32768 maximum powers exceeds int32.
+            const ptrdiff_t num_times = 32768;
+            std::vector<std::int8_t> J(2 * 2 * num_times, -128);
+            std::vector<std::uint64_t> mask(num_times / 64 * 2, ~std::uint64_t(0));
+            expect("Long bin", compare(J, mask, 1, 1, num_times, num_times, num_times / 64, 0),
                    {32767, 32767, 32767, 0});
         }
 

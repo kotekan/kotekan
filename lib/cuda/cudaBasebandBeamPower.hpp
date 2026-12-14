@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <cuda_runtime.h>
 
-// The most output bins one frame can have: the kernel keeps their sums in shared memory
+// Maximum number of output bins per frame
 constexpr std::ptrdiff_t bb_power_max_num_outputs = 512;
 
 // The products per beam, frequency and bin
@@ -30,6 +30,8 @@ constexpr int bb_power_num_products = 4;
 //     int16  power     [num_times / num_times_per_output][num_beams][num_frequencies][4] (output)
 //
 // The last axis of `J` is the real and the imaginary part of a sample.
+// The GPU reads `J` and `bb_pl_mask` in aligned 16-byte vectors and writes `power`
+// in aligned 8-byte vectors.
 //
 //   power                - output buffer
 //   J                    - input beams

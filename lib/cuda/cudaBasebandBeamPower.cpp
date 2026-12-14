@@ -194,9 +194,13 @@ cudaEvent_t cudaBasebandBeamPower::execute(cudaPipelineState& /*pipestate*/,
     bb_power.set_metadata(beams_meta);
     bb_power.get_metadata()->set_time_downsampling_fpga(num_times_per_output);
 
-    // The kernel reads the beams 16 bytes at a time
+    // The kernel reads uint4 and ulonglong2 and writes short4.
     if (reinterpret_cast<std::uintptr_t>(bb_beams.get_ndarray().data()) % 16 != 0)
         FATAL_ERROR("The beams in GPU memory are not 16-byte aligned");
+    if (reinterpret_cast<std::uintptr_t>(bb_pl_mask.get_ndarray().data()) % 16 != 0)
+        FATAL_ERROR("The beam PL mask in GPU memory is not 16-byte aligned");
+    if (reinterpret_cast<std::uintptr_t>(bb_power.get_ndarray().data()) % 8 != 0)
+        FATAL_ERROR("The beam power in GPU memory is not 8-byte aligned");
 
     const std::ptrdiff_t ringbuf_size = bb_pl_mask.get_ndarray().extent(0);
     launch_bb_power(bb_power.get_ndarray().data(), bb_beams.get_ndarray().data(),
