@@ -93,7 +93,8 @@ struct Roles {
 
 /// Roles of a fine_decision_v3 bundle (pilot_profiles.json) under P. The control, channel 37,
 /// is treated like a calibrated channel with mask_control; otherwise it is bound but neither
-/// relayed nor masked. Throws std::invalid_argument on a bundle the detector refuses.
+/// relayed nor masked. Throws std::invalid_argument on a bundle the detector refuses, and on a
+/// physical_channel or receiver_channel_id that is not a JSON integer.
 Roles bundle_roles(const nlohmann::json& pilot_profiles, const std::set<int>& permanent,
                    bool mask_control = false);
 

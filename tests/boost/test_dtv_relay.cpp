@@ -747,6 +747,21 @@ BOOST_AUTO_TEST_CASE(bundle_roles_with_mask_control) {
     BOOST_CHECK_THROW(bundle_roles(b, {}, true), std::invalid_argument);
 }
 
+BOOST_AUTO_TEST_CASE(channel_and_receiver_ids_must_be_integers) {
+    for (const auto& [key, value] :
+         std::vector<std::pair<std::string, nlohmann::json>>{{"physical_channel", 18.5},
+                                                             {"physical_channel", "18"},
+                                                             {"receiver_channel_id", 2531.5},
+                                                             {"receiver_channel_id", "2531"},
+                                                             {"receiver_channel_id", true}}) {
+        BOOST_TEST_CONTEXT(key << " " << value.dump()) {
+            nlohmann::json b = {{"profiles", {profile(18, 2531)}}};
+            b["profiles"][0][key] = value;
+            BOOST_CHECK_THROW(bundle_roles(b, {}), std::invalid_argument);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(a_frequency_listed_twice_is_refused) {
     for (const std::vector<int>& freq :
          {std::vector<int>{2531, 2048, 2531}, std::vector<int>{2048, 2531, 2048}}) {
