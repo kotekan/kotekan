@@ -141,6 +141,9 @@ public:
     std::map<uint8_t, uint64_t> counts();                     ///< by code, reject bit cleared
     std::map<std::pair<int, uint8_t>, uint64_t> by_channel(); ///< by (channel, code)
     std::map<std::string, uint64_t> refused();                ///< by reason
+    /// Decisions for frames a rule masked, counted while the masked frame is among the 8 newest
+    /// written and only once it has been released: a decision for a frame masked while still
+    /// queued is not counted. A diagnostic of late packets, not a count of every one.
     uint64_t late();
     uint64_t overdue(); ///< decisions used for frames already due at their timeout
     size_t early_size();
@@ -312,7 +315,7 @@ private:
  * @metric kotekan_dtvrelayreceiver_refused_packets_total{reason}
  *         format, epoch, hash, channel, ahead, or recv_error for a failed receive.
  * @metric kotekan_dtvrelayreceiver_late_decisions_total
- *         Decisions that arrived for frames already masked by a rule.
+ *         Decisions that arrived for frames masked by a rule, as Receiver::late() counts them.
  * @metric kotekan_dtvrelayreceiver_overdue_decisions_total
  *         Decisions used for frames already due at their timeout, before the poll masked them.
  * @metric kotekan_dtvrelayreceiver_record_errors_total{reason}

@@ -320,7 +320,9 @@ waits until every relayed channel on the node is resolved:
 - after 3 writes with no packet of a channel, frames masked by the timeout or
   the end of the queue are counted as link-down, and an error is logged after
   1 s; link-down masks nothing early;
-- a frame once masked stays masked, and the late decision is counted.
+- a frame once masked stays masked. A decision for it that arrives after it has
+  left the queue, while it is among the 8 newest frames, is counted as late: a
+  diagnostic, which misses a decision for a frame masked while still queued.
 
 ``/dtv_mask_enabled`` switches the receiver with the gate, from the first frame
 starting at or after the switch time: a frame that starts while it is off gets
