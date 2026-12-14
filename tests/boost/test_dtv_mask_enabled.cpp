@@ -159,8 +159,6 @@ struct SwitchPipeline {
             {"gps_time", {{"frame0_nano", time0_ns}}},
             {"dtv_mask_enabled",
              {{"kotekan_update_endpoint", "json"}, {"enabled", false}, {"valid_at_time_ns", 0}}},
-            {"rfi_first_stage_enabled",
-             {{"kotekan_update_endpoint", "json"}, {"enabled", true}, {"valid_at_time_ns", 0}}},
             {"mask",
              {{"num_local_freq", 1},
               {"num_times", samples},
@@ -183,8 +181,7 @@ struct SwitchPipeline {
               {"in_plcounts_buf", "plcounts"},
               {"in_rfiframemask_buf", "framemask"},
               {"out_buf", "vis"},
-              {"dtv_mask_enabled_updatable_config", "/dtv_mask_enabled"},
-              {"rfi_first_stage_enabled_updatable_config", "/rfi_first_stage_enabled"}}}};
+              {"dtv_mask_enabled_updatable_config", "/dtv_mask_enabled"}}}};
         cfg["dtv_mask_enabled"]["enabled"] = enabled;
         cfg["dtv_mask_enabled"]["valid_at_time_ns"] = valid_at_time_ns;
         config.update_config(cfg);
@@ -430,22 +427,6 @@ BOOST_AUTO_TEST_CASE(an_earlier_post_backs_out_a_scheduled_switch) {
         BOOST_CHECK(!p.mask_frame(k, seq0 + k * p.span));
         BOOST_CHECK_EQUAL(p.enabled_ticks(k, seq0 + k * p.span), 0);
     }
-}
-
-BOOST_AUTO_TEST_CASE(first_stage_switch_keeps_every_post_and_compares_frame_start_times) {
-    // N2Accumulate records cudaRFISKtilde's switch: off from 1 ns after the start of frame 1,
-    // so from frame 2, and on again from frame 3, both posted before it reaches frame 1
-    SwitchPipeline p;
-    p.mask->start();
-    p.accumulate->start();
-    const auto& tel = Telescope::instance();
-    const int64_t seq0 = future_frame_seq(p.span);
-    post("/rfi_first_stage_enabled", false, tel.to_time_ns(seq0 + p.span) + 1);
-    post("/rfi_first_stage_enabled", true, tel.to_time_ns(seq0 + 3 * p.span));
-    for (int k = 0; k < 4; ++k)
-        BOOST_CHECK_EQUAL(
-            p.accumulate_bin(k, seq0 + k * p.span).n_rfi_first_stage_enabled_fpga_ticks,
-            k == 2 ? 0 : p.span);
 }
 
 BOOST_AUTO_TEST_CASE(detect_only_bundle_refuses_the_mask_on) {

@@ -351,10 +351,12 @@ private:
     const bool _debug_accum_mode;
     const bool _profile_info;
     const std::string _rfi_first_stage_config_path;
-    /// First-stage RFI excision state of the current frame, tracked in step with
-    /// cudaRFISKtilde
+    /// First-stage RFI excision state, tracked in step with cudaRFISKtilde; `_next_*` hold a
+    /// pending update
+    std::mutex _rfi_first_stage_mutex;
     bool _rfi_first_stage_enabled;
-    N2::SwitchSchedule _rfi_first_stage_switch;
+    bool _next_rfi_first_stage_enabled;
+    int64_t _next_rfi_first_stage_valid_at_seq;
     const std::string _dtv_mask_config_path;
     /// DTV mask state of the current frame, tracked in step with DtvRfiMask
     bool _dtv_mask_enabled;
