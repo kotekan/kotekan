@@ -31,8 +31,8 @@ using kotekan::div_noremainder;
  *
  * For each beam, frequency and output time bin, the means of |J_X|^2, |J_Y|^2, Re(J_X conj(J_Y))
  * and Im(J_X conj(J_Y)), in this order along the last axis, as int16. The means are over the
- * bin's samples that the baseband beamformer PL mask marks valid in both polarizations. The
- * values are 0 for a bin without a valid sample, as they are for a beam that is off. The
+ * bin's samples that the baseband beamformer PL mask marks valid in both polarizations. A bin
+ * without valid samples holds (-1, -1, 0, 0). A valid bin can round to (0, 0, 0, 0). The
  * beamformer limits each component to ±127, so the values are within ±32258.
  *
  * The products are those of the beamformer's int8 output: they are rounded to integers, and

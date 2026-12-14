@@ -5,8 +5,8 @@
 //     0: |J_X|^2    1: |J_Y|^2    2: Re(J_X conj(J_Y))    3: Im(J_X conj(J_Y))
 //
 // where a sample (time, frequency) is valid if its bits in the baseband beamformer PL mask are set
-// for both polarizations. The output is int16, rounded to nearest, and 0 where no sample of the
-// bin is valid. Beamformer output is within ±127 per component, which gives at most 32258.
+// for both polarizations. The output is int16, rounded to nearest. A bin without valid samples
+// holds (-1, -1, 0, 0). Beamformer output is within ±127 per component, which gives at most 32258.
 
 #ifndef CUDA_BASEBAND_BEAM_POWER_HPP
 #define CUDA_BASEBAND_BEAM_POWER_HPP

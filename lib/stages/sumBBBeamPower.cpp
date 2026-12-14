@@ -18,8 +18,8 @@ REGISTER_KOTEKAN_STAGE(sumBBBeamPower);
 
 // The products per beam, frequency and time: cudaBasebandBeamPower's bb_power_num_products
 static const int num_products = 4;
-// The sum of this many int16 fits an int32
-static const int64_t max_num_times_per_output = 65536;
+// Keep the scaled sum within ±2^30 so bit_truncate can round it in int32.
+static const int64_t max_num_times_per_output = 32768;
 
 void from_json(const nlohmann::json& j, sumBBBeamPower::BeamOutput& b) {
     b.write = j.at("write").get<bool>();
@@ -86,8 +86,9 @@ bool sumBBBeamPower::update_beam_outputs(nlohmann::json& json) {
     for (const BeamOutput& b : new_outputs)
         if (b.num_times_per_output < 1 || b.num_times_per_output > max_num_times_per_output
             || !std::isfinite(b.truncation) || b.truncation < 0) {
-            WARN("Rejecting beam outputs update: num_times_per_output {:d}, truncation {:f}",
-                 b.num_times_per_output, b.truncation);
+            WARN("Rejecting beam outputs update: num_times_per_output {:d} (expected 1 to {:d}), "
+                 "truncation {:f} (expected finite and nonnegative)",
+                 b.num_times_per_output, max_num_times_per_output, b.truncation);
             return false;
         }
     std::lock_guard<std::mutex> lock(outputs_mtx);
@@ -118,7 +119,7 @@ void sumBBBeamPower::add_frame(BeamSum& beam, const int b, const int16_t* const 
         int32_t* const count_row = beam.count.data() + t_out * num_freq;
         for (std::ptrdiff_t f = 0; f < num_freq; ++f) {
             const int16_t* const v = in_row + f * num_products;
-            if (v[0] == 0 && v[1] == 0)
+            if (v[0] < 0)
                 continue;
             for (int p = 0; p < num_products; ++p)
                 sum_row[f * num_products + p] += v[p];
@@ -170,6 +171,9 @@ bool sumBBBeamPower::send_frame(BeamSum& beam, const int b) {
 
 void sumBBBeamPower::main_thread() {
     frameID in_id(in_buf);
+    const int64_t frame_length = num_times * in_time_downsampling;
+    int64_t last_seq = -1;
+    std::vector<int> freq;
 
     while (!stop_thread) {
         const uint8_t* const in_frame = in_buf->wait_for_full_frame(unique_name, in_id);
@@ -180,7 +184,32 @@ void sumBBBeamPower::main_thread() {
             FATAL_ERROR("sumBBBeamPower: {:s}[{:d}] has no chordMetadata", in_buf->buffer_name,
                         (int)in_id);
         meta->check_frame_desc(in_desc);
-        const int64_t frame_number = meta->get_fpga_seq_num() / (num_times * in_time_downsampling);
+        if (!meta->has_fpga_seq_num() || !meta->has_time_downsampling_fpga()
+            || !meta->has_coarse_freq())
+            FATAL_ERROR("sumBBBeamPower: {:s} frames need fpga_seq_num, time_downsampling_fpga "
+                        "and coarse_freq",
+                        in_buf->buffer_name);
+        if (meta->get_time_downsampling_fpga() != in_time_downsampling)
+            FATAL_ERROR("sumBBBeamPower: time_downsampling_fpga {:d} does not match the time "
+                        "axis scaling {:d}",
+                        meta->get_time_downsampling_fpga(), in_time_downsampling);
+        const int64_t seq = meta->get_fpga_seq_num();
+        if (last_seq < 0) {
+            freq = meta->get_coarse_freq();
+            if (std::ptrdiff_t(freq.size()) != num_freq)
+                FATAL_ERROR("sumBBBeamPower: coarse_freq has {:d} entries, expected {:d}",
+                            freq.size(), num_freq);
+        } else if (meta->get_coarse_freq() != freq) {
+            FATAL_ERROR("sumBBBeamPower: {:s} changed coarse_freq at FPGA sample {:d}",
+                        in_buf->buffer_name, seq);
+        }
+        // Frames may be missing, but their start times must stay on the same grid.
+        if (seq <= last_seq || (last_seq >= 0 && (seq - last_seq) % frame_length != 0))
+            FATAL_ERROR("sumBBBeamPower: fpga_seq_num {:d} does not follow {:d} with frame "
+                        "length {:d}",
+                        seq, last_seq, frame_length);
+        last_seq = seq;
+        const int64_t frame_number = seq / frame_length;
 
         std::vector<BeamOutput> new_outputs;
         {

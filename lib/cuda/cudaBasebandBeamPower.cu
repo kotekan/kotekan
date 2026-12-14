@@ -27,11 +27,11 @@ __host__ __device__ inline void add_products(products& sum, const int xr, const 
     sum.v[3] += xi * yr - xr * yi;
 }
 
-// The mean of `sum` over `count` samples, rounded to nearest and saturating; 0 for no samples
+// Only the two auto-products can use a negative value to mark an empty bin.
 __host__ __device__ inline std::int16_t rounded_mean(const std::int64_t sum,
-                                                     const std::int64_t count) {
+                                                     const std::int64_t count, const int p) {
     if (count == 0)
-        return 0;
+        return p < 2 ? -1 : 0;
     const std::int64_t magnitude = ((sum < 0 ? -sum : sum) * 2 + count) / (2 * count);
     const std::int64_t value = sum < 0 ? -magnitude : magnitude;
     return std::int16_t(value < -32768 ? -32768 : value > 32767 ? 32767 : value);
@@ -101,7 +101,7 @@ bb_power_kernel(std::int16_t* __restrict__ const power, const std::int8_t* __res
 #pragma unroll
         for (int p = 0; p < bb_power_num_products; ++p)
             power[((o * num_beams + beam) * num_frequencies + freq) * bb_power_num_products + p] =
-                rounded_mean((long long)sums[o][p], (long long)counts[o]);
+                rounded_mean((long long)sums[o][p], (long long)counts[o], p);
 }
 
 void launch_bb_power(std::int16_t* const power, const std::int8_t* const J,
@@ -160,6 +160,6 @@ void cpu_bb_power(std::int16_t* const power, const std::int8_t* const J,
                 }
                 for (int p = 0; p < bb_power_num_products; ++p)
                     power[((o * num_beams + beam) * num_frequencies + freq) * bb_power_num_products
-                          + p] = rounded_mean(sum[p], count);
+                          + p] = rounded_mean(sum[p], count, p);
             }
 }

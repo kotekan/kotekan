@@ -107,21 +107,25 @@ struct Harness {
         bc.add_buffer("beam_power", &out);
     }
 
-    // Feed input frame `frame_number`. About one bin in `zero_one_in` has no valid sample.
+    // Feed input frame `frame_number`. About one bin in `empty_one_in` has no valid sample.
     // With `largest`, every value is the largest the input can have.
-    void feed(int64_t frame_number, int zero_one_in = 0, bool largest = false) {
+    void feed(int64_t frame_number, int empty_one_in = 0, bool largest = false) {
         std::vector<int16_t> values(num_times * num_beams * num_freq * 4);
         for (std::size_t i = 0; i < values.size(); i += 4) {
-            const bool zero = zero_one_in && random_int(1, zero_one_in) == 1;
-            values[i] = zero ? 0 : random_int(2000, 4000);
-            values[i + 1] = zero ? 0 : random_int(2000, 4000);
-            values[i + 2] = zero ? 0 : random_int(-3000, 3000);
-            values[i + 3] = zero ? 0 : random_int(-3000, 3000);
+            const bool empty = empty_one_in && random_int(1, empty_one_in) == 1;
+            values[i] = empty ? -1 : random_int(2000, 4000);
+            values[i + 1] = empty ? -1 : random_int(2000, 4000);
+            values[i + 2] = empty ? 0 : random_int(-3000, 3000);
+            values[i + 3] = empty ? 0 : random_int(-3000, 3000);
             if (largest) {
                 values[i] = values[i + 1] = values[i + 2] = 32767;
                 values[i + 3] = -32767;
             }
         }
+        feed_values(frame_number, values);
+    }
+
+    void feed_values(int64_t frame_number, const std::vector<int16_t>& values) {
         frames[frame_number] = values;
         const int id = in_id++ % in.num_frames;
         uint8_t* frame = in.wait_for_empty_frame("test", id);
@@ -131,6 +135,7 @@ struct Harness {
         auto meta = get_chord_metadata(&in, id);
         meta->set_from_frame_desc(in.get_frame_desc<kotekan::GenericNDArray>());
         meta->set_fpga_seq_num(frame_number * frame_length + seq_offset);
+        meta->set_time_downsampling_fpga(in_downsampling);
         meta->set_coarse_freq(freq_ids);
         in.mark_frame_full("test", id);
     }
@@ -153,7 +158,7 @@ struct Harness {
                 continue;
             const int16_t* v =
                 it->second.data() + (((bin % num_times) * num_beams + b) * num_freq + f) * 4;
-            if (v[0] == 0 && v[1] == 0)
+            if (v[0] == -1 && v[1] == -1)
                 continue;
             for (int p = 0; p < 4; ++p)
                 sum[p] += v[p];
@@ -187,13 +192,13 @@ struct Harness {
                 double exact[4] = {0, 0, 0, 0};
                 for (int p = 0; p < 4 && count; ++p)
                     exact[p] = std::llround(double(sum[p]) * k / count);
-                const double num_samples = double(count) * in_downsampling;
+                const double num_samples = double(std::max(count, 1)) * in_downsampling;
                 const double cross = std::sqrt(exact[0] * exact[1] / (2 * num_samples));
                 const double noise[4] = {exact[0] / std::sqrt(num_samples),
                                          exact[1] / std::sqrt(num_samples), cross, cross};
                 for (int p = 0; p < 4; ++p) {
                     const double error = std::abs(v[(t * num_freq + f) * 4 + p] - exact[p]);
-                    if (truncation == 0 || count == 0)
+                    if (truncation == 0 || noise[p] == 0)
                         BOOST_CHECK_EQUAL(error, 0);
                     else
                         max_error = std::max(max_error, error / noise[p]);
@@ -276,7 +281,7 @@ BOOST_AUTO_TEST_CASE(test_sum) {
     BOOST_CHECK(!stage.update_beam_outputs(wrong_count));
     json zero = beam_outputs({beam(true, 0), beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(zero));
-    json too_long = beam_outputs({beam(true, 65537), beam(true, 1), beam(true, 1)});
+    json too_long = beam_outputs({beam(true, 32769, 0.5), beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(too_long));
     json negative = beam_outputs({beam(true, 1, -1), beam(true, 1), beam(true, 1)});
     BOOST_CHECK(!stage.update_beam_outputs(negative));
@@ -284,22 +289,73 @@ BOOST_AUTO_TEST_CASE(test_sum) {
     BOOST_CHECK(!stage.update_beam_outputs(missing));
 }
 
-BOOST_AUTO_TEST_CASE(test_longest_sum) {
-    // An output sample of 65536 bins is 16384 input frames, and an output frame 65536
-    const int64_t k = 65536;
-    Harness h(beam_outputs({beam(true, k), beam(false, 1), beam(false, 1)}));
+BOOST_AUTO_TEST_CASE(test_empty_and_zero_bins) {
+    Harness h(beam_outputs({beam(true, 2), beam(false, 1), beam(false, 1)}));
     sumBBBeamPower stage(h.config, "/sum", h.bc);
     stage.start();
     shutdown_buffers shutdown{h};
 
-    // The few input frames there are stand for the others: the first output sample, the
-    // second with the largest values, which gives the largest sums an int32 holds, and the
-    // last. The third has no input.
+    // The first frequency sums a valid zero and 1. The second scales 1 up to 2.
+    // Both bins of the third frequency are empty.
+    std::vector<int16_t> values = {0, 0, 0, 0, -1, -1, 0, 0, -1, -1, 0, 0};
+    values.resize(num_beams * num_freq * 4);
+    values.insert(values.end(), {1, 1, -1, 0, 1, 1, -1, 0, -1, -1, 0, 0});
+    values.resize(num_times * num_beams * num_freq * 4);
+    h.feed_values(0, values);
+    h.feed_values(1, values);
+    h.check(0, 2, 0);
+}
+
+BOOST_AUTO_TEST_CASE(test_longest_sum) {
+    const int64_t k = 32768;
+    Harness h(beam_outputs({beam(true, k), beam(true, k, 0.5), beam(false, 1)}));
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    // Scale one frame of maximum values to a full output sample, with and without rounding.
     h.feed(k);
-    h.feed(k + 16384, 0, true);
+    h.feed(k + k / num_times, 0, true);
     BOOST_CHECK(h.no_output());
     h.feed(2 * k - 1);
     h.check(0, k, 1);
+    BOOST_CHECK_LE(h.check(1, k, 1, 0.5), 0.5);
+}
+
+BOOST_AUTO_TEST_CASE(test_reject_long_sum_at_startup) {
+    Harness h(beam_outputs({beam(true, 65536, 0.5), beam(false, 1), beam(false, 1)}));
+    BOOST_CHECK_THROW(sumBBBeamPower(h.config, "/sum", h.bc), FatalError);
+}
+
+BOOST_AUTO_TEST_CASE(test_invalid_inputs) {
+    for (int fault = 0; fault < 5; ++fault) {
+        Harness h(beam_outputs({beam(true, 2), beam(false, 1), beam(false, 1)}));
+        sumBBBeamPower stage(h.config, "/sum", h.bc);
+        h.feed(0);
+        h.feed(1);
+        auto meta = get_chord_metadata(&h.in, 1);
+        switch (fault) {
+            case 0:
+                get_chord_metadata(&h.in, 0)->set_coarse_freq({1600, 2048});
+                break;
+            case 1:
+                meta->set_coarse_freq({1600, 2049, 2048});
+                break;
+            case 2:
+                meta->set_time_downsampling_fpga(2 * in_downsampling);
+                break;
+            case 3:
+                meta->set_fpga_seq_num(seq_offset + frame_length + 1);
+                break;
+            case 4:
+                meta->set_fpga_seq_num(seq_offset);
+                break;
+        }
+        // Stop at the first output if the stage accepts the bad input.
+        h.feed(2);
+        h.out.send_shutdown_signal();
+        BOOST_CHECK_THROW(stage.main_thread(), FatalError);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(test_updatable_config) {

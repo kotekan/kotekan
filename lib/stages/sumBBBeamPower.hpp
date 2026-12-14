@@ -28,8 +28,10 @@
  * @brief Sum the baseband beam polarization products in time, one output frame per beam.
  *
  * The input is the output of cudaBasebandBeamPower: for each time bin, beam and frequency the
- * four products, each the mean over the bin's valid samples, and 0 where the bin has none. Each
- * beam has its own output: whether it is written, how many input time bins one output time
+ * four products, each the mean over the bin's valid samples. Input frames must have the same
+ * ordered coarse frequencies and time sampling, and may skip whole frames.
+ *
+ * Each beam has its own output: whether it is written, how many input time bins one output time
  * sample sums (`num_times_per_output`), and a truncation. The settings come from
  * `beam_outputs`, or from the updatable config block named by `updatable_config/beam_outputs`,
  * whose `beam_outputs` entry is the same list: a POST to it changes the outputs from the next
@@ -48,9 +50,9 @@
  * values. The scaling of the time axis in the array description is that of the input,
  * whatever k is.
  *
- * A value is the sum of the k input bins. An input bin with |J_X|^2 and |J_Y|^2 both 0 has no
- * valid sample; it and an input frame that did not arrive are left out, and the sum of the
- * n others is scaled by k / n. A value with no input bin is 0.
+ * A value is the sum of the k input bins. Empty bins marked (-1, -1, 0, 0) and missing frames
+ * are left out. The sum of the n remaining bins, including valid zeros, is scaled by k / n.
+ * A value with no contributing bin is 0.
  *
  * With `truncation` f > 0 each value is rounded to a multiple of a power of two with an error
  * of at most f times its noise. The noise of |J_X|^2 and |J_Y|^2 is the value over sqrt(N),
@@ -66,8 +68,8 @@
  *     @buffer_metadata chordMetadata
  *
  * @conf beam_outputs  List with one entry per beam, in the order of the input: `write` (bool),
- *                     `num_times_per_output` (int, 1 to 65536; the sum of that many input bins
- *                     fits an int32) and `truncation` (float >= 0, default 0: all bits kept).
+ *                     `num_times_per_output` (int, 1 to 32768, allowing for rounding in int32)
+ *                     and `truncation` (float >= 0, default 0: all bits kept).
  * @conf updatable_config/beam_outputs  String, optional. Path of an updatable config block
  *                     holding `beam_outputs`, in place of the config parameter.
  */
