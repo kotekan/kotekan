@@ -159,6 +159,10 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
         config.exists(unique_name, "in_dtv_gate_buf") ? get_buffer("in_dtv_gate_buf") : nullptr;
     if (in_dtv_gate_buf != nullptr) {
         in_dtv_gate_buf->register_consumer(unique_name);
+        // the previous gate frame is held while the next is read
+        if (in_dtv_gate_buf->num_frames < 2)
+            FATAL_ERROR("N2Accumulate in_dtv_gate_buf {:s} needs at least 2 frames, not {:d}",
+                        in_dtv_gate_buf->buffer_name, in_dtv_gate_buf->num_frames);
         n_dtv_gauge = &Metrics::instance().add_gauge(
             "kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv", unique_name, {"freq_id"});
     }

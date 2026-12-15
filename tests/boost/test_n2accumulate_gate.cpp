@@ -104,7 +104,7 @@ struct AccumPipeline {
     std::unique_ptr<kotekan::Stage> stage;
 
     AccumPipeline(const std::string& name, bool with_gate, const std::string& variance_mode,
-                  const char* gate_name = "dtv_gate") :
+                  const char* gate_name = "dtv_gate", int gate_frames = frames) :
         name(name),
         pool(metadataPool::create(64, sizeof(chordMetadata), name + "pool", "chordMetadata")),
         n2_pool(metadataPool::create(16, sizeof(N2Metadata), name + "n2_pool", "N2Metadata")) {
@@ -115,7 +115,7 @@ struct AccumPipeline {
         rficounts = make_buffer(owned, frames, nt * F * sizeof(int32_t), pool, name + "rficounts");
         plcounts = make_buffer(owned, frames, nt * F * sizeof(int32_t), pool, name + "plcounts");
         framemask = make_buffer(owned, frames, nt * F, pool, name + "framemask");
-        gate = make_buffer(owned, frames, nt * F, pool, name + "gate");
+        gate = make_buffer(owned, gate_frames, nt * F, pool, name + "gate");
         vis = make_buffer(
             owned, 8,
             kotekan::N2FrameDesc::calculate_frame_size(
@@ -220,7 +220,7 @@ struct AccumPipeline {
     void fill_gate(int k, const std::vector<uint8_t>& gate_bytes, int64_t seq = -1) {
         if (seq < 0)
             seq = k * nt * sub;
-        const int slot = k % frames;
+        const int slot = k % gate->num_frames;
         start_frame(gate, slot, seq, sub, freq);
         std::memcpy(gate->frames[slot], gate_bytes.data(), nt * F);
         gate->mark_frame_full("test", slot);
@@ -448,4 +448,37 @@ BOOST_AUTO_TEST_CASE(gate_bytes_other_than_zero_and_one_skip_and_are_counted) {
         metric_value(
             "kotekan_N2accumulate_dtv_gate_invalid_bytes_total{stage_name=\"/bytes_ref\"} "),
         -1);
+}
+
+BOOST_AUTO_TEST_CASE(gate_ring_needs_two_frames) {
+    {
+        // the previous gate frame is held while the next is read
+        AccumPipeline p("one_slot", true, "EvenOddPosDef", "dtv_gate", 1);
+        BOOST_CHECK_THROW(p.create(), FatalError);
+    }
+    for (const std::string mode : {"CHIMEv1", "EvenOddPosDef"}) {
+        AccumPipeline rfi("two_ref", true, mode), dtv("two_slot", true, mode, "dtv_gate", 2);
+        rfi.create();
+        dtv.create();
+        rfi.stage->start();
+        dtv.stage->start();
+        // eight frames wrap the two-slot ring four times; frame 2 starts the second bin in
+        // slot 0 and skips frequency 10, and frame 5 ends the third bin and skips 11
+        for (int k = 0; k < 8; ++k) {
+            std::vector<uint8_t> bytes = all_one;
+            if (k == 2)
+                bytes[0] = 0;
+            if (k == 5)
+                bytes[AccumPipeline::F + 1] = 0;
+            rfi.fill(k, bytes, all_one);
+            dtv.fill(k, all_one, bytes);
+            if (k % 2 == 0)
+                continue;
+            for (int f = 0; f < AccumPipeline::F; ++f) {
+                const int i = (k / 2 * AccumPipeline::F + f) % 8;
+                const auto a = rfi.read(i), b = dtv.read(i);
+                check_same_data(a, b);
+            }
+        }
+    }
 }
