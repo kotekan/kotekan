@@ -30,9 +30,8 @@
  * This task performs the factorization of the visibility matrix into
  * ``num_ev`` eigenvectors and eigenvalues and stores them in reserve space
  * in the ``N2Buffer``. They are stored in descending order of the eigenvalue.
- * Each eigenvector is phased so that its element for the first input the mask
- * keeps (not in `exclude_inputs`, and not flagged when `mask_flagged_inputs` is
- * set) is real and non-negative.
+ * Each eigenvector is phased so that its element for the first input with an
+ * unmasked product is real and non-negative.
  *
  * This is performed by using a subspace iteration method with an augmented
  * Rayleigh-Ritz step and a progressive matrix completion of masked values.
@@ -96,7 +95,10 @@
  * @conf  tol_evec         Float, default 1e-5. Total eigenvector overlap must be less
  *                         than this.
  * @conf  max_iterations   UInt. Maximum number of iterations to compute.
- * @conf  num_ev_conv      UInt. Test only the top `num_ev_conv` eigenpairs for convergence.
+ * @conf  num_ev_conv      UInt, default 0. Test the top `num_ev_conv` eigenpairs for
+ *                         convergence, or all of them if zero. Each tested eigenvalue
+ *                         must be finite and positive. On nonconvergence the stage
+ *                         keeps the eigenpairs and writes a negative `erms`.
  * @conf  krylov           UInt, default 2. Size of the Krylov basis to use.
  * @conf  subspace         UInt, default 3. Number of subspace iteration substeps.
  * @conf  num_blaze_workers UInt, default 1. If greater than 0, set the number of
@@ -119,6 +121,9 @@
  *         Eigenvector convergence parameter of the last sample.
  * @metric kotekan_eigenN2iter_num_failed_eigencalc
  *         The number of failed eigenvector decompositions.
+ * @metric kotekan_eigenN2iter_num_nonpositive_eigenvalues
+ *         The number of frames reported as not converged only because a tested
+ *         eigenvalue was not positive.
  * @metric kotekan_eigenN2iter_masked_elements
  *         The number of elements the current mask leaves no product for, from the
  *         config and from the incoming frames' flags together.
@@ -197,6 +202,7 @@ private:
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& eigenvalue_convergence_metric;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& eigenvector_convergence_metric;
     kotekan::prometheus::Counter& num_failed_eigencalc;
+    kotekan::prometheus::Counter& num_nonpositive_eigenvalues;
     kotekan::prometheus::Gauge& masked_elements_metric;
     kotekan::prometheus::Counter& num_mask_updates;
     kotekan::prometheus::Counter& num_insufficient_elements;

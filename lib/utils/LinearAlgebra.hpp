@@ -204,7 +204,8 @@ public:
      * @brief Find the k largest eigenpairs of a masked matrix.
      *
      * @param  A         The matrix to decompose.
-     * @param  W         A mask matrix. One includes an elements, zero excludes it.
+     * @param  W         Mask weights from zero (excluded) to one (included).
+     *                   At least one weight must be positive.
      * @param  k         The number of eigenpairs to return.
      * @param  tol_eval  The fractional tolerance for the convergence check.
      * @param  tol_evec  The fractional tolerance for the convergence check.
@@ -221,7 +222,8 @@ public:
      * @return           How the iteration converged. The eigenpairs themselves are
      *                   available from evals() and evecs() until the next call.
      *
-     * @throws std::invalid_argument  If the sizes or parameters are inconsistent.
+     * @throws std::invalid_argument  If the sizes or parameters are inconsistent or
+     *                               the mask excludes every entry.
      * @throws std::runtime_error     If a LAPACK routine fails.
      **/
     EigConvergenceStats solve(const DynamicHermitian<MT>& A, const DynamicHermitian<float>& W,
@@ -414,13 +416,16 @@ void EigenMaskedSubspaceSolver<MT>::find_masked(const DynamicHermitian<float>& W
         masked_start_[j + 1] = count;
     }
     // An excluded input's eigenvector elements are rounding noise, so the phase is
-    // referenced to the first input with at least one mask entry of one. With none,
-    // any input will do.
+    // referenced to the first input with at least one mask entry of one.
     phase_ref_ = 0;
     while (phase_ref_ < n_ && masked_start_[phase_ref_ + 1] == n_)
         phase_ref_++;
-    if (phase_ref_ == n_)
+    if (phase_ref_ == n_) {
+        // A mask with only fractional weights can still contain data.
+        if (blaze::sum(W) == 0.0f)
+            throw std::invalid_argument("The mask excludes every matrix entry.");
         phase_ref_ = 0;
+    }
     for (size_t j = 0; j < n_; j++)
         masked_start_[j + 1] += masked_start_[j];
     masked_.resize(masked_start_[n_]);
@@ -682,7 +687,8 @@ EigConvergenceStats EigenMaskedSubspaceSolver<MT>::solve(const DynamicHermitian<
  * of one size should keep a solver instead.
  *
  * @param  A         The matrix to decompose.
- * @param  W         A mask matrix. One includes an elements, zero excludes it.
+ * @param  W         Mask weights from zero (excluded) to one (included).
+ *                   At least one weight must be positive.
  * @param  k         The number of eigenpairs to return.
  * @param  tol_eval  The fractional tolerance for the convergence check.
  * @param  tol_evec  The fractional tolerance for the convergence check.
