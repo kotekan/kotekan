@@ -305,6 +305,42 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_iterative) {
     verify_results(res, params, 1e-4, 1e-4, 1e-4, 1e-5f);
 }
 
+// The two frequencies give an indefinite matrix and the zero matrix. Both
+// decompose exactly in the four-dimensional Krylov space.
+struct IndefiniteVisPattern : PhaseIJVisPattern {
+    using PhaseIJVisPattern::fill;
+    using PhaseIJVisPattern::PhaseIJVisPattern;
+
+    void fill(N2FrameView& frame) override {
+        // The leading block has eigenvalues 3 and -1, followed by -2 and -3.
+        const std::array<float, 10> upper = {1, 2, 0, 0, 1, 0, 0, -2, 0, -3};
+        for (size_t i = 0; i < frame.vis.size(); i++)
+            frame.vis[i] = frame.freq_id == 0 ? upper.at(i) : 0.0f;
+    }
+};
+
+BOOST_AUTO_TEST_CASE(eigenN2Iter_requires_positive_eigenvalues) {
+    FACTORY(FakeVisPattern)::register_type<IndefiniteVisPattern>("indefinite");
+    EigenStageTestParams params;
+    params.mode = "indefinite";
+    params.num_elements = 4;
+    params.freq_ids = {0, 1};
+    params.total_frames = 2;
+    for (size_t count : {0, 1, 2}) {
+        params.num_ev_conv = count;
+        const auto res = run_pipeline(params);
+        BOOST_CHECK_CLOSE(res.eval0[0], 3.0f, 1e-3);
+        BOOST_CHECK_CLOSE(res.eval1[0], -1.0f, 1e-3);
+        if (count == 1)
+            BOOST_CHECK_GT(res.erms[0], 0.0f);
+        else
+            BOOST_CHECK_LT(res.erms[0], 0.0f);
+        BOOST_CHECK_EQUAL(res.eval0[1], 0.0f);
+        BOOST_CHECK_LT(res.erms[1], 0.0f);
+        BOOST_CHECK_GT(res.erms[1], -std::numeric_limits<float>::max());
+    }
+}
+
 // Elements the incoming frames flag as bad are masked out of the
 // decomposition, exactly as the configured exclude_inputs are.
 BOOST_AUTO_TEST_CASE(eigenN2Iter_flagged_inputs) {

@@ -17,11 +17,13 @@
 #include <atomic>        // for atomic_bool
 #include <blaze/Blaze.h> // for setNumThreads
 #include <cblas.h>       // for openblas_set_num_threads
+#include <cmath>         // for fmax, isfinite
 #include <complex>       // for complex
 #include <cstdint>       // for uint32_t, int32_t
 #include <deque>         // for deque
 #include <exception>     // for exception
 #include <functional>    // for _Bind_helper<>::type, bind, function
+#include <limits>        // for numeric_limits
 #include <memory>        // for make_unique
 #include <regex>         // for match_results<>::_Base_type
 #include <stdexcept>     // for runtime_error, out_of_range
@@ -169,6 +171,7 @@ void EigenN2Iter::main_thread() {
     // visibilities are unpacked into the same container, so after the first frame
     // nothing of the size of the visibility matrix is allocated per frame.
     EigenMaskedSubspaceSolver<cfloat> solver;
+    const size_t num_ev_conv = _num_ev_conv == 0 ? _num_eigenvectors : _num_ev_conv;
     DynamicHermitian<cfloat> vis;
     DynamicHermitian<float> mask;
     uint32_t num_elements = 0;
@@ -280,7 +283,7 @@ void EigenN2Iter::main_thread() {
                 // Copy the visibilities into the blaze container
                 to_blaze_herm(input_frame.vis, vis);
                 stats = solver.solve(vis, mask, _num_eigenvectors, _tol_eval, _tol_evec,
-                                     _max_iterations, _num_ev_conv, _krylov, _subspace);
+                                     _max_iterations, num_ev_conv, _krylov, _subspace);
             } catch (const std::runtime_error& e) {
                 frame_failed(e);
             } catch (const std::invalid_argument& e) {
@@ -343,18 +346,22 @@ void EigenN2Iter::main_thread() {
             // Update Prometheus metrics
             update_metrics(input_frame.freq_id, elapsed_time, evals, stats);
 
-            // Copy in eigenvectors and eigenvalues.
+            // A stable eigenpair of the masked matrix can have non-positive power.
+            bool converged = stats.converged;
             for (uint32_t i = 0; i < _num_eigenvectors; i++) {
                 int indr = _num_eigenvectors - 1 - i;
                 dest_frame.eval[i] = evals[indr];
+                if (i < num_ev_conv && (!std::isfinite(evals[indr]) || evals[indr] <= 0.0f))
+                    converged = false;
 
                 for (uint32_t j = 0; j < num_elements; j++) {
                     dest_frame.evec[i * num_elements + j] = evecs(j, indr);
                 }
             }
-            // HACK: return the convergence state in the RMS field (negative == not
-            // converged)
-            dest_frame.erms = stats.converged ? stats.rms : -stats.eps_eval;
+            // Keep erms strictly negative on nonconvergence even for zero change.
+            const float eps_eval = stats.eps_eval;
+            dest_frame.erms =
+                converged ? stats.rms : -std::fmax(eps_eval, std::numeric_limits<float>::min());
             dest_frame.emethod = N2EigenMethod::iterative;
         }
 
