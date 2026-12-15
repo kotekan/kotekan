@@ -145,6 +145,8 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
         kotekan::configUpdater::instance().subscribe(
             _fringestop_config_path,
             std::bind(&N2Accumulate::receive_fringestop_enabled, this, _1));
+        // Only a setting valid from startup overrides do_fringestop for the first bins.
+        update_fringestop(0);
     }
 
     // Optional bad feed mask (1 == good), folded into the output frames'
@@ -157,8 +159,7 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
 
     // Sanity checks on initialization
     {
-        // With an updatable config, receive_fringestop_enabled checks the phase center instead.
-        if (_do_fringestop && _fringestop_config_path.empty() && !_tel.phase_center_is_set())
+        if (_do_fringestop && !_tel.phase_center_is_set())
             FATAL_ERROR("do_fringestop is set but the telescope phase center (dish_coelev_deg) is "
                         "not.");
 

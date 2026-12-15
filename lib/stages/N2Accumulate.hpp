@@ -184,10 +184,10 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *                                          center must be set. Default: False
  * @conf    fringestop_updatable_config     String  Optional path to an updatable config block
  *                                          with fields `enabled` (bool) and `valid_at_time_ns`
- *                                          (int64, instrument time). Overrides do_fringestop;
- *                                          a change takes effect at the first accumulation bin
- *                                          starting at or after valid_at_time_ns. Only one
- *                                          change is pending at a time; a new post replaces
+ *                                          (int64, instrument time). A change overrides
+ *                                          do_fringestop from the first bin starting at or
+ *                                          after valid_at_time_ns (0 means startup). Only one
+ *                                          change can be pending at a time. A new post replaces
  *                                          a pending one. An update that enables
  *                                          fringestopping while the telescope phase center is
  *                                          not set stops kotekan.
