@@ -2,6 +2,7 @@
 
 #include "CHORDTelescope.hpp"
 #include "Config.hpp"
+#include "N2FrameDesc.hpp"
 #include "Telescope.hpp"
 #include "configUpdater.hpp"
 #include "errors.h" // _global_log_level
@@ -1376,6 +1377,40 @@ BOOST_AUTO_TEST_CASE(_fringestop_mask) {
             BOOST_CHECK_MESSAGE(phases[i] == std::complex<float>(1.0f, 0.0f),
                                 fmt::format("element {:d} should have phase 1", i));
     }
+}
+
+BOOST_AUTO_TEST_CASE(_fringestop_dish_inputs) {
+    json cfg = json::parse(default_config_str);
+    cfg["num_dishes"] = 32;
+    cfg["num_elements"] = 64;
+    cfg["num_ev"] = 0;
+    cfg["n2_layout"] = "DishInputs";
+    cfg["telescope"]["dish_inputs"] = {
+        dishInfo(1, 1, 0, {0.0, 0.0, 0.0}, 0.0, DishType::ArrayDish, "D01"),
+        dishInfo(2, 2, 0, {0.0, 0.0, 0.0}, 0.0, DishType::RFIDish, "R02")};
+    const auto& tel = get_telescope(cfg);
+    Config config;
+    config.update_config(cfg);
+    const kotekan::N2FrameDesc desc(config, "/");
+    const auto order = tel.fiducial_element_order();
+    std::vector<vec3d_t> positions;
+    std::vector<bool> mask;
+    desc.get_fringestop_inputs(order, positions, mask);
+
+    // Only dishes 1 and 2 are connected, in both polarizations.
+    const std::vector<uint64_t> rows = {1, 2, 33, 34};
+    BOOST_REQUIRE_EQUAL(desc.get_num_elements(), rows.size());
+    BOOST_REQUIRE_EQUAL(positions.size(), rows.size());
+    for (size_t i = 0; i < rows.size(); ++i)
+        check_equal_vec3d(positions[i], tel.element_index_to_feed_position_m(rows[i], order));
+    BOOST_CHECK(mask == std::vector<bool>({true, false, true, false}));
+
+    BOOST_CHECK_THROW(desc.get_fringestop_inputs(ElementOrder::CHORDEarly, positions, mask),
+                      FatalError);
+    const kotekan::N2FrameDesc mismatch(6, 0, 21, N2Layout::DishInputs);
+    BOOST_CHECK_THROW(mismatch.get_fringestop_inputs(order, positions, mask), FatalError);
+    const kotekan::N2FrameDesc autos(64, 0, 64, N2Layout::Autocorrelations);
+    BOOST_CHECK_THROW(autos.get_fringestop_inputs(order, positions, mask), FatalError);
 }
 
 /*

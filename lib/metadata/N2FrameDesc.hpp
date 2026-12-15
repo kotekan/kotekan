@@ -6,6 +6,8 @@
 #include "N2Layout.hpp"  // for N2Layout
 #include "N2Util.hpp"    // for prod_ctype
 #include "Symbol.hpp"    // for Symbol
+#include "Telescope.hpp" // for ElementOrder
+#include "geoUtil.hpp"   // for vec3d_t
 
 #include <algorithm> // for max
 #include <iosfwd>    // for ostream
@@ -100,6 +102,11 @@ public:
     N2Layout get_n2_layout() const {
         return n2_layout;
     }
+
+    /// Feed positions and fringestop mask in frame order for dense upper triangles.
+    /// DishInputs rows index the connected elements in the fiducial order.
+    void get_fringestop_inputs(ElementOrder order, std::vector<vec3d_t>& feed_positions_m,
+                               std::vector<bool>& fringestop_mask) const;
 
     /**
      * @brief Get the product list for this frame descriptor.
