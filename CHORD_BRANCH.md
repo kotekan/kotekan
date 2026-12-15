@@ -2,26 +2,19 @@
 
 This file exists only on the `chord` branch. It lists how `chord` differs from `develop`. See the "chord branch" section of AGENTS.md for the workflow.
 
-Base: `develop` at `42e09af1c`.
+Base: `develop` at `7f77e6f9b`.
 
 ## Open PRs carried in chord
 
 | PR | Branch | Head in chord | In chord since | Head since | Subject |
 |---|---|---|---|---|---|
-| #1732 | `jbm/eigen-phase-mask` | `dbe6a1008` | 2026-10-03 | 2026-11-05 | EigenMaskedSubspaceSolver: subspace steps on the masked matrix, phase reference |
-| #1743 | `jbm/dish_pointings` | `6bba47a3c` | 2026-10-17 | 2026-11-05 | Fringestop only array dishes; require a set pointing |
-| #1843 | `jbm/rest-logs` | `076aed9d2` | 2026-11-04 | 2026-11-20 | Serve recent log lines at /logs |
-| #1844 | `jbm/n2-truncate` | `b3ddcf97d` | 2026-11-05 | 2026-11-20 | hdf5N2Write: optional weight-based truncation of vis and weights |
-| #1847 | `jbm/gpu-ring-graph` | `7b3fc8f2b` | 2026-11-04 | 2026-11-05 | Pipeline graph: GPU rings as host ring nodes, GPU tables, /pipeline_gpu_svg |
-| #1848 | `jbm/n2-switch-per-freq` | `31b261c47` | 2026-11-05 | 2026-12-09 | hdf5N2Write: record fringestop and second-stage RFI switches per frequency |
-| #1849 | `jbm/n2-gains` | `74abe918b` | 2026-11-05 | 2026-12-11 | bufferGains: buffer posted calibration gains; N2Accumulate records them |
-| #1851 | `jbm/async-start` | `56ed1e8aa` | 2026-11-05 | 2026-12-09 | kotekan: start the pipeline on its own thread, report it in /status |
+| #1848 | `jbm/n2-switch-per-freq` | `08e06079d` | 2026-11-05 | 2026-12-15 | hdf5N2Write: record fringestop and second-stage RFI switches per frequency |
+| #1849 | `jbm/n2-gains` | `29fcb40cf` | 2026-11-05 | 2026-12-15 | bufferGains: buffer posted calibration gains; N2Accumulate records them |
 | #1903 | `jbm/incoherent-search` | `8c8b798a8` | 2026-11-17 | 2026-12-09 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
 | #1979 | `jbm/pathfinder-464` | `89744c18d` | 2026-12-01 | 2026-12-02 | Pathfinder kernels for 464 frequencies, with the upchannelization schedule applied to 150 to 1600 MHz. #1979 merged into `eschnett-claude/frb-upchan-fds` (#1976) as `803544608`, not into `develop`; `chord` keeps our regeneration until #1976 merges. The upchan kernels were regenerated with #1987's `upchan.jl` in the merge of `develop` `4396c7942`, and the baseband beamformer kernel with `develop`'s `bb.jl` in the merges of `728e22560` (#2010) and `bd8612a78` (#2013 with #2020: int8 beams, 7 blocks per SM); `verify_baseband_beam_power.j2` has 464 frequencies |
 | #2019 | `jbm/bb-fixed-pointing` | `b2356c958` | 2026-12-11 | 2026-12-12 | setBBBeams: a tracking beam can have a fixed pointing (`az_deg`, `el_deg`); choco's tracking job sends them |
 | #2022 | `jbm/bb-beam-dump` | `2c1d0aed0` | 2026-12-11 | 2026-12-15 | basebandBeamReadout: a dump request with `beamformed` gives the beams, read from a host ring of the GPU's beams; open requests overlap, a dump is best effort, and the readout waits up to `max_request_ahead_s` for samples ahead of the ring. Output frames have out_buf's size (`bb_dump_samples_per_frame`, 1024 on chord) from a frequency's first sample on, so only its last frame is padded. The PR was rewritten on 2026-12-12: `chord` no longer carries its `basebandDumpBeamformer`; bufferSend reconnects before a frame if the receiver has closed the connection |
 | #2024 | `jbm/bb-dump-write` | `2637d9973` | 2026-12-13 | 2026-12-13 | BasebandFileRaw: no wait for each frame to reach the disk, and each file's frames written in groups of up to 512 KiB; a dump of baseband beams was written to cs00 at 3 MB/s. BasebandWriter closes idle files without its lock, keeps the lock file of a file with a failed write, no longer aborts on a write error, and has `frequencies_per_file` (a file for a block of frequencies). Only whole pages are written out after each group, and a file's pages are dropped at close: on NFS a write into a page in flight waited for a COMMIT (~20 MB/s to cs00) |
-| #2027 | `jbm/buffer-alloc-threads` | `565f18c96` | 2026-12-15 | 2026-12-15 | Buffer: large buffers are allocated on up to 8 threads and huge pages zeroed once, for a faster X-engine start |
 | #1984 | `jbm/eigen-baseline-mask` | `c31210990` | 2026-12-03 | 2026-12-11 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
