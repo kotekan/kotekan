@@ -3,6 +3,7 @@
 #include "GnssChanMetadata.hpp" // for get_gnss_chan_metadata, metadata_is_gnss_chan
 #include "StageFactory.hpp"     // for REGISTER_KOTEKAN_STAGE
 #include "dspPfbPrototype.hpp"  // for window_from_string
+#include "gnssLoSynth.hpp" // for lo_carrier_corr_hz
 #include "gnssRecord.hpp"       // for record_stride, REC_*, RECORD_UTC_SLOT
 #include "gnssSignal.hpp"       // for signal_by_name
 #include "kotekanLogging.hpp"   // for FATAL_ERROR, INFO
@@ -153,7 +154,10 @@ GnssL6CskDespread::GnssL6CskDespread(Config& config, const std::string& unique_n
         // Only the bank's chip grid and carrier are used (the adjoint), so any PRN of the
         // descriptor's family stands in for the L6 codes.
         _bank = std::make_unique<gnss::ChannelizedReplicaBank>(
-            *sig, chz, config.get<double>(unique_name, "f_offset"), std::vector<int>{1});
+            *sig, chz,
+            config.get<double>(unique_name, "f_offset")
+                + gnss::lo_carrier_corr_hz(config, unique_name),
+            std::vector<int>{1});
     } catch (const std::exception& e) {
         FATAL_ERROR("GnssL6CskDespread[{:s}]: {:s}", unique_name, e.what());
         return;
