@@ -682,10 +682,12 @@ the datasets with a frequency axis, which hold one value per stream.
        otherwise this is 0.0.
    * - ``fringestop_enabled``
      - bool (:math:`N_f`, :math:`N_t`)
-     - Whether the visibilities of this frequency and bin were
-       fringestopped. Only ``ArrayDish`` inputs get fringestopping phases
-       (see the input ``type`` table); a product with an RFI or missing
-       input uses a phase of 1 for that input.
+     - Whether fringestopping was enabled for this frequency and bin. Only
+       ``ArrayDish`` inputs receive a phase correction. ``RFIDish`` and
+       ``Missing`` inputs contribute a factor of 1, so a mixed product retains
+       the array dish's correction. Use ``input_a`` and ``input_b`` from
+       ``/index_map/prod`` to index ``/index_map/type`` directly, even for
+       ``DishInputs``.
 
 Completeness tracking and configuration snapshots
 =================================================

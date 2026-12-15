@@ -1,7 +1,7 @@
 #include "N2TimeDownsample.hpp"
 
 #include "Config.hpp"            // for Config
-#include "FrameDesc.hpp"         // for FrameDesc
+#include "N2FrameDesc.hpp"       // for N2FrameDesc
 #include "N2FrameView.hpp"       // for N2FrameView
 #include "N2Util.hpp"            // for frameID, modulo
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
@@ -45,15 +45,11 @@ N2TimeDownsample::N2TimeDownsample(Config& config, const std::string& unique_nam
     out_buf = get_buffer("out_buf");
     out_buf->register_producer(unique_name);
 
-    // Validate that input and output buffers have compatible N2 frame descriptors
-    auto in_desc = in_buf->get_frame_desc();
-    auto out_desc = out_buf->get_frame_desc();
-    if (!in_desc || !out_desc) {
-        FATAL_ERROR("N2TimeDownsample: Input and output buffers must have frame descriptors set");
-    }
-    if (*in_desc != *out_desc) {
-        FATAL_ERROR("N2TimeDownsample: Input and output buffer frame descriptors must match");
-    }
+    const auto in_desc = in_buf->require_frame_desc<kotekan::N2FrameDesc>();
+    out_buf->require_frame_desc(in_desc);
+    num_elements = in_desc->get_num_elements();
+    nprod = in_desc->get_num_products();
+    num_eigenvectors = in_desc->get_num_ev();
 
     // Get the number of bins per earth rotation (sidereal day)
     num_bins_per_rotation = config.get<uint32_t>(unique_name, "num_bins_per_rotation");
@@ -62,14 +58,10 @@ N2TimeDownsample::N2TimeDownsample(Config& config, const std::string& unique_nam
 
     do_fringestop = config.get_default<bool>(unique_name, "do_fringestop", true);
 
-    num_elements = config.get<size_t>(unique_name, "num_elements");
-    nprod = 0;
-
     const Telescope& tel = Telescope::instance();
     const ElementOrder input_order =
         config.get_default<ElementOrder>(unique_name, "input_order", tel.fiducial_element_order());
-    feed_positions_m = tel.get_feed_positions_m(num_elements, input_order);
-    fringestop_mask = tel.get_fringestop_mask(num_elements, input_order);
+    in_desc->get_fringestop_inputs(input_order, feed_positions_m, fringestop_mask);
     if (do_fringestop && !tel.phase_center_is_set())
         FATAL_ERROR("do_fringestop is set but the telescope phase center (dish_coelev_deg) is "
                     "not.");
@@ -139,8 +131,6 @@ void N2TimeDownsample::main_thread() {
             // Get parameters from first frame
             freq_id = frame.freq_id;
             freq_MHz = frame.freq_MHz;
-            nprod = frame.num_prod;
-            num_eigenvectors = frame.num_ev;
 
             era_bin_idx = (uint32_t)(frame.bin_eop.ERA_deg / era_bin_width);
             era_deg_lo = era_bin_idx * era_bin_width;
