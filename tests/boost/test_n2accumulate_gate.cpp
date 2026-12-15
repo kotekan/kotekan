@@ -535,3 +535,129 @@ BOOST_AUTO_TEST_CASE(tick_conservation_with_packet_loss_sk_and_dtv) {
         BOOST_CHECK_EQUAL(out.meta.n_usable_variance_pairs, 1);
     }
 }
+
+BOOST_AUTO_TEST_CASE(every_rfi_and_gate_bit_combination) {
+    constexpr int F = AccumPipeline::F;
+    for (const std::string mode : {"CHIMEv1", "EvenOddPosDef"}) {
+        AccumPipeline ref("bits_ref", true, mode), test("bits", true, mode);
+        ref.create();
+        test.create();
+        ref.stage->start();
+        test.stage->start();
+        // bin c: the bits of the first pair on frequency 10 are the RFI frame mask of samples 0
+        // and 1 and the gate of samples 0 and 1, from bits 0 to 3 of c. The reference drops the
+        // pair with the RFI frame mask unless all four bits are 1.
+        for (int c = 0; c < 16; ++c) {
+            const bool rfi_keep = (c & 3) == 3, gate_keep = (c & 12) == 12;
+            std::vector<uint8_t> mask = all_one, gate = all_one, ref_mask = all_one;
+            mask[0] = c & 1;
+            mask[F] = (c >> 1) & 1;
+            gate[0] = (c >> 2) & 1;
+            gate[F] = (c >> 3) & 1;
+            ref_mask[0] = rfi_keep && gate_keep;
+            const int k = 2 * c;
+            test.fill(k, mask, gate);
+            ref.fill(k, ref_mask, all_one);
+            test.fill(k + 1, all_one, all_one);
+            ref.fill(k + 1, all_one, all_one);
+            for (int f = 0; f < F; ++f) {
+                const int i = (c * F + f) % 8;
+                const auto a = ref.read(i), b = test.read(i);
+                // same visibilities, weights, valid ticks, packet loss and k; frequency 11 and
+                // the second pair are untouched
+                check_same_data(a, b);
+                const uint64_t lost =
+                    AccumPipeline::pl_count(k, 0, f) + AccumPipeline::pl_count(k, 1, f);
+                // a pair the gate alone skips moves its received ticks out of the RFI counts
+                const uint64_t dtv = f == 0 && rfi_keep && !gate_keep ? 2 * sub - lost : 0;
+                BOOST_CHECK_EQUAL(b.meta.n_rfi_only_fpga_ticks + dtv, a.meta.n_rfi_only_fpga_ticks);
+                BOOST_CHECK_EQUAL(b.meta.n_rfi_fpga_ticks + (dtv ? 2 * sub : 0),
+                                  a.meta.n_rfi_fpga_ticks);
+                BOOST_CHECK_EQUAL(unaccounted(a), 0);
+                BOOST_CHECK_EQUAL(unaccounted(b), dtv);
+                BOOST_CHECK_EQUAL(b.meta.n_usable_variance_pairs,
+                                  f == 0 && !(rfi_keep && gate_keep) ? 1 : 2);
+            }
+        }
+    }
+}
+
+namespace {
+
+/// Give frame k of known data: every product of sample t at frequency f is the real
+/// amp[t][f] * count[t][f], from count[t][f] samples; the rest of the sample is lost to
+/// packet loss.
+void fill_known(AccumPipeline& p, int k, const int32_t (&amp)[2][2], const int32_t (&count)[2][2],
+                const std::vector<uint8_t>& gate_bytes) {
+    constexpr int nt = AccumPipeline::nt, F = AccumPipeline::F;
+    const int64_t seq = k * nt * sub;
+    const int slot = k % AccumPipeline::frames;
+    for (auto* b : {p.corr, p.counts, p.rficounts, p.plcounts})
+        start_frame(b, slot, seq, sub, p.freq);
+    auto* c = reinterpret_cast<int32_t*>(p.corr->frames[slot]);
+    auto* n = reinterpret_cast<int32_t*>(p.counts->frames[slot]);
+    auto* r = reinterpret_cast<int32_t*>(p.rficounts->frames[slot]);
+    auto* l = reinterpret_cast<int32_t*>(p.plcounts->frames[slot]);
+    const int per_tf = AccumPipeline::corr_size / (nt * F);
+    for (int t = 0; t < nt; ++t)
+        for (int f = 0; f < F; ++f) {
+            for (int j = 0; j < per_tf; j += 2) {
+                c[(t * F + f) * per_tf + j] = amp[t][f] * count[t][f];
+                c[(t * F + f) * per_tf + j + 1] = 0;
+            }
+            for (int j = 0; j < 64; ++j)
+                n[(t * F + f) * 64 + j] = count[t][f];
+            r[t * F + f] = 0;
+            l[t * F + f] = sub - count[t][f];
+        }
+    auto mm = start_frame(p.framemask, slot, seq, sub, p.freq);
+    mm->set_rfi_frame_excision_enabled(true);
+    mm->set_rfi_frame_excision_thresholds({{3.0f, 0.1f}});
+    std::memcpy(p.framemask->frames[slot], all_one.data(), nt * F);
+    for (auto* b : {p.corr, p.counts, p.rficounts, p.plcounts, p.framemask})
+        b->mark_frame_full("test", slot);
+    p.fill_gate(k, gate_bytes);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(gate_gives_the_analytic_mean_and_weight) {
+    // Frequency 10: samples of amplitude 1, 2, 1, 4 from 1024, 2048, 1024, 1024 samples, so
+    // the mean is 2 with both pairs and 2.5 without the first. Frequency 11 is ten times
+    // frequency 10 and is never gated.
+    const int32_t amp0[2][2] = {{1, 10}, {2, 20}}, amp1[2][2] = {{1, 10}, {4, 40}};
+    const int32_t count0[2][2] = {{1024, 1024}, {2048, 2048}};
+    const int32_t count1[2][2] = {{1024, 1024}, {1024, 1024}};
+    // Weights. EvenOddPosDef: N k / sum over pairs of n0 n1 / (n0 + n1) |a1 - a0|^2.
+    // CHIMEv1: N^2 / (sum |c1 - c0|^2 - |sum c|^2 sum (n1 - n0)^2 / N^2), c = a n.
+    const double kept_weight[2] = {5120.0 * 5120 / (2 * 3072.0 * 3072 - 4 * 1048576.0),
+                                   5120.0 * 2 / (1024.0 * 2048 / 3072 + 512.0 * 9)};
+    const double gated_weight[2] = {2048.0 * 2048 / (3072.0 * 3072), 2048.0 / (512.0 * 9)};
+    const std::string modes[2] = {"CHIMEv1", "EvenOddPosDef"};
+    for (int m = 0; m < 2; ++m) {
+        for (const bool gated : {false, true}) {
+            AccumPipeline p("known", true, modes[m]);
+            p.create();
+            p.stage->start();
+            std::vector<uint8_t> first = all_one;
+            first[0] = gated ? 0 : 1;
+            fill_known(p, 0, amp0, count0, first);
+            fill_known(p, 1, amp1, count1, all_one);
+            for (int f = 0; f < AccumPipeline::F; ++f) {
+                const auto out = p.read(f);
+                const bool drop = gated && f == 0;
+                const double scale = f == 0 ? 1 : 10;
+                const double mean = (drop ? 2.5 : 2.0) * scale;
+                const double weight = (drop ? gated_weight[m] : kept_weight[m]) / (scale * scale);
+                BOOST_CHECK_EQUAL(out.meta.n_valid_fpga_ticks, drop ? 2048 : 5120);
+                BOOST_CHECK_EQUAL(out.meta.n_usable_variance_pairs, drop ? 1 : 2);
+                BOOST_REQUIRE_EQUAL(out.vis.size(), 2080u);
+                for (size_t i = 0; i < out.vis.size(); ++i) {
+                    BOOST_REQUIRE_CLOSE(out.vis[i].real(), mean, 1e-5);
+                    BOOST_REQUIRE_EQUAL(out.vis[i].imag(), 0);
+                    BOOST_REQUIRE_CLOSE(out.weight[i], weight, 1e-4);
+                }
+            }
+        }
+    }
+}
