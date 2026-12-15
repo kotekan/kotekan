@@ -196,7 +196,9 @@ std::map<int, bool> calibrated_channels(const std::string& path) {
  * also be evaluated unless it is permanently masked; a row without a fine_decision_v3 word is read
  * from fine_support_buf.
  * @conf    pilot_profiles_path String. pilot_profiles.json of the detector's runtime bundle.
- *          Optional with out_dtv_gate_buf when neither dtv_buf nor stat_buf is set.
+ *          Optional with out_dtv_gate_buf when neither dtv_buf nor stat_buf is set; with
+ *          either it must not be blank, and with stat_buf the bundle must be readable and
+ *          have a fine_decision_v3 channel with a word (status calibrated or control).
  *          The mask can be on only when every bound channel in it carries the
  *          mask_qualification record of pilotproxy's bind-fixed-words. Otherwise the stage
  *          refuses to start with the mask on, and a POST that switches it on stops Kotekan.
@@ -275,6 +277,14 @@ public:
             v3 = v3_channels(pilot_profiles_path);
             calibrated = calibrated_channels(pilot_profiles_path);
         }
+        // detector products are decided by the bundle, so it must exist and match them
+        if ((dtv || stat) && pilot_profiles_path.empty())
+            FATAL_ERROR("DtvRfiMask reads detector products, so pilot_profiles_path must name "
+                        "their bundle");
+        if (stat && v3.empty())
+            FATAL_ERROR("DtvRfiMask stat_buf needs a fine_decision_v3 bundle, and {:s} cannot be "
+                        "read or has no fine_decision_v3 channel",
+                        pilot_profiles_path);
         if (!v3.empty() && !stat)
             FATAL_ERROR(
                 "DtvRfiMask: the bundle has fine_decision_v3 channels, which need stat_buf");

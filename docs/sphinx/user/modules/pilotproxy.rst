@@ -268,7 +268,8 @@ switch applies from the same frame as described above. An untested row of a
 frequency that must be tested is skipped, counted in
 ``kotekan_dtvrfimask_untested_frames_total``, and does not stop the run. A node
 with no ``dtv_buf`` or ``stat_buf`` (a regular node) writes 1 everywhere,
-clocked by the SK mask.
+clocked by the SK mask, and needs no bundle. A node with either decides with
+the detector's bundle, so a blank ``pilot_profiles_path`` stops it at startup.
 
 The gate buffer is as deep as the correlation buffer, 4 frames on CHIME. The
 gauge ``kotekan_N2accumulate_dtv_gate_full_frames`` shows the gate frames
@@ -455,7 +456,10 @@ it:
   malformed bundle, a
   profile whose ``decision_version`` is not ``fine_decision_v3``, a bundle
   without ``receiver_channel_id_namespace`` or, in ``DtvRfiMask``, a bundle
-  with bound channels and no ``stat_buf``, or a malformed configuration
+  with bound channels and no ``stat_buf``, detector products with a blank
+  ``pilot_profiles_path``, or a ``stat_buf`` with a bundle that cannot be read
+  or has no ``fine_decision_v3`` channel with a word, or a malformed
+  configuration
 * at the first frame, missing or miscounted ``coarse_freq`` metadata, a listed
   receiver ID that is not on the node, a bound channel without a word, or a bound channel whose thresholds are qualified for archive
   review only

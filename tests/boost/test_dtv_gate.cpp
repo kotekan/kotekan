@@ -291,6 +291,41 @@ BOOST_AUTO_TEST_CASE(gate_shape_must_cover_the_frame) {
     BOOST_CHECK_THROW(p.stage->main_thread(), FatalError);
 }
 
+BOOST_AUTO_TEST_CASE(gate_with_detector_needs_a_v3_bundle) {
+    // 10 is 3/2, above its word 1: the bundle vetoes it
+    {
+        GatePipeline p(true);
+        p.stage->start();
+        p.fill(0, {3, 2, 3, 1, 0, not_evaluated, 0, not_evaluated});
+        BOOST_CHECK(p.keep(0) == std::vector<int>({0, 1, 0, 1}));
+    }
+    // a qualified bundle without a fine_decision_v3 channel
+    const std::string legacy = "/tmp/test_dtv_gate_legacy_" + std::to_string(getpid()) + ".json";
+    std::ofstream(legacy) << nlohmann::json(
+        {{"profiles",
+          {{{"physical_channel", 20},
+            {"receiver_channel_id", 10},
+            {"fine_calibration",
+             {{"status", "calibrated"},
+              {"decision_version", "fine_decision_v1"},
+              {"cfar_multiplier_q16", 65536},
+              {"provenance",
+               {{"mask_qualification",
+                 {{"test_report_sha256", std::string(64, 'a')}, {"reviewer", "test"}}}}}}}}}}});
+    // With the detector products connected, a blank, missing or non-v3 bundle stops the stage
+    // at startup, whether the mask is always on or starts off and could be switched on later.
+    for (const std::string& path : {std::string(), std::string("/nonexistent.json"), legacy})
+        for (const bool enabled : {true, false}) {
+            BOOST_CHECK_THROW(GatePipeline(true, false, {{"pilot_profiles_path", path}}, enabled),
+                              FatalError);
+            // the stage was not built, so nothing else removes its metrics
+            kotekan::prometheus::Metrics::instance().remove_stage_metrics("/gate");
+        }
+    std::remove(legacy.c_str());
+    // the fixture wrote its own bundle before the stage refused to start
+    std::remove(("/tmp/test_dtv_gate_" + std::to_string(getpid()) + ".json").c_str());
+}
+
 namespace {
 
 /// N2Accumulate on two frequencies with two sub-integrations per frame and two frames per bin,
