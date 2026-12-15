@@ -675,9 +675,12 @@ target_link_libraries(test_dtv_gate PRIVATE kotekan_core kotekan_metadata koteka
 
 add_executable(
     test_dtv_relay
-    test_dtv_relay.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelayMessages.cpp
+    test_dtv_relay.cpp
+    ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelayMessages.cpp
     ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelayReceiver.cpp
-    ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelaySender.cpp)
+    ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRelaySender.cpp
+    ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRfiMask.cpp
+    ${KOTEKAN_SOURCE_DIR}/lib/stages/N2Accumulate.cpp)
 target_link_libraries(test_dtv_relay PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                              libexternal pilotproxy_decision)
 target_include_directories(test_dtv_relay PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)

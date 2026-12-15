@@ -13,7 +13,10 @@
 #include <complex> // for complex, imag, real
 #include <cstdint> // for uint32_t, uint16_t, int64_t, int32_t, uint64_t
 #include <cstdlib> // for size_t
+#include <deque>   // for deque
+#include <mutex>   // for mutex, lock_guard
 #include <time.h>  // for timespec, clock_gettime
+#include <utility> // for pair
 
 namespace N2 {
 
@@ -400,6 +403,73 @@ inline int64_t switch_time_ns(int64_t valid_at_time_ns, int64_t now_ns) {
         return valid_at_time_ns;
     return ((now_ns + 1'000'000'000) / step_ns + 1) * step_ns;
 }
+
+/**
+ * @brief The posted transitions of an on/off switch, and its state at each frame.
+ *
+ * The state of a frame is the value of the last transition whose valid time is at or before the
+ * frame's start time. A post first removes every transition at or after its own valid time, so it
+ * cancels the changes scheduled from then on and leaves the earlier ones. Stages holding the same
+ * posts therefore give the same state for the same frame, whatever their speed. A transition
+ * whose time a stage has already passed applies from that stage's next frame.
+ *
+ * at() must be called in order of frame start; it drops the transitions already in effect. post()
+ * and at() may be called from different threads.
+ **/
+class SwitchSchedule {
+public:
+    /// Transitions that may wait at once; a post that would make more is refused.
+    static constexpr size_t max_pending = 64;
+
+    explicit SwitchSchedule(bool value) : _value(value) {}
+
+    /// Set the state of every frame from here on, with no transition waiting.
+    void reset(bool value) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _value = value;
+        _pending.clear();
+    }
+
+    /**
+     * @brief Schedule a change to @p value from @p valid_at_time_ns.
+     *
+     * @returns  false, with nothing changed, when it would leave more than max_pending
+     *           transitions waiting.
+     **/
+    bool post(bool value, int64_t valid_at_time_ns) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        size_t kept = _pending.size();
+        while (kept > 0 && _pending[kept - 1].first >= valid_at_time_ns)
+            --kept;
+        if (kept >= max_pending)
+            return false;
+        _pending.resize(kept);
+        _pending.emplace_back(valid_at_time_ns, value);
+        return true;
+    }
+
+    /// Whether a transition waits. Without one, every frame has the same state, at(INT64_MIN).
+    bool waiting() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return !_pending.empty();
+    }
+
+    /// The state of the frame starting at @p frame_start_ns.
+    bool at(int64_t frame_start_ns) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        while (!_pending.empty() && _pending.front().first <= frame_start_ns) {
+            _value = _pending.front().second;
+            _pending.pop_front();
+        }
+        return _value;
+    }
+
+private:
+    std::mutex _mutex;
+    bool _value;
+    /// (valid_at_time_ns, value) in time order
+    std::deque<std::pair<int64_t, bool>> _pending;
+};
 
 } // namespace N2
 

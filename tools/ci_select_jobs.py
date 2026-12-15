@@ -48,10 +48,12 @@ GPU_NEED = re.compile(
       | config/ci-tests/gpu_batch/            # the GPU test configs
       | config/ci-tests/run_tests\.sh         # their runner
       | tests/ci-scripts/pilotproxy/          # run by the GPU job, with the files below
-      | tests/(test_pilotproxy_integration|test_dtv_rfi_mask|verify_pilotproxy_pipeline)\.py$
+      | tests/(test_pilotproxy_integration|test_pilotproxy_pipeline|test_dtv_rfi_mask
+              |verify_pilotproxy_pipeline)\.py$
       | config/tests/verify_pilotproxy_pipeline\.yaml$
       | lib/stages/DtvRfiMask\.cpp$
-      | config/(fengine/include/dtv_.*|chime/dtv)\.j2$
+      | config/(fengine/include/dtv_.*|chime/dtv|chime/chime_upgrade_2numa)\.j2$
+      | config/chord/[^/]+\.j2$               # site configs, checked by --check-config there
       | tools/docker/                         # the CI images
       | tools/ci_select_jobs\.py              # this script
       | \.github/                             # the CI workflows
@@ -70,6 +72,7 @@ PILOTPROXY_TESTS = (
     "config/tests/verify_pilotproxy_pipeline.yaml",
     "tests/test_pilotproxy_integration.py",
     "tests/test_dtv_rfi_mask.py",
+    "tests/test_pilotproxy_pipeline.py",
 )
 
 # Source text that compiles differently in the GPU build.
@@ -155,6 +158,11 @@ SELF_TEST_CASES = [
     (["lib/stages/rawFileWrite.cpp"], True, True, False),
     (["config/fengine/include/dtv_chord.j2"], True, True, False),
     (["config/chime/dtv.j2"], True, True, False),
+    (["config/chime/chime_upgrade_2numa.j2"], True, True, False),
+    # Pathfinder --check-config runs in the GPU job.
+    (["config/chord/dtv.j2"], True, True, False),
+    (["config/chord/pathfinder.j2"], True, True, False),
+    (["tests/test_pilotproxy_pipeline.py"], True, True, False),
     (["docs/sphinx/index.rst", "README.md"], False, False, False),
     (["tools/check_ptx.sh"], True, False, True),
     ([".github/workflows/main.yaml"], True, True, True),

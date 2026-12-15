@@ -20,7 +20,6 @@
 #include <functional>
 #include <limits>
 #include <map>
-#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -209,8 +208,9 @@ std::map<int, bool> calibrated_channels(const std::string& path) {
  *          whatever its valid_at_time_ns. A POST applies from the first frame starting at or
  *          after valid_at_time_ns, in the node's system time. A POST of 0, or of a time
  *          already passed, applies from the next whole 5 s at least 1 s ahead, as in
- *          N2Accumulate, which gets the resolved time from this stage. Without this key the
- *          mask is always applied.
+ *          N2Accumulate, which gets the resolved time from this stage. Every POST is kept until
+ *          it applies, and cancels the switches posted for its time or later
+ *          (N2::SwitchSchedule). Without this key the mask is always applied.
  */
 class DtvRfiMask : public kotekan::Stage {
 public:
@@ -331,6 +331,7 @@ public:
         N2::frameID stat_id(stat ? stat : rfi);
         N2::frameID gate_id(gate ? gate : rfi);
         bool started = false;
+        bool was_enabled = true;
         int64_t next_seq = 0;
         int64_t period = 0;
         std::vector<int> bound_freq;
@@ -428,15 +429,13 @@ public:
                     || tm->get_coarse_freq() != freq)
                     FATAL_ERROR("DtvRfiMask statistic identity mismatch");
             }
-            {
-                std::lock_guard<std::mutex> lock(enabled_mutex);
-                if (seq >= next_enabled_valid_at_seq) {
-                    if (next_enabled != enabled)
-                        WARN("DTV mask {:s} from seq {:d}", next_enabled ? "on" : "off", seq);
-                    enabled = next_enabled;
-                    next_enabled_valid_at_seq = std::numeric_limits<int64_t>::max();
-                }
-            }
+            // the frame's start time is needed only while a switch waits
+            const bool enabled =
+                enabled_switch.at(enabled_switch.waiting() ? Telescope::instance().to_time_ns(seq)
+                                                           : std::numeric_limits<int64_t>::min());
+            if (started && enabled != was_enabled)
+                WARN("DTV mask {:s} from seq {:d}", enabled ? "on" : "off", seq);
+            was_enabled = enabled;
             std::vector<bool> excluded(frequencies);
             for (int f = 0; f < frequencies; ++f) {
                 if (reject && reject[f] != 0 && reject[f] != 1)
@@ -556,21 +555,20 @@ private:
                   pilot_profiles_path, unqualified_reason);
             return false;
         }
-        std::lock_guard<std::mutex> lock(enabled_mutex);
         if (!posted) {
-            enabled = next_enabled = new_enabled;
+            enabled_switch.reset(new_enabled);
             return true;
         }
         // The resolved time goes back into the update, so N2Accumulate keeps it
         time_ns = N2::switch_time_ns(time_ns, N2::current_system_time_ns());
         json["valid_at_time_ns"] = time_ns;
-        const auto& tel = Telescope::instance();
-        // to_seq underflows before the stream start
-        const int64_t seq = time_ns < tel.to_time_ns(0) ? 0 : tel.to_seq(time_ns);
-        INFO("{:s} the DTV mask from time {:d} ns, seq {:d}",
-             new_enabled ? "Enabling" : "Disabling", time_ns, seq);
-        next_enabled = new_enabled;
-        next_enabled_valid_at_seq = seq;
+        if (!enabled_switch.post(new_enabled, time_ns)) {
+            ERROR("DtvRfiMask: {:d} DTV mask switches already wait; refusing another",
+                  N2::SwitchSchedule::max_pending);
+            return false;
+        }
+        INFO("{:s} the DTV mask from the first frame starting at or after {:d} ns",
+             new_enabled ? "Enabling" : "Disabling", time_ns);
         return true;
     }
 
@@ -620,10 +618,8 @@ private:
     // empty when the bundle may mask
     std::string unqualified_reason;
     std::string enabled_config_path;
-    std::mutex enabled_mutex;
-    bool enabled = true;
-    bool next_enabled = true;
-    int64_t next_enabled_valid_at_seq = std::numeric_limits<int64_t>::max();
+    /// Whether the mask is on, by frame start time
+    N2::SwitchSchedule enabled_switch{true};
     // whether receive_enabled has had the config value, so later calls are POSTs
     bool enabled_config_read = false;
 };
