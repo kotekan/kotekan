@@ -336,7 +336,8 @@ def main():
                 z = (b["re"][m] + 1j * b["im"][m]) / b["sigma"][m]
                 r = b["wipe_cycles"][m] - 2 * (carrier(lid, t[m]) - ref[lid])
                 u = z * np.exp(2j * np.pi * (r + 2 * clk[m] / LAM))
-                ln.add(t[m], u)
+                ok = np.isfinite(u)
+                ln.add(t[m][ok], u[ok])
         del pend[:-200]
 
         models = []
@@ -350,6 +351,10 @@ def main():
                 + ln.psi(t)
                 - 2 * float(clock.at(t)) / LAM
             )
+            if not np.all(np.isfinite(rot)):
+                # No orbit (set, or no ephemeris): acquire again when it is back.
+                ln.state, ln.bt, ln.bz = "acquire", [], []
+                continue
             s = int(round((t - frame0) * fs))
             ln.hist.append((s, float(np.squeeze(rot))))
             if a.log:
