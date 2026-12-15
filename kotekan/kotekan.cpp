@@ -6,6 +6,7 @@
 #include "kotekanLogging.hpp"     // for logLevel, ERROR_NON_OO, INFO_NON_OO, FATAL_ERROR_NON_OO
 #include "kotekanMode.hpp"        // for kotekanMode
 #include "kotekanTrackers.hpp"    // for KotekanTrackers
+#include "logBuffer.h"            // for get_log_buffer, log_buffer_on, set_log_buffer
 #include "prometheusMetrics.hpp"  // for Metrics, Gauge
 #include "restServer.hpp"         // for HTTP_RESPONSE, connectionInstance, restServer
 #include "util.h"                 // for EVER
@@ -17,7 +18,8 @@
 
 #include <algorithm>   // for max
 #include <array>       // for array
-#include <assert.h>    // for assert
+#include <cassert>     // for assert
+#include <chrono>      // for milliseconds
 #include <csignal>     // for signal, size_t, SIGINT, SIGTERM, sig_atomic_t
 #include <exception>   // for exception
 #include <functional>  // for function
@@ -36,6 +38,7 @@
 #include <strings.h>   // for strcasecmp
 #include <sys/wait.h>  // for waitpid
 #include <syslog.h>    // for closelog, openlog, LOG_CONS, LOG_LOCAL1, LOG_NDELAY
+#include <thread>      // for sleep_for
 #include <type_traits> // for underlying_type
 #include <unistd.h>    // for close, optarg, dup2, execvp, fork, pipe, sleep, STDOUT...
 #include <utility>     // for pair
@@ -458,6 +461,7 @@ void start_new_kotekan_mode(Config& config, bool dump_config) {
             Config::parse_usage_report_level(config.get_value("/", "log_config_usage")));
 
     update_log_levels(config);
+    set_log_buffer(config.get_default<bool>("/", "log_buffer", false));
 
     request_backtraces(config.get_default<std::vector<std::string>>("/", "trap_signals", {}));
 
@@ -583,6 +587,8 @@ int validate_config_static(Config& config) {
     } catch (const std::exception& ex) {
         report(fmt::format(fmt("root 'log_level': {:s}"), ex.what()));
     }
+    if (config.exists("/", "log_buffer") && !config.get_value("/", "log_buffer").is_boolean())
+        report("root 'log_buffer' must be a boolean");
 
     INFO_NON_OO("config check: {:d} stages, {:d} buffers, {:d} metadata pools", stages.size(),
                 buffers.size(), pools.size());
@@ -979,6 +985,17 @@ int main(int argc, char** argv) {
     rest_server.register_get_callback(
         "/version", [&](connectionInstance& conn) { conn.send_json_reply(version_json); });
 
+    rest_server.register_get_callback("/logs", [&](connectionInstance& conn) {
+        if (!log_buffer_on()) {
+            conn.send_error("Log buffer is off; set log_buffer: true in the config",
+                            HTTP_RESPONSE::NOT_FOUND);
+            return;
+        }
+        // Replace bytes that are not UTF-8, rather than throw: a log line may hold any bytes.
+        conn.send_text_reply(get_log_buffer().dump(0, ' ', false, json::error_handler_t::replace),
+                             "application/json");
+    });
+
     auto& metrics = prometheus::Metrics::instance();
     metrics.register_with_server(&rest_server);
     auto& kotekan_running_metric = metrics.add_gauge("kotekan_running", "main");
@@ -988,7 +1005,9 @@ int main(int argc, char** argv) {
     baseband.register_with_server(&rest_server);
 
     for (EVER) {
-        sleep(1);
+        // A stage stops kotekan by raising SIGTERM on its own thread, which does not wake
+        // this thread, so check often.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
         // Update running state
         {
             std::lock_guard<std::mutex> lock(kotekan_state_lock);

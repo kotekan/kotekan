@@ -107,6 +107,7 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
         return reorder;
     }()),
     _feed_positions_m(_tel.get_feed_positions_m(_num_elements, _input_order)),
+    _fringestop_mask(_tel.get_fringestop_mask(_num_elements, _input_order)),
     n_valid_gauge(Metrics::instance().add_gauge("kotekan_N2accumulate_frac_valid_fpga_ticks",
                                                 unique_name, {"freq_id"})),
     n_pl_gauge(Metrics::instance().add_gauge("kotekan_N2accumulate_frac_flagged_fpga_ticks_pl",
@@ -144,6 +145,8 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
         kotekan::configUpdater::instance().subscribe(
             _fringestop_config_path,
             std::bind(&N2Accumulate::receive_fringestop_enabled, this, _1));
+        // Only a setting valid from startup overrides do_fringestop for the first bins.
+        update_fringestop(0);
     }
 
     // Optional bad feed mask (1 == good), folded into the output frames'
@@ -162,6 +165,10 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
 
     // Sanity checks on initialization
     {
+        if (_do_fringestop && !_tel.phase_center_is_set())
+            FATAL_ERROR("do_fringestop is set but the telescope phase center (dish_coelev_deg) is "
+                        "not.");
+
         // number of frequencies in incoming frames from n2k
         if (_num_freq_per_n2k_frame <= 0)
             FATAL_ERROR("num_freq_per_n2k_frame is not positive: {:d}", _num_freq_per_n2k_frame);
@@ -804,8 +811,13 @@ void N2Accumulate::main_thread() {
                 samples_in_out_frame.set(_vis_samples_in_out_frame);
                 // set skipped frame metrics and reset counter
                 for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
+                    // _vis_samples_in_out_frame counts both samples of a pair; the skip
+                    // counter counts a flagged pair once.
+                    float frac_skipped = 2.0
+                                         * static_cast<float>(_vis_input_frames_skipped_rfi.at(f))
+                                         / _vis_samples_in_out_frame;
                     skipped_input_frames.labels({std::to_string(coarse_freq.at(f)), "rfi"})
-                        .set(_vis_input_frames_skipped_rfi.at(f));
+                        .set(frac_skipped);
                 }
                 output_and_reset(in_frame_id, in_rfiframemask_frame_id, out_frame_id);
 
@@ -948,6 +960,11 @@ bool N2Accumulate::receive_fringestop_enabled(nlohmann::json& json) {
         time_ns = json.at("valid_at_time_ns").get<int64_t>();
     } catch (std::exception& e) {
         WARN("N2Accumulate failed to read update to {:s}: {:s}", _fringestop_config_path, e.what());
+        return false;
+    }
+    if (enabled && !_tel.phase_center_is_set()) {
+        ERROR("Cannot enable fringestopping: the telescope phase center (dish_coelev_deg) is not "
+              "set; stopping kotekan.");
         return false;
     }
     // Times before the telescope's time zero would underflow to_seq. A past time applies at
@@ -1102,9 +1119,9 @@ void N2Accumulate::accum_corr_and_var(int32_t* vis_f, float* var_f, const int32_
         // Physical frequency for this f
         // Compute the fringestopping phases for this frequency
         _tel.fill_fringestop_phases_1d(freq_MHz, eop_t1, target_eop, _feed_positions_m,
-                                       fringe_phase_t1);
+                                       _fringestop_mask, fringe_phase_t1);
         _tel.fill_fringestop_phases_1d(freq_MHz, eop_t0, target_eop, _feed_positions_m,
-                                       fringe_phase_t0);
+                                       _fringestop_mask, fringe_phase_t0);
         for (int64_t e = 0; e < _num_elements; e++) {
             if (fringe_phase_t1[e] == _sentinel_phase)
                 FATAL_ERROR("fringe_phase_t1[%d] was never_set", e);

@@ -332,7 +332,7 @@ Telescope geometry and timing
        per-feed displacements from the fiducial station position).
    * - ``dish_coelev_deg``
      - float64
-     - Commanded dish co-elevation, degrees.
+     - Commanded dish co-elevation, degrees. Absent if the pointing was not set.
 
 .. note::
    Files written by older kotekan builds may lack some of these attributes
@@ -498,7 +498,9 @@ uncompressed.
      - (:math:`N_f`, :math:`N_t`)
      - float32
      - RMS of residual visibilities after removing the modelled eigenmodes.
-       Sentinel (-1 or -FLT_MAX) when not computed.
+       Sentinel (-1 or -FLT_MAX) when not computed. Other negative values
+       mean the decomposition did not converge or a tested eigenvalue was not
+       positive; the eigenpairs are kept.
    * - ``gain``
      - (:math:`N_f`, :math:`N_e`, :math:`N_t`)
      - complex64
@@ -668,7 +670,11 @@ verifies consistency, within ns-level tolerance, as frames arrive).
        otherwise this is 0.0.
    * - ``fringestop_enabled``
      - bool
-     - Whether the visibilities in this bin were fringestopped.
+     - Whether fringestopping was enabled for this bin. Only ``ArrayDish``
+       inputs receive a phase correction. ``RFIDish`` and ``Missing`` inputs
+       contribute a factor of 1, so a mixed product retains the array
+       dish's correction. Use ``input_a`` and ``input_b`` from ``/index_map/prod``
+       to index ``/index_map/type`` directly, even for ``DishInputs``.
 
 Completeness tracking and configuration snapshots
 =================================================

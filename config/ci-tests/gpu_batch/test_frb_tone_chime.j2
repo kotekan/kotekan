@@ -1,0 +1,666 @@
+# -*-yaml-*-
+
+################################################################################
+#
+# CHIME FRB frequency order: a tone in each coarse frequency must arrive in the
+# right fine frequency of the quantized FRB beams sent to the L1 nodes.
+#
+# This is the FRB chain of config/chime/chime_upgrade_2numa.j2 for one NUMA
+# domain, from the host voltage buffers to cudaQuantize8, with the same stages
+# and parameters. inventVoltageCHIME replaces the DPDK input and the default
+# frequency map replaces the FPGA controller's. loadFeedGains finds no gain
+# files and uses unit gains. testFRB3Tone checks the output.
+#
+################################################################################
+---
+type: config
+log_level: info
+log_config_usage: fatal_error
+
+cpu_affinity: [0, 1, 2, 3, 4, 5, 6, 7]
+gpu_id: 0
+
+{% set num_polarizations = 2 %}
+{% set num_dishes = 1024 %}
+{% set num_elements = num_polarizations * num_dishes %}
+num_polarizations: {{ num_polarizations }}
+num_dishes: {{ num_dishes }}
+num_dishes_x: 4
+num_dishes_y: 256
+num_elements: {{ num_elements }}
+
+num_components: 2 # Re/Im
+num_freq_host_buf: 1
+{% set num_freq_gpu_buf = 16 %}
+num_freq_gpu_buf: {{ num_freq_gpu_buf }}
+samples_per_data_set: 16384
+sample_period_ns: 2560
+network_frame_arrival_period: 16384 * sample_period_ns / 1e9
+host_buffer_depth: 6
+# this must be 4 since cudaTranspose2048_chime.cpp hard-codes the outermost
+# size of the voltage ring-buffer as 4
+gpu_buffer_depth: 4
+
+# Constants
+sizeof_float16: 2
+
+# Telescope, without the FPGA controller: no GPS time, default frequency map
+telescope:
+  name: CHIMETelescope
+  require_gps: false
+  require_frequency_map: false
+  require_eop: false
+
+dataset_manager:
+  use_dataset_broker: false
+
+updatable_config:
+  frb_gain:
+    0:
+      kotekan_update_endpoint: "json"
+      gain_directory: /nonexistent
+  bad_inputs:
+      kotekan_update_endpoint: json
+      bad_inputs: []
+      start_time: 1535048997.
+      update_id: "initial_flags"
+
+# The bad feed mask is valid for this many input samples
+bf_mask_lifetime_in_samples: 24 * samples_per_data_set
+
+################################################################################
+# The tones
+
+# One tone per coarse frequency, at the centre of a different fine frequency,
+# given as the offset from the coarse channel centre in MHz in units of the
+# channel width. The tone of coarse frequency c belongs in fine frequency c,
+# counting high-to-low in MHz.
+tone_offsets: [{% for c in range(num_freq_gpu_buf) %}{{ 0.5 - (c + 0.5) / 16 }}{{ ", " if not loop.last }}{% endfor %}]
+
+################################################################################
+# FRB beamforming constants, as in chime_upgrade_2numa.j2
+
+max_upchannelization_factor: 16
+upchan_output_alignment: 3 * samples_per_data_set
+
+# UpchannelizationSchedule (used by setUpchanGain) expects these in the root level of the config tree.
+upchan_factors: [16]
+# ranges are [min, max)
+upchan_channel_ranges:
+    16: [0, 2048]
+
+frb_num_output_times: 256
+frb_downsampling_factor: 24 * 16 # 384
+
+frb1_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
+frb2_weights_lifetime_in_samples: 240 * frb_num_output_times * frb_downsampling_factor # 60.3979776 s
+frb2_weights_ring_depth: 2
+
+factor_upchan_out: 16
+upchan_U16_max_num_channels: 16
+upchan_U16_min_channel: 0
+upchan_U16_max_channel: 16
+upchan_U16_min_output_channel: 0
+upchan_U16_max_output_channel: (upchan_U16_max_channel - upchan_U16_min_channel) * 16
+upchan_U16_max_num_output_channels: upchan_U16_max_output_channel - upchan_U16_min_output_channel
+
+frb1_num_beams_P: 2 * num_dishes_y
+frb1_num_beams_Q: 2 * num_dishes_x
+
+{%- set frb2_num_beams_x = 4 %}
+{%- set frb2_num_beams_y = 256 %}
+{%- set frb2_num_beams = frb2_num_beams_x * frb2_num_beams_y %}
+frb2_num_beams_x: {{ frb2_num_beams_x }}
+frb2_num_beams_y: {{ frb2_num_beams_y }}
+frb2_num_beams: {{ frb2_num_beams }}
+
+################################################################################
+# Metadata pools
+
+shared_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 8
+
+main_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 40 * host_buffer_depth
+
+################################################################################
+# Input
+
+set_scatter_indices:
+    kotekan_stage: parseReorderDefault
+    out_buf: host_scatter_indices_buffer
+    input_order: CHIMECorrelator
+    output_order: CHIMEBeamformer
+    name: scatter_indices
+
+host_scatter_indices_buffer:
+    kotekan_buffer: ndarray
+    num_frames: 1
+    value_type: int32
+    extents: [num_polarizations, num_dishes]
+    metadata_pool: shared_pool
+
+host_voltage_buffers:
+    num_frames: host_buffer_depth
+    value_type: int4x2_swapped_withoffset
+    extents: [num_freq_host_buf, samples_per_data_set, num_elements]
+    dimnames: [F, T, E]
+    metadata_pool: main_pool
+{%- for id in range(num_freq_gpu_buf) %}
+    host_voltage_buffer_{{ id }}:
+        kotekan_buffer: ndarray
+{%- endfor %}
+host_voltage_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * samples_per_data_set * num_elements * num_freq_gpu_buf
+    metadata_pool: main_pool
+
+# One lost samples buffer per link group (4 frequencies)
+{%- for id in range(num_freq_gpu_buf // 4) %}
+lost_samples_buffer_{{ id }}:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: uint8
+    extents: [samples_per_data_set]
+    metadata_pool: main_pool
+{%- endfor %}
+
+generate_voltage:
+    kotekan_stage: inventVoltageCHIME
+    num_frequencies: {{ num_freq_gpu_buf }}
+    num_times: samples_per_data_set
+    frequency_channels: [{% for id in range(num_freq_gpu_buf) %}{{ 512 + id }}{{ ", " if not loop.last }}{% endfor %}]
+    input_kind: tone
+    tone_amplitude: 4
+    lost_samples: true
+{%- for id in range(num_freq_gpu_buf) %}
+    voltage_{{ id }}: host_voltage_buffer_{{ id }}
+{%- endfor %}
+{%- for id in range(num_freq_gpu_buf // 4) %}
+    lost_samples_{{ id }}: lost_samples_buffer_{{ id }}
+{%- endfor %}
+
+################################################################################
+# Masks
+
+host_bf_mask_buffer:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: int8
+    extents: [1, num_polarizations, num_dishes]
+    quantity_name: "bf_mask"
+    dimnames: ["Tbf", "P", "D"]
+    dimscalings: [bf_mask_lifetime_in_samples, 1, 1]
+    metadata_pool: main_pool
+host_bf_mask_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * num_polarizations * num_dishes
+    metadata_pool: main_pool
+
+host_pl_mask_buffer:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: uint1x8
+    extents: [samples_per_data_set / 2 / 64, num_freq_gpu_buf / 4, num_polarizations, num_dishes / 8, 64 / 8]
+    quantity_name: "pl_mask"
+    dimnames: ["T2hi64", "F4", "P", "D8", "T2lo64"]
+    dimscalings: [128, 4, 1, 8, 16]
+    metadata_pool: main_pool
+host_pl_mask_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * (num_freq_gpu_buf / 4) * (samples_per_data_set / 2 / 64)
+    metadata_pool: main_pool
+
+host_pl_expanded_mask_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * num_freq_gpu_buf * (samples_per_data_set / 64)
+    metadata_pool: main_pool
+
+lostSamplesToPLMask:
+    kotekan_stage: lostSamplesToPLMask
+    pl_mask_buf: host_pl_mask_buffer
+    lost_samples_buffers:
+{%- for id in range(num_freq_gpu_buf // 4) %}
+      - lost_samples_buffer_{{ id }}
+{%- endfor %}
+
+set_bf_mask:
+    kotekan_stage: bufferBadInputs
+    updatable_config:
+        bad_inputs: /updatable_config/bad_inputs
+    out_buf: host_bf_mask_buffer
+    metadata_source: host_voltage_buffer_0
+
+run_send_bf_mask:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_bf_mask_buffer: host_bf_mask_buffer
+    out_buffers:
+        host_bf_mask_ringbuffer: host_bf_mask_ringbuffer
+    commands:
+    - name: cudaCopyToRingbuffer
+      input_size: num_polarizations * num_dishes
+      ring_buffer_size: gpu_buffer_depth * input_size
+      in_buf: host_bf_mask_buffer
+      signal_buf: host_bf_mask_ringbuffer
+      gpu_mem_output: bf_mask_buffer
+
+run_send_pl_mask:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_pl_mask_buffer: host_pl_mask_buffer
+    out_buffers:
+        host_pl_mask_ringbuffer: host_pl_mask_ringbuffer
+    commands:
+    - name: cudaCopyToRingbuffer
+      input_size: (64 / 8) * (num_dishes / 8) * num_polarizations * (num_freq_gpu_buf / 4) * (samples_per_data_set / 2 / 64)
+      ring_buffer_size: gpu_buffer_depth * input_size
+      in_buf: host_pl_mask_buffer
+      signal_buf: host_pl_mask_ringbuffer
+      gpu_mem_output: pl_mask_buffer
+
+run_expand_pl_mask:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    num_times: samples_per_data_set
+    in_buffers:
+        host_pl_mask_ringbuffer: host_pl_mask_ringbuffer
+    out_buffers:
+        host_pl_expanded_mask_ringbuffer: host_pl_expanded_mask_ringbuffer
+    commands:
+    - name: cudaPLMaskExpander
+      num_frequencies: num_freq_gpu_buf
+      pl_mask_name: pl_mask
+      pl_expanded_mask_name: pl_expanded_mask
+
+################################################################################
+# Voltages to the GPU, transposed into cylinder order
+
+run_send_voltage:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+{%- for id in range(num_freq_gpu_buf) %}
+        host_voltage_buffer_{{ id }}: host_voltage_buffer_{{ id }}
+{%- endfor %}
+    out_buffers:
+        host_voltage_ringbuffer: host_voltage_ringbuffer
+    commands:
+    - name: cudaCopyNToRingbuffer
+      input_size: samples_per_data_set * num_elements * num_freq_host_buf
+      ring_buffer_size: gpu_buffer_depth * input_size
+      in_bufs:
+{%- for id in range(num_freq_gpu_buf) %}
+        - host_voltage_buffer_{{ id }}
+{%- endfor %}
+      signal_buf: host_voltage_ringbuffer
+      gpu_mem_output: voltage_buffer
+
+host_xposed_voltage_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * num_dishes * num_polarizations * num_freq_gpu_buf * samples_per_data_set
+    metadata_pool: main_pool
+
+run_xpose2048:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_scatter_indices_buffer: host_scatter_indices_buffer
+        host_voltage_ringbuffer: host_voltage_ringbuffer
+    out_buffers:
+        host_xposed_voltage_ringbuffer: host_xposed_voltage_ringbuffer
+    commands:
+    - name: cudaInputData
+      do_once: true
+      in_buf: host_scatter_indices_buffer
+      gpu_mem: scatter_indices_buffer
+    - name: cudaSyncInput
+    - name: cudaTranspose2048_chime
+      input_voltage_name: voltage
+      scatter_indices_name: scatter_indices
+      output_voltage_name: xposed_voltage
+
+################################################################################
+# FRB beamforming
+
+host_upchan_U16_gain_buffer:
+    kotekan_buffer: ndarray
+    num_frames: 1
+    value_type: float16
+    extents: [upchan_U16_max_num_channels * 16]
+    quantity_name: "G"
+    dimnames: ["Fbar"]
+    dimscalings: [1]
+    metadata_pool: main_pool
+
+host_upchan_U16_voltage_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * num_dishes * num_polarizations * (upchan_U16_max_num_channels * factor_upchan_out) * (samples_per_data_set / factor_upchan_out)
+    metadata_pool: main_pool
+
+host_frb2_beam_positions_buffer:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: float32
+    extents: [frb2_num_beams, 2]
+    quantity_name: "frb2_beam_positions"
+    dimnames: ["R", "X/Y"]
+    dimscalings: [1, 1]
+    metadata_pool: main_pool
+
+host_frb2_beam_ids_buffer:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: uint64
+    extents: [frb2_num_beams]
+    quantity_name: "frb2_beam_ids"
+    dimnames: ["R"]
+    dimscalings: [1]
+    metadata_pool: main_pool
+
+host_frb1_phase_buffer:
+    kotekan_buffer: ndarray
+    num_frames: 1
+    value_type: float32
+    extents: [num_freq_gpu_buf, num_elements, num_components]
+    quantity_name: "gain"
+    dimnames: ["F", "E", "C"]
+    dimscalings: [1, 1, 1]
+    metadata_pool: main_pool
+
+host_frb1_U16_phase_buffer:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: float16
+    extents: [1, num_freq_gpu_buf * factor_upchan_out, num_polarizations, num_dishes_x, num_dishes_y, num_components]
+    quantity_name: "W"
+    dimnames: ["TW", "Fbar", "P", "dishN", "dishM", "C"]
+    dimscalings: [frb1_phase_lifetime_in_samples, 1, 1, 1, 1, 1]
+    metadata_pool: main_pool
+host_frb1_U16_phase_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * sizeof_float16 * num_freq_gpu_buf * factor_upchan_out * num_polarizations * num_dishes_y * num_dishes_x * num_components
+    metadata_pool: main_pool
+
+host_frb2_weights_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: frb2_weights_ring_depth * sizeof_float16 * upchan_U16_max_num_output_channels * frb2_num_beams * frb1_num_beams_Q * frb1_num_beams_P
+    metadata_pool: main_pool
+
+host_upchan_U16_expanded_pl_mask_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * upchan_U16_max_num_channels * (samples_per_data_set / 64 / 16)
+    metadata_pool: main_pool
+
+host_frb1_pl_mask_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * upchan_U16_max_num_output_channels * frb_num_output_times
+    metadata_pool: main_pool
+
+host_frb1_beams_ringbuffer:
+    kotekan_buffer: ring
+    ring_buffer_size: gpu_buffer_depth * sizeof_float16 * frb1_num_beams_P * frb1_num_beams_Q * upchan_U16_max_num_output_channels * frb_num_output_times
+    metadata_pool: main_pool
+
+host_frb3_beams_buffer:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: uint8
+    extents: [1, frb2_num_beams/4, upchan_U16_max_num_output_channels/64, 16,
+              4, 4, 16, 16]
+    quantity_name: "I3"
+    dimnames: ["Ttilde256", "R4", "Fbar64", "Ttilde16_lo16", "Rlo4", "Fbar16_lo4", "Fbarlo16", "Ttildelo16"]
+    dimscalings: [frb_downsampling_factor * 256, 4, 64, frb_downsampling_factor * 16, 1, 16, 1,
+                  frb_downsampling_factor]
+    metadata_pool: main_pool
+
+host_frb3_beams_offsetscale_buffer:
+    kotekan_buffer: ndarray
+    num_frames: host_buffer_depth
+    value_type: float16
+    extents: [1, frb2_num_beams/4, upchan_U16_max_num_output_channels/64, 16, 4, 4, 2]
+    quantity_name: "I3_offsetscale"
+    dimnames: ["Ttilde256", "R4", "Fbar64", "Ttilde16_lo16", "Rlo4", "Fbar16_lo4", "offset/scale"]
+    dimscalings: [frb_downsampling_factor * 256, 4, 64, frb_downsampling_factor * 16, 1, 16, 1]
+    metadata_pool: main_pool
+
+run_set_upchan_U16_gain:
+    kotekan_stage: setUpchanGain
+    upchan_factor: factor_upchan_out
+    upchan_max_num_channels: upchan_U16_max_num_channels
+{%- set upchan_bandpass = [0.52225748, 0.58330915, 0.6868705, 0.80121821,
+                           0.89386546, 0.95477358, 0.98662733, 0.99942558,
+                           0.99988676, 0.98905127, 0.95874124, 0.90094667,
+                           0.81113021, 0.6999944, 0.59367968, 0.52614263] %}
+    upchan_gain: [{% for i in range(16) %}{{ 1.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
+    upchan_gain_buffer: host_upchan_U16_gain_buffer
+    metadata_source:
+{%- for id in range(num_freq_gpu_buf) %}
+        - host_voltage_buffer_{{ id }}
+{%- endfor %}
+
+run_upchan_pl_U16:
+   kotekan_stage: cudaProcess
+   buffer_depth: gpu_buffer_depth
+   frame_arrival_period: network_frame_arrival_period
+   num_times: samples_per_data_set
+   in_buffers:
+       host_pl_expanded_mask_ringbuffer: host_pl_expanded_mask_ringbuffer
+   out_buffers:
+       host_upchan_U16_expanded_pl_mask_ringbuffer: host_upchan_U16_expanded_pl_mask_ringbuffer
+   commands:
+   - name: cudaPLMaskUpchannelizer
+     expanded_pl_mask_name: pl_expanded_mask
+     upchannelized_expanded_pl_mask_name: upchan_U16_expanded_pl_mask
+     num_frequencies: num_freq_gpu_buf
+     upchannelization_factor: 16
+     num_frequencies_out: upchan_U16_max_num_channels
+     Fmin: upchan_U16_min_channel
+     Fmax: upchan_U16_max_channel
+
+run_upchan_U16:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_xposed_voltage_ringbuffer: host_xposed_voltage_ringbuffer
+        host_upchan_U16_gain_buffer: host_upchan_U16_gain_buffer
+    out_buffers:
+        host_upchan_U16_voltage_ringbuffer: host_upchan_U16_voltage_ringbuffer
+    commands:
+    - name: cudaInputData
+      do_once: true
+      in_buf: host_upchan_U16_gain_buffer
+      gpu_mem: upchan_U16_gain_buffer
+    - name: cudaSyncInput
+    - name: cudaUpchannelizer_chime_U16_K4
+      voltage_name: xposed_voltage
+      upchan_U16_gain_name: upchan_U16_gain
+      upchan_U16_voltage_name: upchan_U16_voltage
+      Fmin: upchan_U16_min_channel
+      Fmax: upchan_U16_max_channel
+    - name: cudaSyncOutput
+
+# Production reads the frequencies from the RFI mask; the packet loss mask has
+# the same 16 frequencies.
+load_frb1_phase:
+    kotekan_stage: loadFeedGains
+    beamformer_type: "frb"
+    filename_template: "quick_gains_%04d_reordered.bin"
+    num_local_freq: num_freq_gpu_buf
+    default_gains: [1.0, 0.0] # 1.0 + 0.0j ie unit gain
+    gain_buffers:
+      - host_frb1_phase_buffer
+    in_buf: host_pl_mask_buffer
+    updatable_config:
+      frb_gain: /updatable_config/frb_gain
+
+process_frb1_U16_phase:
+    kotekan_stage: processFRBFeedGains
+    num_local_freq: num_freq_gpu_buf
+    upchan_factor: factor_upchan_out
+    frb1_swap_MN: true
+    conjugate_gains: true
+    scaling_factor: 1.0
+    gain_buffers:
+      - host_frb1_phase_buffer
+    in_mask_buf: host_bf_mask_buffer
+    out_buf: host_frb1_U16_phase_buffer
+
+run_send_frb1_U16_phase:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_frb1_U16_phase_buffer: host_frb1_U16_phase_buffer
+    out_buffers:
+        host_frb1_U16_phase_ringbuffer: host_frb1_U16_phase_ringbuffer
+    commands:
+    - name: cudaCopyToRingbuffer
+      input_size: sizeof_float16 * num_freq_gpu_buf * factor_upchan_out * num_polarizations * num_dishes_y * num_dishes_x * num_components
+      ring_buffer_size: gpu_buffer_depth * input_size
+      in_buf: host_frb1_U16_phase_buffer
+      signal_buf: host_frb1_U16_phase_ringbuffer
+      gpu_mem_output: frb1_U16_phase_buffer
+
+run_frb1_U16:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_upchan_U16_voltage_ringbuffer: host_upchan_U16_voltage_ringbuffer
+        host_frb1_U16_phase_ringbuffer: host_frb1_U16_phase_ringbuffer
+    out_buffers:
+        host_frb1_beams_ringbuffer: host_frb1_beams_ringbuffer
+    commands:
+    - name: cudaCHIMEFRBBeamformer_chime_U16_K4
+      voltage_name: upchan_U16_voltage
+      frb_phase_name: frb1_U16_phase
+      frb_beamgrid_name: frb1_beams
+
+run_frb1_pl_U16:
+   kotekan_stage: cudaProcess
+   buffer_depth: gpu_buffer_depth
+   frame_arrival_period: network_frame_arrival_period
+   num_times: samples_per_data_set
+   in_buffers:
+       host_upchan_U16_expanded_pl_mask_ringbuffer: host_upchan_U16_expanded_pl_mask_ringbuffer
+   out_buffers:
+       host_frb1_pl_mask_ringbuffer: host_frb1_pl_mask_ringbuffer
+   commands:
+   - name: cudaPLMaskFRB1
+     pl_mask_name: upchan_U16_expanded_pl_mask
+     frb1_pl_mask_name: frb1_pl_mask
+     num_frequencies: upchan_U16_max_num_channels
+     upchannelization_factor: 16
+     downsampling_factor: frb_downsampling_factor / 16
+     Fmin: 0
+     Fmax: upchan_U16_max_channel - upchan_U16_min_channel
+     Fbar_out_min: upchan_U16_min_output_channel
+     Fbar_out_max: upchan_U16_max_output_channel
+     num_output_frequencies: upchan_U16_max_num_output_channels
+     num_output_times: buffer_depth * frb_num_output_times
+
+run_set_beam_positions:
+    kotekan_stage: setFRBBeams
+    metadata_source: host_voltage_buffer_0
+    out_pos_buf: host_frb2_beam_positions_buffer
+    out_id_buf: host_frb2_beam_ids_buffer
+    time_downsampling_fpga: frb2_weights_lifetime_in_samples
+    mode: manual
+    num_beams: frb2_num_beams
+    {% set sin_achromatic_beam_angles_EW = [
+      +0.00698126029796155, 0.0, -0.00698126029796155, -0.0139621803391453
+    ] %}
+    beams:
+{%- for ew in range(frb2_num_beams_x) %}
+{%- for ns in range(frb2_num_beams_y) %}
+      - id: {{ 1000 * ew + ns }}
+        x_dir_grid: {{ sin_achromatic_beam_angles_EW[ew] }}
+        y_dir_grid: {{ (ns - 127)*1.73205080756888/256 }}
+{%- endfor %}
+{%- endfor %}
+
+run_calc_frb2_weights:
+    kotekan_stage: cudaProcess
+    buffer_depth: 1
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_frb2_beam_positions_buffer: host_frb2_beam_positions_buffer
+{%- for id in range(num_freq_gpu_buf) %}
+        host_voltage_buffer_{{ id }}: host_voltage_buffer_{{ id }}
+{%- endfor %}
+    out_buffers:
+        host_frb2_weights_ringbuffer: host_frb2_weights_ringbuffer
+    commands:
+    - name: cudaInputData
+      in_buf: host_frb2_beam_positions_buffer
+      gpu_mem: frb2_beam_positions_buffer
+    - name: cudaSyncInput
+    - name: cudaCalcFRB2Weights
+      frb2_num_frequencies: upchan_U16_max_num_output_channels
+      frb1_swap_MN: true
+      frb2_beam_positions_name: frb2_beam_positions
+      frb2_weights_name: frb2_weights
+      metadata_source:
+{%- for id in range(num_freq_gpu_buf) %}
+        - host_voltage_buffer_{{ id }}
+{%- endfor %}
+
+run_frb23:
+    kotekan_stage: cudaProcess
+    buffer_depth: gpu_buffer_depth
+    frame_arrival_period: network_frame_arrival_period
+    in_buffers:
+        host_frb1_beams_ringbuffer: host_frb1_beams_ringbuffer
+        host_frb1_pl_mask_ringbuffer: host_frb1_pl_mask_ringbuffer
+        host_frb2_weights_ringbuffer: host_frb2_weights_ringbuffer
+    out_buffers:
+        host_frb3_beams_buffer: host_frb3_beams_buffer
+        host_frb3_beams_offsetscale_buffer: host_frb3_beams_offsetscale_buffer
+    commands:
+    - name: cudaFRBBeamReformer
+      accumulate_float32: true
+      frb1_max_num_frequencies: upchan_U16_max_num_output_channels
+      frb1_max_num_times: buffer_depth * frb_num_output_times
+      frb2_num_frequencies: upchan_U16_max_num_output_channels
+      frb2_num_times: frb_num_output_times
+      in_signal: host_frb1_beams_ringbuffer
+      frb1_beams_name: frb1_beams
+      frb2_weights_name: frb2_weights
+      frb2_beams_name: frb2_beams
+    - name: cudaQuantize8
+      num_beams: frb2_num_beams
+      num_frequencies: upchan_U16_max_num_output_channels
+      num_times: frb_num_output_times
+      gpu_mem_input: frb2_beams
+      gpu_mem_output: frb3_beams
+      gpu_mem_offsetscale: frb3_beams_offsetscale
+      frb1_max_num_frequencies: upchan_U16_max_num_output_channels
+      frb1_max_num_times: buffer_depth * frb_num_output_times
+      gpu_mem_pl_mask: frb1_pl_mask
+    - name: cudaSyncOutput
+    - name: cudaOutputData
+      gpu_mem: frb3_beams_buffer
+      out_buf: host_frb3_beams_buffer
+    - name: cudaOutputData
+      gpu_mem: frb3_beams_offsetscale_buffer
+      out_buf: host_frb3_beams_offsetscale_buffer
+
+################################################################################
+# Check
+
+check_frb3:
+    kotekan_stage: testFRB3Tone
+    in_buf: host_frb3_beams_buffer
+    offsetscale_buf: host_frb3_beams_offsetscale_buffer
+    num_frames_to_test: 2

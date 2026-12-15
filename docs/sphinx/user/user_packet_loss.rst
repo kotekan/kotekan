@@ -93,7 +93,9 @@ The quantizer
 and skips invalid samples when choosing a chunk's offset and scale: the minimum
 and maximum of the valid samples map to the codes 1 and 254. Invalid samples are
 encoded as 0, the code that also represents not-a-number, as in the AMD
-pipeline. A chunk without valid samples has offset and scale 0. The quantizer checks that the mask describes the same samples and
+pipeline. Infinity is also encoded as 0, and not-a-number and infinity are
+skipped like invalid samples, so one of them does not affect the rest of its
+chunk. A chunk without valid finite samples has offset and scale 0. The quantizer checks that the mask describes the same samples and
 frequencies as the beams.
 
 The AMD CHIME FRB pipeline

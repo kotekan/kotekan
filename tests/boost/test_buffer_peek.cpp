@@ -10,7 +10,8 @@
 
 #include "json.hpp" // for json
 
-#include <atomic> // for atomic
+#include <algorithm> // for all_of
+#include <atomic>    // for atomic
 #include <boost/test/included/unit_test.hpp>
 #include <memory>    // for shared_ptr
 #include <sched.h>   // for sched_getaffinity, cpu_set_t, CPU_ISSET
@@ -539,4 +540,22 @@ BOOST_AUTO_TEST_CASE(peek_under_churn) {
     // peek, so every iteration runs a peek and the hold over the same frame's
     // deferred empty transition and laps the ring back onto held frames.
     peek_against_producer(buf, 2000);
+}
+
+// A buffer this large is allocated on several threads: every frame is there, apart from the
+// others and filled with the value asked for.
+BOOST_AUTO_TEST_CASE(test_large_buffer_allocation) {
+    const int num_frames = 9;
+    const size_t frame_size = 32 * 1024 * 1024;
+    Buffer buf(num_frames, frame_size, nullptr, "large_buf", "standard", 0, false, false,
+               std::vector<int>{}, true, 0x88);
+    for (int i = 0; i < num_frames; ++i) {
+        BOOST_REQUIRE(buf.frames[i] != nullptr);
+        BOOST_CHECK(std::all_of(buf.frames[i], buf.frames[i] + frame_size,
+                                [](uint8_t value) { return value == 0x88; }));
+        memset(buf.frames[i], i, frame_size);
+    }
+    for (int i = 0; i < num_frames; ++i)
+        BOOST_CHECK(std::all_of(buf.frames[i], buf.frames[i] + frame_size,
+                                [i](uint8_t value) { return value == i; }));
 }
