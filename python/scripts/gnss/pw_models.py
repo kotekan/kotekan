@@ -20,21 +20,25 @@ newest record (the broker's chain status):
            over 20 s it holds to a few hundredths. The combiner's adr_cycles walks by cycles a
            second on some satellites (fleetadr.py), which no fit holds.
 
-With --orbit-prns, GPS satellites without L2C (Block IIR; "auto" takes them from
-prnmap.signal_incapable_prns), or any others listed, get models from the broadcast orbit and
-clock instead while they are above --orbit-mask-deg, at the post's sample:
+The carrier is used once the arc has held --lock-s with sigma_phi at most --max-sigma-phi.
+Until then, or once either fails, the satellite takes the orbit's carrier below with L2C's
+code: on a setting satellite L2C's arc can break every few seconds while P(Y) is still strong.
+
+The --orbit-prns satellites (default "auto": those without L2C, Block IIR, from
+prnmap.signal_incapable_prns), and any other above --orbit-mask-deg without a usable L2C
+record, get models from the broadcast orbit and clock, at the post's sample:
 
   code     The P chip the satellite sent: the sample's GPS time (gpst0 as mirror_clock.py
            solves it from --chain's code residuals) less the range and troposphere
            (gnss_ephemeris.predict_all), plus the satellite's clock referred to L2 P(Y).
   carrier  Phase 0: the stage keeps its wipe continuous and its carrier loop takes up the rest.
-           The Doppler and its rate are that delay's, one second either side, plus the LO
-           synthesizer's correction as above.
+           The Doppler and its rate are that delay's, from three seconds on one ephemeris (a
+           new one steps it), plus the LO synthesizer's correction as above.
 
     pw_models.py [--rest URL] [--stage NAME] [--broker URL] [--chain NAME] [--period S]
                  [--fit-s S] [--min-snr X] [--range-s S] [--offset-chips C]
-                 [--orbit-prns LIST|auto] [--orbit-mask-deg D] [--broker-yaml PATH]
-                 [--obs-dir DIR] [--unit UNIT]
+                 [--lock-s S] [--max-sigma-phi R] [--orbit-prns LIST|auto]
+                 [--orbit-mask-deg D] [--broker-yaml PATH] [--obs-dir DIR] [--unit UNIT]
 """
 
 import argparse
@@ -136,6 +140,7 @@ class Carrier(object):
 
     def __init__(self):
         self.arc = None
+        self.good = None
         self.s_ref = None
         self.hist = []
 
@@ -170,7 +175,7 @@ class Orbits(object):
         if args.orbit_prns == "auto":
             self.prns = prnmap.signal_incapable_prns("GPS_L2C")
         else:
-            self.prns = {int(p) for p in args.orbit_prns.split(",")}
+            self.prns = {int(p) for p in args.orbit_prns.split(",") if p}
         self.site = site_of(args.broker_yaml)
         self.eph, self.eph_t = None, 0.0
         self.gpst0_ns, self.clock_t = None, 0.0
@@ -197,15 +202,17 @@ class Orbits(object):
     def models(self, geo, s, offset_chips):
         t = Fraction(self.gpst0_ns, 10**9) + Fraction(s) / Fraction(round(geo.fs))
         lat, lon, alt = self.site
-        # Each satellite's delay, reception less transmission by its clock, at t - 1, t, t + 1.
+        # Each satellite's delay, reception less transmission by its clock, and its
+        # ephemeris's toe, at t - 2 .. t + 2.
         delay = []
-        for dt in (-1, 0, 1):
+        for dt in (-2, -1, 0, 1, 2):
+            tu = float(t) + dt + GPS_EPOCH_UNIX_S - GPS_UTC_S
             sky = ge.predict_all(
                 self.eph,
                 lat,
                 lon,
                 alt,
-                float(t) + dt + GPS_EPOCH_UNIX_S - GPS_UTC_S,
+                tu,
                 mask_deg=self.args.orbit_mask_deg,
                 signal="gps_l2c",  # -gamma TGD: L2 P(Y)'s term exactly
                 tropo=True,
@@ -213,16 +220,23 @@ class Orbits(object):
             )
             delay.append(
                 {
-                    k[1]: (v["range_m"] + v["tropo_m"]) / C - v["sat_clk_s"]
+                    k[1]: (
+                        (v["range_m"] + v["tropo_m"]) / C - v["sat_clk_s"],
+                        round(tu - v["toe_age_s"]),
+                    )
                     for k, v in sky.items()
-                    if k[1] in self.prns
                 }
             )
         models = []
-        for prn, d0 in delay[1].items():
-            if prn not in delay[0] or prn not in delay[2]:
+        for prn, (d0, toe) in delay[2].items():
+            # Doppler and rate from three seconds on one ephemeris: a new one steps the delay.
+            for w in ((1, 2, 3), (2, 3, 4), (0, 1, 2)):
+                if all(delay[k].get(prn, (0, None))[1] == toe for k in w):
+                    break
+            else:
                 continue
-            dm, dp = delay[0][prn], delay[2][prn]
+            x = np.array(w, dtype=float) - 2.0
+            q = np.polyfit(x, [delay[k][prn][0] - d0 for k in w], 2)
             total = (t - Fraction(d0)) * Fraction(round(P_CHIP_RATE_HZ)) + Fraction(
                 offset_chips
             )
@@ -237,12 +251,59 @@ class Orbits(object):
                     "chip_int": ci,
                     "chip_frac": float(chip - ci),
                     "carrier_cycles": 0.0,
-                    "doppler_hz": -L2_HZ * (dp - dm) / 2.0 + geo.lo_corr_hz,
-                    "doppler_hz_per_s": -L2_HZ * (dp - 2.0 * d0 + dm),
+                    "doppler_hz": -L2_HZ * q[1] + geo.lo_corr_hz,
+                    "doppler_hz_per_s": -L2_HZ * 2.0 * q[0],
                     "arc": 0,
                 }
             )
         return models
+
+
+def build_models(geo, args, rows, orb, orbit_prns, carriers):
+    """The models to post. L2C's code and carrier where its fleet ADR arc has held --lock-s
+    with sigma_phi at most --max-sigma-phi and the fit spans --fit-s; L2C's code and the
+    orbit's carrier where it has not; the orbit's code and carrier for orbit_prns and for
+    every other satellite in orb without a usable L2C record."""
+    models = []
+    for r in rows:
+        prn = int(r.get("prn") or 0)
+        if not (1 <= prn <= 32) or prn in orbit_prns or not r.get("prompt_lock"):
+            continue
+        if (r.get("deep_snr") or 0.0) < args.min_snr or not r.get("rec_hop"):
+            continue
+        if r.get("cp_rec_chips") is None or r.get("dop_rec_hz") is None:
+            continue
+        s, week, ci, cf = code_at(geo, r, args.range_s, args.offset_chips)
+        c = carriers.setdefault(prn, Carrier())
+        held = 0.0
+        if r.get("fadr_hop") and r.get("fadr_dop_cycles") is not None:
+            s_adr = int(r["fadr_hop"]) * geo.fft_len
+            c.add(geo, r["fadr_hop0"], s_adr, float(r["fadr_dop_cycles"]), args.fit_s)
+            # Seconds the arc has been unbroken and its phase noise low.
+            if (r.get("sigma_phi") or 9.0) > args.max_sigma_phi:
+                c.good = None
+            elif c.good is None or c.good < int(r["fadr_hop0"]) * geo.fft_len:
+                c.good = s_adr
+            if c.good is not None:
+                held = (s_adr - c.good) / geo.fs
+        m = {"prn": prn, "sample": s, "week": week, "chip_int": ci, "chip_frac": cf}
+        # A fit over less than --fit-s wanders by up to ~1 Hz (see above).
+        span = (c.hist[-1][0] - c.hist[0][0]) / geo.fs if c.hist else 0.0
+        if held >= args.lock_s and span >= 0.9 * args.fit_s:
+            cyc, hz, hzps = c.model(geo, s)
+            m.update(carrier_cycles=cyc, doppler_hz=hz, doppler_hz_per_s=hzps)
+            m["arc"] = int(r["fadr_hop0"])
+        elif prn in orb:
+            o = orb[prn]
+            dt = (s - o["sample"]) / geo.fs
+            m.update(carrier_cycles=0.0, arc=0)
+            m["doppler_hz"] = o["doppler_hz"] + o["doppler_hz_per_s"] * dt
+            m["doppler_hz_per_s"] = o["doppler_hz_per_s"]
+        else:
+            continue
+        models.append(m)
+    done = {m["prn"] for m in models}
+    return models + [o for prn, o in sorted(orb.items()) if prn not in done]
 
 
 def main():
@@ -269,9 +330,21 @@ def main():
     )
     ap.add_argument(
         "--orbit-prns",
-        default="",
-        help="GPS PRNs to model from the broadcast orbit and clock (comma list, or auto: "
-        "those without L2C)",
+        default="auto",
+        help="GPS PRNs to model from the broadcast orbit and clock only (comma list, or "
+        "auto: those without L2C)",
+    )
+    ap.add_argument(
+        "--lock-s",
+        type=float,
+        default=30.0,
+        help="seconds a fleet ADR arc must hold before its carrier is used",
+    )
+    ap.add_argument(
+        "--max-sigma-phi",
+        type=float,
+        default=0.5,
+        help="most L2C carrier phase noise, rad, for its carrier to be used",
     )
     ap.add_argument(
         "--orbit-mask-deg", type=float, default=10.0, help="least elevation, deg"
@@ -293,7 +366,7 @@ def main():
     )
     args = ap.parse_args()
 
-    orbits = Orbits(args) if args.orbit_prns else None
+    orbits = Orbits(args)
     geo = None
     carriers = {}
     last_log = 0.0
@@ -303,48 +376,12 @@ def main():
             if geo is None:
                 geo = Geometry(args.rest)
             rows = get("%s/%s/get_status" % (args.broker, args.chain))
-            models = []
-            for r in rows:
-                prn = int(r.get("prn") or 0)
-                if not (1 <= prn <= 32) or not r.get("prompt_lock"):
-                    continue
-                if orbits is not None and prn in orbits.prns:
-                    continue
-                if (r.get("deep_snr") or 0.0) < args.min_snr:
-                    continue
-                if not r.get("rec_hop") or not r.get("fadr_hop"):
-                    continue
-                if r.get("fadr_dop_cycles") is None:
-                    continue
-                if r.get("cp_rec_chips") is None or r.get("dop_rec_hz") is None:
-                    continue
-                c = carriers.setdefault(prn, Carrier())
-                s_adr = int(r["fadr_hop"]) * geo.fft_len
-                c.add(
-                    geo, r["fadr_hop0"], s_adr, float(r["fadr_dop_cycles"]), args.fit_s
-                )
-                if len(c.hist) < 2:
-                    continue
-                s, week, ci, cf = code_at(geo, r, args.range_s, args.offset_chips)
-                cyc, hz, hzps = c.model(geo, s)
-                models.append(
-                    {
-                        "prn": prn,
-                        "sample": s,
-                        "week": week,
-                        "chip_int": ci,
-                        "chip_frac": cf,
-                        "carrier_cycles": cyc,
-                        "doppler_hz": hz,
-                        "doppler_hz_per_s": hzps,
-                        "arc": int(r["fadr_hop0"]),
-                    }
-                )
-            if orbits is not None:
-                orbits.refresh(geo, t0)
-                if orbits.gpst0_ns is not None and orbits.eph is not None:
-                    s = round((t0 - geo.frame0_s) * geo.fs)
-                    models += orbits.models(geo, s, args.offset_chips)
+            orbits.refresh(geo, t0)
+            orb = {}
+            if orbits.gpst0_ns is not None and orbits.eph is not None:
+                s = round((t0 - geo.frame0_s) * geo.fs)
+                orb = {m["prn"]: m for m in orbits.models(geo, s, args.offset_chips)}
+            models = build_models(geo, args, rows, orb, orbits.prns, carriers)
             post("%s/%s/set_models" % (args.rest, args.stage), {"models": models})
             if t0 - last_log >= 60.0:
                 last_log = t0
