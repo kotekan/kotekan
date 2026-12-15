@@ -212,8 +212,12 @@ def setup(request, accum_setup):
 
     request.param["rng"] = np.random.default_rng(seed=_TEST_SEED)
 
+    accum_setup.pop("output_order", None)
     if request.param["tel"]["name"] == "CHIMETelescope":
         accum_setup["input_order"] = "CHIMEBeamformer"
+    elif accum_setup["bin_in_ERA"]:
+        # Exercise dish-major correlations and output with polarization-major gains.
+        accum_setup["input_order"] = accum_setup["output_order"] = "CHORDEarly"
     else:
         accum_setup["input_order"] = "CHORDBeamformer"
 
@@ -1224,7 +1228,7 @@ def expected_accum(
     return vis, w, accum_count, accum_rficount, accum_plcount, accum_usable_pairs
 
 
-def test_structure(accum_data, accum_list, setup):
+def test_structure(accum_data, accum_list, setup, accum_setup):
 
     config = setup["config"]
     num_el = config["num_elements"]
@@ -1265,10 +1269,10 @@ def test_structure(accum_data, accum_list, setup):
 
         assert frame.gain.shape == (num_el,)
         assert frame.gain.dtype == np.complex64
-        # The gains in force when the bin was written, from the gains buffer
-        np.testing.assert_array_equal(
-            frame.gain, expected_gain(frame.metadata.freq_id, num_el)
-        )
+        gain = expected_gain(frame.metadata.freq_id, num_el)
+        if accum_setup.get("output_order") == "CHORDEarly":
+            gain = gain.reshape(config["num_polarizations"], -1).T.ravel()
+        np.testing.assert_array_equal(frame.gain, gain)
 
         assert frame.mask.shape == (num_el,)
         assert frame.mask.dtype == np.uint8
