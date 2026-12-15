@@ -1,14 +1,26 @@
 #define BOOST_TEST_MODULE "test_truncate"
 
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
-#include "truncate.hpp"              // for bit_truncate_complex, bit_truncate_float, valid_w...
+#include "truncate.hpp"              // for bit_truncate, bit_truncate_complex, bit_truncate_float
 
 #include <boost/test/included/unit_test.hpp>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <limits>
 
 BOOST_GLOBAL_FIXTURE(kotekan_logging_fixture);
+
+BOOST_AUTO_TEST_CASE(test_integer_beam_sums) {
+    BOOST_CHECK_EQUAL(bit_truncate(13, 0), 13);
+    BOOST_CHECK_EQUAL(bit_truncate(10, 2), 8);
+    BOOST_CHECK_EQUAL(bit_truncate(-14, 2), -16);
+    BOOST_CHECK_EQUAL(bit_truncate((1 << 29) + 3, 1), (1 << 29) + 4);
+    BOOST_CHECK_EQUAL(bit_truncate(-(1 << 30), 1000000000), -(1 << 30));
+    using limits = std::numeric_limits<std::int32_t>;
+    BOOST_CHECK_EQUAL(bit_truncate(limits::max(), 1), limits::max());
+    BOOST_CHECK_EQUAL(bit_truncate(limits::min(), 1), limits::min());
+}
 
 BOOST_AUTO_TEST_CASE(test_rounding_step) {
     BOOST_CHECK_EQUAL(bit_truncate_float(0.11f, 0.01f), 0.109375f);

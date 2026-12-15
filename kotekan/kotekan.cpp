@@ -1054,16 +1054,11 @@ int main(int argc, char** argv) {
     kotekan_running_metric.set(running);
 
     basebandApiManager& baseband = basebandApiManager::instance();
-    rest_server.register_get_callback(
-        "/baseband", [&](connectionInstance& conn) { baseband.status_callback_all(conn); });
-    rest_server.register_post_callback("/baseband", [&](connectionInstance& conn, json& request) {
+    baseband.register_with_server(&rest_server, [] {
+        // The REST thread also handles /start and /stop, so the telescope
+        // cannot be replaced during a trigger once we see running.
         std::lock_guard<std::mutex> lock(kotekan_state_lock);
-        // Triggers use the telescope, which each start replaces.
-        if (!running) {
-            conn.send_error("kotekan is not running", HTTP_RESPONSE::SERVICE_UNAVAILABLE);
-            return;
-        }
-        baseband.handle_request_callback(conn, request);
+        return running;
     });
 
     if (start_from_file)
