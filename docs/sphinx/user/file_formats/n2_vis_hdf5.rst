@@ -497,7 +497,9 @@ uncompressed.
      - (:math:`N_f`, :math:`N_t`)
      - float32
      - RMS of residual visibilities after removing the modelled eigenmodes.
-       Sentinel (-1 or -FLT_MAX) when not computed.
+       Sentinel (-1 or -FLT_MAX) when not computed. Other negative values
+       mean the decomposition did not converge or a tested eigenvalue was not
+       positive; the eigenpairs are kept.
    * - ``gain``
      - (:math:`N_f`, :math:`N_e`, :math:`N_t`)
      - complex64
