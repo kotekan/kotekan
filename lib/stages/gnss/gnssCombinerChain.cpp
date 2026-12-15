@@ -1342,7 +1342,7 @@ nlohmann::json CombinerChain::get_status() {
                          // id, its length in records, and how long it has held (s). 0 cycles
                          // with a new arc id means the arc just restarted.
                          {"adr_cycles", _st_adr[p]},
-                         // Whole-cycle ADR (adr_full_cycle or _signs); else ambiguous by half cycles.
+                         // Whole-cycle ADR (adr_full_cycle or _signs); else half-cycle ambiguous.
                          {"adr_full_cycle", _adr_full_cycle || _adr_full_cycle_signs},
                          // The residual half of the ADR alone (sum of measured dres, same arc).
                          // Its change over adr_records across a poll span is a mHz-class
