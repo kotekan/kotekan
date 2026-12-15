@@ -14,7 +14,6 @@
 #include "fmt.hpp"      // for format, fmt
 #include "gsl-lite.hpp" // for span
 
-#include <algorithm>     // for find, min
 #include <atomic>        // for atomic_bool
 #include <blaze/Blaze.h> // for setNumThreads
 #include <cblas.h>       // for openblas_set_num_threads
@@ -232,15 +231,11 @@ void EigenN2Iter::main_thread() {
 
             calculate_mask(num_elements, applied_flags, mask);
 
-            // Count the elements neither the flags nor the config masks out.
+            // Count the elements the mask leaves a product for.
             num_good_elements = 0;
             for (uint32_t i = 0; i < num_elements; i++) {
-                if (applied_flags[i] == 0.0f)
-                    continue;
-                if (std::find(_exclude_inputs.begin(), _exclude_inputs.end(), i)
-                    != _exclude_inputs.end())
-                    continue;
-                num_good_elements++;
+                if (blaze::sum(blaze::column(mask, i)) > 0.0f)
+                    num_good_elements++;
             }
 
             masked_elements_metric.set(num_elements - num_good_elements);

@@ -29,9 +29,8 @@
  * This task performs the factorization of the visibility matrix into
  * ``num_ev`` eigenvectors and eigenvalues and stores them in reserve space
  * in the ``N2Buffer``. They are stored in descending order of the eigenvalue.
- * Each eigenvector is phased so that its element for the first input the mask
- * keeps (not in `exclude_inputs`, and not flagged when `mask_flagged_inputs` is
- * set) is real and non-negative.
+ * Each eigenvector is phased so that its element for the first input with an
+ * unmasked product is real and non-negative.
  *
  * This is performed by using a subspace iteration method with an augmented
  * Rayleigh-Ritz step and a progressive matrix completion of masked values.
@@ -109,8 +108,8 @@
  * @metric kotekan_eigenN2iter_num_failed_eigencalc
  *         The number of failed eigenvector decompositions.
  * @metric kotekan_eigenN2iter_masked_elements
- *         The number of elements the current mask excludes, from the config and
- *         from the incoming frames' flags together.
+ *         The number of elements the current mask leaves no product for, from the
+ *         config and from the incoming frames' flags together.
  * @metric kotekan_eigenN2iter_num_mask_updates
  *         The number of times the mask has been rebuilt. Rebuilds happen when
  *         the flags change, so a steadily climbing count means the flagging

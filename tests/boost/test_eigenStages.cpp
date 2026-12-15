@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -78,7 +79,7 @@ struct EigenStageTestParams {
     std::vector<uint32_t> freq_ids = {0};
     size_t total_frames = 6;
     size_t check_start_frame = 0;
-    uint32_t num_diagonals_filled = 0;
+    std::vector<std::pair<size_t, size_t>> diagonal_bands_filled;
     std::vector<uint32_t> exclude_inputs;
     // Elements the source reports as bad in the frames' flags, from flag_start_frame onwards.
     std::vector<uint32_t> flagged_inputs;
@@ -160,7 +161,7 @@ static EigenResults run_pipeline(const EigenStageTestParams& p) {
     cfg[eigen_name]["kotekan_stage"] = "EigenN2Iter";
     cfg[eigen_name]["in_buf"] = "in_buf";
     cfg[eigen_name]["out_buf"] = "out_buf";
-    cfg[eigen_name]["num_diagonals_filled"] = p.num_diagonals_filled;
+    cfg[eigen_name]["diagonal_bands_filled"] = p.diagonal_bands_filled;
     cfg[eigen_name]["num_ev_conv"] = p.num_ev_conv;
     cfg[eigen_name]["mask_flagged_inputs"] = p.mask_flagged_inputs;
     if (!p.exclude_inputs.empty())
@@ -433,6 +434,21 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_all_inputs_flagged) {
     }
 }
 
+// The diagonal bands can mask every product even when every input is good.
+BOOST_AUTO_TEST_CASE(eigenN2Iter_all_products_masked) {
+    EigenStageTestParams params;
+    params.total_frames = 2;
+    params.num_elements = 16;
+    params.diagonal_bands_filled = {{0, params.num_elements}};
+    const auto res = run_pipeline(params);
+    BOOST_REQUIRE_EQUAL(res.erms.size(), params.total_frames);
+    for (size_t i = 0; i < params.total_frames; i++) {
+        BOOST_CHECK_EQUAL(res.erms[i], -std::numeric_limits<float>::max());
+        BOOST_CHECK_EQUAL(res.eval0[i], 0.0f);
+        BOOST_CHECK_EQUAL(res.eval1[i], 0.0f);
+    }
+}
+
 // Run two independent EigenN2Iter pipelines concurrently within one process,
 // each with its own buffers, stages, and CPU affinity. This exercises the
 // path where two stage threads enter Blaze's shared-memory parallel code at
@@ -504,7 +520,7 @@ run_n2_pipeline_pair(const EigenStageTestParams& params_a, const EigenStageTestP
         cfg[s.eigen_name]["in_buf"] = s.in_buf_name;
         cfg[s.eigen_name]["out_buf"] = s.out_buf_name;
         cfg[s.eigen_name]["num_ev"] = s.params.num_ev;
-        cfg[s.eigen_name]["num_diagonals_filled"] = s.params.num_diagonals_filled;
+        cfg[s.eigen_name]["diagonal_bands_filled"] = s.params.diagonal_bands_filled;
         cfg[s.eigen_name]["num_ev_conv"] = s.params.num_ev_conv;
         cfg[s.eigen_name]["cpu_affinity"] = s.params.cpu_affinity;
         if (s.params.num_blaze_workers > 0)

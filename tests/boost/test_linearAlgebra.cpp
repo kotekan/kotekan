@@ -291,6 +291,22 @@ BOOST_AUTO_TEST_CASE(eigen_masked_subspace_fills_masked_diagonal) {
     BOOST_CHECK_LT(r.stats.rms, 1e-3);
 }
 
+BOOST_AUTO_TEST_CASE(eigen_masked_subspace_requires_nonzero_weight) {
+    std::mt19937 rng(eigen_subspace_seed);
+    EigenMaskedSubspaceSolver<cfloat> solver;
+    const auto A = test_matrix();
+    auto W = test_mask();
+    W *= 0.0f;
+    BOOST_CHECK_THROW(decompose(solver, A, W, rng), std::invalid_argument);
+
+    // Fractional weights can leave no entry equal to one.
+    W = test_mask();
+    W *= 0.75f;
+    const auto r = decompose(solver, A, W, rng);
+    BOOST_CHECK(r.stats.converged);
+    BOOST_CHECK_CLOSE(r.evals[num_ev - 1], 4.0f * num_elements, 1e-2);
+}
+
 // Inputs whose rows and columns are masked out drop out of the decomposition: the
 // eigenvectors are zero there and the eigenvalues are those of the remaining inputs.
 // Inputs 3 and 7 are four apart, so the two sources stay exactly orthogonal over the
