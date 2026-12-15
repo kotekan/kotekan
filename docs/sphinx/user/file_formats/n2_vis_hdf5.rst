@@ -263,6 +263,17 @@ File identity and structure
      - string
      - Element ordering of the data (an ``ElementOrder`` name; see
        :ref:`element_order`).
+   * - ``err_sq_lim``
+     - float32
+     - Truncation limit for ``vis``: each component is within
+       :math:`\sqrt{0.5 \cdot \mathrm{err\_sq\_lim} / w}` of the accumulated
+       value, where :math:`w` is the stored ``vis_weight``. For independent,
+       uniformly distributed rounding errors, the estimated added variance is
+       at most ``err_sq_lim`` / 3 of the estimated noise variance. 0 disables
+       truncation.
+   * - ``weight_fixed_precision``
+     - float32
+     - Relative truncation limit for ``vis_weight``. 0 means not truncated.
    * - ``num_dishes``
      - uint64
      - Dish slots in the telescope description, :math:`N_d`.
@@ -331,15 +342,16 @@ Telescope geometry and timing
        per-feed displacements from the fiducial station position).
    * - ``dish_coelev_deg``
      - float64
-     - Commanded dish co-elevation, degrees.
+     - Commanded dish co-elevation, degrees. Absent if the pointing was not set.
 
 .. note::
    Files written by older kotekan builds may lack some of these attributes
    or use older names: ``itrs_lat_deg`` / ``itrs_lon_deg`` were previously
    ``origin_itrs_lat_deg`` / ``origin_itrs_lon_deg``, and ``input_order``,
    ``grid_size_x``, ``grid_size_y``, ``feed_separation_x_m``,
-   ``feed_separation_y_m``, ``main_array_grid_indices``, and
-   ``feed_positions_m`` were added later.
+   ``feed_separation_y_m``, ``main_array_grid_indices``,
+   ``feed_positions_m``, ``err_sq_lim``, and ``weight_fixed_precision`` were
+   added later. Files without the truncation attributes are not truncated.
 
 Earth orientation parameter (EOP) table
 ---------------------------------------
@@ -475,14 +487,16 @@ uncompressed.
      - complex64
      - Accumulated visibilities :math:`V_{ab}`, normalized per valid FPGA
        sample (i.e. the mean correlation over the samples actually
-       accumulated). Product ordering per ``/index_map/prod``.
+       accumulated). Product ordering per ``/index_map/prod``. Truncated
+       below the noise when the ``err_sq_lim`` attribute is nonzero.
    * - ``vis_weight`` **[c]**
      - (:math:`N_f`, :math:`N_p`, :math:`N_t`)
      - float32
      - Statistical weight of each visibility, an inverse-variance estimate
        computed by ``N2Accumulate`` from the scatter of sub-integrations
        (estimator selected by the accumulator's ``variance_mode``). 0 where
-       the visibility is missing or invalid.
+       the visibility is missing or invalid. Truncated when the
+       ``weight_fixed_precision`` attribute is nonzero.
    * - ``eval`` **[c]**
      - (:math:`N_f`, :math:`N_{ev}`, :math:`N_t`)
      - float32
@@ -497,7 +511,9 @@ uncompressed.
      - (:math:`N_f`, :math:`N_t`)
      - float32
      - RMS of residual visibilities after removing the modelled eigenmodes.
-       Sentinel (-1 or -FLT_MAX) when not computed.
+       Sentinel (-1 or -FLT_MAX) when not computed. Other negative values
+       mean the decomposition did not converge or a tested eigenvalue was not
+       positive; the eigenpairs are kept.
    * - ``gain``
      - (:math:`N_f`, :math:`N_e`, :math:`N_t`)
      - complex64
@@ -664,7 +680,11 @@ verifies consistency, within ns-level tolerance, as frames arrive).
        otherwise this is 0.0.
    * - ``fringestop_enabled``
      - bool
-     - Whether the visibilities in this bin were fringestopped.
+     - Whether fringestopping was enabled for this bin. Only ``ArrayDish``
+       inputs receive a phase correction. ``RFIDish`` and ``Missing`` inputs
+       contribute a factor of 1, so a mixed product retains the array
+       dish's correction. Use ``input_a`` and ``input_b`` from ``/index_map/prod``
+       to index ``/index_map/type`` directly, even for ``DishInputs``.
 
 Completeness tracking and configuration snapshots
 =================================================

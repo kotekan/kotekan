@@ -511,7 +511,7 @@ cudaEvent_t cuda{{{kernel_name}}}::execute(cudaPipelineState& /*pipestate*/, con
     {{/kernel_arguments}}
 
     if (poison_buffers) {
-        J_buffer.set_to_poison(0x00);
+        J_buffer.set_to_poison({{{J_poison}}});
         info_buffer.set_to_poison(0xff);
         log_buffer.set_to_poison(0xff);
 
@@ -605,7 +605,7 @@ cudaEvent_t cuda{{{kernel_name}}}::execute(cudaPipelineState& /*pipestate*/, con
                      val, i);
         }
 
-        J_buffer.check_for_poison(0x00);
+        J_buffer.check_for_poison({{{J_poison}}});
     } // if (poison_buffers)
 
     return record_end_event();
