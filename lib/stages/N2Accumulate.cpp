@@ -365,16 +365,21 @@ void N2Accumulate::main_thread() {
         "kotekan_N2accumulate_samples_in_accumulated_out_frame", unique_name);
     auto& skipped_input_frames = Metrics::instance().add_gauge(
         "kotekan_N2accumulate_skipped_frames", unique_name, {"freq_id", "reason"});
-    // DTV gate frames full when a correlation frame is taken, and how often the correlation
-    // buffer was full after waiting for the gate; registered only with the gate input
+    // DTV gate frames full when a correlation frame is taken, how often the correlation
+    // buffer was full after waiting for the gate, and the gate bytes other than 0 and 1;
+    // registered only with the gate input
     kotekan::prometheus::Gauge* dtv_gate_full_frames_metric = nullptr;
     kotekan::prometheus::Counter* dtv_gate_stalls_metric = nullptr;
+    kotekan::prometheus::Counter* dtv_gate_invalid_metric = nullptr;
     uint64_t dtv_gate_stalls = 0;
+    uint64_t dtv_gate_invalid = 0;
     if (in_dtv_gate_buf != nullptr) {
         dtv_gate_full_frames_metric = &Metrics::instance().add_gauge(
             "kotekan_N2accumulate_dtv_gate_full_frames", unique_name);
         dtv_gate_stalls_metric = &Metrics::instance().add_counter(
             "kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total", unique_name);
+        dtv_gate_invalid_metric = &Metrics::instance().add_counter(
+            "kotekan_N2accumulate_dtv_gate_invalid_bytes_total", unique_name);
     }
 
     frameID in_frame_id(in_buf);
@@ -504,6 +509,18 @@ void N2Accumulate::main_thread() {
             dtv_gate = in_dtv_gate_buf->wait_for_full_frame(unique_name, in_dtv_gate_frame_id);
             if (dtv_gate == nullptr)
                 break;
+            // only 0 and 1 are gate bytes; any other skips like 0 and is counted
+            uint64_t invalid = 0;
+            for (size_t i = 0; i < in_dtv_gate_buf->frame_size; ++i)
+                invalid += dtv_gate[i] > 1;
+            if (invalid > 0) {
+                if (dtv_gate_invalid == 0)
+                    WARN("DTV gate frame {:s}[{:d}] has {:d} bytes other than 0 and 1, which "
+                         "skip their samples; further cases are only counted",
+                         in_dtv_gate_buf->buffer_name, in_dtv_gate_frame_id, invalid);
+                dtv_gate_invalid += invalid;
+                dtv_gate_invalid_metric->inc(invalid);
+            }
             if (in_buf->get_num_full_frames() == in_buf->num_frames) {
                 if (dtv_gate_stalls++ == 0)
                     WARN("Correlation buffer {:s} is full after the wait for DTV gate frame "
@@ -823,7 +840,7 @@ void N2Accumulate::main_thread() {
                 }
 
                 // DTV gate, the same skip. Lost samples stay in the packet-loss count.
-                if (dtv_gate != nullptr && ((!dtv_gate_t0[f]) || (!dtv_gate_t1[f]))) {
+                if (dtv_gate != nullptr && (dtv_gate_t0[f] != 1 || dtv_gate_t1[f] != 1)) {
                     _n_dtv_samples_in_vis[f] +=
                         n_samples_per_pair - plcounts_t0[f] - plcounts_t1[f];
                     _vis_input_frames_skipped_dtv.at(f) += 1;

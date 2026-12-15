@@ -416,3 +416,36 @@ BOOST_AUTO_TEST_CASE(gate_wait_with_full_correlation_buffer_is_counted) {
         2);
     BOOST_CHECK_EQUAL(gate_full_warnings.load(), 1);
 }
+
+BOOST_AUTO_TEST_CASE(gate_bytes_other_than_zero_and_one_skip_and_are_counted) {
+    AccumPipeline ref("bytes_ref", true, "EvenOddPosDef"), test("bytes", true, "EvenOddPosDef");
+    ref.create();
+    test.create();
+    ref.stage->start();
+    test.stage->start();
+    // frame k gates frequency 10 in its first sample with the byte k; only 1 keeps
+    for (int k = 0; k < 256; ++k) {
+        std::vector<uint8_t> bytes = all_one, want = all_one;
+        bytes[0] = k;
+        want[0] = k == 1;
+        test.fill(k, all_one, bytes);
+        ref.fill(k, all_one, want);
+        if (k % 2 == 0)
+            continue;
+        for (int f = 0; f < AccumPipeline::F; ++f) {
+            const int i = (k / 2 * AccumPipeline::F + f) % 8;
+            const auto a = ref.read(i), b = test.read(i);
+            check_same_data(a, b);
+            BOOST_CHECK_EQUAL(a.meta.n_rfi_only_fpga_ticks, b.meta.n_rfi_only_fpga_ticks);
+            BOOST_CHECK_EQUAL(unaccounted(a), unaccounted(b));
+        }
+    }
+    BOOST_CHECK_EQUAL(
+        metric_value("kotekan_N2accumulate_dtv_gate_invalid_bytes_total{stage_name=\"/bytes\"} "),
+        254);
+    // a counter that was never incremented is not serialized
+    BOOST_CHECK_EQUAL(
+        metric_value(
+            "kotekan_N2accumulate_dtv_gate_invalid_bytes_total{stage_name=\"/bytes_ref\"} "),
+        -1);
+}

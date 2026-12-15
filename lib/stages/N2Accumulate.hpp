@@ -158,12 +158,13 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *         @buffer_format   NDArray int8 [1, num_polarizations, num_dishes]
  *         @buffer_metadata chordMetadata
  * @buffer  in_dtv_gate_buf  Optional DTV gate, 1 to keep and 0 to skip each correlation
- * sample of a frequency. Consumed 1:1 with the correlation frames and checked against them
- * like the RFI frame mask, and against their upchannelization factor and index. A pair is
- * skipped when either sample is 0: it adds nothing to the visibilities, the variance or the
- * valid count. Its received ticks are left out of n_rfi_only_fpga_ticks and reported only in
- * the metrics below. A pair the RFI frame mask also skips is counted as RFI. Without this
- * input every pair is kept.
+ * sample of a frequency. Any other byte is malformed: it skips like 0, is counted in
+ * kotekan_N2accumulate_dtv_gate_invalid_bytes_total, and does not stop the stage. Consumed
+ * 1:1 with the correlation frames and checked against them like the RFI frame mask, and
+ * against their upchannelization factor and index. A pair is skipped when either sample is
+ * not 1: it adds nothing to the visibilities, the variance or the valid count. Its received ticks
+ * are left out of n_rfi_only_fpga_ticks and reported only in the metrics below. A pair the RFI
+ * frame mask also skips is counted as RFI. Without this input every pair is kept.
  *         @buffer_format   NDArray uint8 [num_integrations, num_freq]
  *         @buffer_metadata chordMetadata
  * @buffer  out_buf         The accumulated and tagged data. The metadata carries k, in either
@@ -230,6 +231,8 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * @metric  kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total
  *      Correlation frames for which the correlation buffer was full after the wait for the
  *      DTV gate; a rising count means the gate holds back the GPU.
+ * @metric  kotekan_N2accumulate_dtv_gate_invalid_bytes_total
+ *      DTV gate bytes other than 0 and 1, each of which skipped its sample.
  */
 class N2Accumulate : public kotekan::Stage {
 public:

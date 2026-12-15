@@ -255,8 +255,10 @@ as ``in_dtv_gate_buf``, one gate frame for each correlation frame, with the
 same ``fpga_seq_num``, ``coarse_freq`` and time-downsampling checks as its
 other inputs, and with the correlation's upchannelization factor and index
 (unset means coarse channels). ``DtvRfiMask`` refuses an RFImask, mask, fine
-support or statistic that is not on the coarse grid. A gate byte of 1 keeps the frequency and 0 skips it. A pair of
-frames with either byte 0 adds nothing to the visibilities, the variance or
+support or statistic that is not on the coarse grid. A gate byte of 1 keeps the frequency and 0 skips it. Any other byte is
+malformed: it skips like 0 and is counted in
+``kotekan_N2accumulate_dtv_gate_invalid_bytes_total``, with one warning. A pair
+of frames with either byte other than 1 adds nothing to the visibilities, the variance or
 the valid count, as with the RFI frame mask. Its received ticks are left out of
 ``n_rfi_only_fpga_ticks`` and are reported only in the metrics
 ``kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv`` and
