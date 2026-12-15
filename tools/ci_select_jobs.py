@@ -51,7 +51,7 @@ GPU_NEED = re.compile(
       | tests/(test_pilotproxy_integration|test_dtv_rfi_mask|verify_pilotproxy_pipeline)\.py$
       | config/tests/verify_pilotproxy_pipeline\.yaml$
       | lib/stages/DtvRfiMask\.cpp$
-      | config/(fengine/)?include/dtv_.*\.j2$
+      | config/(fengine/include/dtv_.*|chime/dtv)\.j2$
       | tools/docker/                         # the CI images
       | tools/ci_select_jobs\.py              # this script
       | \.github/                             # the CI workflows
@@ -63,6 +63,13 @@ GPU_NEED = re.compile(
 # Files the ptxas check reads.
 PTX_NEED = re.compile(
     r"^(lib/cuda/generated/|tools/check_ptx\.sh|tools/ci_select_jobs\.py|\.github/)"
+)
+
+# Tests only the GPU job runs (tests/ci-scripts/pilotproxy/run_pilotproxy_tests.sh).
+PILOTPROXY_TESTS = (
+    "config/tests/verify_pilotproxy_pipeline.yaml",
+    "tests/test_pilotproxy_integration.py",
+    "tests/test_dtv_rfi_mask.py",
 )
 
 # Source text that compiles differently in the GPU build.
@@ -82,10 +89,13 @@ def gpu_reached():
     src = [f for f in git_files("lib", "kotekan", "external") if SOURCE.search(f)]
     text = {f: open(f, errors="ignore").read() for f in src}
 
-    # Stage types named in the GPU test configs, including .j2 templates.
+    # Stage types named in the GPU test configs, including .j2 templates, and in the
+    # PilotProxy tests the GPU job runs.
     stages = set()
-    for f in git_files("config/ci-tests/gpu_batch"):
-        stages |= set(re.findall(r"kotekan_stage['\"]?:\s*['\"]?(\w+)", open(f).read()))
+    for f in git_files("config/ci-tests/gpu_batch", *PILOTPROXY_TESTS):
+        stages |= set(
+            re.findall(r"kotekan_stage['\"]?\s*[:=]\s*['\"]?(\w+)", open(f).read())
+        )
 
     # Start from the root directories and the files that register those stages.
     todo = [f for f in src if GPU_ROOTS.match(f)]
@@ -141,8 +151,10 @@ SELF_TEST_CASES = [
     (["config/ci-tests/cpu_batch/new.yaml"], True, False, False),
     (["tests/test_dtv_rfi_mask.py"], True, True, False),
     (["lib/stages/DtvRfiMask.cpp"], True, True, False),
+    (["lib/stages/RfiMaskSum.cpp"], True, True, False),  # stage in the PilotProxy tests
+    (["lib/stages/rawFileWrite.cpp"], True, True, False),
     (["config/fengine/include/dtv_chord.j2"], True, True, False),
-    (["config/include/dtv_chime_upgrade.j2"], True, True, False),
+    (["config/chime/dtv.j2"], True, True, False),
     (["docs/sphinx/index.rst", "README.md"], False, False, False),
     (["tools/check_ptx.sh"], True, False, True),
     ([".github/workflows/main.yaml"], True, True, True),

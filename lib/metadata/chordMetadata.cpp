@@ -5,6 +5,7 @@
 
 #include <algorithm>   // for copy_n, copy, max, find_if
 #include <array>       // for array
+#include <cstddef>     // for offsetof
 #include <cstring>     // for memset, memcpy
 #include <json.hpp>    // for operator==, json
 #include <stdexcept>   // for runtime_error
@@ -181,6 +182,10 @@ struct chordMetadataFormat {
     int32_t max_rfi_thresholds;
 
     int32_t frame_counter;
+    // The beam of a frame that holds one, plus 1; 0 when unset. It takes the four bytes of
+    // padding before fpga_seq_num, which serialize() zeroes, so the layout is that of a kotekan
+    // without this field: such a sender leaves the beam unset, such a receiver ignores it.
+    int32_t beam_id_plus_one;
     int64_t fpga_seq_num;
 
     // Time sampling -- the factor by which the time samples have been
@@ -205,7 +210,7 @@ struct chordMetadataFormat {
     int32_t nfreq;
 
     // frequencies -- integer (0-CHORD_META_MAX_FREQ-1) identifier for FPGA coarse frequencies;
-    // unset when coarse_freq[0] == -1, an invalid frequency index
+    // unset when coarse_freq[0] == CHORD_META_COARSE_FREQ_UNSET, an invalid frequency index
     int32_t coarse_freq[CHORD_META_MAX_FREQ];
 
     // the upchannelization factor that each frequency has gone through (1 for =
@@ -243,6 +248,8 @@ struct chordMetadataFormat {
 
     timeval first_packet_recv_time;
 };
+static_assert(offsetof(chordMetadataFormat, fpga_seq_num) == 32,
+              "beam_id_plus_one must fit the padding before fpga_seq_num");
 
 size_t chordMetadata::get_serialized_size() {
     return sizeof(chordMetadataFormat);
@@ -301,6 +308,8 @@ size_t chordMetadata::set_from_bytes(const char* bytes, size_t length) {
 
     if (fmt_data->frame_counter != -1)
         this->set_frame_counter(fmt_data->frame_counter);
+    if (fmt_data->beam_id_plus_one != 0)
+        this->set_beam_id(fmt_data->beam_id_plus_one - 1);
     if (fmt_data->fpga_seq_num != -1)
         this->set_fpga_seq_num(fmt_data->fpga_seq_num);
     if (fmt_data->time_downsampling_fpga != -1)
@@ -321,7 +330,7 @@ size_t chordMetadata::set_from_bytes(const char* bytes, size_t length) {
     offset = fmt_data->offset;
 
     const int nfreq = fmt_data->nfreq;
-    if (fmt_data->coarse_freq[0] != -1)
+    if (fmt_data->coarse_freq[0] != CHORD_META_COARSE_FREQ_UNSET)
         this->set_coarse_freq(
             std::vector<int>(fmt_data->coarse_freq, fmt_data->coarse_freq + nfreq));
     if (fmt_data->freq_upchan_factor[0] != 0)
@@ -382,6 +391,8 @@ size_t chordMetadata::serialize(char* bytes) {
         fmt_data->frame_counter = this->get_frame_counter();
     else
         fmt_data->frame_counter = -1;
+    if (this->has_beam_id())
+        fmt_data->beam_id_plus_one = this->get_beam_id() + 1;
     if (this->has_fpga_seq_num())
         fmt_data->fpga_seq_num = this->get_fpga_seq_num();
     else
@@ -434,7 +445,7 @@ size_t chordMetadata::serialize(char* bytes) {
 
     fmt_data->nfreq = int32_t(nfreq);
     if (coarse_freq.empty())
-        fmt_data->coarse_freq[0] = -1;
+        fmt_data->coarse_freq[0] = CHORD_META_COARSE_FREQ_UNSET;
     else
         std::copy_n(coarse_freq.data(), nfreq, fmt_data->coarse_freq);
     if (!freq_upchan_factor.empty())

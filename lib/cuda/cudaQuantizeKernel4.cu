@@ -69,29 +69,38 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
     // output byte.
     static_assert(chunk_size % 2 == 0);
 
-    using std::fmax, std::isfinite, std::isnan, std::max, std::min, std::sqrt;
+    using std::isfinite, std::max, std::min, std::sqrt;
 
-    // Find the sum and sum-squared of all valid input values, skipping samples that the packet
-    // loss mask marks as invalid. Calculate everything as `float` to avoid overflow.
+    // Find the mean of all valid input values, skipping samples that the packet loss mask marks as
+    // invalid and samples that are not finite. Calculate everything as `float` to avoid overflow.
+    // (Without valid values the mean is nan, and the offset and scale below become zero.)
     int count = 0;
-    float sum = 0, sum2 = 0;
+    float sum = 0;
     for (int i = 0; i < chunk_size; ++i) {
-        if (!pl_mask[i * pl_mask_stride])
-            continue;
         const float x = __half2float(input[i]);
+        if (!pl_mask[i * pl_mask_stride] || !isfinite(x))
+            continue;
         ++count;
         sum += x;
-        sum2 += x * x;
     }
-    // Calculate the mean and corrected standard deviation. (Without valid values the mean is nan,
-    // and the offset and scale below become zero.)
     const float mean = sum / count;
-    const float stddev = sqrt(fmax(0.0f, sum2 / count - mean * mean));
+    // Find the standard deviation, normalized by the number of valid samples, in a second pass.
+    // This avoids the cancellation in `sum(x^2) / count - mean^2` when the mean is much larger
+    // than the standard deviation.
+    float sumd2 = 0;
+    for (int i = 0; i < chunk_size; ++i) {
+        const float x = __half2float(input[i]);
+        if (!pl_mask[i * pl_mask_stride] || !isfinite(x))
+            continue;
+        const float d = x - mean;
+        sumd2 += d * d;
+    }
+    const float stddev = sqrt(sumd2 / count);
     // Calculate offset and scale.
-    // There are 15 possible int4 values since we don't use 0.
+    // There are 15 possible int4 values since we don't use -8 for regular values.
     // Values are reconstructed as `offset + scale * n`, with `int4 n`.
-    // NaN in the input, and samples the packet loss mask marks as invalid, are represented as
-    // `n = -8`.
+    // NaN and infinity in the input, and samples the packet loss mask marks as invalid, are
+    // represented as `n = -8`.
     constexpr int outi_min = -7;
     constexpr int outi_max = +7;
     constexpr float outf_min = outi_min - 0.5f;
@@ -120,9 +129,11 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
     outputf[0] = offseth;
     outputf[1] = scaleh;
 
-    // Recalculate offset and scale from the stored half precision values
+    // Recalculate offset and scale from the stored half precision values. Multiply by the
+    // reciprocal of the scale, as the GPU version does; a zero scale gives y = 0 for all values.
     offset = __half2float(offseth);
     scale = __half2float(scaleh);
+    const float inv_scale = scale == 0 ? 0.0f : 1.0f / scale;
 
     // We encode values as signed 4-bit integers. We combine two 4-bit integers into one byte. The
     // lower 4 bits hold the first value, the upper 4 bits hold the second value.
@@ -131,16 +142,16 @@ void cpu_quantize4_chunk(const __half* __restrict__ const input,
         const float x0 = __half2float(input[i + 0]);
         const float x1 = __half2float(input[i + 1]);
         // Scale
-        const float y0 = scale == 0 ? float(outi_min + outi_max) / 2.0f : (x0 - offset) / scale;
-        const float y1 = scale == 0 ? float(outi_min + outi_max) / 2.0f : (x1 - offset) / scale;
+        const float y0 = (x0 - offset) * inv_scale;
+        const float y1 = (x1 - offset) * inv_scale;
         // Round
         const int j0 = sane_lrint(y0);
         const int j1 = sane_lrint(y1);
-        // Clamp; use -8 for nan and for invalid samples
+        // Clamp; use -8 for nan, infinity, and invalid samples
         const bool valid0 = pl_mask[(i + 0) * pl_mask_stride];
         const bool valid1 = pl_mask[(i + 1) * pl_mask_stride];
-        const int k0 = !valid0 || isnan(x0) ? -8 : max(outi_min, min(outi_max, j0));
-        const int k1 = !valid1 || isnan(x1) ? -8 : max(outi_min, min(outi_max, j1));
+        const int k0 = !valid0 || !isfinite(x0) ? -8 : max(outi_min, min(outi_max, j0));
+        const int k1 = !valid1 || !isfinite(x1) ? -8 : max(outi_min, min(outi_max, j1));
         // Combine
         const kotekan::int4x2_t k01(k0, k1);
         // Store
@@ -161,7 +172,7 @@ __global__ void gpu_quantize4_chunks(
     static_assert(chunk_size >= 0);
     static_assert(chunk_size % (8 * nthreads) == 0);
 
-    using std::fmax, std::isfinite, std::sqrt;
+    using std::isfinite, std::sqrt;
 
     // Calculate array indices and convert to SIMD reference
     const auto input = [&](const int dim1, const int dim2, const int dim3) -> const __half2& {
@@ -192,20 +203,12 @@ __global__ void gpu_quantize4_chunks(
     static_assert(nchunks == nthreads);
     static_assert(chunk_size == 8 * nthreads);
 
-    // The packet loss mask is the same for all beams. Load this thread's 8 values once, and count
-    // the valid values in the chunk; masked samples are skipped when finding the mean and
-    // standard deviation, and are encoded as -8.
+    // The packet loss mask is the same for all beams. Load this thread's 8 values once; masked
+    // and non-finite samples are skipped when finding the mean and standard deviation, and are
+    // encoded as -8.
     bool valid[8];
-    int count = 0;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 8; ++i)
         valid[i] = pl_mask[(dim1 + 8 * thread + i) * pl_mask_stride + dim2];
-        count += valid[i];
-    }
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x01);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x02);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x04);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x08);
-    count += __shfl_sync(0xffffffff, count, thread ^ 0x10);
 
     // We store offset and scale only after finishing the loop over all chunks. Each thread stores
     // one offset/scale pair.
@@ -229,34 +232,59 @@ __global__ void gpu_quantize4_chunks(
         const float x6 = __half2float(__low2half(x67));
         const float x7 = __half2float(__high2half(x67));
 
-        // Skip masked values (which might not be finite)
-        const float v0 = valid[0] ? x0 : 0.0f;
-        const float v1 = valid[1] ? x1 : 0.0f;
-        const float v2 = valid[2] ? x2 : 0.0f;
-        const float v3 = valid[3] ? x3 : 0.0f;
-        const float v4 = valid[4] ? x4 : 0.0f;
-        const float v5 = valid[5] ? x5 : 0.0f;
-        const float v6 = valid[6] ? x6 : 0.0f;
-        const float v7 = valid[7] ? x7 : 0.0f;
+        // Skip masked and non-finite values, and count the remaining ones
+        const bool u0 = valid[0] && isfinite(x0);
+        const bool u1 = valid[1] && isfinite(x1);
+        const bool u2 = valid[2] && isfinite(x2);
+        const bool u3 = valid[3] && isfinite(x3);
+        const bool u4 = valid[4] && isfinite(x4);
+        const bool u5 = valid[5] && isfinite(x5);
+        const bool u6 = valid[6] && isfinite(x6);
+        const bool u7 = valid[7] && isfinite(x7);
+
+        int count = ((u0 + u1) + (u2 + u3)) + ((u4 + u5) + (u6 + u7));
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x01);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x02);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x04);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x08);
+        count += __shfl_sync(0xffffffff, count, thread ^ 0x10);
+
+        const float v0 = u0 ? x0 : 0.0f;
+        const float v1 = u1 ? x1 : 0.0f;
+        const float v2 = u2 ? x2 : 0.0f;
+        const float v3 = u3 ? x3 : 0.0f;
+        const float v4 = u4 ? x4 : 0.0f;
+        const float v5 = u5 ? x5 : 0.0f;
+        const float v6 = u6 ? x6 : 0.0f;
+        const float v7 = u7 ? x7 : 0.0f;
 
         float sum = ((v0 + v1) + (v2 + v3)) + ((v4 + v5) + (v6 + v7));
-        float sum2 = ((v0 * v0 + v1 * v1) + (v2 * v2 + v3 * v3))
-                     + ((v4 * v4 + v5 * v5) + (v6 * v6 + v7 * v7));
-
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x01);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x01);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x02);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x02);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x04);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x04);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x08);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x08);
         sum += __shfl_sync(0xffffffff, sum, thread ^ 0x10);
-        sum2 += __shfl_sync(0xffffffff, sum2, thread ^ 0x10);
-
         // (Without valid values the mean is nan, and the offset and scale below become zero.)
         const float mean = sum / count;
-        const float stddev = sqrt(fmax(0.0f, sum2 / count - mean * mean));
+
+        // Sum the squared deviations from the mean in a second pass. This avoids the cancellation
+        // in `sum(x^2) / count - mean^2` when the mean is much larger than the standard deviation.
+        const float d0 = u0 ? x0 - mean : 0.0f;
+        const float d1 = u1 ? x1 - mean : 0.0f;
+        const float d2 = u2 ? x2 - mean : 0.0f;
+        const float d3 = u3 ? x3 - mean : 0.0f;
+        const float d4 = u4 ? x4 - mean : 0.0f;
+        const float d5 = u5 ? x5 - mean : 0.0f;
+        const float d6 = u6 ? x6 - mean : 0.0f;
+        const float d7 = u7 ? x7 - mean : 0.0f;
+        float sumd2 = ((d0 * d0 + d1 * d1) + (d2 * d2 + d3 * d3))
+                      + ((d4 * d4 + d5 * d5) + (d6 * d6 + d7 * d7));
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x01);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x02);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x04);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x08);
+        sumd2 += __shfl_sync(0xffffffff, sumd2, thread ^ 0x10);
+        const float stddev = sqrt(sumd2 / count);
         constexpr int outi_min = -7;
         constexpr int outi_max = +7;
         constexpr float outf_min = outi_min - 0.5f;
@@ -266,72 +294,37 @@ __global__ void gpu_quantize4_chunks(
         const float offset = mean;
         const float scale = in_range / outf_range;
 
-        // Idea: Add 8 before converting to int, then the result will be positive and we don't need
-        // to mask when combining. Mapping nans will also work naturally. Use a single xor to
-        // subtract 8 again in the end.
-
-        const float inv_offset = -offset / scale;
-        const float inv_scale = 1.0f / scale;
         __half offseth = __float2half_rn(offset);
         __half scaleh = __float2half_rn(scale);
-        __half inv_offseth = __float2half_rn(inv_offset);
-        __half inv_scaleh = __float2half_rn(inv_scale);
 
         // Avoid non-finite numbers
         if (!isfinite(__half2float(offseth)) || !isfinite(__half2float(scaleh))) {
-            // Offset or scale are non-finite
             offseth = __float2half_rn(0.0f);
             scaleh = __float2half_rn(0.0f);
-            inv_offseth = __float2half_rn(0.0f);
-            inv_scaleh = __float2half_rn(0.0f);
-        } else if (!isfinite(__half2float(inv_offseth)) || !isfinite(__half2float(inv_scaleh))) {
-            // Offset and scale are fine, but the inverse scale is non-finite. This means the scale
-            // is too close to zero.
-            scaleh = __float2half_rn(0.0f);
-            inv_offseth = __float2half_rn(0.0f);
-            inv_scaleh = __float2half_rn(0.0f);
         }
 
         if (chunk == thread)
             outf = __halves2half2(offseth, scaleh);
 
-        const __half2 minh = __half2half2(__int2half_rn(outi_min));
-        const __half2 maxh = __half2half2(__int2half_rn(outi_max));
-        const __half2 inv_offseth2 = __half2half2(inv_offseth);
-        const __half2 inv_scaleh2 = __half2half2(inv_scaleh);
-
-        // Note:
-        //     __half2int_rn(+/-0) returns 0.
-        //     __half2int_rn(+Inf) returns INT_MAX = 0x7FFFFFFF.
-        //     __half2int_rn(-Inf) returns INT_MIN = 0x80000000.
-        //     __half2int_rn(NaN)  returns 0.
-        // This is consistent with what we need. There is also no performance penalty.
-
-        const auto half2int = [](const __half x) {
-            if (__hisnan(x))
+        // Quantize in float32 with the stored offset and scale, as the CPU version does.
+        // Multiplying by the reciprocal of the scale is faster than dividing by the scale.
+        const float offsetf = __half2float(offseth);
+        const float scalef = __half2float(scaleh);
+        const float inv_scalef = scalef == 0 ? 0.0f : 1.0f / scalef;
+        const auto quantize = [&](const float x, const bool valid) {
+            if (!valid || !isfinite(x))
                 return -8;
-            return __half2int_rn(x);
+            const float y = (x - offsetf) * inv_scalef;
+            return __float2int_rn(fminf(fmaxf(y, float(outi_min)), float(outi_max)));
         };
-
-        const __half2 y01 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x01, inv_scaleh2, inv_offseth2)));
-        const int i0 = valid[0] ? half2int(__low2half(y01)) : -8;
-        const int i1 = valid[1] ? half2int(__high2half(y01)) : -8;
-
-        const __half2 y23 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x23, inv_scaleh2, inv_offseth2)));
-        const int i2 = valid[2] ? half2int(__low2half(y23)) : -8;
-        const int i3 = valid[3] ? half2int(__high2half(y23)) : -8;
-
-        const __half2 y45 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x45, inv_scaleh2, inv_offseth2)));
-        const int i4 = valid[4] ? half2int(__low2half(y45)) : -8;
-        const int i5 = valid[5] ? half2int(__high2half(y45)) : -8;
-
-        const __half2 y67 =
-            __hmax2_nan(minh, __hmin2_nan(maxh, __hfma2(x67, inv_scaleh2, inv_offseth2)));
-        const int i6 = valid[6] ? half2int(__low2half(y67)) : -8;
-        const int i7 = valid[7] ? half2int(__high2half(y67)) : -8;
+        const int i0 = quantize(x0, valid[0]);
+        const int i1 = quantize(x1, valid[1]);
+        const int i2 = quantize(x2, valid[2]);
+        const int i3 = quantize(x3, valid[3]);
+        const int i4 = quantize(x4, valid[4]);
+        const int i5 = quantize(x5, valid[5]);
+        const int i6 = quantize(x6, valid[6]);
+        const int i7 = quantize(x7, valid[7]);
 
         const std::uint32_t outi =
             (std::uint32_t(i0 & 0x0f) << 0x00) | (std::uint32_t(i1 & 0x0f) << 0x04)

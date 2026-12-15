@@ -4,6 +4,7 @@
 #include "Stage.hpp"             // for Stage
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "Symbol.hpp"            // for Symbol
+#include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
 #include "chordMetadata.hpp"     // for chordMetadata, metadata_is_chord, get_c...
@@ -12,12 +13,13 @@
 #include "prometheusMetrics.hpp" // for Metrics, Gauge
 #include "visUtil.hpp"           // for current_time
 
-#include <algorithm>  // for copy
+#include <algorithm>  // for copy, fill
 #include <array>      // for array
 #include <cassert>    // for assert
-#include <cmath>      // for fmax, fmin, sqrt
+#include <cmath>      // for fmax, fmin, sqrt, cos, sin, fmod, lrint
 #include <cstddef>    // for ptrdiff_t
 #include <cstdint>    // for int64_t, uint8_t
+#include <cstdlib>    // for abs
 #include <cstring>    //
 #include <fmt.hpp>    // for compile_string_to_view
 #include <functional> // for function
@@ -38,6 +40,18 @@
     return state;
 }
 
+/**
+ * @brief Invent CHIME voltages, in place of the DPDK input.
+ *
+ * Fills the buffers `voltage_<f>`, one per frequency. `input_kind` selects the data: `random`,
+ * `pattern`, `memset`, or `tone`. A tone sits on the first element only; all other elements are
+ * zero. `tone_offsets` gives, per frequency, its offset from the coarse channel centre in MHz in
+ * units of the channel width (positive is higher in MHz); an even Nyquist zone conjugates the
+ * signal, so the tone's baseband frequency is the offset times the zone sign.
+ *
+ * With `lost_samples` set, also fills the buffers `lost_samples_<g>`, one per group of 4
+ * frequencies as an iceBoard link group, with no lost samples.
+ */
 class inventVoltageCHIME : public kotekan::Stage {
     const int num_dishes = config.get<int>(unique_name, "num_dishes");
     const int num_polarizations = config.get<int>(unique_name, "num_polarizations");
@@ -47,6 +61,15 @@ class inventVoltageCHIME : public kotekan::Stage {
     const std::string input_kind = config.get<std::string>(unique_name, "input_kind");
     const bool reuse_frames = config.get_default<bool>(unique_name, "reuse_frames", false);
 
+    const std::vector<double> tone_offsets =
+        input_kind == "tone" ? config.get<std::vector<double>>(unique_name, "tone_offsets")
+                             : std::vector<double>();
+    const double tone_amplitude =
+        input_kind == "tone" ? config.get<double>(unique_name, "tone_amplitude") : 0.0;
+
+    const bool lost_samples = config.get_default<bool>(unique_name, "lost_samples", false);
+    static constexpr int frequencies_per_link_group = 4;
+
     const std::vector<int> frequency_channels =
         config.get<std::vector<int>>(unique_name, "frequency_channels");
 
@@ -54,6 +77,7 @@ class inventVoltageCHIME : public kotekan::Stage {
     const int out_frame_every = config.get_default<int>(unique_name, "out_frame_every", 10);
 
     std::vector<Buffer*> buffers;
+    std::vector<Buffer*> lost_samples_buffers;
 
 public:
     inventVoltageCHIME(kotekan::Config& config, const std::string& unique_name,
@@ -75,6 +99,25 @@ public:
                 kotekan::NDArray<kotekan::int4x2_swapped_withoffset_t, 3>::describe(
                     "E", {1, num_times, num_polarizations * num_dishes}, {"F", "T", "E"},
                     {1, 1, 1}));
+        }
+
+        if (input_kind == "tone" && int(tone_offsets.size()) != num_frequencies)
+            FATAL_ERROR("tone_offsets has {:d} entries, but there are {:d} frequencies",
+                        tone_offsets.size(), num_frequencies);
+
+        if (lost_samples) {
+            if (num_frequencies % frequencies_per_link_group != 0)
+                FATAL_ERROR("num_frequencies ({:d}) must be a multiple of {:d} for lost_samples",
+                            num_frequencies, frequencies_per_link_group);
+            for (int group = 0; group < num_frequencies / frequencies_per_link_group; ++group) {
+                Buffer* const buffer = get_buffer("lost_samples_" + std::to_string(group));
+                assert(buffer);
+                lost_samples_buffers.push_back(buffer);
+                buffer->register_producer(unique_name);
+                buffer->require_frame_desc(
+                    kotekan::NDArray<kotekan::GetType_t<kotekan::uint8>, 1>::describe(
+                        "lost_samples", {num_times}, {"T"}, {1}));
+            }
         }
     }
 
@@ -193,6 +236,25 @@ public:
                             ptr[n] = signal;
                     } else if (input_kind == "memset") {
                         std::memset(frame, 0xcc, buffer->frame_size);
+                    } else if (input_kind == "tone") {
+                        const Telescope& tel = Telescope::instance();
+                        const int zone_sign = tel.nyquist_zone() % 2 ? +1 : -1;
+                        const double nu = zone_sign * tone_offsets.at(frequency);
+                        const std::ptrdiff_t num_elements = num_polarizations * num_dishes;
+                        const kotekan::int4x2_swapped_withoffset_t zero(0, 0);
+                        std::fill(frame, frame + num_times * num_elements, zero);
+                        for (int time = 0; time < num_times; ++time) {
+                            const std::int64_t t = std::int64_t(frame_index) * num_times + time;
+                            const double phase = 2 * M_PI * std::fmod(nu * t, 1.0);
+                            const int re = std::lrint(tone_amplitude * std::cos(phase));
+                            const int im = std::lrint(tone_amplitude * std::sin(phase));
+                            if (std::abs(re) > 7 || std::abs(im) > 7)
+                                FATAL_ERROR("tone_amplitude {:g} does not fit into 4 bits",
+                                            tone_amplitude);
+                            // The real part is the high nibble
+                            frame[time * num_elements] =
+                                kotekan::int4x2_swapped_withoffset_t(im, re);
+                        }
                     } else {
                         FATAL_ERROR("Unknown value for `input_kind`: \"{:s}\"", input_kind);
                     }
@@ -202,6 +264,28 @@ public:
                 DEBUG("[{:s}/{:d}] Marking buffer as full...", buffer->buffer_name, frame_index);
                 buffer->mark_frame_full(unique_name, frame_id);
             } // for buffer
+
+            for (int group = 0; group < int(lost_samples_buffers.size()); ++group) {
+                const auto buffer = lost_samples_buffers.at(group);
+                const int frame_id = frame_index % buffer->num_frames;
+                std::uint8_t* const frame = buffer->wait_for_empty_frame(unique_name, frame_id);
+                if (!frame)
+                    return;
+
+                buffer->allocate_new_metadata_object(frame_id);
+                const auto& meta = get_chord_metadata(buffer->get_metadata(frame_id));
+                meta->set_fpga_seq_num(frame_index * num_times);
+                meta->set_from_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
+                meta->set_time_downsampling_fpga(1);
+                const auto first = frequency_channels.begin() + frequencies_per_link_group * group;
+                meta->set_coarse_freq(std::vector<int>(first, first + frequencies_per_link_group));
+                meta->set_freq_upchan_factor(std::vector<int>(frequencies_per_link_group, 1));
+                meta->set_freq_upchan_index(std::vector<int>(frequencies_per_link_group, 0));
+
+                std::memset(frame, 0, buffer->frame_size);
+
+                buffer->mark_frame_full(unique_name, frame_id);
+            } // for group
         } // for frame
     }
 };

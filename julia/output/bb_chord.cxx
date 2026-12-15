@@ -90,7 +90,6 @@ private:
     static constexpr int cuda_number_of_polarizations = 2;
     static constexpr int cuda_number_of_timesamples = 32768;
     static constexpr int cuda_granularity_number_of_timesamples = 8192;
-    static constexpr int cuda_shift_parameter_sigma = 3;
 
     // Kernel compile parameters:
     static constexpr int minthreads = 768;
@@ -100,14 +99,14 @@ private:
     static constexpr int threads_x = 32;
     static constexpr int threads_y = 24;
     static constexpr int blocks = 96;
-    static constexpr int shmem_bytes = 67712;
+    static constexpr int shmem_bytes = 66688;
 
     // Kernel name:
     static constexpr const char* kernel_symbol =
-        "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES4_S5_S5_";
+        "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES2_S5_S5_";
 
     // Kernel arguments:
-    enum class args { T_min, T_max, A, E, s, J, info, log, count };
+    enum class args { T_min, T_max, A, E, S, J, info, log, count };
 
     // T_min: T_min
     static constexpr const char* T_min_quantity = "T_min";
@@ -193,49 +192,52 @@ private:
     static constexpr std::ptrdiff_t E_length = E_strides[E_rank];
     static constexpr std::ptrdiff_t E_length_in_bytes = type_total_bytes(E_type) * E_length;
     //
-    // s: bb_shift_name
-    static constexpr const char* s_quantity = "s";
-    static constexpr kotekan::DataType s_type = kotekan::int32;
-    enum s_indices {
-        s_index_B,
-        s_index_P,
-        s_index_F,
-        s_rank,
+    // S: bb_scale_name
+    static constexpr const char* S_quantity = "S";
+    static constexpr kotekan::DataType S_type = kotekan::int32;
+    enum S_indices {
+        S_index_B,
+        S_index_P,
+        S_index_F,
+        S_index_Tbb,
+        S_rank,
     };
-    static constexpr std::array<const char*, s_rank> s_labels = {
+    static constexpr std::array<const char*, S_rank> S_labels = {
         "B",
         "P",
         "F",
+        "Tbb",
     };
-    static constexpr std::array<std::ptrdiff_t, s_rank> s_lengths = {
+    static constexpr std::array<std::ptrdiff_t, S_rank> S_lengths = {
         96,
         2,
         48,
+        4,
     };
-    static constexpr std::array<std::ptrdiff_t, s_rank> s_dimscalings = {
+    static constexpr std::array<std::ptrdiff_t, S_rank> S_dimscalings = {
+        1,
         1,
         1,
         1,
     };
-    static constexpr auto s_calc_stride = [](int dim) {
+    static constexpr auto S_calc_stride = [](int dim) {
         std::ptrdiff_t str = 1;
         for (int d = 0; d < dim; ++d)
-            str *= s_lengths[d];
+            str *= S_lengths[d];
         return str;
     };
-    static constexpr std::array<std::ptrdiff_t, s_rank + 1> s_strides = {
-        s_calc_stride(s_index_B),
-        s_calc_stride(s_index_P),
-        s_calc_stride(s_index_F),
-        s_calc_stride(s_rank),
+    static constexpr std::array<std::ptrdiff_t, S_rank + 1> S_strides = {
+        S_calc_stride(S_index_B),   S_calc_stride(S_index_P), S_calc_stride(S_index_F),
+        S_calc_stride(S_index_Tbb), S_calc_stride(S_rank),
     };
-    static constexpr std::ptrdiff_t s_length = s_strides[s_rank];
-    static constexpr std::ptrdiff_t s_length_in_bytes = type_total_bytes(s_type) * s_length;
+    static constexpr std::ptrdiff_t S_length = S_strides[S_rank];
+    static constexpr std::ptrdiff_t S_length_in_bytes = type_total_bytes(S_type) * S_length;
     //
     // J: bb_beams_name
     static constexpr const char* J_quantity = "J";
-    static constexpr kotekan::DataType J_type = kotekan::int4x2_swapped_withoffset;
+    static constexpr kotekan::DataType J_type = kotekan::int8;
     enum J_indices {
+        J_index_C,
         J_index_T,
         J_index_P,
         J_index_F,
@@ -244,13 +246,13 @@ private:
         J_rank,
     };
     static constexpr std::array<const char*, J_rank> J_labels = {
-        "T", "P", "F", "B", "Thi",
+        "C", "T", "P", "F", "B", "Thi",
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_lengths = {
-        8192, 2, 48, 96, 1,
+        2, 8192, 2, 48, 96, 1,
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_dimscalings = {
-        1, 1, 1, 1, 8192,
+        1, 1, 1, 1, 1, 8192,
     };
     static constexpr auto J_calc_stride = [](int dim) {
         std::ptrdiff_t str = 1;
@@ -259,8 +261,9 @@ private:
         return str;
     };
     static constexpr std::array<std::ptrdiff_t, J_rank + 1> J_strides = {
-        J_calc_stride(J_index_T), J_calc_stride(J_index_P),   J_calc_stride(J_index_F),
-        J_calc_stride(J_index_B), J_calc_stride(J_index_Thi), J_calc_stride(J_rank),
+        J_calc_stride(J_index_C), J_calc_stride(J_index_T), J_calc_stride(J_index_P),
+        J_calc_stride(J_index_F), J_calc_stride(J_index_B), J_calc_stride(J_index_Thi),
+        J_calc_stride(J_rank),
     };
     static constexpr std::ptrdiff_t J_length = J_strides[J_rank];
     static constexpr std::ptrdiff_t J_length_in_bytes = type_total_bytes(J_type) * J_length;
@@ -340,18 +343,19 @@ private:
     // Kotekan buffer names
     const std::string A_name;
     const std::string E_name;
-    const std::string s_name;
+    const std::string S_name;
     const std::string J_name;
     const std::string info_name;
     const std::string log_name;
 
     // Lifetimes of slowly varying inputs, in FPGA samples
     const std::ptrdiff_t A_lifetime_in_samples;
+    const std::ptrdiff_t S_lifetime_in_samples;
 
     // Buffers
     NDArrayRingBuffer<kotekan::GetType_t<A_type>, A_rank> A_buffer;
     NDArrayRingBuffer<kotekan::GetType_t<E_type>, E_rank> E_buffer;
-    NDArrayBuffer<kotekan::GetType_t<s_type>, s_rank> s_buffer;
+    NDArrayRingBuffer<kotekan::GetType_t<S_type>, S_rank> S_buffer;
     NDArrayBuffer<kotekan::GetType_t<J_type>, J_rank> J_buffer;
     NDArrayBuffer<kotekan::GetType_t<info_type>, info_rank> info_buffer;
     std::vector<kotekan::GetType_t<info_type>> host_info_buffer;
@@ -376,18 +380,19 @@ cudaBasebandBeamformer_chord::cudaBasebandBeamformer_chord(Config& config,
 
     A_name(config.get<std::string>(unique_name, "bb_phase_name")),
     E_name(config.get<std::string>(unique_name, "voltage_name")),
-    s_name(config.get<std::string>(unique_name, "bb_shift_name")),
+    S_name(config.get<std::string>(unique_name, "bb_scale_name")),
     J_name(config.get<std::string>(unique_name, "bb_beams_name")),
     info_name(unique_name + "/gpu_mem_info"), log_name(unique_name + "/gpu_mem_log"),
 
     A_lifetime_in_samples(config.get<std::int64_t>(unique_name, "bb_phase_lifetime_in_samples")),
+    S_lifetime_in_samples(config.get<std::int64_t>(unique_name, "bb_phase_lifetime_in_samples")),
 
     A_buffer(A_name, A_quantity, reverse(A_lengths), reverse(A_labels),
              with_leading_dimscaling(reverse(A_dimscalings), A_lifetime_in_samples), *this),
     E_buffer(E_name, E_quantity, reverse(E_lengths), reverse(E_labels), reverse(E_dimscalings),
              *this),
-    s_buffer(s_name, s_quantity, reverse(s_lengths), reverse(s_labels), reverse(s_dimscalings),
-             *this, buffer_type_t::do_once),
+    S_buffer(S_name, S_quantity, reverse(S_lengths), reverse(S_labels),
+             with_leading_dimscaling(reverse(S_dimscalings), S_lifetime_in_samples), *this),
     J_buffer(J_name, J_quantity, reverse(J_lengths), reverse(J_labels), reverse(J_dimscalings),
              *this),
     info_buffer(info_name, info_quantity, reverse(info_lengths), reverse(info_labels),
@@ -406,7 +411,7 @@ cudaBasebandBeamformer_chord::cudaBasebandBeamformer_chord(Config& config,
 
     A_buffer.register_consumer();
     E_buffer.register_consumer();
-    s_buffer.register_consumer();
+    S_buffer.register_consumer();
     J_buffer.register_producer();
     register_gpu_buffer_user(
         {.name = info_name, .is_array = true, .does_read = true, .does_write = true});
@@ -423,6 +428,13 @@ cudaBasebandBeamformer_chord::cudaBasebandBeamformer_chord(Config& config,
             FATAL_ERROR("bb_phase_lifetime_in_samples {:d} must be a positive multiple of the "
                         "processing cadence of {:d} time samples",
                         A_lifetime_in_samples, T_read_max);
+    }
+    {
+        const std::ptrdiff_t T_read_max = E_buffer.get_ndarray().extent(0) / 4;
+        if (S_lifetime_in_samples <= 0 || S_lifetime_in_samples % T_read_max != 0)
+            FATAL_ERROR("bb_phase_lifetime_in_samples {:d} must be a positive multiple of the "
+                        "processing cadence of {:d} time samples",
+                        S_lifetime_in_samples, T_read_max);
     }
 
     set_command_type(gpuCommandType::KERNEL);
@@ -496,6 +508,33 @@ int cudaBasebandBeamformer_chord::wait_on_precondition() {
               gpu_frame_id, element, last_use ? " (last use)" : "");
         assert(A_buffer.get_read_valid().begin() == element);
     }
+    {
+        const std::ptrdiff_t T_begin = E_buffer.get_read_valid().begin();
+        const std::ptrdiff_t T_end = E_buffer.get_read_valid().end();
+        const std::ptrdiff_t element = kotekan::div(T_begin, S_lifetime_in_samples);
+        const std::ptrdiff_t lifetime_end = (element + 1) * S_lifetime_in_samples;
+        // The constructor checks the cadences against each other; a short read (a starved
+        // voltage ring buffer) can still push a window across a boundary.
+        if (T_end > lifetime_end)
+            FATAL_ERROR("voltage samples [{:d},{:d}) straddle the end {:d} of S "
+                        "element {:d}; bb_phase_lifetime_in_samples {:d} and the voltage stream "
+                        "are not aligned",
+                        T_begin, T_end, lifetime_end, element, S_lifetime_in_samples);
+        const bool last_use = T_end == lifetime_end;
+        DEBUG("Waiting for S input ringbuffer data for frame {:d}...", gpu_frame_id);
+        const int errcode =
+            S_buffer.wait_and_claim_readable([&](const std::ptrdiff_t available_elements) {
+                if (available_elements < 1)
+                    return read_descriptor_t{.claimed = 0, .read = 0};
+                return read_descriptor_t{.claimed = last_use ? 1 : 0, .read = 1};
+            });
+        if (errcode < 0)
+            return errcode;
+        DEBUG("Done waiting for S input ringbuffer data for frame {:d}; "
+              "using element {:d}{:s}",
+              gpu_frame_id, element, last_use ? " (last use)" : "");
+        assert(S_buffer.get_read_valid().begin() == element);
+    }
 
     return 0;
 }
@@ -507,14 +546,14 @@ cudaEvent_t cudaBasebandBeamformer_chord::execute(cudaPipelineState& /*pipestate
 
     void* const A_memory = A_buffer.get_ndarray().data();
     void* const E_memory = E_buffer.get_ndarray().data();
-    void* const s_memory = s_buffer.get_ndarray().data();
+    void* const S_memory = S_buffer.get_ndarray().data();
     void* const J_memory = J_buffer.get_ndarray().data();
     void* const info_memory = info_buffer.get_ndarray().data();
     void* const log_memory = log_buffer.get_ndarray().data();
 
     A_buffer.check_metadata();
     E_buffer.check_metadata();
-    s_buffer.check_metadata();
+    S_buffer.check_metadata();
     J_buffer.set_metadata(E_buffer.get_metadata());
 
     const char* exc_arg = "exception";
@@ -522,12 +561,12 @@ cudaEvent_t cudaBasebandBeamformer_chord::execute(cudaPipelineState& /*pipestate
     std::int32_t T_max_arg;
     array_desc A_arg(A_memory, A_length_in_bytes);
     array_desc E_arg(E_memory, E_length_in_bytes);
-    array_desc s_arg(s_memory, s_length_in_bytes);
+    array_desc S_arg(S_memory, S_length_in_bytes);
     array_desc J_arg(J_memory, J_length_in_bytes);
     array_desc info_arg(info_memory, info_length_in_bytes);
     array_desc log_arg(log_memory, log_length_in_bytes);
     void* args[] = {
-        &exc_arg, &T_min_arg, &T_max_arg, &A_arg, &E_arg, &s_arg, &J_arg, &info_arg, &log_arg,
+        &exc_arg, &T_min_arg, &T_max_arg, &A_arg, &E_arg, &S_arg, &J_arg, &info_arg, &log_arg,
     };
 
     // Set E_memory to beginning of input ring buffer
@@ -540,6 +579,13 @@ cudaEvent_t cudaBasebandBeamformer_chord::execute(cudaPipelineState& /*pipestate
         A_arg = array_desc(A_buffer.get_ndarray().data()
                                + A_buffer.get_ndarray().stride(0) * (element % ring_length),
                            A_length_in_bytes / ring_length);
+    }
+    {
+        const std::ptrdiff_t ring_length = S_buffer.get_ndarray().extent(0);
+        const std::ptrdiff_t element = S_buffer.get_read_valid().begin();
+        S_arg = array_desc(S_buffer.get_ndarray().data()
+                               + S_buffer.get_ndarray().stride(0) * (element % ring_length),
+                           S_length_in_bytes / ring_length);
     }
 
     // Ringbuffer size
@@ -587,12 +633,19 @@ cudaEvent_t cudaBasebandBeamformer_chord::execute(cudaPipelineState& /*pipestate
                         "voltage buffer E begins at {:d}; kernel BasebandBeamformer_chord requires "
                         "them to be aligned",
                         A_buffer.get_metadata()->get_fpga_seq_num(), E_meta->get_fpga_seq_num());
+        // A misaligned slowly varying input would be applied to the wrong samples,
+        // silently corrupting the output, so check this on every frame.
+        if (S_buffer.get_metadata()->get_fpga_seq_num() != E_meta->get_fpga_seq_num())
+            FATAL_ERROR("Buffer S begins at FPGA sequence number {:d}, but the "
+                        "voltage buffer E begins at {:d}; kernel BasebandBeamformer_chord requires "
+                        "them to be aligned",
+                        S_buffer.get_metadata()->get_fpga_seq_num(), E_meta->get_fpga_seq_num());
     }
 
     // Copy inputs to device memory
 
     if (poison_buffers) {
-        J_buffer.set_to_poison(0x00);
+        J_buffer.set_to_poison(0x80);
         info_buffer.set_to_poison(0xff);
         log_buffer.set_to_poison(0xff);
 
@@ -670,7 +723,7 @@ cudaEvent_t cudaBasebandBeamformer_chord::execute(cudaPipelineState& /*pipestate
                      val, i);
         }
 
-        J_buffer.check_for_poison(0x00);
+        J_buffer.check_for_poison(0x80);
     } // if (poison_buffers)
 
     return record_end_event();
@@ -680,6 +733,7 @@ void cudaBasebandBeamformer_chord::finalize_frame() {
     // Advance the input ring buffers
     E_buffer.finish_read();
     A_buffer.finish_read();
+    S_buffer.finish_read();
 
     cudaCommand::finalize_frame();
 }

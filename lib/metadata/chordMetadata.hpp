@@ -34,6 +34,13 @@
 // Maximum number of frequencies in metadata array
 const int CHORD_META_MAX_FREQ = 12288;
 
+// The first entry of coarse_freq in the serialized metadata when the array is unset
+const int CHORD_META_COARSE_FREQ_UNSET = -1;
+
+// An entry of coarse_freq that names no frequency. An array of these is still set, which an
+// array that starts with CHORD_META_COARSE_FREQ_UNSET is not after it has been serialized.
+const int CHORD_META_COARSE_FREQ_UNUSED = -2;
+
 // Maximum number of dimensions for arrays
 const int CHORD_META_MAX_DIM = 10;
 static_assert(CHORD_META_MAX_DIM == int(kotekan::GenericNDArray::max_rank),
@@ -296,6 +303,22 @@ public:
     int get_frame_counter() const {
         std::lock_guard<std::mutex> lock(this->lock);
         return metadata.at(jsonMetadata::FRAME_COUNTER).template get<int>();
+    }
+
+    /// The beam of a frame that holds a single beam: its index along the beam axis upstream
+    void set_beam_id(const int beam_id) {
+        std::lock_guard<std::mutex> lock(this->lock);
+        metadata[jsonMetadata::BEAM_ID] = beam_id;
+    }
+
+    bool has_beam_id() const {
+        std::lock_guard<std::mutex> lock(this->lock);
+        return metadata.contains(jsonMetadata::BEAM_ID);
+    }
+
+    int get_beam_id() const {
+        std::lock_guard<std::mutex> lock(this->lock);
+        return metadata.at(jsonMetadata::BEAM_ID).template get<int>();
     }
 
     bool has_nfreq() const {

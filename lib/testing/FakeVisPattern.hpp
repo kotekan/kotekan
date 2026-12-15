@@ -127,7 +127,7 @@ public:
  *
  * Fill the real part with the index of feed i and the imaginary part with
  * the index of j. Each frame is marked as missing two samples of data, one
- * of which is RFI.
+ * of which is RFI. N2 frames also count 3 variance pairs.
  *
  **/
 // TODO: merge with FillIJPattern
@@ -282,6 +282,9 @@ private:
 
 /**
  * @brief Fill with an ideal point source, with very simple beam model and noise.
+ *
+ * In an even Nyquist zone the source's visibilities are conjugated, as the sampling conjugates the
+ * voltages (see Telescope::nyquist_zone).
  *
  * @conf    ra          double, CIRS Right Ascension in degrees for the source.
  * @conf    dec         double, CIRS Declination in degrees for the source.

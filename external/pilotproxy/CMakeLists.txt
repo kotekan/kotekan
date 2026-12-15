@@ -1,11 +1,6 @@
 # Kotekan build glue; VENDOR.json identifies the unmodified detector sources.
 project(pilotproxy CXX CUDA)
 
-# Match lib/cuda's default; an explicit cache setting takes precedence.
-if(NOT CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES 86)
-endif()
-
 # The core fixes its window length at compile time, so build it for 64 (CHORD) and 128 (CHIME)
 # samples per window; pilotproxy_core.hpp selects one at run time. Each build renames the core's C
 # functions so that both link into one library. Without NDEBUG the core synchronizes its stream
@@ -30,6 +25,11 @@ set(PILOTPROXY_C_FUNCTIONS
     PilotProxy_Supports_FusedFineMask
     PilotProxy_Compute_FusedFineMaskWithSupport_U64
     PilotProxy_Supports_FusedFineMaskWithSupport
+    PilotProxy_Compute_FusedFineMaskV2_U64
+    PilotProxy_Compute_FusedFineMaskV2WithSupport_U64
+    PilotProxy_Supports_FusedFineMaskV2
+    PilotProxy_Compute_FineStatV3_U64
+    PilotProxy_Supports_FineStatV3
     PilotProxy_GetFineSpecs
     pilotproxy_ref_sign_extend_i4
     pilotproxy_ref_unpack_complex_i4

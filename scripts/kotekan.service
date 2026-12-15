@@ -11,13 +11,15 @@ Type=simple
 User=kotekan
 Group=kotekan
 LimitMEMLOCK=infinity
+# BasebandWriter keeps a file open per event and frequency.
+LimitNOFILE=524288
 Restart=always
 RestartSec=10
+StateDirectory=kotekan
 WorkingDirectory=/var/lib/kotekan
 TimeoutStopSec=60
 KillSignal=SIGTERM
 ExecStart=/usr/local/bin/kotekan
-PIDFile=/var/run/kotekan.pid
 UMask=002
 
 [Install]

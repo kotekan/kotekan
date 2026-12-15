@@ -40,8 +40,8 @@ using kotekan::mod;
  * @brief cudaCommand quantizing the FRB2 beams to 4 bits.
  *
  * The beams are quantized in chunks, each with its own offset and scale. Samples that the packet
- * loss mask `gpu_mem_pl_mask` marks as invalid are skipped when choosing the offset and scale,
- * and are encoded as -8, the code that also represents nan. The mask is the ring buffer written by
+ * loss mask `gpu_mem_pl_mask` marks as invalid, nan, and infinity are skipped when choosing the
+ * offset and scale, and are encoded as -8. The mask is the ring buffer written by
  * `cudaPLMaskFRB1`; each frame reads `num_times` of its samples, as `cudaFRBBeamReformer` reads the
  * FRB1 beams.
  *
@@ -222,10 +222,14 @@ cudaEvent_t cudaQuantize4::execute(cudaPipelineState&, const std::vector<cudaEve
                     "begins at {:d}",
                     _gpu_mem_pl_mask, pl_mask_fpga_seq_num, _gpu_mem_input,
                     input_meta->get_fpga_seq_num());
+    // Each getter copies the whole vector, so fetch them once
+    const std::vector<int> pl_mask_coarse_freq = pl_mask_meta->get_coarse_freq();
+    const std::vector<int> pl_mask_freq_upchan_index = pl_mask_meta->get_freq_upchan_index();
+    const std::vector<int> input_coarse_freq = input_meta->get_coarse_freq();
+    const std::vector<int> input_freq_upchan_index = input_meta->get_freq_upchan_index();
     for (int freq = 0; freq < _num_frequencies; ++freq)
-        if (pl_mask_meta->get_coarse_freq().at(freq) != input_meta->get_coarse_freq().at(freq)
-            || pl_mask_meta->get_freq_upchan_index().at(freq)
-                   != input_meta->get_freq_upchan_index().at(freq))
+        if (pl_mask_coarse_freq.at(freq) != input_coarse_freq.at(freq)
+            || pl_mask_freq_upchan_index.at(freq) != input_freq_upchan_index.at(freq))
             FATAL_ERROR("The packet loss mask {:s} and the input {:s} describe different "
                         "frequencies at index {:d}",
                         _gpu_mem_pl_mask, _gpu_mem_input, freq);

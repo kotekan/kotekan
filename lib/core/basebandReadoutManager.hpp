@@ -87,7 +87,7 @@ struct basebandDumpStatus {
  */
 struct basebandDumpData {
     /// Indicates the reason why data could not be read, if it is not `Ok`
-    enum class Status { Ok, TooLong, Late, ReserveFailed, Cancelled };
+    enum class Status { Ok, TooLong, Late, TooEarly, ReserveFailed, Cancelled };
 
     /// Constructor used to indicate error
     basebandDumpData(Status);

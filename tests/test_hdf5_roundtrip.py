@@ -347,6 +347,18 @@ def test_roundtrip(tmpdir_factory, case_name, single_file):
     _replay(tmpdir, case, single_file)
 
 
+def test_acq_dir_keeps_each_run(tmpdir_factory):
+    """With acq_dir, a second run writes a new directory instead of overwriting the first."""
+    case = CASES["int8_random"]
+    tmpdir = tmpdir_factory.mktemp("hdf5_acq_dir")
+    for _ in range(2):
+        _siphon(tmpdir, case, False, write_extra=dict(acq_dir=True))
+    runs = sorted(glob.glob(os.path.join(str(tmpdir), "acq_*")))
+    assert len(runs) == 2
+    for run in runs:
+        _check_files(run, case, False)
+
+
 def test_singlefile_missing_input_is_fatal(tmpdir_factory):
     case = CASES["int8_random"]
     tmpdir = tmpdir_factory.mktemp("hdf5_roundtrip_missing")
@@ -603,6 +615,34 @@ def test_multiframe_ramp(tmpdir_factory):
     _check_files(tmpdir, case, False, frames_per_file=3)
 
 
+def test_multiframe_singleton_time_axis(tmpdir_factory):
+    """One time sample per frame supports the existing multi-frame writer and reader."""
+    case = _variant(
+        CASES["int8_random"],
+        gen=dict(
+            array_shape=[1, 4, 8],
+            dim_name=["T", "F", "D"],
+            dim_scaling=[256, 1, 1],
+            meta_time_downsample_factor=256,
+        ),
+        buf=dict(extents=[1, 4, 8], dimnames=["T", "F", "D"], dimscalings=[256, 1, 1]),
+    )
+    stacked = tmpdir_factory.mktemp("hdf5_singleton_time_axis")
+    perframe = tmpdir_factory.mktemp("hdf5_singleton_time_axis_perframe")
+    _siphon(stacked, case, False, frames_per_file=3)
+    _siphon(perframe, case, False)
+    _check_files(stacked, case, False, frames_per_file=3)
+    for start in range(0, NUM_FRAMES, 3):
+        with h5py.File(str(stacked.join(f"{FILE_NAME}.{start:08d}.h5")), "r") as f:
+            for k in range(3):
+                name = f"{FILE_NAME}.{start + k:08d}.h5"
+                with h5py.File(str(perframe.join(name)), "r") as g:
+                    np.testing.assert_array_equal(f[FILE_NAME][k], g[FILE_NAME][0])
+    single = tmpdir_factory.mktemp("hdf5_singleton_time_axis_singlefile")
+    _siphon(single, case, True)
+    _replay(single, case, True)
+
+
 def test_voltage_reader_roundtrip(tmpdir_factory):
     """hdf5FileReadSingleFile replays a single-file voltage dump.
 
@@ -640,3 +680,47 @@ def test_voltage_reader_roundtrip(tmpdir_factory):
         {"regen": _generator(case, "regen_buf"), "read": read, "check": check},
         {},
     ).run()
+
+
+def test_n2_frame_counts_are_root_attributes(tmpdir_factory):
+    """Per-frame N2 files carry the frame's counts as root attributes."""
+    tmpdir = tmpdir_factory.mktemp("hdf5_n2_counts")
+    t0_ns = 1_700_000_000 * 10**9
+    eop = dict(delta_UT1_inst=0.0, xp_as=0.0, yp_as=0.0)
+    global_config = {
+        "num_ev": 2,
+        "telescope": {
+            "name": "CHORDTelescope",
+            "require_gps": False,
+            "origin_itrs_lat_deg": 49.3,
+            "origin_itrs_lon_deg": -119.6,
+            "grid_x_axis": [1, 0, 0],
+            "grid_y_axis": [0, 1, 0],
+            "dish_elev_axis": [1, 0, 0],
+            "dish_vert_axis": [0, 0, 1],
+            "dish_coelev_deg": 0.0,
+            "dish_grid_size_x": 22,
+            "dish_grid_size_y": 24,
+            "eop_updatable_config": "/earth_rotation_data",
+            "dish_inputs": [],
+        },
+        "earth_rotation_data": {
+            "kotekan_update_endpoint": "json",
+            "earth_orientation_parameter_table": [
+                dict(eop, t_inst_ns=t0_ns - 1000 * 10**9),
+                dict(eop, t_inst_ns=t0_ns + 1000 * 10**9),
+            ],
+        },
+        "gps_time": {"frame0_nano": t0_ns},
+    }
+    write = dict(
+        base_dir=str(tmpdir), file_name=FILE_NAME, prefix_hostname=False, max_frames=1
+    )
+    fake = runner.FakeN2Buffer(
+        mode="fill_ij_missing", num_frames=1, cadence=1.0, start_time=t0_ns // 10**9
+    )
+    runner.KotekanStageTester("hdf5FileWrite", write, fake, None, global_config).run()
+    (path,) = glob.glob(os.path.join(str(tmpdir), FILE_NAME + ".*.h5"))
+    with h5py.File(path, "r") as f:
+        assert f.attrs["n_rfi_fpga_ticks"] == 1
+        assert f.attrs["n_usable_variance_pairs"] == 3
