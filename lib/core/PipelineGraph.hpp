@@ -74,7 +74,7 @@ enum class GraphCategory {
     Compute,  ///< a stage doing work on the CPU
     Gpu,      ///< a stage driving a GPU, and the commands it runs
     Io,       ///< a stage moving data off (or onto) this machine
-    Memory,   ///< memory private to a device, not a kotekan buffer
+    Memory,   ///< device memory, including GPU rings
     Endpoint, ///< the far end of an I/O stage: a socket, a port, a file
 };
 
@@ -123,8 +123,7 @@ std::string leaf_name(const std::string& unique_name);
  *
  * Only the GPU stage types are named exactly; everything else is matched on
  * substrings, so a new network or file stage is categorised without having to
- * be listed here. This only picks a colour -- being wrong costs nothing but a
- * misleading shade.
+ * be listed here.
  *
  * @param stage_type The `kotekan_stage` type name from the config.
  */
@@ -134,9 +133,8 @@ GraphCategory stage_category(const std::string& stage_type);
  * @brief A node in the pipeline graph.
  *
  * A node is identified by @c id, which must be unique across the whole graph
- * (it is what edges refer to).  Everything else is presentation: @c label_lines
- * are plain text and are escaped and joined into a single multi-line label at
- * render time, so callers never build markup themselves.
+ * (it is what edges refer to). At render time the graph escapes the plain
+ * text in @c label_lines and joins the lines into a single label.
  */
 struct GraphNode {
     /// Unique identifier; edges refer to nodes by this string.
@@ -151,6 +149,9 @@ struct GraphNode {
     /// Graphviz node attributes (shape, style, color, ...) other than the label.
     std::map<std::string, std::string> attrs;
 
+    /// What this node represents, independent of its Graphviz styling.
+    GraphCategory category = GraphCategory::Compute;
+
     /// For a buffer: the fraction of its capacity holding data not yet read,
     /// from 0 to 1. NaN when unknown or not asked for.
     double occupancy = std::numeric_limits<double>::quiet_NaN();
@@ -162,7 +163,7 @@ struct GraphNode {
     GraphNode& set_attr(const std::string& key, const std::string& value);
 
     /**
-     * @brief Applies a category's shape and colours to this node.
+     * @brief Sets the node category and applies its shape and colours.
      *
      * Every contributor styles its nodes through this, so a category looks the
      * same wherever in the pipeline it is drawn.
@@ -383,13 +384,12 @@ public:
     /**
      * @brief Renders one device's memory and the commands using it as an SVG.
      *
-     * Rows are the device's memory: the nodes in @p device_cluster, or in a
-     * cluster directly under it, filled with the GraphCategory::Memory colour.
-     * Columns are the other nodes there with a data edge (any edge but the
-     * dotted execution-order ones), ordered so that a column comes after every
-     * column writing a row it reads. A column marks the rows it reads (hollow)
+     * Rows are GraphCategory::Memory nodes in @p device_cluster or its
+     * descendants. Columns are GraphCategory::Gpu nodes with a data edge
+     * (any edge except dotted execution-order edges). Each column comes after
+     * the writers of the rows it reads. It marks the rows it reads (hollow)
      * and writes (filled), and runs to the host band above or below for an edge
-     * to a node outside the device. A row with an @c occupancy gets a gauge.
+     * to a host buffer. A row with an @c occupancy gets a gauge.
      *
      * @return The SVG document, or an empty string if @p device_cluster has
      *         no columns.

@@ -408,7 +408,7 @@ void gpuProcess::add_graph_details(kotekan::PipelineGraph& graph) const {
         node.add_line(kind);
         // What this step of the pipeline costs on the device. The instances of a
         // command share one tracker, so the first one has the whole picture.
-        const double seconds = command[0]->excute_time->get_avg();
+        const double seconds = graph.options.runtime ? command[0]->excute_time->get_avg() : 0.0;
         if (!std::isnan(seconds) && seconds > 0.0) {
             std::string timing = fmt::format(fmt("{:.3g} ms"), seconds * 1e3);
             if (frame_arrival_period > 0.0)
@@ -464,8 +464,9 @@ void gpuProcess::add_graph_details(kotekan::PipelineGraph& graph) const {
             if (std::find(ring.label_lines.begin(), ring.label_lines.end(), region)
                 == ring.label_lines.end()) {
                 ring.add_line(region);
-                ring.set_attr("fillcolor",
-                              kotekan::graph_style(kotekan::GraphCategory::Memory).fill);
+                // Keep the host ring's shape and state outline.
+                ring.category = kotekan::GraphCategory::Memory;
+                ring.set_attr("fillcolor", kotekan::graph_style(ring.category).fill);
             }
             drawn_as_ring.insert(buffer_name);
             continue;

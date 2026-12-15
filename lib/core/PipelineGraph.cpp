@@ -109,6 +109,7 @@ GraphCategory stage_category(const std::string& stage_type) {
 }
 
 GraphNode& GraphNode::set_category(GraphCategory category) {
+    this->category = category;
     const GraphStyle style = graph_style(category);
     switch (category) {
         case GraphCategory::Memory:
@@ -311,7 +312,7 @@ void PipelineGraph::add_legend() {
         {"compute", GraphCategory::Compute, "stage on the CPU"},
         {"gpu", GraphCategory::Gpu, "GPU stage and its commands"},
         {"io", GraphCategory::Io, "stage moving data on or off this machine"},
-        {"memory", GraphCategory::Memory, "device memory (not a kotekan buffer)"},
+        {"memory", GraphCategory::Memory, "device memory, including GPU rings"},
         {"endpoint", GraphCategory::Endpoint, "the far end: a socket, a port, a file"},
     };
     for (const auto& entry : entries) {
@@ -470,7 +471,7 @@ struct DeviceLink {
 };
 
 struct PipelineGraph::DeviceLayout {
-    /// Every node the table stands for: the rows, and the nodes in the stage boxes.
+    /// The memory, GPU stages and commands represented by the table.
     std::set<std::string> nodes;
     /// The other nodes in the device box, such as a host buffer between two of its
     /// stages; they are drawn beside the table.
@@ -646,10 +647,6 @@ nlohmann::json PipelineGraph::to_json() const {
 
 PipelineGraph::DeviceLayout PipelineGraph::device_layout(const std::string& device_cluster) const {
     DeviceLayout layout;
-    std::set<std::string> stage_clusters;
-    for (const auto& cluster : _clusters)
-        if (cluster.parent == device_cluster)
-            stage_clusters.insert(cluster.id);
     // Every cluster under the device; the set only grows, so a parent loop ends it.
     std::set<std::string> device_clusters = {device_cluster};
     for (bool grew = true; grew;) {
@@ -659,18 +656,16 @@ PipelineGraph::DeviceLayout PipelineGraph::device_layout(const std::string& devi
                 grew |= device_clusters.insert(cluster.id).second;
     }
 
-    const std::string memory_fill = graph_style(GraphCategory::Memory).fill;
     std::vector<const GraphNode*> rows;
     std::map<std::string, size_t> row_of;
     for (const auto& node : _nodes) {
         if (!device_clusters.count(node.cluster))
             continue;
-        auto fill = node.attrs.find("fillcolor");
-        if (fill != node.attrs.end() && fill->second == memory_fill) {
+        if (node.category == GraphCategory::Memory) {
             layout.nodes.insert(node.id);
             row_of[node.id] = rows.size();
             rows.push_back(&node);
-        } else if (stage_clusters.count(node.cluster)) {
+        } else if (node.category == GraphCategory::Gpu) {
             layout.nodes.insert(node.id);
         } else {
             layout.loose.push_back(&node);
@@ -827,7 +822,8 @@ std::string PipelineGraph::to_device_svg(const std::string& device_cluster) cons
     for (const GraphNode* row : rows) {
         left = std::max(
             left, 24 + text_width(row->label_lines.empty() ? row->id : row->label_lines[0], 11));
-        left = std::max(left, 24 + text_width(row->label_lines.back(), 9));
+        if (row->label_lines.size() > 1)
+            left = std::max(left, 24 + text_width(row->label_lines.back(), 9));
     }
 
     const double top = 30 + 0.82 * label_width;
@@ -1054,7 +1050,6 @@ static std::string line_cell(int width, const char* mark, const std::string& mar
 std::string PipelineGraph::device_table(const DeviceLayout& layout,
                                         const std::string& title) const {
     const std::string gpu_line = graph_style(GraphCategory::Gpu).line;
-    const std::string gpu_fill = graph_style(GraphCategory::Gpu).fill;
     const std::string memory_line = graph_style(GraphCategory::Memory).line;
     const std::string host_line = graph_style(GraphCategory::Buffer).line;
     const size_t width = layout.rows.size() + 2;
@@ -1167,9 +1162,7 @@ std::string PipelineGraph::device_table(const DeviceLayout& layout,
 
         // A command's third line, when it has one, is its time on the device.
         std::string timing;
-        auto fill = column.node->attrs.find("fillcolor");
-        if (fill != column.node->attrs.end() && fill->second == gpu_fill
-            && column.node->label_lines.size() > 2)
+        if (column.node->label_lines.size() > 2)
             timing = " · " + column.node->label_lines[2];
 
         html += fmt::format(fmt("<TR><TD PORT=\"in{:d}\" ALIGN=\"LEFT\"><FONT COLOR=\"{:s}\">"
@@ -1208,7 +1201,7 @@ std::string PipelineGraph::device_table(const DeviceLayout& layout,
         const int lo = (int)std::min(link.from, link.to), hi = (int)std::max(link.from, link.to);
         html += fmt::format(fmt("<TR><TD ALIGN=\"LEFT\"><FONT POINT-SIZE=\"9\" COLOR=\"{:s}\">"
                                 "{:s}</FONT></TD>"),
-                            ink, escape_html(link.edge->label));
+                            ink, link.edge->label.empty() ? " " : escape_html(link.edge->label));
         for (int r = 0; r < regions; r++)
             html += line_cell(widths[r], r == lo || r == hi ? "◆" : nullptr, ink, false, false,
                               lo < r && r <= hi, lo <= r && r < hi, memory_line, ink);
