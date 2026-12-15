@@ -1,4 +1,7 @@
-# X-engine integration test validation
+# X-engine integration tests
+
+The Level 1 and 2 sections record validation results. The
+[Level 4 plan](#level-4-planned-astronomy-tests) describes the proposed tests for review.
 
 ## Level 1
 
@@ -66,3 +69,57 @@ and the Boost `sky_tone_phase` case passed.
   switch on each telescope. The pathfinder resolves the rotation over
   five bins on either side of the switch. Its uncertainty in a single
   bin is 0.57 of the change.
+
+## Level 4. Planned astronomy tests
+
+These tests are proposals for review. None has a runner entry or validation results yet.
+Use the same build, Jinja templates, generators, readers and Python checks as Levels 1 and 2.
+Each astronomy test runs one X-engine node. Choose its coarse channels for the signal under
+test and keep the number of local slots in each band. Recover the source parameters from the
+written products. T21 also proposes separate receiver tests.
+
+| Test | Telescopes | What to recover |
+| --- | --- | --- |
+| [T16. Frequency boundaries](T16-frequency-boundaries.md) | All | Relative gain, phase, delay, arrival time and fluence across changes of resolution |
+| [T17. Pulsars](T17-pulsars.md) | All | Period, profile, polarization and rotation measure from tracking BB voltages |
+| [T18. FRBs](T18-frbs.md) | All | Dispersion measure, arrival time, width and fluence from FRB3 and FRB2 |
+| [T19. H I emission](T19-hi-emission.md) | All | Source structure and line profiles from N2, including fine channels on the pathfinder |
+| [T20. H I absorption](T20-hi-absorption.md) | CHIME | Absorption lines in the hyperfine beams (HFB) |
+| [T21. Long runs](T21-long-runs.md) | All | Continuity at production cadences, sustained rate on the pathfinder and receiver file changes |
+
+### Shared setup
+
+- Start with [T0](T0-inputs.md) and T16 on the pathfinder. Extend `testSkySignal` in C++
+  for time-dependent spectra and polarization. Apply delays, the four-tap sinc-Hamming
+  F-engine filter and receiver noise before int4 rounding. Use a fixed seed and
+  `noise_period_frames: 0`. Keep the independent RadioTelescopeFEngine.jl input in
+  [T12](T12-loading.md).
+- Predict the signal independently in Python. In T0 check the input spectrum, covariance,
+  pulse times and continuity across overlap-add blocks and FPGA frames. Record the source
+  parameters, seed, rendered config and build revisions. Repeat the relevant Level 1 and 2
+  checks on the same build before interpreting an astronomy result.
+- Use [#1968](https://github.com/kotekan/kotekan/pull/1968) for the shared CHIME U=128 PFB,
+  [#1976](https://github.com/kotekan/kotekan/pull/1976) for grouped FRB1 frequencies and
+  direct U=1 on CHORD and the pathfinder, and [#1980](https://github.com/kotekan/kotekan/pull/1980)
+  for the additional pathfinder U=8 N2 output. Keep the CHIME setup from
+  [#2002](https://github.com/kotekan/kotekan/pull/2002), the tracking changes from
+  [#2019](https://github.com/kotekan/kotekan/pull/2019) and the 464-channel pathfinder
+  BB kernel used for Level 2.
+- Add the second N2 chain to the shared pathfinder template. Select each accumulator by
+  output buffer and give both the same time bins and fringe stopping. Extend the common
+  N2 reader to handle one file per frame for both streams, including the fine-channel
+  metadata in T19. T21 exercises the production writers separately.
+
+### Acceptance criteria
+
+Check counts, shapes, channel IDs, order, beam IDs, masks and FPGA intervals exactly
+before fitting the data. Apply the existing rounding bounds from T11–T15 where relevant.
+For each family of n statistical comparisons, require every residual to lie within
+`kit.sigma_threshold(n)` standard errors of zero. Estimate errors from independent
+realizations or disjoint blocks longer than the correlation time. Include the covariance
+of measurements that share samples, a source or a noise realization.
+
+Choose the injected flux and duration before the validation runs. Require the injected
+signal to be detectable at the same threshold and test the corresponding null model on
+control data. Record the flux and all residuals, including failed fits. Verify the
+sensitivity of each check with the deliberate errors described in its test plan.

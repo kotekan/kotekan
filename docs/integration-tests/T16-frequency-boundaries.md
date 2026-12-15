@@ -1,0 +1,57 @@
+# T16. Frequency boundaries
+
+**Planned.** Compare the response on both sides of each change in spectral resolution.
+[T11](T11-upchan-response.md) checks adjacent coarse channels within a band. T16 uses the
+same predictions to look for a discontinuity between bands. Use one flux scale and one
+FPGA time origin across the band. A separate fit in each band could hide the error.
+
+## Errors this test catches
+
+- A missing gain factor when FRB1 changes the number of fine channels it sums.
+- A phase or timestamp step at a change of PFB factor or at the direct U=1 path.
+- A reversed frequency axis, a missing edge channel or a fine channel assigned to two bins.
+
+## Input
+
+Read the PFB schedule and the FRB output schedule separately from the rendered config.
+For each first coarse channel c of a new band, put c−1 and c in the last and first slots
+of the two bands. Keep the other slots in their original bands.
+
+| Telescope | Coarse channels | Transition |
+| --- | --- | --- |
+| CHORD and pathfinder | 1749/1750, 2263/2264, 2911/2912 | FRB1 grouping changes within U=64 |
+| CHORD and pathfinder | 3660/3661, 4645/4646, 5984/5985 | PFB factor changes, ending at direct U=1 |
+| Pathfinder | 6655/6656 | Additional U=8 N2 coverage starts at 1300 MHz |
+| CHIME | Adjacent pairs including 512/513 and 955/956 | Descending sky frequencies, eight U=128 channels per FRB1 bin |
+
+With #1980, split the pathfinder U=1 range at 6656 when choosing channels for T11
+`adjacent` as well. Keep exactly 96 channels at or above 6656 in local slots 368–463.
+Centring all 137 U=1 channels together would put all of them above the cutoff.
+
+## Variants
+
+- **Tones.** Inject weak tones of known phase at a common FPGA tick. Use a source away
+  from zenith to give a known geometric delay. Sample both sides of each boundary,
+  including the outermost fine channels in each band. Keep BB and upchannelized
+  voltages, N2 visibilities, beam positions and the applied gains.
+- **Pulse.** Inject a broadband pulse with a smooth spectrum. Start with zero dispersion
+  and repeat with [T18](T18-frbs.md)'s dispersed signal. Keep FRB2, FRB3 and the scales
+  and offsets. On CHIME also keep HFB1 and HFB2 and use a pulse long enough to sample
+  the HFB integrations.
+
+## Checks
+
+1. Order by sky frequency using the configured Nyquist zone. For adjoining bins verify
+   that the centre spacing equals half the sum of their widths. On CHIME the eight
+   consecutive HFB frequency intervals must cover exactly one FRB interval. Check
+   both internal groups and groups on either side of a coarse-channel boundary.
+2. Divide the complex tone estimates by the predicted response, including geometric
+   delay, T11's window, quantization and beam gain. Compare relative amplitudes and
+   phases across each boundary. Fit residual delay from the phase slope and check for
+   phase steps relative to the fit. Check N2 baseline phases as well. A phase common
+   to all feeds cancels in N2 and intensity products, so the voltage checks matter.
+3. Integrate the predicted pulse over each output's spectral and time response.
+   Compare arrival-time and spectral-fluence residuals across boundaries using
+   [the shared criteria](README.md#acceptance-criteria). Include covariance where
+   adjacent filters overlap. Repeat the analysis after inserting a gain step, a phase
+   jump, a timestamp shift and swapped channel labels, one at a time. Each must fail.
