@@ -16,10 +16,11 @@ u exp(+i 2 pi 2 clk / lambda) holds only the line's own clock and orbit error, p
 over --acq-s by a periodogram, then tracked by a linear fit over the last --loop-s, in --block-s
 blocks.
 The rotation is 2 c(t) + psi(t) - 2 clk(t) / lambda; its quadratic over the last --fit-s goes
-out as MPHS (mirror_phase's format; prn the line's id) to --server and the check stage. A line
-whose window S/N stays under --lose-snr for --lose-s reacquires, as a new arc.
+out as MPHS (mirror_phase's format; prn the line's id: 1000 + SVN for a satellite with no
+PRN) to --server and the check stage. A line whose window S/N stays under --lose-snr for
+--lose-s reacquires, as a new arc.
 
-    sq_line.py --lines 249:tle:34661,26:prn:26 [--server HOST:PORT] [--check mirror/check]
+    sq_line.py --lines 1049:tle:34661,26:prn:26 [--server HOST:PORT] [--check mirror/check]
 """
 
 import argparse
@@ -243,7 +244,7 @@ def main():
     ap.add_argument("--check", default="", help="the mirror check stage, '' for none")
     ap.add_argument("--server", default="", help="HOST:PORT of the MPHS receiver")
     ap.add_argument(
-        "--lines", default="249:tle:34661", help="ID:tle:NORAD or ID:prn:N, ..."
+        "--lines", default="1049:tle:34661", help="ID:tle:NORAD or ID:prn:N, ..."
     )
     ap.add_argument("--model-s", type=float, default=2.0)
     ap.add_argument("--block-s", type=float, default=0.1)
@@ -356,6 +357,8 @@ def main():
                 ln.state, ln.bt, ln.bz = "acquire", [], []
                 continue
             s = int(round((t - frame0) * fs))
+            if ln.hist and s <= ln.hist[-1][0]:
+                continue  # no new block since the last update
             ln.hist.append((s, float(np.squeeze(rot))))
             if a.log:
                 with open(a.log, "a") as fh:
