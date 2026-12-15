@@ -45,14 +45,16 @@
  * has the same quotient by k, so every stage on the array cuts the time at the same samples.
  * Its metadata is that of the first input frame added to it, with `fpga_seq_num` of its first
  * time sample, even if the beam was switched on after it, `time_downsampling_fpga` the FPGA
- * samples per output time sample, and `beam_id` the beam's index in the input. Switching a
- * beam off or changing its cadence ends its current frame, with zeros for unused samples.
+ * samples per output time sample, and `beam_id` the beam's index in the input. A beam
+ * switched off keeps its frame until the frame's k input frames end, and continues it if
+ * switched on again at the same cadence. A cadence change ends the frame, so two frames can
+ * have the same `beam_id` and `fpga_seq_num`, with different `time_downsampling_fpga`.
  * A truncation change keeps the frame and applies to subsequent samples. The scaling of
  * the time axis in the array description is that of the input, whatever k is.
  *
  * A value is the sum of the k input bins. Empty bins marked (-1, -1, 0, 0) and missing frames
  * are left out. The sum of the n remaining bins, including valid zeros, is scaled by k / n.
- * A value with no contributing bin is 0.
+ * A value with no contributing bin is (-1, -1, 0, 0), as in the input.
  *
  * With `truncation` f > 0 each value is rounded to a multiple of a power of two with an error
  * of at most f times its noise. The noise of |J_X|^2 and |J_Y|^2 is the value over sqrt(N),
@@ -102,7 +104,9 @@ private:
         uint64_t change_bin = 0;
         // False until the first input frame of an output frame is added
         bool started = false;
-        // The number of the output frame: the input frame number over num_times_per_output
+        // The frame's num_times_per_output, which outlasts a switch-off
+        int64_t frame_k = 1;
+        // The number of the output frame: the input frame number over frame_k
         int64_t output_frame = 0;
         // FPGA sample of its first time sample
         int64_t fpga_seq_num = 0;

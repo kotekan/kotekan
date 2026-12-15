@@ -183,19 +183,19 @@ struct Harness {
         return v;
     }
 
-    // Check the samples in [begin, end) and require zeros outside that range.
+    // Check the samples in [begin, end) but `empty`, and require the empty marker elsewhere.
     // Return the largest error over the noise.
     double check(int b, int64_t k, int64_t output_frame, double truncation = 0, int begin = 0,
-                 int end = num_times) {
+                 int end = num_times, int empty = -1) {
         const int32_t* v = wait_for_output(b, k, output_frame);
         double max_error = 0;
         for (int t = 0; t < num_times; ++t)
             for (int f = 0; f < num_freq; ++f) {
                 int64_t sum[4];
                 int count = 0;
-                if (begin <= t && t < end)
+                if (begin <= t && t < end && t != empty)
                     expected(b, k, output_frame, t, f, sum, count);
-                double exact[4] = {0, 0, 0, 0};
+                double exact[4] = {-1, -1, 0, 0};
                 for (int p = 0; p < 4 && count; ++p)
                     exact[p] = std::llround(double(sum[p]) * k / count);
                 const double num_samples = double(std::max(count, 1)) * in_downsampling;
@@ -204,7 +204,7 @@ struct Harness {
                                          exact[1] / std::sqrt(num_samples), cross, cross};
                 for (int p = 0; p < 4; ++p) {
                     const double error = std::abs(v[(t * num_freq + f) * 4 + p] - exact[p]);
-                    if (truncation == 0 || noise[p] == 0)
+                    if (truncation == 0 || count == 0 || noise[p] == 0)
                         BOOST_CHECK_EQUAL(error, 0);
                     else
                         max_error = std::max(max_error, error / noise[p]);
@@ -319,10 +319,39 @@ BOOST_AUTO_TEST_CASE(test_change_inside_input_frame) {
     // The update arrives at bin 4. Both beams finish [3, 6) before changing.
     h.check(0, 3, 0, 0, 0, 2);
     h.check(0, 2, 0, 0, 3);
-    h.check(1, 3, 0, 0, 0, 2);
+    // Beam 1, switched off, sends its frame when the frame's input frames end.
+    BOOST_CHECK(h.no_output());
     h.feed(2);
+    h.check(1, 3, 0, 0, 0, 2);
     h.feed(3);
     h.check(0, 2, 1);
+    BOOST_CHECK(h.no_output());
+}
+
+BOOST_AUTO_TEST_CASE(test_off_and_on_in_one_frame) {
+    Harness h(beam_outputs({beam(true, 3), beam(true, 3), beam(false, 1)}));
+    sumBBBeamPower stage(h.config, "/sum", h.bc);
+    stage.start();
+    shutdown_buffers shutdown{h};
+
+    h.feed(0);
+    h.wait_taken();
+    json update = beam_outputs({beam(false, 1), beam(false, 1), beam(false, 1)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    // Both beams go off at bin 6.
+    h.feed(1);
+    h.wait_taken();
+    BOOST_CHECK(h.no_output());
+    // Beam 0 comes back at bin 9 at the same cadence and continues its frame.
+    // Beam 1 comes back at bin 8 at another cadence, which ends its frame.
+    update = beam_outputs({beam(true, 3), beam(true, 2), beam(false, 1)});
+    BOOST_REQUIRE(stage.update_beam_outputs(update));
+    h.feed(2);
+    h.check(0, 3, 0, 0, 0, num_times, 2);
+    h.check(1, 3, 0, 0, 0, 2);
+    BOOST_CHECK(h.no_output());
+    h.feed(3);
+    h.check(1, 2, 1);
     BOOST_CHECK(h.no_output());
 }
 

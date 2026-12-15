@@ -5,7 +5,7 @@
 #include "kotekanLogging.hpp" // for FATAL_ERROR, INFO, WARN
 #include "truncate.hpp"       // for bit_truncate
 
-#include <algorithm>  // for fill, min
+#include <algorithm>  // for copy, fill, min
 #include <cmath>      // for isfinite, llround, sqrt
 #include <exception>  // for exception
 #include <functional> // for _Bind_helper<>::type, bind, placeholders
@@ -130,9 +130,10 @@ void sumBBBeamPower::add_bins(BeamSum& beam, const int b, const int16_t* const i
                               const std::ptrdiff_t begin, const std::ptrdiff_t end,
                               const int64_t frame_number,
                               const std::shared_ptr<chordMetadata>& meta) {
-    const int64_t k = beam.output.num_times_per_output;
     if (!beam.started) {
+        const int64_t k = beam.output.num_times_per_output;
         beam.started = true;
+        beam.frame_k = k;
         beam.output_frame = frame_number / k;
         beam.fpga_seq_num =
             meta->get_fpga_seq_num() - (frame_number % k) * num_times * in_time_downsampling;
@@ -140,6 +141,7 @@ void sumBBBeamPower::add_bins(BeamSum& beam, const int b, const int16_t* const i
         std::fill(beam.sum.begin(), beam.sum.end(), 0);
         std::fill(beam.count.begin(), beam.count.end(), 0);
     }
+    const int64_t k = beam.frame_k;
     // The input time bin t of this frame goes to the output time sample t_out
     const int64_t first_time = (frame_number % k) * num_times;
     for (std::ptrdiff_t t = begin; t < end; ++t) {
@@ -164,7 +166,7 @@ bool sumBBBeamPower::send_frame(BeamSum& beam, const int b) {
     if (out_frame == nullptr)
         return false;
     int32_t* const out = (int32_t*)out_frame;
-    const int64_t k = beam.output.num_times_per_output;
+    const int64_t k = beam.frame_k;
     for (std::ptrdiff_t t = 0; t < num_times; ++t) {
         const double truncation = beam.truncation[t];
         for (std::ptrdiff_t f = 0; f < num_freq; ++f) {
@@ -172,7 +174,8 @@ bool sumBBBeamPower::send_frame(BeamSum& beam, const int b) {
             const int32_t n = beam.count[i];
             int32_t* const v = out + i * num_products;
             if (n == 0) {
-                std::fill(v, v + num_products, 0);
+                const int32_t empty[num_products] = {-1, -1, 0, 0};
+                std::copy(empty, empty + num_products, v);
                 continue;
             }
             for (int p = 0; p < num_products; ++p)
@@ -251,8 +254,7 @@ void sumBBBeamPower::main_thread() {
         const auto* const in = reinterpret_cast<const int16_t*>(in_frame);
         for (int b = 0; b < num_beams; ++b) {
             BeamSum& beam = beams[b];
-            if (beam.started
-                && frame_number / beam.output.num_times_per_output != beam.output_frame)
+            if (beam.started && frame_number / beam.frame_k != beam.output_frame)
                 if (!send_frame(beam, b))
                     return;
 
@@ -263,19 +265,16 @@ void sumBBBeamPower::main_thread() {
                     if (beam.output.write)
                         add_bins(beam, b, in, 0, begin, frame_number, meta);
                 }
-                // A truncation change can share a frame with the previous samples.
-                if (beam.started
-                    && (!beam.requested.write
-                        || beam.requested.num_times_per_output != beam.output.num_times_per_output))
+                // Switching off, or a truncation change, keeps the frame until its end.
+                if (beam.started && beam.requested.write
+                    && beam.requested.num_times_per_output != beam.frame_k)
                     if (!send_frame(beam, b))
                         return;
                 beam.output = beam.requested;
             }
-            if (!beam.output.write)
-                continue;
-            add_bins(beam, b, in, begin, num_times, frame_number, meta);
-            const int64_t k = beam.output.num_times_per_output;
-            if (frame_number % k == k - 1)
+            if (beam.output.write)
+                add_bins(beam, b, in, begin, num_times, frame_number, meta);
+            if (beam.started && frame_number % beam.frame_k == beam.frame_k - 1)
                 if (!send_frame(beam, b))
                     return;
         }
