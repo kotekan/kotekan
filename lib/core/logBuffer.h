@@ -8,24 +8,30 @@
 #define LOG_BUFFER_LINES 1000
 
 #ifdef __cplusplus
+#include "json.hpp" // for json
+
+#include <string_view> // for string_view
+
+namespace kotekan {
 extern "C" {
+#else
+#include <stdbool.h> // for bool
 #endif
 
-/// Records one log line. Does nothing while the buffer is off.
-void log_buffer_append(int level, const char* prefix, const char* msg);
+/// Whether the buffer is on.
+bool log_buffer_on(void);
+
+/// Records a message from the C logging macros.
+void log_buffer_append_f(int level, const char* msg);
 
 #ifdef __cplusplus
 }
 
-#include "json.hpp" // for json
-
-namespace kotekan {
+/// Records one log line. Does nothing while the buffer is off.
+void log_buffer_append(int level, std::string_view prefix, std::string_view msg);
 
 /// Turns the buffer on or off and drops the kept lines.
 void set_log_buffer(bool on);
-
-/// Whether the buffer is on.
-bool log_buffer_on();
 
 /// The kept lines, oldest first, as a list of {"time", "level", "msg"} objects.
 nlohmann::json get_log_buffer();

@@ -1,10 +1,10 @@
 #include "errors.h"
 
-#include "logBuffer.h" // for log_buffer_append
+#include "logBuffer.h" // for log_buffer_append_f, log_buffer_on
 
 #include <pthread.h> // for pthread_mutex_t, pthread_mutex_lock, pthread_mutex_unlock
 #include <signal.h>  // for raise, SIGTERM
-#include <stdarg.h>  // for va_end, va_list, va_start
+#include <stdarg.h>  // for va_copy, va_end, va_list, va_start
 
 // Default values for log levels.
 int _global_log_level = 3;
@@ -14,17 +14,22 @@ enum ReturnCode __status_code = CLEAN_EXIT;
 static pthread_mutex_t status_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void internal_logging_f(int log, const char* format, ...) {
-    char log_buf[MAX_LOG_MSG_LEN];
     va_list args;
     va_start(args, format);
-    (void)vsnprintf(log_buf, MAX_LOG_MSG_LEN, format, args);
-    va_end(args);
     if (__enable_syslog == 1) {
-        syslog(log, "%s", log_buf);
-    } else {
-        fprintf(stderr, "%s: %s\n", get_log_level_string(log), log_buf);
+        va_list copy;
+        va_copy(copy, args);
+        vsyslog(log, format, copy);
+        va_end(copy);
     }
-    log_buffer_append(log, "", log_buf);
+    if (__enable_syslog != 1 || log_buffer_on()) {
+        char log_buf[MAX_LOG_MSG_LEN];
+        (void)vsnprintf(log_buf, sizeof(log_buf), format, args);
+        if (__enable_syslog != 1)
+            fprintf(stderr, "%s: %s\n", get_log_level_string(log), log_buf);
+        log_buffer_append_f(log, log_buf);
+    }
+    va_end(args);
 }
 
 // Starts kotekan shutdown and sets a status code.
