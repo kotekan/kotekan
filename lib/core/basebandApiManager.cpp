@@ -4,7 +4,7 @@
 #include "basebandReadoutManager.hpp" // for basebandDumpStatus, basebandReadoutManager, baseba...
 #include "kotekanLogging.hpp"         // for DEBUG_NON_OO, INFO_NON_OO, WARN_NON_OO
 #include "prometheusMetrics.hpp"      // for Metrics, Counter
-#include "restServer.hpp"             // for connectionInstance, HTTP_RESPONSE, restServer
+#include "restServer.hpp"             // for connectionInstance, HTTP_RESPONSE
 #include "visUtil.hpp"                // for ts_to_double
 
 #include "fmt.hpp" // for compile_string_to_view, format, fmt
@@ -13,7 +13,6 @@
 #include <chrono>      // for duration_cast, system_clock, duration, milliseconds
 #include <ctime>       // for localtime_r, time_t, tm, timespec
 #include <exception>   // for exception
-#include <functional>  // for bind, _1, function, _2
 #include <iomanip>     // for operator<<, put_time
 #include <json.hpp>    // for json_ref, json, basic_json
 #include <memory>      // for shared_ptr, unique_ptr, __shared_ptr_access
@@ -117,14 +116,6 @@ basebandApiManager::basebandApiManager() :
 basebandApiManager& basebandApiManager::instance() {
     static basebandApiManager _instance;
     return _instance;
-}
-
-void basebandApiManager::register_with_server(restServer* rest_server) {
-    using namespace std::placeholders;
-    rest_server->register_get_callback(
-        "/baseband", std::bind(&basebandApiManager::status_callback_all, this, _1));
-    rest_server->register_post_callback(
-        "/baseband", std::bind(&basebandApiManager::handle_request_callback, this, _1, _2));
 }
 
 void basebandApiManager::status_callback_all(connectionInstance& conn) {

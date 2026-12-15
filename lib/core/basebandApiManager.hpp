@@ -9,7 +9,7 @@
 
 #include "basebandReadoutManager.hpp" // for basebandReadoutManager, basebandDumpStatus
 #include "prometheusMetrics.hpp"      // for Counter
-#include "restServer.hpp"             // for connectionInstance, restServer
+#include "restServer.hpp"             // for connectionInstance
 
 #include "json.hpp" // for json
 
@@ -30,9 +30,6 @@ void to_json(nlohmann::json& j, const basebandDumpStatus& s);
  * @class basebandApiManager
  * @brief Class for receiving baseband dump requests and sending request status
  *
- * This class must be registered with a kotekan REST server instance,
- * using the @c register_with_server() function.
- *
  * This class is a singleton, and can be accessed with @c instance(). The normal
  * use is for the @c basebandReadout stage to call @c get_next_request in a
  * loop, and when the result is non-null, use the returned @c basebandDumpStatus
@@ -52,13 +49,6 @@ public:
      * @return A reference to the ``basebandApiManager`` object
      */
     static basebandApiManager& instance();
-
-    /**
-     * @brief Registers this class with the REST server, creating the
-     *        ``/baseband`` end point
-     * @param rest_server The server to register with.
-     */
-    void register_with_server(restServer* rest_server);
 
     /**
      * @brief The call back function for GET requests to `/baseband[?event_id=<event_id>]`
@@ -168,8 +158,7 @@ public:
      *   - length_fpga : int
      *     Length of the dump in FPGA time
      *
-     * @note This function is never called directly, but as a callback
-     * registered with the `restServer`.
+     * @pre The pipeline is running and its telescope is available.
      *
      * @param conn The connection instance to send results to
      * @param request JSON dictionary with the request data
