@@ -555,6 +555,12 @@ if(OPENSSL_CRYPTO_LIBRARY)
     target_link_libraries(test_dtv_relay PRIVATE ${OPENSSL_CRYPTO_LIBRARY})
 endif()
 
+# The PilotProxy bundle consistency check of cudaPilotProxyDetector, on the installed bundles
+add_executable(test_pilotproxy_contract test_pilotproxy_contract.cpp)
+target_link_libraries(test_pilotproxy_contract PRIVATE kotekan_utils libexternal)
+target_compile_definitions(test_pilotproxy_contract
+                           PRIVATE BUNDLE_DIR="${KOTEKAN_SOURCE_DIR}/config")
+
 add_executable(test_n2accumulate_gate test_n2accumulate_gate.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/N2Accumulate.cpp)
 target_link_libraries(test_n2accumulate_gate PRIVATE kotekan_core kotekan_metadata kotekan_utils

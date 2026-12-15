@@ -104,6 +104,17 @@ At startup, the bundle's digests are checked as in the PilotProxy validator.
 must match ``weights.bin``. This check requires Kotekan to be built with
 OpenSSL.
 
+The digests show only that the files are the listed ones, and a bundle edited
+and rehashed passes them. So the stage also checks that the files agree:
+``detector_contract.json`` must state the geometry the kernel was built for
+(window length, weight terms, sample bits, reference offset), and the
+manifest's ``weight_profile_shape`` must match it. The weight and input
+coordinate systems and ``time_reverse_detector_windows_before_kernel`` must be
+the same in the three JSON files, and the input coordinate system must be
+``raw_input_frequency_coordinate`` exactly when the weight coordinate system
+is, and then without time reversal. A profile with a ``fixed_word`` record must have that word as its
+``cfar_multiplier_q16`` and no ``power_limit_multiplier_q16``.
+
 The stage also checks the bundle's structure at startup, but not whether a word
 suits its channel. Each node that runs the stage loads the bundle
 and creates its detector handles at startup, even when the node has no pilot.
@@ -440,7 +451,8 @@ Fatal errors
 The following errors stop the whole Kotekan instance, and the correlator with
 it:
 
-* at startup, a bundle that fails its digest checks, a malformed bundle, a
+* at startup, a bundle that fails its digest checks or whose files disagree, a
+  malformed bundle, a
   profile whose ``decision_version`` is not ``fine_decision_v3``, a bundle
   without ``receiver_channel_id_namespace`` or, in ``DtvRfiMask``, a bundle
   with bound channels and no ``stat_buf``, or a malformed configuration
