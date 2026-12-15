@@ -1,0 +1,25 @@
+[Unit]
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+Description=Codeless squared L2 lines (SVN 49) from kotekan's sq_line, as MPHS to the CHORD mirror relay (sq_line.py)
+PartOf=sa.target
+After=sa-kotekan.service sa-broker.service
+
+[Service]
+Environment=HOME=/home/kvand/gnss/standalone/home
+Environment=PATH=/home/kvand/gnss/standalone/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=GNSS_SITE_YAML=/home/kvand/gnss/standalone/run/broker/chains_l5.yaml
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+CPUAffinity=39
+StandardOutput=append:/home/kvand/gnss/standalone/run/runs/live/sa-sq-line.log
+StandardError=inherit
+Type=simple
+WorkingDirectory=/home/kvand/gnss/standalone-wt/python/scripts/gnss
+ExecStart=/home/kvand/gnss/standalone/venv/bin/python3 -u sq_line.py --band '' --broker http://127.0.0.1:12060 --server 127.0.0.1:12091
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=sa.target
