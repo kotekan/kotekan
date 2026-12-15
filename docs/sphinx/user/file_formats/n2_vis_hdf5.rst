@@ -209,6 +209,19 @@ Root attributes
 All attributes are attached to the file's root group. Scalar HDF5 types are
 given as NumPy-style names.
 
+Format versions
+---------------
+
+``CHORD_0.1``
+   ``rfi_frame_excision_enabled``, ``rfi_frame_excision_num``,
+   ``rfi_frame_excision_threshold``, ``rfi_frame_excision_fraction`` and
+   ``fringestop_enabled`` have a leading ``frequency`` axis.
+
+``CHORD_0.0``
+   These five datasets start at the ``time`` axis. Some CHORD pathfinder files
+   written from November 2026 have the ``frequency`` axis but still carry this
+   version, so readers of old files should check the ``axis`` attribute.
+
 File identity and structure
 ---------------------------
 
@@ -221,7 +234,7 @@ File identity and structure
      - Description
    * - ``version``
      - string
-     - File format version; ``"CHORD_0.0"``.
+     - File format version; ``"CHORD_0.1"``. See `Format versions`_.
    * - ``file_mode``
      - string
      - ``"CHORD"`` or ``"CHIME"`` (see Conventions).
@@ -592,7 +605,8 @@ All are 1-D of length :math:`N_t` (axis ``time``) unless noted. "Bin" values
 refer to the *nominal* accumulation bin on the upstream bin grid;
 "time-centre" values refer to the midpoint of the data actually accumulated.
 Identical values are shared by all frequencies of a time slot (the writer
-verifies consistency, within ns-level tolerance, as frames arrive).
+verifies consistency, within ns-level tolerance, as frames arrive), except in
+the datasets with a frequency axis, which hold one value per stream.
 
 .. list-table::
    :header-rows: 1
@@ -644,19 +658,22 @@ verifies consistency, within ns-level tolerance, as frames arrive).
      - Local ERA (ERA + ITRS longitude + :math:`s'`) at the bin edges,
        degrees.
    * - ``rfi_frame_excision_enabled``
-     - bool
+     - bool (:math:`N_f`, :math:`N_t`)
      - Whether second-stage (frame-level) RFI excision was active for this
-       bin. Channels listed in RfiFrameMask's
+       frequency and bin. Each frequency comes from one stream, and the
+       streams switch independently. Channels listed in RfiFrameMask's
        ``rfi_first_stage_excision_exempt_freq_ids`` are not excised.
+       RfiFrameMask can change its settings within a bin. This dataset and
+       the three below record the settings of the last input frame in the bin.
    * - ``rfi_frame_excision_num``
-     - int32
+     - int32 (:math:`N_f`, :math:`N_t`)
      - Number of active excision thresholds (<= :math:`N_k`); only the
        first this many entries of the two datasets below are meaningful.
    * - ``rfi_frame_excision_threshold``
-     - float32 (:math:`N_t`, :math:`N_k`)
+     - float32 (:math:`N_f`, :math:`N_t`, :math:`N_k`)
      - Spectral-kurtosis thresholds, in sigma, used for excision.
    * - ``rfi_frame_excision_fraction``
-     - float32 (:math:`N_t`, :math:`N_k`)
+     - float32 (:math:`N_f`, :math:`N_t`, :math:`N_k`)
      - Fraction of samples above the corresponding threshold required to
        trigger excision.
    * - ``frac_rfi_first_stage_enabled``
@@ -679,8 +696,8 @@ verifies consistency, within ns-level tolerance, as frames arrive).
        reads the switch only when ``dtv_mask_enabled_updatable_config`` is set;
        otherwise this is 0.0.
    * - ``fringestop_enabled``
-     - bool
-     - Whether fringestopping was enabled for this bin. Only ``ArrayDish``
+     - bool (:math:`N_f`, :math:`N_t`)
+     - Whether fringestopping was enabled for this frequency and bin. Only ``ArrayDish``
        inputs receive a phase correction. ``RFIDish`` and ``Missing`` inputs
        contribute a factor of 1, so a mixed product retains the array
        dish's correction. Use ``input_a`` and ``input_b`` from ``/index_map/prod``
