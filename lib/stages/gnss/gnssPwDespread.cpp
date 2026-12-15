@@ -15,7 +15,7 @@ constexpr double TWO_PI = 6.283185307179586;
 constexpr double MIX_SCALE = 2048.0;
 // Samples per block of running sum, sized to stay in cache.
 constexpr size_t BLOCK = 16384;
-// The carrier loop's gain per axis window.
+// The carrier loop's gain per pair of axis windows.
 constexpr double FLL_GAIN = 0.5;
 // The loop's largest step, chips.
 constexpr double MAX_STEP = 0.25;
@@ -299,27 +299,27 @@ void PwDespread::finish_dump(Sat& s, const std::complex<float>& z, int64_t end_s
     s.axis_q.push_back(s.rec_q);
     const size_t keep = (size_t)std::max(
         1.0, std::round(_p.axis_s * gps_p::CHIP_RATE_HZ / _p.dump_chips / _p.record_dumps));
-    // The carrier left in the dumps: sum(z^2) turns at twice it from record to record. Each
-    // axis window's estimate moves the wipe by half of it, so the dumps stop turning and the
-    // axis holds.
-    if (s.prev_j0 == s.rec.j0 - _p.record_dumps) {
-        s.fll += s.rec_q * std::conj(s.prev_q);
-        if (++s.fll_n >= (int)keep) {
-            const double t_rec = (double)_p.record_dumps * _p.dump_chips / gps_p::CHIP_RATE_HZ;
-            const double hz = std::arg(s.fll) / (2.0 * TWO_PI * t_rec);
-            // The measurement tells carriers apart within +-1 / (4 t_rec); the correction stays
-            // within half that, so a step taken on noise leaves the signal able to pull it back.
-            const double max_hz = 1.0 / (8.0 * t_rec);
-            s.corr_cycles = correction_at(s, (double)end_sample);
-            s.corr_sample = end_sample;
-            s.corr_hz = std::max(-max_hz, std::min(max_hz, s.corr_hz + FLL_GAIN * hz));
-            s.refresh = 0;
-            s.fll = 0.0;
-            s.fll_n = 0;
-        }
-    }
-    s.prev_q = s.rec_q;
+    // The carrier left in the dumps turns sum(z^2) at twice it: its sums over two axis windows
+    // in a row give the turn, and the wipe moves by half of it, so the dumps stop turning and
+    // the axis holds. Each move starts a new pair, as do a gap and a held code loop.
+    if (s.prev_j0 != s.rec.j0 - _p.record_dumps || s.holding)
+        s.fll_n = 0;
     s.prev_j0 = s.rec.j0;
+    if (s.fll_n == 0)
+        s.prev_q = s.fll = 0.0;
+    if (s.fll_n < (int)keep)
+        s.prev_q += s.rec_q;
+    else
+        s.fll += s.rec_q;
+    if (++s.fll_n == 2 * (int)keep) {
+        const double t_win = (double)(keep * _p.record_dumps * _p.dump_chips) / gps_p::CHIP_RATE_HZ;
+        const double hz = std::arg(s.fll * std::conj(s.prev_q)) / (2.0 * TWO_PI * t_win);
+        s.corr_cycles = correction_at(s, (double)end_sample);
+        s.corr_sample = end_sample;
+        s.corr_hz += FLL_GAIN * hz;
+        s.refresh = 0;
+        s.fll_n = 0;
+    }
     while (s.axis_q.size() > keep)
         s.axis_q.pop_front();
     std::complex<double> q = 0.0;

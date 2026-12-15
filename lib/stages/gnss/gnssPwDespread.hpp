@@ -109,10 +109,9 @@ struct PwStatus {
  * loop (the code keeps the carrier-aided rate), so a weak satellite still sends its dumps; the
  * last lose_windows windows together under lose_sigma, or a tracked phase more than
  * search_chips + 2 chips off the model, send it back to searching. A carrier loop measures the
- * carrier the model leaves in the dumps (sum(z^2) from one record to the next) and folds it into
- * the wipe, so that the axis, estimated over axis_s, holds still. Its correction stays within
- * half the range that measurement tells apart (+-8.3 Hz with 15 ms records): further out a
- * noise step could leave it a whole alias off, where the signal no longer pulls it back.
+ * carrier the model leaves in the dumps (sum(z^2) from one axis_s window to the next, so within
+ * +-1 / (4 axis_s) Hz) and folds it into the wipe, so that the axis, estimated over axis_s,
+ * holds still; it holds while the code loop does.
  *
  * Not safe for concurrent use.
  */
@@ -161,10 +160,11 @@ private:
         // PRN chips).
         int64_t code_j = -1, i1 = 0, i2 = 0;
         // The carrier loop: the wipe's correction, corr_cycles at input sample corr_sample and
-        // turning at corr_hz, and the record-to-record product of sum(z^2) it measures with.
+        // turning at corr_hz, and sum(z^2) over the first and second of the two axis windows it
+        // compares, fll_n records in.
         double corr_cycles = 0.0, corr_hz = 0.0;
         int64_t corr_sample = 0;
-        std::complex<double> fll, prev_q;
+        std::complex<double> prev_q, fll;
         int fll_n = 0;
         int64_t prev_j0 = -1;
         int64_t n_dumps = 0, window_dumps = 0;
