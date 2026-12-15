@@ -267,8 +267,10 @@ File identity and structure
      - float32
      - Truncation limit for ``vis``: each component is within
        :math:`\sqrt{0.5 \cdot \mathrm{err\_sq\_lim} / w}` of the accumulated
-       value, where :math:`w` is its ``vis_weight``. The truncation adds at
-       most ``err_sq_lim`` / 3 of the noise variance. 0 means not truncated.
+       value, where :math:`w` is the stored ``vis_weight``. For independent,
+       uniformly distributed rounding errors, the estimated added variance is
+       at most ``err_sq_lim`` / 3 of the estimated noise variance. 0 disables
+       truncation.
    * - ``weight_fixed_precision``
      - float32
      - Relative truncation limit for ``vis_weight``. 0 means not truncated.

@@ -11,7 +11,7 @@
 #include "kotekanLogging.hpp" // for FATAL_ERROR_NON_OO, FATAL_ERROR, WARN
 #include "restClient.hpp"     // for restClient
 #include "timeUtil.hpp"       // for EOP
-#include "truncate.hpp"       // for bit_truncate_float
+#include "truncate.hpp"       // for bit_truncate_complex, bit_truncate_float
 #include "util.h"             // for mkdir_p
 #include "visUtil.hpp"        // for cfloat
 
@@ -901,11 +901,9 @@ N2FileData::AddFrameStatus N2FileData::add_frame(const N2FrameView& fv, size_t t
         if (w > 0.0f && std::isfinite(w)) {
             // Weight first, so the vis error bound holds for the stored weight.
             if (weight_fixed_precision > 0.0f)
-                w = bit_truncate_float(w, weight_fixed_precision * w);
-            if (err_sq_lim > 0.0f) {
-                const float err = std::sqrt(0.5f * err_sq_lim / w);
-                v = {bit_truncate_float(v.real(), err), bit_truncate_float(v.imag(), err)};
-            }
+                w = bit_truncate_float(w, static_cast<double>(weight_fixed_precision) * w);
+            if (err_sq_lim > 0.0f)
+                v = bit_truncate_complex(v, std::sqrt(0.5 * err_sq_lim / w));
         }
         vis[idx_fpt(f_index, p, t_index)] = v;
         vis_weight[idx_fpt(f_index, p, t_index)] = w;
