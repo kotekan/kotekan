@@ -100,6 +100,7 @@ public:
         const ptrdiff_t cases[][6] = {
             {16, 464, 8192, 256, 4 * 128, 3 * 128}, // the CHORD pathfinder, last frame of the ring
             {3, 5, 4096, 64, 200, 150},             // the ring wraps inside the frame
+            {2, 3, 9 * 320, 320, 47, 2 * 47 + 46},  // partial warp iteration and partial last block
             {2, 7, 8192, 8192, 128, 0},             // one output bin
         };
         for (const auto& c : cases) {
@@ -147,18 +148,23 @@ public:
             mask[2 * 2 + 0] = ~std::uint64_t(0) << 32;
             mask[2 * 2 + 1] = 0xffffffffULL;
             const std::vector<std::int16_t> out = compare(J, mask, 1, 1, num_times, 64, 3, 0);
-            expect("By hand", out, {25, 5, -5, 10, 32258, 32258, 0, 32258, 0, 0, 0, 0});
+            expect("By hand", out, {25, 5, -5, 10, 32258, 32258, 0, 32258, -1, -1, 0, 0});
         }
         {
-            // Rounding to nearest, half away from zero, and saturation: one valid sample in
-            // two, X = 1 + 2i and Y = -2 + 1i; then the masked value -128 - 128i in X and Y
+            // One sample of unit power among 32 valid samples rounds to zero.
             const ptrdiff_t num_times = 64;
             std::vector<std::int8_t> J(2 * 2 * num_times, 0);
+            std::vector<std::uint64_t> mask(2, 0x5555555555555555ULL);
+            set(J, 0, 1, 0);
+            set(J, num_times, 1, 0);
+            expect("Valid bin rounded to zero", compare(J, mask, 1, 1, num_times, 64, 1, 0),
+                   {0, 0, 0, 0});
+
+            // Round ties away from zero, then check saturation at -128 - 128i in X and Y.
             for (ptrdiff_t t = 0; t < 64; ++t) {
                 set(J, t, t % 4 == 0 ? 1 : 0, t % 4 == 0 ? 2 : 0);
                 set(J, num_times + t, t % 4 == 0 ? -2 : 0, t % 4 == 0 ? 1 : 0);
             }
-            std::vector<std::uint64_t> mask(2, 0x5555555555555555ULL);
             // Sums over 32 samples: 16 * 5, 16 * 5, 0, -16 * 5: means 2.5, 2.5, 0, -2.5
             expect("Rounding", compare(J, mask, 1, 1, num_times, 64, 1, 0), {3, 3, 0, -3});
             for (ptrdiff_t t = 0; t < 64; ++t)
@@ -168,6 +174,15 @@ public:
             for (ptrdiff_t t = 0; t < 2 * num_times; ++t)
                 set(J, t, -128, -128);
             expect("Saturation", compare(J, mask, 1, 1, num_times, 64, 1, 0),
+                   {32767, 32767, 32767, 0});
+        }
+
+        {
+            // Twice the sum of 32768 maximum powers exceeds int32.
+            const ptrdiff_t num_times = 32768;
+            std::vector<std::int8_t> J(2 * 2 * num_times, -128);
+            std::vector<std::uint64_t> mask(num_times / 64 * 2, ~std::uint64_t(0));
+            expect("Long bin", compare(J, mask, 1, 1, num_times, num_times, num_times / 64, 0),
                    {32767, 32767, 32767, 0});
         }
 
@@ -185,7 +200,7 @@ REGISTER_KOTEKAN_STAGE(testBasebandBeamPower);
  * Frame `k` of the beams, of their PL mask and of the power must begin at the same FPGA sample.
  * The products must be what `cpu_bb_power` makes of the beams and the mask, and have the time axis
  * and the frequencies that its metadata claims. The test passes after `num_frames_to_test`
- * frames, if they held a lost sample and a value that is neither 0 nor saturated.
+ * frames, if they held a lost sample and a positive, unsaturated power.
  *
  * @par Buffers
  * @buffer bb_beams    The beams, [Thi=1][B][F][P][T][C], int8
@@ -279,7 +294,8 @@ public:
                 if (power[i] != want[i])
                     FATAL_ERROR("Frame {}, index {}: the power is {}, expected {}", frame, i,
                                 power[i], want[i]);
-                any_power = any_power || (power[i] != 0 && power[i] != 32767 && power[i] != -32768);
+                any_power = any_power
+                            || (i % bb_power_num_products < 2 && power[i] > 0 && power[i] != 32767);
             }
             for (std::ptrdiff_t i = 0; i < num_rows * num_frequencies * 2; ++i)
                 any_lost = any_lost || mask[i] != ~std::uint64_t(0);
