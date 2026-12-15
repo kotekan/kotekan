@@ -200,11 +200,12 @@ private:
     /// Per PRN, the records behind the snapshot: the slot's since the stage's start or its last
     /// reset, at most integration_length (significance input).
     std::vector<double> _st_elem_keff;
-    int _integration_length;   ///< EMA time constant (records)
-    bool _reset_on_prn_change; ///< cold-reset a slot when its PRN changes
-    int _emit_every;           ///< records between emits (output cadence)
-    int _navwipe_bit_records;  ///< records per nav bit (0 = no wipe)
-    bool _adr_full_cycle;      ///< ADR from the plain record product (pilots), not its square
+    int _integration_length;    ///< EMA time constant (records)
+    bool _reset_on_prn_change;  ///< cold-reset a slot when its PRN changes
+    int _emit_every;            ///< records between emits (output cadence)
+    int _navwipe_bit_records;   ///< records per nav bit (0 = no wipe)
+    bool _adr_full_cycle;       ///< ADR from the plain record product (pilots), not its square
+    bool _adr_full_cycle_signs; ///< plain product on records with REC_SIGNS (data chains)
     /// Shared secondary overlay wiped ahead of the nav-bit wipe; empty if unused.
     std::vector<int8_t> _secondary;
     /// F-engine FFT length (samples per hop), used only to turn GnssChanMetadata::sample_seq, an

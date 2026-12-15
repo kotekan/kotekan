@@ -228,7 +228,7 @@ json record_row() {
             {"REC_PH_IM", slot(REC_PH_IM, "corr;prompt head;rot=exp(-i*REC_PHI0);sign=r2c")},
             {"REC_PH_ENERGY", slot(REC_PH_ENERGY, "energy;head replica")},
             {"REC_TRIM_INC", slot(REC_TRIM_INC, "cycle;increment of ctrim_hz*dt;0=arc start")},
-            {"REC_RES_RE", slot(REC_RES_RE, "reserved;0")},
+            {"REC_SIGNS", slot(REC_SIGNS, "flag;1=every data sign in the replica")},
             {"REC_RES_IM", slot(REC_RES_IM, "reserved;0")},
             {"REC_RES_PH_RE", slot(REC_RES_PH_RE, "reserved;0")},
             {"REC_RES_PH_IM", slot(REC_RES_PH_IM, "reserved;0")},

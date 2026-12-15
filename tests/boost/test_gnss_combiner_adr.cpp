@@ -49,8 +49,10 @@ bool blank(int k, int len) {
 // One PRN through a combiner (full-cycle when @p full_cycle): a unit prompt at phase(k). The ADR
 // is the commanded sum less the prompt's phase change since the arc's first record (record 1:
 // record 0 has no predecessor). @p blank_len zero records per BLANK_EVERY (see blank()); the
-// error is not checked over a zero run and the record after it.
-Result run(bool full_cycle, int n, int blank_len = 0) {
+// error is not checked over a zero run and the record after it. With @p unwiped_every, a data
+// chain under adr_full_cycle_signs: every such record lacked its data sign (REC_SIGNS 0) and its
+// prompt is negated, the rest carry REC_SIGNS 1; the error is not checked on those records.
+Result run(bool full_cycle, int n, int blank_len = 0, int unwiped_every = 0) {
     kotekan::Config config;
     config.update_config(json{{"log_level", "warn"},
                               {"c",
@@ -58,7 +60,8 @@ Result run(bool full_cycle, int n, int blank_len = 0) {
                                 {"n_prn", 1},
                                 {"fft_len", 64},
                                 {"integration_length", 20},
-                                {"adr_full_cycle", full_cycle}}}});
+                                {"adr_full_cycle", full_cycle && unwiped_every == 0},
+                                {"adr_full_cycle_signs", full_cycle && unwiped_every > 0}}}});
     // Each chain registers its metrics under its name, which a later one must not reuse.
     static int runs = 0;
     gnss::CombinerChain chain(config, "/c", "c" + std::to_string(runs++));
@@ -73,12 +76,16 @@ Result run(bool full_cycle, int n, int blank_len = 0) {
         cd a = std::polar(1.0, 2.0 * M_PI * phase(k));
         if (blank(k, blank_len))
             a = 0.0;
+        const bool unwiped = unwiped_every > 0 && k % unwiped_every == 0;
+        if (unwiped)
+            a = -a;
         rec[gnss::REC_PRN] = 5.0f;
         rec[gnss::REC_P_RE] = (float)a.real();
         rec[gnss::REC_P_IM] = (float)a.imag();
         rec[gnss::REC_P_ENERGY] = 1.0f; // the replica's energy: not zero on a record of zeros
         rec[gnss::REC_NCHAN] = 1.0f;
         rec[gnss::REC_CPHASE] = (float)DCMD;
+        rec[gnss::REC_SIGNS] = unwiped ? 0.0f : 1.0f;
         const double utc = T0 + k * DT;
         std::memcpy(&rec[gnss::RECORD_UTC_SLOT], &utc, sizeof(utc));
         if (!chain.ingest(rec.data(), k))
@@ -94,6 +101,8 @@ Result run(bool full_cycle, int n, int blank_len = 0) {
             continue; // the arc has no increment yet
         if (blank_len > 0 && ke > 100 && ke % BLANK_EVERY < blank_len + 2)
             continue; // the residual across the zero run is not measured yet
+        if (unwiped_every > 0 && ke % unwiped_every == 0)
+            continue; // a record without its data sign carries the commanded increment only
         const double truth = DCMD * (ke - 1) - (phase(ke) - phase(1));
         const double err = row.at("adr_cycles").get<double>() - truth;
         r.err_max = std::max(r.err_max, std::abs(err));
@@ -130,4 +139,15 @@ BOOST_AUTO_TEST_CASE(adr_spans_zero_records) {
 BOOST_AUTO_TEST_CASE(adr_breaks_on_a_long_zero_run) {
     const Result r = run(true, 1000, 60);
     BOOST_CHECK_EQUAL(r.arcs, 1 + 3); // runs at 300, 600, 900
+}
+
+// A data chain whose replica lacked the data sign on every 7th record, prompt negated there: under
+// adr_full_cycle_signs the arc spans those records without a slip. The plain product taken across
+// such a record can slip the arc by a whole cycle.
+BOOST_AUTO_TEST_CASE(adr_signs_spans_unwiped_records) {
+    const Result r = run(true, 4000, 0, 7);
+    BOOST_TEST_MESSAGE("signs: err_max " << r.err_max);
+    BOOST_CHECK_GT(r.emits, 100);
+    BOOST_CHECK_EQUAL(r.arcs, 1);
+    BOOST_CHECK_LT(r.err_max, 1e-4);
 }

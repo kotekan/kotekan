@@ -462,7 +462,8 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         fold.ok[(size_t)p] = 1;
 
         gnss_gpu::PrnCtl& c = pctl[p];
-        c.run = 1;
+        const bool signs = sp.nav_on || (sp.nav_pages != nullptr && sp.nav_frame >= 0);
+        c.run = gnss_gpu::RUN | (signs ? gnss_gpu::RUN_SIGNS : 0);
         c.reanchored = have_hist ? 3 : 1;
         c.dcyc = dcyc;
         c.job0 = (jobs_before + (int)specs.size()) * gnss_gpu::ROWS_PLAIN;

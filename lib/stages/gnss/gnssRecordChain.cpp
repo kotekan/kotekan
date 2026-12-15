@@ -1280,6 +1280,7 @@ int64_t RecordChain::assemble_record(int r, float* out) {
             }
         }
         rec[1] = c.fcar_report;
+        rec[gnss::REC_SIGNS] = (c.run & gnss_gpu::RUN_SIGNS) ? 1.0f : 0.0f;
         {
             double cp = c.cp_seed;
             if (_rec_cp_mod_chips > 0.0) {

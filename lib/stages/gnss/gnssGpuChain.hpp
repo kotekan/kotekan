@@ -87,9 +87,14 @@ constexpr int ROW_PH = 3;
 constexpr int ROW_RES_P = 4;  ///< peel only
 constexpr int ROW_RES_PH = 5; ///< peel only
 
+/// PrnCtl::run bits. RUN_SIGNS: the replica carried every data sign of the record (record slot
+/// gnss::REC_SIGNS).
+constexpr uint8_t RUN = 1;
+constexpr uint8_t RUN_SIGNS = 2;
+
 /// Control for one (record window, PRN slot), as the producer ran it.
 struct PrnCtl {
-    uint8_t run;        ///< 1 = despread this window (the slot has a live seed)
+    uint8_t run;        ///< RUN = despread this window (the slot has a live seed), with RUN_SIGNS
     uint8_t reanchored; ///< f_ref moved at this window. 0 = no. 1 = fresh acquisition: no phase
                         ///< history to keep, so the assembler resets the NCO and breaks the arc.
                         ///< 3 = continuous re-pin: the replica phase stepped by @ref dcyc

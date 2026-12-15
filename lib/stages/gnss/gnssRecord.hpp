@@ -123,10 +123,14 @@ constexpr int REC_TRIM_INC = 19;  ///< applied carrier-trim phase increment, cyc
                                   ///< PRN's previous record (0 = arc start / not written):
                                   ///< PrnCtl::ctrim_hz x the record spacing. The combiner sums
                                   ///< it into get_status trim_cycles, on the arc of adr_cycles.
-constexpr int REC_RES_RE = 20;    ///< Reserved: the voltage peel's residual prompt and head
-constexpr int REC_RES_IM = 21;    ///< segment. No producer writes slots 20-23, so they are
-constexpr int REC_RES_PH_RE = 22; ///< zero; the constants stay so that the record layout
-constexpr int REC_RES_PH_IM = 23; ///< does not move.
+constexpr int REC_SIGNS = 20;     ///< 1 if the replica carried every data sign of this record
+                                  ///< (streamed symbols all held, GuoWang nav pages, or a per-PRN
+                                  ///< overlay), so the prompt keeps its sign; else 0.
+                                  ///< PrnCtl::run's RUN_SIGNS bit.
+constexpr int REC_RES_IM = 21;    ///< Reserved: the voltage peel's residual prompt and head
+constexpr int REC_RES_PH_RE = 22; ///< segment. No producer writes slots 21-23, so they are
+constexpr int REC_RES_PH_IM = 23; ///< zero; the constants stay so that the record layout
+                                  ///< does not move.
 constexpr int REC_SKY_RE = 24;    ///< Sky-phase-corrected prompt (ElemCal::combine_split): one
 constexpr int REC_SKY_IM = 25;    ///< half of the elements derotated by the phase of the other,
                                   ///< disjoint half, then rotated like slots 3/4. Input to the deep

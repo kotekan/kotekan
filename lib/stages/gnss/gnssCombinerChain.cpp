@@ -216,6 +216,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _bit_export_track = config.get_default<int>(cfg_path, "bit_export_track", 0);
     _reset_on_prn_change = config.get_default<bool>(cfg_path, "reset_on_prn_change", true);
     _adr_full_cycle = config.get_default<bool>(cfg_path, "adr_full_cycle", false);
+    _adr_full_cycle_signs = config.get_default<bool>(cfg_path, "adr_full_cycle_signs", false);
     if (_bit_export)
         _st_nav_obs.assign(_n_prn, {});
 
@@ -474,7 +475,11 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 // though its replica energy is not zero. arg() of a product with it would read
                 // the signs of its zeros, half a cycle for some phasors on the full-cycle chains,
                 // so it carries only the commanded increment.
-                const bool blank = (A.real() == 0.0 && A.imag() == 0.0);
+                // Under adr_full_cycle_signs, a record whose replica lacked a data sign
+                // (REC_SIGNS 0) may have flipped sign: it too carries only the commanded
+                // increment, and the arc's next product spans it.
+                const bool blank = (A.real() == 0.0 && A.imag() == 0.0)
+                                   || (_adr_full_cycle_signs && ref[gnss::REC_SIGNS] == 0.0f);
 
                 // Accumulated carrier phase (ADR). Phi_rx = Phi_cmd - arg(A)/2pi
                 // (gnssRecord.hpp), accumulated in per-record increments so neither half
@@ -506,8 +511,9 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     // The product is against the arc's last record with a phase, so it spans
                     // any zero records since.
                     const std::complex<double> r1 = A * std::conj(_adr_ref[p]);
-                    const double dres = _adr_full_cycle ? std::arg(r1) / (2.0 * M_PI)
-                                                        : std::arg(r1 * r1) / (2.0 * M_PI * 2.0);
+                    const double dres = (_adr_full_cycle || _adr_full_cycle_signs)
+                                            ? std::arg(r1) / (2.0 * M_PI)
+                                            : std::arg(r1 * r1) / (2.0 * M_PI * 2.0);
                     _adr_cyc[p] += dcmd - dres;
                     _res_cyc[p] += dres;
                     // The commanded-trim increment (slot 19) follows the ADR's arc
@@ -1336,8 +1342,8 @@ nlohmann::json CombinerChain::get_status() {
                          // id, its length in records, and how long it has held (s). 0 cycles
                          // with a new arc id means the arc just restarted.
                          {"adr_cycles", _st_adr[p]},
-                         // Whole-cycle ADR (adr_full_cycle); else ambiguous by half cycles.
-                         {"adr_full_cycle", _adr_full_cycle},
+                         // Whole-cycle ADR (adr_full_cycle or _signs); else ambiguous by half cycles.
+                         {"adr_full_cycle", _adr_full_cycle || _adr_full_cycle_signs},
                          // The residual half of the ADR alone (sum of measured dres, same arc).
                          // Its change over adr_records across a poll span is a mHz-class
                          // carrier-rate measurement with no commanded integral in it; the

@@ -608,8 +608,8 @@
     "meaning": "reserved;0",
     "slot": 22
    },
-   "REC_RES_RE": {
-    "meaning": "reserved;0",
+   "REC_SIGNS": {
+    "meaning": "flag;1=every data sign in the replica",
     "slot": 20
    },
    "REC_SKY_IM": {
