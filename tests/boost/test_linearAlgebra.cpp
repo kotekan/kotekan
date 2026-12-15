@@ -5,6 +5,7 @@
 
 #include "gsl-lite.hpp" // for span
 
+#include <array>  // for array
 #include <atomic> // for atomic
 #include <boost/test/included/unit_test.hpp>
 #include <cblas.h>   // for openblas_set_num_threads
@@ -464,6 +465,37 @@ BOOST_AUTO_TEST_CASE(fill_mask_matches_reference) {
     // ... and it must actually mask something, and not everything
     BOOST_CHECK_GT(masked, 0u);
     BOOST_CHECK_LT(masked, n * n);
+}
+
+// The minimum baseline masks exactly the pairs of elements closer than it, whatever the
+// order of the elements, and each element with itself.
+BOOST_AUTO_TEST_CASE(fill_mask_min_baseline) {
+    // Two polarizations of six feeds on a 3 x 2 grid, 6 m by 8 m, listed out of grid order
+    const std::vector<std::array<double, 3>> feeds = {{0, 0, 0},  {6, 0, 0}, {0, 8, 0},
+                                                      {12, 8, 0}, {6, 8, 0}, {12, 0, 0}};
+    std::vector<std::array<double, 3>> positions = feeds;
+    positions.insert(positions.end(), feeds.begin(), feeds.end());
+    const size_t n = positions.size();
+
+    DynamicHermitian<float> mask;
+    // 9 m keeps the 10 m diagonals and masks the 6 m and 8 m neighbours
+    fill_mask(mask, n, {}, {}, {}, 0, positions, 9.0);
+    size_t masked = 0;
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = 0; j < n; j++) {
+            const double length =
+                std::hypot(positions[i][0] - positions[j][0], positions[i][1] - positions[j][1]);
+            BOOST_CHECK_EQUAL(mask(i, j), length < 9.0 ? 0.0f : 1.0f);
+            masked += mask(i, j) == 0.0f;
+        }
+    // Each feed has itself and three or two neighbours, in both polarizations
+    BOOST_CHECK_EQUAL(masked, 4 * (6 + 2 * 7));
+
+    // Zero switches it off, and the positions are then not read
+    fill_mask(mask, n, {}, {}, {}, 0, {}, 0.0);
+    for (size_t i = 0; i < n; i++)
+        for (size_t j = 0; j < n; j++)
+            BOOST_CHECK_EQUAL(mask(i, j), 1.0f);
 }
 
 // Unpacking a frame's triangle into an existing container must fill it in place and

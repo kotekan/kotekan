@@ -1,12 +1,14 @@
 #include "EigenN2Iter.hpp"
 
-#include "Config.hpp" // for Config
-#include "Hash.hpp"   // for operator!=, operator<
+#include "CHORDTelescope.hpp" // for CHORDTelescope
+#include "Config.hpp"         // for Config
+#include "Hash.hpp"           // for operator!=, operator<
 #include "LinearAlgebra.hpp" // for EigConvergenceStats, EigenMaskedSubspaceSolver, fill_mask, to_blaze_herm
 #include "N2FrameDesc.hpp"       // for N2FrameDesc
 #include "N2FrameView.hpp"       // for N2FrameView
 #include "N2Util.hpp"            // for cfloat, frameID
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE, StageMakerTemplate
+#include "Telescope.hpp"         // for Telescope, ElementOrder
 #include "buffer.hpp"            // for allocate_new_metadata_object, mark_frame_empty, mark_fr...
 #include "kotekanLogging.hpp"    // for DEBUG
 #include "prometheusMetrics.hpp" // for Counter, Gauge, Metrics, MetricFamily
@@ -14,7 +16,6 @@
 #include "fmt.hpp"      // for format, fmt
 #include "gsl-lite.hpp" // for span
 
-#include <algorithm>     // for find, min
 #include <atomic>        // for atomic_bool
 #include <blaze/Blaze.h> // for setNumThreads
 #include <cblas.h>       // for openblas_set_num_threads
@@ -59,6 +60,7 @@ EigenN2Iter::EigenN2Iter(Config& config, const std::string& unique_name,
     _block_fill_size(config.get_default<size_t>(unique_name, "block_fill_size", 0)),
     _diagonal_bands_filled(config.get_default<std::vector<std::pair<size_t, size_t>>>(
         unique_name, "diagonal_bands_filled", {})),
+    _min_baseline_m(config.get_default<double>(unique_name, "min_baseline_m", 0.0)),
     _mask_flagged_inputs(config.get_default<bool>(unique_name, "mask_flagged_inputs", false)),
 
     comp_time_seconds_metric(
@@ -122,6 +124,32 @@ EigenN2Iter::EigenN2Iter(Config& config, const std::string& unique_name,
             FATAL_ERROR("EigenN2Iter: Failed buffer num_ev ({:d}) not 0",
                         failed_desc->get_num_ev());
         }
+    }
+
+    if (_min_baseline_m > 0.0) {
+        // Frame element i is the telescope's i-th connected element for the compact
+        // DishInputs layout, and array element i otherwise.
+        const Telescope& tel = Telescope::instance();
+        const ElementOrder order = config.get_default<ElementOrder>(unique_name, "input_order",
+                                                                    tel.fiducial_element_order());
+        std::vector<uint64_t> elements;
+        if (in_desc->get_n2_layout() == N2Layout::DishInputs) {
+            const CHORDTelescope* const chord_tel = dynamic_cast<const CHORDTelescope*>(&tel);
+            if (chord_tel == nullptr)
+                FATAL_ERROR("EigenN2Iter: n2_layout DishInputs requires a CHORDTelescope");
+            elements = chord_tel->get_connected_elements(order);
+            if (elements.size() != in_desc->get_num_elements())
+                FATAL_ERROR("EigenN2Iter: DishInputs frames have {:d} elements but the "
+                            "telescope has {:d} connected",
+                            in_desc->get_num_elements(), elements.size());
+        } else {
+            for (uint64_t el = 0; el < in_desc->get_num_elements(); el++)
+                elements.push_back(el);
+        }
+        for (const uint64_t el : elements)
+            _feed_positions_m.push_back(tel.element_index_to_feed_position_m(el, order));
+    } else if (_min_baseline_m < 0.0) {
+        FATAL_ERROR("The `min_baseline_m` config parameter must not be negative.");
     }
 
     if (_num_ev_conv > _num_eigenvectors)
@@ -232,15 +260,11 @@ void EigenN2Iter::main_thread() {
 
             calculate_mask(num_elements, applied_flags, mask);
 
-            // Count the elements neither the flags nor the config masks out.
+            // Count the elements the mask leaves a product for.
             num_good_elements = 0;
             for (uint32_t i = 0; i < num_elements; i++) {
-                if (applied_flags[i] == 0.0f)
-                    continue;
-                if (std::find(_exclude_inputs.begin(), _exclude_inputs.end(), i)
-                    != _exclude_inputs.end())
-                    continue;
-                num_good_elements++;
+                if (blaze::sum(blaze::column(mask, i)) > 0.0f)
+                    num_good_elements++;
             }
 
             masked_elements_metric.set(num_elements - num_good_elements);
@@ -414,6 +438,12 @@ void EigenN2Iter::calculate_mask(size_t num_elements, const std::vector<float>& 
         DEBUG("Masking diagonal bands [{:d}, {:d}).", br.first, br.second);
     }
 
+    if (_min_baseline_m > 0.0 && _feed_positions_m.size() != num_elements)
+        FATAL_ERROR("The `min_baseline_m` mask has the positions of {:d} elements, but the "
+                    "frames have {:d}.",
+                    _feed_positions_m.size(), num_elements);
+
     // The flags here are already binarized, as the solver's mask must be strictly binary.
-    fill_mask(mask, num_elements, _exclude_inputs, flags, _diagonal_bands_filled, _block_fill_size);
+    fill_mask(mask, num_elements, _exclude_inputs, flags, _diagonal_bands_filled, _block_fill_size,
+              _feed_positions_m, _min_baseline_m);
 }

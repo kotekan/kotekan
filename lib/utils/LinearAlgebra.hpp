@@ -8,6 +8,7 @@
 #include "visUtil.hpp"
 
 #include <algorithm> // for min
+#include <array>     // for array
 #include <blaze/Blaze.h>
 #include <cmath>       // for sqrt
 #include <complex>     // for complex, conj, abs
@@ -709,11 +710,17 @@ eigen_masked_subspace(const DynamicHermitian<MT>& A,
  *                         super-diagonals. Each range must satisfy first <= second <=
  *                         num_elements.
  * @param  block_size      If not zero, mask out blocks of this size on the diagonal.
+ * @param  feed_positions_m  Position of each element's feed in meters. Must hold
+ *                         num_elements positions if min_baseline_m is greater than zero.
+ * @param  min_baseline_m  If greater than zero, mask out the pairs of elements whose
+ *                         feeds are closer than this, each element with itself included.
  **/
 inline void fill_mask(DynamicHermitian<float>& mask, size_t num_elements,
                       const std::vector<size_t>& exclude_inputs, const std::vector<float>& flags,
                       const std::vector<std::pair<size_t, size_t>>& diagonal_bands,
-                      size_t block_size) {
+                      size_t block_size,
+                      const std::vector<std::array<double, 3>>& feed_positions_m = {},
+                      double min_baseline_m = 0.0) {
     if (mask.rows() != num_elements)
         mask.resize(num_elements, false);
 
@@ -739,7 +746,7 @@ inline void fill_mask(DynamicHermitian<float>& mask, size_t num_elements,
             for (size_t i = 0; i + b < num_elements; i++)
                 mask(i, i + b) = 0.0f;
 
-    // ... and the blocks on the diagonal.
+    // ... the blocks on the diagonal ...
     if (block_size > 0) {
         for (size_t start = 0; start < num_elements; start += block_size) {
             const size_t end = std::min(num_elements, start + block_size);
@@ -747,6 +754,20 @@ inline void fill_mask(DynamicHermitian<float>& mask, size_t num_elements,
                 for (size_t j = i; j < end; j++)
                     mask(i, j) = 0.0f;
         }
+    }
+
+    // ... and the baselines shorter than the minimum.
+    if (min_baseline_m > 0.0) {
+        for (size_t i = 0; i < num_elements; i++)
+            for (size_t j = i; j < num_elements; j++) {
+                double length_sq = 0.0;
+                for (size_t axis = 0; axis < 3; axis++) {
+                    const double d = feed_positions_m[i][axis] - feed_positions_m[j][axis];
+                    length_sq += d * d;
+                }
+                if (length_sq < min_baseline_m * min_baseline_m)
+                    mask(i, j) = 0.0f;
+            }
     }
 }
 
