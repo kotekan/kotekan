@@ -560,3 +560,60 @@ def test_only_v3_bundles_load(pipeline, calibration):
         assert "only fine_decision_v3 bundles are supported" in output
     else:
         assert "fine_decision_v3 takes no cfar_rank" in output
+
+
+@pytest.mark.parametrize(
+    "name,key,value,refusal",
+    [
+        (
+            "pilot_profiles.json",
+            ("input_preprocessing", "time_reverse_detector_windows_before_kernel"),
+            False,
+            "input_preprocessing/time_reverse_detector_windows_before_kernel",
+        ),
+        (
+            "weights.manifest.json",
+            ("weight_coordinate_system",),
+            "raw_input_frequency_coordinate",
+            "weight_coordinate_system",
+        ),
+        (
+            "detector_contract.json",
+            ("reference_offset_bins",),
+            3,
+            "reference_offset_bins",
+        ),
+    ],
+    ids=["reversal", "coordinates", "geometry"],
+)
+def test_resealed_bundle_whose_files_disagree_does_not_load(
+    pipeline, name, key, value, refusal
+):
+    """A bundle edited after export and resealed passes its digests; the stage and the
+    PilotProxy validator both refuse it because its files disagree."""
+    from pilot_proxy.runtime_bundle import validate_runtime_weight_bundle
+
+    def validator_checks():
+        report = validate_runtime_weight_bundle(bundle_dir=bundle_dir)
+        return {error["check"] for error in report["errors"]}
+
+    pipeline.calibrate()
+    bundle_dir = pipeline.directory / "bundle"
+    reference.seal_bundle(bundle_dir, pipeline.bundle)
+    before = validator_checks()
+    payload = (
+        pipeline.bundle
+        if name == "pilot_profiles.json"
+        else json.loads((bundle_dir / name).read_text())
+    )
+    target = payload
+    for part in key[:-1]:
+        target = target[part]
+    target[key[-1]] = value
+    if name != "pilot_profiles.json":
+        (bundle_dir / name).write_text(json.dumps(payload, indent=2))
+    # run() reseals, so every digest matches the edited files
+    code, output = pipeline.run()
+    assert code != 0
+    assert f"is inconsistent: {refusal}" in output
+    assert validator_checks() - before, "the PilotProxy validator accepts the edit"

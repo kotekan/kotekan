@@ -492,6 +492,12 @@ add_executable(test_DtvRfiMask test_DtvRfiMask.cpp ${KOTEKAN_SOURCE_DIR}/lib/sta
 target_link_libraries(test_DtvRfiMask PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                               libexternal)
 
+# The PilotProxy bundle consistency check of cudaPilotProxyDetector, on the installed bundles
+add_executable(test_pilotproxy_contract test_pilotproxy_contract.cpp)
+target_link_libraries(test_pilotproxy_contract PRIVATE kotekan_utils libexternal)
+target_compile_definitions(test_pilotproxy_contract
+                           PRIVATE BUNDLE_DIR="${KOTEKAN_SOURCE_DIR}/config")
+
 add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)
 target_link_libraries(test_ProcessPacketMask PRIVATE kotekan_core kotekan_metadata kotekan_utils

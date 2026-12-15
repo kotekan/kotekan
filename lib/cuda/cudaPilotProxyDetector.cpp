@@ -3,6 +3,7 @@
 #include "NDArray.hpp"                    // for NDArray
 #include "NDArrayBuffer.hpp"              // for NDArrayBuffer
 #include "NDArrayRingBuffer.hpp"          // for NDArrayRingBuffer, read_descriptor_t
+#include "PilotProxyContract.hpp"         // for pilotproxy_contract_mismatch
 #include "Telescope.hpp"                  // for Telescope
 #include "bufferContainer.hpp"            // for bufferContainer
 #include "chordMetadata.hpp"              // for chordMetadata
@@ -287,6 +288,20 @@ private:
                     bundle_dir.string());
 #endif
 
+        // The digests show the files are the listed ones, not that they agree: the contract,
+        // the profiles and the manifest must agree with each other and with the kernel.
+        PilotProxyKernelSpecs kernel;
+        core->GetSpecs(&kernel.window_samples, &kernel.weight_terms, &kernel.sample_bits,
+                       &kernel.reference_offset_bins);
+        const std::string mismatch = pilotproxy_contract_mismatch(
+            json::parse(std::ifstream(bundle_dir / "detector_contract.json"), nullptr, false),
+            pilot_profiles,
+            json::parse(std::ifstream(bundle_dir / "weights.manifest.json"), nullptr, false),
+            kernel);
+        if (!mismatch.empty())
+            FATAL_ERROR("cudaPilotProxyDetector: the bundle in {:s} is inconsistent: {:s}",
+                        bundle_dir.string(), mismatch);
+
         // per-window time reversal set by the receiver bundle
         const auto& preprocessing = pilot_profiles.at("input_preprocessing");
         time_reverse_windows =
@@ -545,7 +560,9 @@ private:
  * @conf pilot_profiles_path        String. Runtime bundle pilot_profiles.json. The
  *                                  bundle's sha256sums.txt, weights.manifest.json and
  *                                  detector_contract.json must be in the same directory,
- *                                  and the digests are checked at load.
+ *                                  and the digests are checked at load. The three JSON
+ *                                  files must also agree with each other and with the
+ *                                  compiled kernel (pilotproxy_contract_mismatch).
  * @conf weights_path               String. Runtime bundle weights.bin.
  * @conf receiver_channel_id_namespace String. coarse_freq namespace: chord_freq_id (default)
  *                                  or chime_freq_id. Must match the bundle.
