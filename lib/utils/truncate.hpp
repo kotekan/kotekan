@@ -34,6 +34,18 @@ inline float round_to_step(float value, double step) {
 
 } // namespace truncate_detail
 
+/// Round integer beam sums to the nearest power-of-two grid, ties to even.
+/// Double precision represents every int32 value and its scaled value exactly.
+inline std::int32_t bit_truncate(std::int32_t value, std::int32_t err) {
+    if (err <= 0)
+        return value;
+    const double step = truncate_detail::rounding_step(err);
+    const double rounded = std::nearbyint(value / step) * step;
+    if (rounded > std::numeric_limits<std::int32_t>::max())
+        return value;
+    return static_cast<std::int32_t>(rounded);
+}
+
 /**
  * @brief Round to a power-of-two grid with absolute error at most err.
  *
