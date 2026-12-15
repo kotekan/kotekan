@@ -11,7 +11,7 @@
 #
 # The voltages are random and packets are lost in the FPGA samples [box_begin, box_end), which
 # begin and end inside an output bin of the second frame. checkBasebandBeamPower takes the
-# beams, their PL mask and the power on the host and checks the power and its metadata.
+# beams, their PL mask and the power on the host and checks the products and their metadata.
 #
 # The beamformer kernel is the CHORD pathfinder one (sm_86, A40). Its array sizes are compiled
 # in, so the sizes below must match `julia/kernels/setup_pathfinder.jl`.
@@ -196,11 +196,11 @@ host_bb_pl_mask_buffer:
 host_bb_power_buffer:
     kotekan_buffer: ndarray
     num_frames: buffer_depth
-    value_type: uint16
-    extents: [num_times / bb_num_times_per_output, bb_num_beams, num_frequencies]
+    value_type: int16
+    extents: [num_times / bb_num_times_per_output, bb_num_beams, num_frequencies, 4]
     quantity_name: "bb_power"
-    dimnames: ["Tbp", "B", "F"]
-    dimscalings: [bb_num_times_per_output, 1, 1]
+    dimnames: ["Tbp", "B", "F", "PP"]
+    dimscalings: [bb_num_times_per_output, 1, 1, 1]
     metadata_pool: main_pool
 
 ################################################################################
