@@ -74,6 +74,8 @@ EigenN2Iter::EigenN2Iter(Config& config, const std::string& unique_name,
         "kotekan_eigenN2iter_eigenvector_convergence", unique_name, {"freq_id"})),
     num_failed_eigencalc(
         Metrics::instance().add_counter("kotekan_eigenN2iter_num_failed_eigencalc", unique_name)),
+    num_nonpositive_eigenvalues(Metrics::instance().add_counter(
+        "kotekan_eigenN2iter_num_nonpositive_eigenvalues", unique_name)),
     masked_elements_metric(
         Metrics::instance().add_gauge("kotekan_eigenN2iter_masked_elements", unique_name)),
     num_mask_updates(
@@ -358,6 +360,8 @@ void EigenN2Iter::main_thread() {
                     dest_frame.evec[i * num_elements + j] = evecs(j, indr);
                 }
             }
+            if (stats.converged && !converged)
+                num_nonpositive_eigenvalues.inc(1);
             // Keep erms strictly negative on nonconvergence even for zero change.
             const float eps_eval = stats.eps_eval;
             dest_frame.erms =

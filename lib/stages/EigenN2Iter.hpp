@@ -110,6 +110,9 @@
  *         Eigenvector convergence parameter of the last sample.
  * @metric kotekan_eigenN2iter_num_failed_eigencalc
  *         The number of failed eigenvector decompositions.
+ * @metric kotekan_eigenN2iter_num_nonpositive_eigenvalues
+ *         The number of frames reported as not converged only because a tested
+ *         eigenvalue was not positive.
  * @metric kotekan_eigenN2iter_masked_elements
  *         The number of elements the current mask leaves no product for, from the
  *         config and from the incoming frames' flags together.
@@ -185,6 +188,7 @@ private:
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& eigenvalue_convergence_metric;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>& eigenvector_convergence_metric;
     kotekan::prometheus::Counter& num_failed_eigencalc;
+    kotekan::prometheus::Counter& num_nonpositive_eigenvalues;
     kotekan::prometheus::Gauge& masked_elements_metric;
     kotekan::prometheus::Counter& num_mask_updates;
     kotekan::prometheus::Counter& num_insufficient_elements;
