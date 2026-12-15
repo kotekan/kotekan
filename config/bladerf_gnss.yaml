@@ -2222,3 +2222,22 @@ pw_despread:
     # local only for now: mirror_sink.py --wbit-port
     server_ip: 127.0.0.1
     server_port: 12094
+
+# ---- Codeless squared lines on L2 (GnssSqLine) ----
+# Satellites with no known code (SVN 49): the band about L2 squared and dumped against each
+# posted carrier model, for python/scripts/gnss/sq_line.py. The valve keeps a slow stage from
+# holding input_buf: it drops frames instead.
+sq_in_buf:
+    kotekan_buffer: standard
+    metadata_pool: gnss_pool
+    num_frames: 4
+    frame_size: frame_samples * 2
+sq_valve:
+    kotekan_stage: Valve
+    in_buf: input_buf
+    out_buf: sq_in_buf
+sq_line:
+    kotekan_stage: GnssSqLine
+    in_buf: sq_in_buf
+    freq: 1225.
+    carrier_hz: 1227.6e6
