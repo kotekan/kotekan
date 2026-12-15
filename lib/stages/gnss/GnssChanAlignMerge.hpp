@@ -35,8 +35,10 @@
  * are behind and emits a frame only once every present input holds the same epoch; an epoch
  * missing on one present input is skipped on all of them. An input that delivers nothing for
  * input_timeout_s is treated as absent and its channels are zeroed until it returns. An input
- * whose sample_seq goes backwards means the F-engine controller restarted: the stage exits
- * with FATAL_ERROR, so the daemon restarts the instance on the new axis.
+ * whose sample_seq goes backwards while other inputs are present had its sender restart: it is
+ * treated as absent, and its frames are released, until they pass where it left off. One going
+ * backwards with no other input present means the F-engine controller restarted: the stage
+ * exits with FATAL_ERROR, so the daemon restarts the instance on the new axis.
  *
  * Output columns are the inputs' channels concatenated in input order; the search takes an
  * explicit channel_ids list, so no sort order is assumed.

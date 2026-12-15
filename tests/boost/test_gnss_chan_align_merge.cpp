@@ -1,0 +1,216 @@
+#define BOOST_TEST_MODULE "test_gnss_chan_align_merge"
+
+// GnssChanAlignMerge when sample_seq goes backwards: on one input (its node restarted) the merge
+// carries on without it until it passes where it left off; on every input (the F-engine
+// controller restarted) it FATALs. Each case runs in a forked child, since FATAL_ERROR raises
+// SIGTERM.
+
+#include "Config.hpp"             // for Config
+#include "GnssChanAlignMerge.hpp" // for GnssChanAlignMerge
+#include "GnssChanMetadata.hpp"   // for get_gnss_chan_metadata
+#include "bufferContainer.hpp"    // for bufferContainer
+#include "kotekanLogging.hpp"     // for kotekanLogging
+#include "metadata.hpp"           // for metadataPool
+#include "visUtil.hpp"            // for frameID
+
+#include "json.hpp" // for json
+
+#include <boost/test/included/unit_test.hpp>
+#include <complex>
+#include <csignal>
+#include <ctime>
+#include <memory>
+#include <string>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+using json = nlohmann::json;
+using cf = std::complex<float>;
+
+namespace {
+
+constexpr int N_IN = 3;
+constexpr int N_CHAN = 2; // per input
+constexpr int N_HOPS = 4;
+constexpr int64_t BASE = 1000000000000; // sample_seq of epoch 0
+constexpr int64_t STEP = N_HOPS;        // sample_seq per frame
+constexpr int64_t BACK = 40000000000;   // a restarted node's step backwards
+
+/// Runs @p fn in a forked child and returns the string it returns.
+std::string in_child(std::string (*fn)()) {
+    int fd[2];
+    BOOST_REQUIRE(pipe(fd) == 0);
+    const pid_t pid = fork();
+    BOOST_REQUIRE(pid >= 0);
+    if (pid == 0) {
+        close(fd[0]);
+        std::signal(SIGTERM, SIG_IGN); // FATAL_ERROR raises it before it throws
+        const std::string msg = fn();
+        if (write(fd[1], msg.data(), msg.size()) != (ssize_t)msg.size())
+            _exit(2);
+        _exit(0);
+    }
+    close(fd[1]);
+    std::string msg;
+    char b[256];
+    ssize_t n;
+    while ((n = read(fd[0], b, sizeof(b))) > 0)
+        msg.append(b, (size_t)n);
+    close(fd[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    BOOST_REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    return msg;
+}
+
+/// A merge of N_IN inputs, fed and read by the test.
+struct Merge {
+    std::shared_ptr<metadataPool> pool =
+        metadataPool::create(256, sizeof(GnssChanMetadata), "pool", "GnssChanMetadata");
+    std::vector<std::unique_ptr<Buffer>> bufs;
+    kotekan::bufferContainer bc;
+    kotekan::Config config;
+    std::unique_ptr<GnssChanAlignMerge> merge;
+    std::vector<frameID> in_ids;
+    std::unique_ptr<frameID> out_id;
+
+    Merge() {
+        json cfg = {{"log_level", "warn"},
+                    {"cpu_affinity", {0}},
+                    {"merge",
+                     {{"in_bufs", json::array()},
+                      {"out_buf", "out"},
+                      {"in_channels", std::vector<int>(N_IN, N_CHAN)},
+                      {"samples_per_data_set", N_HOPS},
+                      {"input_timeout_s", 2.0}}}};
+        for (int i = 0; i < N_IN; ++i) {
+            const std::string name = "in" + std::to_string(i);
+            cfg["merge"]["in_bufs"].push_back(name);
+            add(name, 16, N_HOPS * N_CHAN);
+        }
+        add("out", 32, N_HOPS * N_CHAN * N_IN);
+        config.update_config(cfg);
+        merge = std::make_unique<GnssChanAlignMerge>(config, "/merge", bc);
+        for (int i = 0; i < N_IN; ++i) {
+            bufs[i]->register_producer("feeder");
+            in_ids.emplace_back(bufs[i].get());
+        }
+        bufs[N_IN]->register_consumer("reader");
+        out_id = std::make_unique<frameID>(bufs[N_IN].get());
+        merge->start();
+    }
+
+    void add(const std::string& name, int n_frames, int n_cf) {
+        bufs.push_back(std::make_unique<Buffer>(n_frames, n_cf * sizeof(cf), pool, name, "standard",
+                                                0, false, false, std::vector<int>{}, false));
+        bc.add_buffer(name, bufs.back().get());
+    }
+
+    /// A frame of epoch @p k on input @p i, every sample (i + 1, k), at sample_seq @p seq.
+    void put(int i, int64_t seq, float k) {
+        Buffer* b = bufs[i].get();
+        cf* f = (cf*)b->wait_for_empty_frame("feeder", in_ids[i]);
+        std::fill(f, f + N_HOPS * N_CHAN, cf((float)(i + 1), k));
+        b->allocate_new_metadata_object(in_ids[i]);
+        get_gnss_chan_metadata(b, in_ids[i])->sample_seq = seq;
+        b->mark_frame_full("feeder", in_ids[i]++);
+    }
+    void put(int i, int k) {
+        put(i, BASE + k * STEP, (float)k);
+    }
+
+    /// The next output frame as "k:m" with k its epoch and m, per input, 1 for that input's
+    /// epoch-k samples, 0 for zeros and x for anything else; "timeout" if none comes in 5 s.
+    std::string get() {
+        Buffer* b = bufs[N_IN].get();
+        timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 5;
+        if (b->wait_for_full_frame_timeout("reader", *out_id, until) != 0)
+            return "timeout";
+        const cf* f = (const cf*)b->frames[*out_id];
+        const int64_t k = (get_gnss_chan_metadata(b, *out_id)->sample_seq - BASE) / STEP;
+        std::string m;
+        for (int i = 0; i < N_IN; ++i) {
+            const cf v = f[i * N_CHAN];
+            m += v == cf((float)(i + 1), (float)k) ? '1' : v == cf(0.0f, 0.0f) ? '0' : 'x';
+        }
+        b->mark_frame_empty("reader", (*out_id)++);
+        return std::to_string(k) + ":" + m;
+    }
+
+    /// The FATAL the stage raised, or "".
+    std::string fatal() {
+        for (int t = 0; t < 200; ++t) {
+            const std::string msg = kotekan::kotekanLogging::get_error_message();
+            if (msg != "not set")
+                return msg;
+            usleep(10000);
+        }
+        return "";
+    }
+
+    ~Merge() {
+        merge->stop();
+        for (auto& b : bufs)
+            b->send_shutdown_signal();
+        merge->join();
+    }
+};
+
+/// Epochs 0-4 on every input, then epochs 5-9 on inputs 0 and 1 while input 2 sends frames from
+/// BACK samples earlier, then epochs 10-14 on every input. Returns the outputs and any FATAL.
+std::string one_input_resets() {
+    Merge m;
+    std::string out;
+    for (int k = 0; k < 5; ++k)
+        for (int i = 0; i < N_IN; ++i)
+            m.put(i, k);
+    for (int k = 0; k < 5; ++k)
+        out += m.get() + " ";
+    // Input 2's stale frames are queued before the others' epoch 5, so the merge finds them on
+    // its next sweep.
+    for (int k = 5; k < 8; ++k)
+        m.put(2, BASE + k * STEP - BACK, -1.0f);
+    for (int k = 5; k < 10; ++k)
+        for (int i = 0; i < 2; ++i)
+            m.put(i, k);
+    for (int k = 5; k < 10; ++k)
+        out += m.get() + " ";
+    for (int k = 10; k < 15; ++k)
+        for (int i = N_IN - 1; i >= 0; --i)
+            m.put(i, k);
+    for (int k = 10; k < 15; ++k)
+        out += m.get() + " ";
+    return out + "fatal:" + m.fatal();
+}
+
+/// Epochs 0-4 on every input, then every input sends frames from BACK samples earlier.
+std::string all_inputs_reset() {
+    Merge m;
+    for (int k = 0; k < 5; ++k)
+        for (int i = 0; i < N_IN; ++i)
+            m.put(i, k);
+    for (int k = 0; k < 5; ++k)
+        m.get();
+    for (int i = 0; i < N_IN; ++i)
+        m.put(i, BASE + 5 * STEP - BACK, -1.0f);
+    return m.fatal();
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(one_input_backwards_rejoins) {
+    const std::string out = in_child(one_input_resets);
+    BOOST_TEST_MESSAGE(out);
+    BOOST_CHECK_EQUAL(out, "0:111 1:111 2:111 3:111 4:111 "
+                           "5:110 6:110 7:110 8:110 9:110 "
+                           "10:111 11:111 12:111 13:111 14:111 fatal:");
+}
+
+BOOST_AUTO_TEST_CASE(all_inputs_backwards_is_fatal) {
+    const std::string msg = in_child(all_inputs_reset);
+    BOOST_TEST_MESSAGE(msg);
+    BOOST_CHECK_NE(msg.find("BACKWARDS"), std::string::npos);
+}

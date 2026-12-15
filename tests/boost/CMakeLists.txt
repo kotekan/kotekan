@@ -337,6 +337,14 @@ if(FFTW_FOUND)
         target_link_libraries(test_gnss_host_rows PRIVATE -Wl,--whole-archive kotekan_utils
                                                           -Wl,--no-whole-archive)
     endif()
+
+    # GnssChanAlignMerge when one input's sample_seq, or every input's, goes backwards.
+    add_executable(test_gnss_chan_align_merge test_gnss_chan_align_merge.cpp)
+    target_link_libraries(test_gnss_chan_align_merge PRIVATE libexternal kotekan_stages kotekan_libs
+                                                             kotekan_utils kotekan_core
+                                                             kotekan_metadata)
+    target_include_directories(test_gnss_chan_align_merge PRIVATE ../../lib/stages
+                                                                   ../../lib/stages/gnss)
 endif()
 
 # frameID / modulo<int>: reduce-on-write, the 2^32 wrap that skips buffer slots

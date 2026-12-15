@@ -98,14 +98,18 @@ void GnssChanAlignMerge::main_thread() {
                                    0); // declared absent; join/leave logs once per transition
     struct timespec ts_timeout;
 
-    // Controller-reset guard. An F-engine restart moves frame0 and restarts fpga_seq_num near 0.
-    // The alignment below advances every input to the maximum sequence held, so a feed still
-    // delivering pre-reset frames pins `target` where the post-reset feeds never reach it, and
-    // the search downstream places its snapshots by sample_seq, so it takes none until the new
-    // count passes the old one while it keeps serving detections on the old axis. acquire()
-    // exits on one feed going backwards, so the daemon restarts the instance on the new axis,
-    // and warns on a spread across feeds too large to be sender lag.
+    // Reset guard. An F-engine controller restart moves frame0 and restarts fpga_seq_num near 0,
+    // so every feed goes backwards. The alignment below advances every input to the maximum
+    // sequence held, so a feed still delivering pre-reset frames pins `target` where the
+    // post-reset feeds never reach it, and the search downstream places its snapshots by
+    // sample_seq. A restarted node also resumes behind where it left off, but alone, while the
+    // others carry on. acquire() therefore releases a feed's frames while they are behind its own
+    // last sample_seq, the merge's position when it left, treating it as absent until it passes
+    // that; once no other input is present, every feed has gone backwards, and it exits so the
+    // daemon restarts the instance on the new axis. It also warns on a spread across feeds too
+    // large to be sender lag.
     std::vector<int64_t> last_seq(n_in, -1);
+    std::vector<uint8_t> behind(n_in, 0); // went backwards; logs once per reset
     const auto now_s = [] {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
             .count();
@@ -120,61 +124,84 @@ void GnssChanAlignMerge::main_thread() {
     };
 
     auto acquire = [&](int i) -> bool {
-        // An input already declared absent is polled, not waited on (see above).
-        const double wait_s = announced[i] ? absent_poll_s : _input_timeout_s;
-        clock_gettime(CLOCK_REALTIME, &ts_timeout);
-        const double whole = std::floor(wait_s);
-        ts_timeout.tv_sec += (time_t)whole;
-        ts_timeout.tv_nsec += (long)((wait_s - whole) * 1e9);
-        if (ts_timeout.tv_nsec >= 1000000000L) {
-            ts_timeout.tv_nsec -= 1000000000L;
-            ts_timeout.tv_sec += 1;
-        }
-        const int rc = in_bufs[i]->wait_for_full_frame_timeout(unique_name, in_ids[i], ts_timeout);
-        if (rc < 0)
-            return false; // shutdown
-        if (rc > 0) {     // timed out: treat as absent for this frame
+        while (true) {
+            // An input already declared absent is polled, not waited on (see above).
+            const double wait_s = announced[i] ? absent_poll_s : _input_timeout_s;
+            clock_gettime(CLOCK_REALTIME, &ts_timeout);
+            const double whole = std::floor(wait_s);
+            ts_timeout.tv_sec += (time_t)whole;
+            ts_timeout.tv_nsec += (long)((wait_s - whole) * 1e9);
+            if (ts_timeout.tv_nsec >= 1000000000L) {
+                ts_timeout.tv_nsec -= 1000000000L;
+                ts_timeout.tv_sec += 1;
+            }
+            const int rc =
+                in_bufs[i]->wait_for_full_frame_timeout(unique_name, in_ids[i], ts_timeout);
+            if (rc < 0)
+                return false; // shutdown
+            if (rc > 0) {     // timed out: treat as absent for this frame
+                present[i] = 0;
+                frames[i] = nullptr;
+                if (!announced[i]) {
+                    announced[i] = 1;
+                    WARN("GnssChanAlignMerge[{:s}]: input {:d} delivered nothing in {:.1f} s -- "
+                         "treating it as ABSENT and zeroing its {:d} channels. Its sender is "
+                         "down, or this config declares more inputs than there are nodes "
+                         "running. The merge continues on the others; it will rejoin "
+                         "automatically.",
+                         unique_name, i, _input_timeout_s, _in_chans[i]);
+                }
+                return true; // not a failure: carry on without it
+            }
+            if (in_bufs[i]->frames[in_ids[i]] == nullptr)
+                return false;
+            if (!metadata_is_gnss_chan(in_bufs[i])) {
+                // Without sample_seq there is nothing to align on; index lockstep would silently
+                // mix epochs.
+                FATAL_ERROR("GnssChanAlignMerge: in_bufs[{:d}] has no GnssChanMetadata; "
+                            "alignment is impossible",
+                            i);
+                return false;
+            }
+            const int64_t seq = (int64_t)get_gnss_chan_metadata(in_bufs[i], in_ids[i])->sample_seq;
+
+            // (a) This feed is behind where it left off (frames with no sample_seq, -1, are not
+            // compared). A restarted sender resumes ahead of where it left off, so this is a
+            // reset: of its node if other inputs are still present, of the controller if not.
+            if (seq < 0 || last_seq[i] < 0 || seq >= last_seq[i])
+                break;
+            bool others = false;
+            for (int k = 0; k < n_in; ++k)
+                if (k != i && present[k])
+                    others = true;
+            if (!others) {
+                FATAL_ERROR("GnssChanAlignMerge[{:s}]: input {:d} sample_seq went BACKWARDS {:d} "
+                            "-> {:d} ({:+.3g} samples) with no other input present: the F-engine "
+                            "controller has restarted. Exiting so the instance restarts on the "
+                            "new sample_seq axis.",
+                            unique_name, i, last_seq[i], seq, (double)(seq - last_seq[i]));
+                return false;
+            }
+            if (!behind[i]) {
+                behind[i] = 1;
+                WARN("GnssChanAlignMerge[{:s}]: input {:d} sample_seq went BACKWARDS {:d} -> {:d} "
+                     "({:+.3g} samples) while other inputs are present: its sender restarted. "
+                     "Treating it as ABSENT and dropping its frames until they reach {:d}.",
+                     unique_name, i, last_seq[i], seq, (double)(seq - last_seq[i]), last_seq[i]);
+            }
             present[i] = 0;
             frames[i] = nullptr;
-            if (!announced[i]) {
-                announced[i] = 1;
-                WARN("GnssChanAlignMerge[{:s}]: input {:d} delivered nothing in {:.1f} s -- "
-                     "treating it as ABSENT and zeroing its {:d} channels. Its sender is "
-                     "down, or this config declares more inputs than there are nodes "
-                     "running. The merge continues on the others; it will rejoin "
-                     "automatically.",
-                     unique_name, i, _input_timeout_s, _in_chans[i]);
-            }
-            return true; // not a failure: carry on without it
+            announced[i] = 1;
+            in_bufs[i]->mark_frame_empty(unique_name, in_ids[i]++);
         }
         frames[i] = in_bufs[i]->frames[in_ids[i]];
-        if (frames[i] == nullptr)
-            return false;
+        seqs[i] = (int64_t)get_gnss_chan_metadata(in_bufs[i], in_ids[i])->sample_seq;
         present[i] = 1;
+        behind[i] = 0;
         if (announced[i]) {
             announced[i] = 0;
             INFO("GnssChanAlignMerge[{:s}]: input {:d} is back, {:d} channels rejoined",
                  unique_name, i, _in_chans[i]);
-        }
-        if (!metadata_is_gnss_chan(in_bufs[i])) {
-            // Without sample_seq there is nothing to align on; index lockstep would silently
-            // mix epochs.
-            FATAL_ERROR("GnssChanAlignMerge: in_bufs[{:d}] has no GnssChanMetadata; alignment "
-                        "is impossible",
-                        i);
-            return false;
-        }
-        seqs[i] = (int64_t)get_gnss_chan_metadata(in_bufs[i], in_ids[i])->sample_seq;
-
-        // (a) This feed went backwards. A restarted sender resumes ahead of where it left off,
-        // so a backward step is a controller reset. Frames with no sample_seq (-1) are not
-        // compared.
-        if (seqs[i] >= 0 && last_seq[i] >= 0 && seqs[i] < last_seq[i]) {
-            FATAL_ERROR("GnssChanAlignMerge[{:s}]: input {:d} sample_seq went BACKWARDS {:d} -> "
-                        "{:d} ({:+.3g} samples): the F-engine controller has restarted. "
-                        "Exiting so the instance restarts on the new sample_seq axis.",
-                        unique_name, i, last_seq[i], seqs[i], (double)(seqs[i] - last_seq[i]));
-            return false;
         }
         if (seqs[i] >= 0)
             last_seq[i] = seqs[i];
