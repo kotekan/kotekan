@@ -49,7 +49,7 @@ gain: 47
 # gnss-sky's listen address. KV 12-09 ~01:45Z: visible from elsewhere on site (the gx10 bound it to localhost, off site).
 sky_bind: 0.0.0.0
 # CHORD's relay on the gnss VM (KV 12-09): semi-codeless P(Y) WBIT :12094.
-mirror_relay: 10.222.0.56
+mirror_relay: 127.0.0.1  # CHORD mirror relay on cx40 since 12-15 (was the gnss VM 10.222.0.56)
 # No raw L2 mirror (KV 12-10): CHORD's mirror row stayed dark (12-09 22:26Z) and P(Y) goes as WBIT records, so the
 # mirror stages, sa-mirror-clock and sa-mirror-phase are gone. To bring it back: mirror: true plus
 # mirror_grid_offset_ns (CHORD's channel-sample grid, ns past an even GPS second; it changes at every F-engine
