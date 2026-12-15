@@ -89,8 +89,10 @@ struct gainStream {
     // Consume the next frame and check it holds `expected`, [F][E] in local frequency order.
     void consume(const std::vector<cfloat>& expected) {
         const int frame_id = num_consumed % buf->num_frames;
-        const cfloat* frame = (const cfloat*)buf->wait_for_full_frame("test", frame_id);
-        BOOST_REQUIRE(frame != nullptr);
+        BOOST_REQUIRE_EQUAL(
+            buf->wait_for_full_frame_timeout("test", frame_id, double_to_ts(current_time() + 2.0)),
+            0);
+        const cfloat* frame = reinterpret_cast<const cfloat*>(buf->frames[frame_id]);
         BOOST_CHECK(get_chord_metadata(buf.get(), frame_id)->get_coarse_freq() == local_freq);
         const std::vector<cfloat> got(frame, frame + num_local_freq * num_elements);
         BOOST_CHECK_MESSAGE(got == expected,
@@ -208,6 +210,49 @@ BOOST_AUTO_TEST_CASE(test_default_then_updates) {
     json u5 = {{"update_id", "u5"}, {"freq_id", json::array()}, {"gain", json::object()}};
     BOOST_CHECK(h.stage->receive_gains(u5));
     h.out->consume(std::vector<cfloat>(num_local_freq * num_elements, unit));
+}
+
+BOOST_AUTO_TEST_CASE(test_bad_array) {
+    harness h("arrays", make_config("arrays", update("startup", local_freq, labelled(local_freq))));
+    h.start();
+    h.out->consume(labelled(local_freq));
+
+    // Only gain {} resets to the default. A zero-row array has no local frequencies.
+    json empty = update("empty", {}, {});
+    BOOST_CHECK(h.stage->receive_gains(empty));
+
+    // Each invalid id narrows to 5 and each invalid shape to [3, 4].
+    for (const auto& id : json::array({5.75, 4294967301ULL, -4294967291LL})) {
+        json u = update("bad_id", local_freq, labelled(local_freq));
+        u["freq_id"][0] = id;
+        BOOST_CHECK(h.stage->receive_gains(u));
+    }
+    for (const auto& shape : json::array({{3.25, 4}, {3, 4294967300ULL}})) {
+        json u = update("bad_shape", local_freq, labelled(local_freq));
+        u["gain"]["shape"] = shape;
+        BOOST_CHECK(h.stage->receive_gains(u));
+    }
+    BOOST_CHECK(h.out->quiet(0.3));
+    BOOST_CHECK(metric_has("kotekan_buffergains_invalid_update_count{stage_name=\"/arrays\"} 6"));
+}
+
+BOOST_AUTO_TEST_CASE(test_early_update_missing_frequency) {
+    harness h("early", make_config("early", update("startup", local_freq, labelled(local_freq))));
+    json u = update("incomplete", {5, 9}, labelled({5, 9}));
+    BOOST_CHECK(h.stage->receive_gains(u));
+    h.start();
+    h.out->consume(labelled(local_freq));
+    BOOST_CHECK(metric_has("kotekan_buffergains_invalid_update_count{stage_name=\"/early\"} 1"));
+}
+
+BOOST_AUTO_TEST_CASE(test_early_update_with_all_frequencies) {
+    harness h("complete", make_config("complete", {{"update_id", "startup"},
+                                                   {"freq_id", json::array()},
+                                                   {"gain", json::object()}}));
+    json u = update("early", local_freq, labelled(local_freq));
+    BOOST_CHECK(h.stage->receive_gains(u));
+    h.start();
+    h.out->consume(labelled(local_freq));
 }
 
 BOOST_AUTO_TEST_CASE(test_initial_block_with_gains) {

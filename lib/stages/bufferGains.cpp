@@ -14,6 +14,7 @@
 #include <cmath>      // for isfinite
 #include <exception>  // for exception
 #include <functional> // for bind, placeholders
+#include <limits>     // for numeric_limits
 #include <memory>     // for shared_ptr
 #include <stdexcept>  // for invalid_argument
 #include <utility>    // for move
@@ -62,9 +63,6 @@ bufferGains::bufferGains(Config& config, const std::string& unique_name,
     configUpdater::instance().subscribe(
         config.get<std::string>(unique_name, "updatable_config/gains"),
         std::bind(&bufferGains::receive_gains, this, std::placeholders::_1));
-
-    // From here on a rejected update must not stop kotekan; see the callback.
-    initialised = true;
 }
 
 bufferGains::gainUpdate bufferGains::parse_update(const nlohmann::json& json) const {
@@ -81,39 +79,57 @@ bufferGains::gainUpdate bufferGains::parse_update(const nlohmann::json& json) co
     if (gain.empty())
         return update;
 
-    update.freq_id = json.at("freq_id").get<std::vector<int>>();
+    const auto& freq_id = json.at("freq_id");
+    if (!freq_id.is_array() || freq_id.empty())
+        throw std::invalid_argument("'freq_id' must be a non-empty array for posted gains");
+    update.freq_id.reserve(freq_id.size());
+    for (const auto& id : freq_id) {
+        if (!id.is_number_integer() || id < 0 || id > std::numeric_limits<int>::max())
+            throw std::invalid_argument("Invalid frequency id: " + id.dump());
+        update.freq_id.push_back(id.get<int>());
+    }
     if (gain.at("dtype") != "complex64")
         throw std::invalid_argument("'gain' dtype must be \"complex64\", not "
                                     + gain.at("dtype").dump());
     if (gain.contains("encoding") && gain.at("encoding") != "base64")
         throw std::invalid_argument("'gain' encoding must be \"base64\", not "
                                     + gain.at("encoding").dump());
-    auto [data, shape] = json_base64_to_array<std::complex<float>>(gain);
-    if (shape.size() != 2 || shape[0] != update.freq_id.size() || shape[1] != num_elements)
+    const auto& shape = gain.at("shape");
+    if (!shape.is_array() || shape.size() != 2 || !shape[0].is_number_integer()
+        || !shape[1].is_number_integer() || shape[0] != update.freq_id.size()
+        || shape[1] != num_elements)
         throw std::invalid_argument(
             fmt::format(fmt("'gain' shape must be [{:d}, {:d}] (freq_id length, num_elements), "
                             "not {:s}"),
-                        update.freq_id.size(), num_elements, gain.at("shape").dump()));
-    for (const std::complex<float>& g : data)
+                        update.freq_id.size(), num_elements, shape.dump()));
+    update.gain = json_base64_to_array<std::complex<float>>(gain).first;
+    for (const std::complex<float>& g : update.gain)
         if (!std::isfinite(g.real()) || !std::isfinite(g.imag()))
             throw std::invalid_argument("'gain' holds a value that is not finite");
-    update.gain = std::move(data);
     return update;
 }
 
-std::optional<int> bufferGains::missing_freq(const gainUpdate& update,
-                                             const std::vector<int>& coarse_freq) {
-    for (int f : coarse_freq)
-        if (std::find(update.freq_id.begin(), update.freq_id.end(), f) == update.freq_id.end())
-            return f;
-    return std::nullopt;
+bool bufferGains::check_frequencies(const gainUpdate& update, bool initial) {
+    if (update.gain.empty())
+        return true;
+    for (int f : coarse_freq) {
+        if (std::find(update.freq_id.begin(), update.freq_id.end(), f) != update.freq_id.end())
+            continue;
+        if (initial)
+            FATAL_ERROR("The initial gains have no entry for frequency id {:d}", f);
+        WARN("Ignoring gains update '{:s}': it has no gains for frequency id {:d}",
+             update.update_id, f);
+        invalid_updates_counter.inc();
+        return false;
+    }
+    return true;
 }
 
 bool bufferGains::receive_gains(nlohmann::json& json) {
     // Returning false from a configUpdater callback stops kotekan, so it is reserved for a
     // malformed initial config block; a bad update POSTed to a running correlator is logged,
     // counted and ignored instead, and the previous gains stay in force.
-    const bool fatal_on_error = !initialised;
+    const bool initial = first_update.exchange(false);
 
     gainUpdate update;
     try {
@@ -121,22 +137,16 @@ bool bufferGains::receive_gains(nlohmann::json& json) {
     } catch (const std::exception& e) {
         WARN("Ignoring gains update: {:s}", e.what());
         invalid_updates_counter.inc();
-        return !fatal_on_error;
+        return !initial;
     }
-    update.initial = fatal_on_error;
 
     std::lock_guard<std::mutex> lock(mtx);
-    // A gains update must have gains for each frequency id in coarse_freq. coarse_freq is
-    // empty until main_thread() reads it from metadata_source. An update that arrives before
-    // that is stored in `pending` without this check, and main_thread() does the check.
-    if (!update.gain.empty() && !coarse_freq.empty()) {
-        if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
-            WARN("Ignoring gains update '{:s}': it has no gains for frequency id {:d}",
-                 update.update_id, *f);
-            invalid_updates_counter.inc();
-            return !fatal_on_error;
-        }
+    if (initial) {
+        initial_gains = std::move(update);
+        return true;
     }
+    if (!coarse_freq.empty() && !check_frequencies(update, false))
+        return true;
     if (pending)
         INFO("Gains update '{:s}' supersedes '{:s}', which was not written yet", update.update_id,
              pending->update_id);
@@ -167,6 +177,12 @@ void bufferGains::main_thread() {
         if (coarse_freq.size() != size_t(num_local_freq))
             FATAL_ERROR("metadata_source {:s} has {:d} frequencies, but num_local_freq is {:d}",
                         metadata_source->buffer_name, coarse_freq.size(), num_local_freq);
+
+        // Only now can we check the initial block and any POST that arrived before frame 0.
+        check_frequencies(initial_gains, true);
+        if (!pending || !check_frequencies(*pending, false))
+            pending = std::move(initial_gains);
+        initial_gains = {};
     }
     metadata_source->mark_frame_empty(unique_name, 0);
     // Only the first frame is needed; stop being a consumer so that the producer does not
@@ -184,19 +200,6 @@ void bufferGains::main_thread() {
                 continue;
             update = std::move(*pending);
             pending.reset();
-        }
-
-        // receive_gains() does not check an update that arrives while coarse_freq is empty.
-        // Do the check here. An initial config block that fails it stops kotekan.
-        if (!update.gain.empty()) {
-            if (const std::optional<int> f = missing_freq(update, coarse_freq)) {
-                if (update.initial)
-                    FATAL_ERROR("The initial gains have no entry for frequency id {:d}", *f);
-                WARN("Ignoring gains update '{:s}': it has no gains for frequency id {:d}",
-                     update.update_id, *f);
-                invalid_updates_counter.inc();
-                continue;
-            }
         }
 
         const int frame_id = frame_index % out_buf->num_frames;
