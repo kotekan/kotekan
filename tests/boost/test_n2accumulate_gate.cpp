@@ -369,7 +369,7 @@ BOOST_AUTO_TEST_CASE(gate_skip_matches_rfi_frame_mask_skip) {
 }
 
 BOOST_AUTO_TEST_CASE(gate_frames_must_match_the_correlation_frames) {
-    for (int fault = 0; fault < 3; ++fault) {
+    for (int fault = 0; fault < 5; ++fault) {
         AccumPipeline p("fault", true, "EvenOddPosDef");
         p.create();
         p.fill(0, all_one, all_one);
@@ -378,8 +378,14 @@ BOOST_AUTO_TEST_CASE(gate_frames_must_match_the_correlation_frames) {
             meta->set_fpga_seq_num(AccumPipeline::nt * sub);
         else if (fault == 1)
             meta->set_coarse_freq({11, 10});
-        else
+        else if (fault == 2)
             meta->set_time_downsampling_fpga(2 * sub);
+        else if (fault == 3) {
+            // same coarse IDs, another fine grid
+            meta->set_freq_upchan_factor({2, 2});
+            meta->set_freq_upchan_index({0, 1});
+        } else
+            meta->set_freq_upchan_index({1, 0});
         BOOST_CHECK_THROW(p.stage->main_thread(), FatalError);
     }
 }
