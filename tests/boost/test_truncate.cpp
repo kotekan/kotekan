@@ -1,7 +1,7 @@
 #define BOOST_TEST_MODULE "test_truncate"
 
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
-#include "truncate.hpp"              // for bit_truncate_complex, bit_truncate_float
+#include "truncate.hpp"              // for bit_truncate_complex, bit_truncate_float, valid_w...
 
 #include <boost/test/included/unit_test.hpp>
 #include <cmath>
@@ -41,4 +41,11 @@ BOOST_AUTO_TEST_CASE(test_special_values) {
     const auto v = bit_truncate_complex({limits::quiet_NaN(), -0.99f}, 0.04f);
     BOOST_CHECK(std::isnan(v.real()));
     BOOST_CHECK_EQUAL(v.imag(), -1.0f);
+}
+
+BOOST_AUTO_TEST_CASE(test_valid_weight_or_zero) {
+    using limits = std::numeric_limits<float>;
+    BOOST_CHECK_EQUAL(valid_weight_or_zero(1.5f), 1.5f);
+    for (float w : {0.0f, -1.0f, limits::infinity(), -limits::infinity(), limits::quiet_NaN()})
+        BOOST_CHECK_EQUAL(valid_weight_or_zero(w), 0.0f);
 }

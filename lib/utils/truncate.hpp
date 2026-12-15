@@ -51,4 +51,9 @@ inline std::complex<float> bit_truncate_complex(std::complex<float> value, doubl
             truncate_detail::round_to_step(value.imag(), step)};
 }
 
+/// Return weight, or zero (no data) if it is negative or not finite.
+inline float valid_weight_or_zero(float weight) {
+    return weight > 0.0f && std::isfinite(weight) ? weight : 0.0f;
+}
+
 #endif

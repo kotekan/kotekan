@@ -5,7 +5,7 @@
 #include "StageFactory.hpp"   // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"         // for Buffer
 #include "kotekanLogging.hpp" // for FATAL_ERROR, DEBUG
-#include "truncate.hpp"       // for bit_truncate_float
+#include "truncate.hpp"       // for bit_truncate_float, valid_weight_or_zero
 #include "visUtil.hpp"        // for frameID, modulo
 
 #include "fmt.hpp"      // for compile_string_to_view
@@ -105,6 +105,8 @@ void HFBTruncate::main_thread() {
 
 #pragma omp parallel for private(err, tr_hfb)
         for (size_t i = 0; i < data_size; i++) {
+            // A channel that is switched off has zero variance and so infinite weight.
+            output_frame.weight[i] = valid_weight_or_zero(output_frame.weight[i]);
             // Get truncation precision from weights
             if (output_frame.weight[i] == 0.) {
                 zero_weight_found = true;
