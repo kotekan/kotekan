@@ -25,8 +25,10 @@ PRN) to --server and the check stage. A line whose window S/N stays under --lose
 
 import argparse
 import json
+import os
 import time
 import urllib.request
+from fractions import Fraction
 
 import numpy as np
 from sgp4.api import Satrec
@@ -39,7 +41,26 @@ from mirror_phase import Geometry, Stream, fit, get, post
 
 C = 299792458.0
 LAM = C / 1227.6e6
-SITE_YAML = "/home/lwlab/gnss/bladerf/broker/chains_l5.yaml"
+SITE_YAML = os.environ.get("GNSS_SITE_YAML", "/home/lwlab/gnss/bladerf/broker/chains_l5.yaml")
+GPS_EPOCH_UNIX_S, LEAP_S = 315964800, 18
+
+
+class SiteGeometry(object):
+    """Geometry for a receiver with no mirror band (--band ''): the LO error from bladeRFInput,
+    sample 0 at frame0 in GPS time, and the MPHS epoch grid from --channel-hz / --grid-offset-ns."""
+
+    def __init__(self, rest, channel_hz, grid_offset_ns):
+        cfg = get(rest + "/config")
+        self.fs = Fraction(round(float(cfg["sample_rate"])))
+        self.fft_len = int(cfg["fft_length"])
+        self.lo_err_hz = float(get(rest + "/bladerf_input/get_config")["lo_err_hz"])
+        frame0_ns = int(cfg["gps_time"]["frame0_nano"])
+        self.gpst0_ns = frame0_ns - GPS_EPOCH_UNIX_S * 10**9 + LEAP_S * 10**9
+        self.grid_offset_ns = int(grid_offset_ns)
+        self.period_ns = round(1e9 / float(channel_hz))
+
+    def gpst_ns(self, s):
+        return self.gpst0_ns + int(Fraction(s) * 10**9 / self.fs)
 
 
 def post_json(url, body):
@@ -241,6 +262,8 @@ def main():
     ap.add_argument("--broker", default="http://127.0.0.1:12060")
     ap.add_argument("--chain", default="gps_l2c")
     ap.add_argument("--band", default="mirror/band")
+    ap.add_argument("--channel-hz", type=float, default=195312.5, help="MPHS epoch grid, --band '' only")
+    ap.add_argument("--grid-offset-ns", type=int, default=0, help="MPHS epoch grid, --band '' only")
     ap.add_argument("--check", default="", help="the mirror check stage, '' for none")
     ap.add_argument("--server", default="", help="HOST:PORT of the MPHS receiver")
     ap.add_argument(
@@ -282,7 +305,9 @@ def main():
         time.sleep(a.poll_s)
         try:
             if time.time() - t_geo > 10:
-                geo, t_geo = Geometry(a.rest, a.band), time.time()
+                geo = (Geometry(a.rest, a.band) if a.band
+                       else SiteGeometry(a.rest, a.channel_hz, a.grid_offset_ns))
+                t_geo = time.time()
             rows = get(a.broker + "/" + a.chain + "/get_status")
             d = post_json(stage + "/get_dumps", {"after": after})
         except (OSError, RuntimeError, KeyError) as e:
