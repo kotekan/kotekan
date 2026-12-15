@@ -84,7 +84,10 @@
  * @conf  tol_evec         Float, default 1e-5. Total eigenvector overlap must be less
  *                         than this.
  * @conf  max_iterations   UInt. Maximum number of iterations to compute.
- * @conf  num_ev_conv      UInt. Test only the top `num_ev_conv` eigenpairs for convergence.
+ * @conf  num_ev_conv      UInt, default 0. Test the top `num_ev_conv` eigenpairs for
+ *                         convergence, or all of them if zero. Each tested eigenvalue
+ *                         must be finite and positive. On nonconvergence the stage
+ *                         keeps the eigenpairs and writes a negative `erms`.
  * @conf  krylov           UInt, default 2. Size of the Krylov basis to use.
  * @conf  subspace         UInt, default 3. Number of subspace iteration substeps.
  * @conf  num_blaze_workers UInt, default 1. If greater than 0, set the number of
