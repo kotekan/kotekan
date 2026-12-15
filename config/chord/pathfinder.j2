@@ -981,6 +981,9 @@ run_recv_rfi_RFImask:
 {% include "dtv.j2" %}
 {% endif %}
 
+{#- Incoherent-beam power for the pulse search on the recv node (incoherent.j2). #}
+{% include "incoherent.j2" %}
+
 # Only the "normal" (downsampled) PL mask is sent to the GPU. This expands that mask for
 # the 1 bit correlator kernel. Other stages use the downsampled mask directly.
 run_pl_expand:
