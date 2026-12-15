@@ -12,24 +12,46 @@ newest record (the broker's chain status):
            10 * slots of an X1 epoch, whose number follows from the sample's GPS time less
            --range-s (good to far better than the 0.75 s it needs). The stage searches
            +-search_chips about it.
-  carrier  The combiner's adr_cycles less the stage's mix to the L2 carrier (whole cycles at
-           sample 0), fit with a quadratic over the last --fit-s seconds of the arc and
-           evaluated at the code's sample. The stage keeps its wipe continuous and takes the
-           rate: over 4 s the fit's rate wandered by up to ~1 Hz from second to second, which
-           turns the dumps' axis; over 20 s it holds to a few hundredths.
+  carrier  The fleet ADR's Doppler phase (fadr_dop_cycles at fadr_hop, its arc fadr_hop0) plus
+           the LO synthesizer's correction (gnssLoSynth.hpp), which it leaves out, fit with a
+           quadratic over the last --fit-s seconds of the arc and evaluated at the code's
+           sample. The stage keeps its wipe continuous and takes the rate: over 4 s the fit's
+           rate wandered by up to ~1 Hz from second to second, which turns the dumps' axis;
+           over 20 s it holds to a few hundredths. The combiner's adr_cycles walks by cycles a
+           second on some satellites (fleetadr.py), which no fit holds.
+
+With --orbit-prns, GPS satellites without L2C (Block IIR; "auto" takes them from
+prnmap.signal_incapable_prns), or any others listed, get models from the broadcast orbit and
+clock instead while they are above --orbit-mask-deg, at the post's sample:
+
+  code     The P chip the satellite sent: the sample's GPS time (gpst0 as mirror_clock.py
+           solves it from --chain's code residuals) less the range and troposphere
+           (gnss_ephemeris.predict_all), plus the satellite's clock referred to L2 P(Y).
+  carrier  Phase 0: the stage keeps its wipe continuous and its carrier loop takes up the rest.
+           The Doppler and its rate are that delay's, one second either side, plus the LO
+           synthesizer's correction as above.
 
     pw_models.py [--rest URL] [--stage NAME] [--broker URL] [--chain NAME] [--period S]
                  [--fit-s S] [--min-snr X] [--range-s S] [--offset-chips C]
+                 [--orbit-prns LIST|auto] [--orbit-mask-deg D] [--broker-yaml PATH]
+                 [--obs-dir DIR] [--unit UNIT]
 """
 
 import argparse
 import json
 import math
+import os
 import time
 import urllib.request
 from fractions import Fraction
 
 import numpy as np
+
+import gnss_brdc_supply
+import gnss_ephemeris as ge
+import mirror_clock
+from gnss_broker import prnmap
+from gnss_skytime import site_of
 
 X1_CHIPS = 15345000
 WEEK_CHIPS = 403200 * X1_CHIPS
@@ -39,6 +61,8 @@ L2C_SLOTS = 2 * 767250  # one CL period, 1.5 s
 L2_HZ = 1227.6e6
 GPS_EPOCH_UNIX_S = 315964800
 GPS_UTC_S = 18
+C = 299792458.0
+AD9361_FRACN_MODULUS = 8388593
 
 
 def get(url):
@@ -53,28 +77,41 @@ def post(url, body):
     urllib.request.urlopen(req, timeout=5).read()
 
 
-class Geometry(object):
-    """kotekan's sample clock and the stage's mix, from its config."""
+def fracn_lo_err_hz(requested_hz, pfd_hz):
+    """Actual minus requested LO, Hz, for the AD9361 synthesizer word nearest requested_hz, as
+    gnss::fracn_lo_err_hz."""
+    m = AD9361_FRACN_MODULUS
+    d = 2
+    while d <= 128 and requested_hz * d < 6e9:
+        d *= 2
+    vco = requested_hz * d
+    n_int = vco // pfd_hz
+    n_frac = (2 * (vco - n_int * pfd_hz) * m + pfd_hz) // (2 * pfd_hz)
+    return (pfd_hz * (n_int * m + n_frac) - requested_hz * m * d) / (m * d)
 
-    def __init__(self, rest, stage):
+
+class Geometry(object):
+    """kotekan's sample clock and the LO's error, from its config."""
+
+    def __init__(self, rest):
         cfg = get(rest + "/config")
-        self.frame0_s = cfg["gps_time"]["frame0_nano"] * 1e-9
+        self.frame0_nano = int(cfg["gps_time"]["frame0_nano"])
+        self.frame0_s = self.frame0_nano * 1e-9
         self.fs = float(cfg["sample_rate"])
         self.fft_len = int(cfg["fft_length"])
-        st = cfg[stage]
-        lo_hz = round(float(st["freq"]) * 1e6)
-        carrier_hz = round(float(st.get("carrier_hz", L2_HZ)))
-        # The stage's mix per sample, (carrier - LO) / fs in lowest terms.
-        self.mix = Fraction(carrier_hz - lo_hz) / Fraction(round(self.fs))
+        # What a carrier not measured against the nominal LO needs added (gnssLoSynth.hpp).
+        self.lo_corr_hz = 0.0
+        synth = cfg.get("lo_synth")
+        if synth:
+            src = cfg
+            for k in synth["input"].strip("/").split("/"):
+                src = src[k]
+            self.lo_corr_hz = -fracn_lo_err_hz(
+                round(float(src["freq"]) * 1e6), round(float(synth["pfd_hz"]))
+            )
 
     def gps_s(self, s):
         return self.frame0_s + s / self.fs - GPS_EPOCH_UNIX_S + GPS_UTC_S
-
-    def mix_cycles(self, s):
-        """The stage's mix at sample s, mod 1."""
-        return Fraction(
-            s * self.mix.numerator % self.mix.denominator, self.mix.denominator
-        )
 
 
 def code_at(geo, row, range_s, offset_chips):
@@ -95,39 +132,115 @@ def code_at(geo, row, range_s, offset_chips):
 
 
 class Carrier(object):
-    """One satellite's carrier history over its arc: (sample, adr less the mix)."""
+    """One satellite's carrier history over its arc: (sample, Doppler phase with the LO's)."""
 
     def __init__(self):
         self.arc = None
         self.s_ref = None
         self.hist = []
 
-    def add(self, geo, arc, s, adr, keep_s):
+    def add(self, geo, arc, s, dop_cycles, keep_s):
         if arc != self.arc:
             self.arc, self.s_ref, self.hist = arc, s, []
         if self.hist and s <= self.hist[-1][0]:
             return
-        # adr less the mix since the arc's first sample: continuous over the arc.
-        turns = (s - self.s_ref) * geo.mix
-        self.hist.append(
-            (s, adr - math.floor(turns) - float(turns - math.floor(turns)))
-        )
+        self.hist.append((s, dop_cycles + geo.lo_corr_hz * (s - self.s_ref) / geo.fs))
         while self.hist and s - self.hist[0][0] > keep_s * geo.fs:
             self.hist.pop(0)
 
     def model(self, geo, s_at):
-        """(cycles mod 1 against the stage's mix, Hz, Hz/s) at sample s_at."""
+        """(cycles mod 1, Hz, Hz/s) at sample s_at."""
         s = np.array([h[0] for h in self.hist], dtype=np.int64)
         y = np.array([h[1] for h in self.hist])
         x = (s - s[-1]) / geo.fs
         deg = 2 if len(s) >= 4 and x[0] < -1.0 else 1
         c = np.polyfit(x, y - y[-1], deg)
         xa = (s_at - s[-1]) / geo.fs
-        # The arc's phase at s_at, put on the stage's mix: the mix at the arc's first sample.
-        cycles = y[-1] + np.polyval(c, xa) - float(geo.mix_cycles(self.s_ref))
+        cycles = y[-1] + np.polyval(c, xa)
         hz = float(np.polyval(np.polyder(c), xa))
         hz_per_s = float(2 * c[0]) if deg == 2 else 0.0
         return float(cycles - math.floor(cycles)), hz, hz_per_s
+
+
+class Orbits(object):
+    """Models from the broadcast orbit and clock, for --orbit-prns."""
+
+    def __init__(self, args):
+        self.args = args
+        if args.orbit_prns == "auto":
+            self.prns = prnmap.signal_incapable_prns("GPS_L2C")
+        else:
+            self.prns = {int(p) for p in args.orbit_prns.split(",")}
+        self.site = site_of(args.broker_yaml)
+        self.eph, self.eph_t = None, 0.0
+        self.gpst0_ns, self.clock_t = None, 0.0
+
+    def refresh(self, geo, now):
+        """The BRDC every 15 min and gpst0 every 30 s, with mirror_clock.py's defaults."""
+        if now - self.eph_t > 900.0:
+            paths = gnss_brdc_supply.fetch_brdc(block=self.eph is None)
+            self.eph, self.eph_t = ge.parse_rinex_nav(paths), now
+        if now - self.clock_t > 30.0:
+            self.clock_t = now
+            a = self.args
+            t_start = mirror_clock.started(a.unit) + 20.0
+            clk = mirror_clock.chain_clock(a.obs_dir, a.chain, 30.0, 60.0, t_start)
+            if clk is not None and clk[2] >= 4 and abs(clk[0] / C) <= 5e-3:
+                self.gpst0_ns = (
+                    geo.frame0_nano
+                    - (GPS_EPOCH_UNIX_S - GPS_UTC_S) * 10**9
+                    - round(clk[0] / C * 1e9)
+                )
+
+    def models(self, geo, s, offset_chips):
+        t = Fraction(self.gpst0_ns, 10**9) + Fraction(s) / Fraction(round(geo.fs))
+        lat, lon, alt = self.site
+        # Each satellite's delay, reception less transmission by its clock, at t - 1, t, t + 1.
+        delay = []
+        for dt in (-1, 0, 1):
+            sky = ge.predict_all(
+                self.eph,
+                lat,
+                lon,
+                alt,
+                float(t) + dt + GPS_EPOCH_UNIX_S - GPS_UTC_S,
+                mask_deg=self.args.orbit_mask_deg,
+                signal="gps_l2c",  # -gamma TGD: L2 P(Y)'s term exactly
+                tropo=True,
+                sysc="G",
+            )
+            delay.append(
+                {
+                    k[1]: (v["range_m"] + v["tropo_m"]) / C - v["sat_clk_s"]
+                    for k, v in sky.items()
+                    if k[1] in self.prns
+                }
+            )
+        models = []
+        for prn, d0 in delay[1].items():
+            if prn not in delay[0] or prn not in delay[2]:
+                continue
+            dm, dp = delay[0][prn], delay[2][prn]
+            total = (t - Fraction(d0)) * Fraction(round(P_CHIP_RATE_HZ)) + Fraction(
+                offset_chips
+            )
+            week = math.floor(total / WEEK_CHIPS)
+            chip = total - week * WEEK_CHIPS
+            ci = math.floor(chip)
+            models.append(
+                {
+                    "prn": prn,
+                    "sample": s,
+                    "week": week,
+                    "chip_int": ci,
+                    "chip_frac": float(chip - ci),
+                    "carrier_cycles": 0.0,
+                    "doppler_hz": -L2_HZ * (dp - dm) / 2.0 + geo.lo_corr_hz,
+                    "doppler_hz_per_s": -L2_HZ * (dp - 2.0 * d0 + dm),
+                    "arc": 0,
+                }
+            )
+        return models
 
 
 def main():
@@ -152,8 +265,33 @@ def main():
         default=0.0,
         help="added to every code phase, P chips",
     )
+    ap.add_argument(
+        "--orbit-prns",
+        default="",
+        help="GPS PRNs to model from the broadcast orbit and clock (comma list, or auto: "
+        "those without L2C)",
+    )
+    ap.add_argument(
+        "--orbit-mask-deg", type=float, default=10.0, help="least elevation, deg"
+    )
+    ap.add_argument(
+        "--broker-yaml",
+        default=os.environ.get(
+            "GNSS_SITE_YAML", "/home/lwlab/gnss/bladerf/broker/chains_l5.yaml"
+        ),
+        help="the site (lat, lon, alt) for the orbit models",
+    )
+    ap.add_argument(
+        "--obs-dir",
+        default=os.environ.get("GNSS_OBS_DIR", "/home/lwlab/gnss/bladerf/obs"),
+        help="the obs logs the receiver clock is solved from",
+    )
+    ap.add_argument(
+        "--unit", default="gnss-kotekan", help="the receiver's systemd user unit"
+    )
     args = ap.parse_args()
 
+    orbits = Orbits(args) if args.orbit_prns else None
     geo = None
     carriers = {}
     last_log = 0.0
@@ -161,22 +299,28 @@ def main():
         t0 = time.time()
         try:
             if geo is None:
-                geo = Geometry(args.rest, args.stage)
+                geo = Geometry(args.rest)
             rows = get("%s/%s/get_status" % (args.broker, args.chain))
             models = []
             for r in rows:
                 prn = int(r.get("prn") or 0)
                 if not (1 <= prn <= 32) or not r.get("prompt_lock"):
                     continue
+                if orbits is not None and prn in orbits.prns:
+                    continue
                 if (r.get("deep_snr") or 0.0) < args.min_snr:
                     continue
-                if not r.get("rec_hop") or r.get("adr_cycles") is None:
+                if not r.get("rec_hop") or not r.get("fadr_hop"):
+                    continue
+                if r.get("fadr_dop_cycles") is None:
                     continue
                 if r.get("cp_rec_chips") is None or r.get("dop_rec_hz") is None:
                     continue
                 c = carriers.setdefault(prn, Carrier())
-                s_rec = int(r["rec_hop"]) * geo.fft_len
-                c.add(geo, r.get("adr_arc"), s_rec, float(r["adr_cycles"]), args.fit_s)
+                s_adr = int(r["fadr_hop"]) * geo.fft_len
+                c.add(
+                    geo, r["fadr_hop0"], s_adr, float(r["fadr_dop_cycles"]), args.fit_s
+                )
                 if len(c.hist) < 2:
                     continue
                 s, week, ci, cf = code_at(geo, r, args.range_s, args.offset_chips)
@@ -191,16 +335,27 @@ def main():
                         "carrier_cycles": cyc,
                         "doppler_hz": hz,
                         "doppler_hz_per_s": hzps,
-                        "arc": int(r.get("adr_arc") or 0),
+                        "arc": int(r["fadr_hop0"]),
                     }
                 )
+            if orbits is not None:
+                orbits.refresh(geo, t0)
+                if orbits.gpst0_ns is not None:
+                    s = round((t0 - geo.frame0_s) * geo.fs)
+                    models += orbits.models(geo, s, args.offset_chips)
             post("%s/%s/set_models" % (args.rest, args.stage), {"models": models})
             if t0 - last_log >= 60.0:
                 last_log = t0
                 st = get("%s/%s/get_status" % (args.rest, args.stage))
                 sats = " ".join(
-                    "%d:%s/%.1f/%+.2f"
-                    % (x["prn"], x["state"][0], x["cn0_dbhz"], x["offset_chips"])
+                    "%d:%s/%.1f/%+.2f/%+.3f"
+                    % (
+                        x["prn"],
+                        x["state"][0],
+                        x["cn0_dbhz"],
+                        x["offset_chips"],
+                        x["carrier_corr_hz"],
+                    )
                     for x in st.get("satellites", [])
                 )
                 print(
