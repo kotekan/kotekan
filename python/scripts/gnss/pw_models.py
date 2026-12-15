@@ -176,10 +176,12 @@ class Orbits(object):
         self.gpst0_ns, self.clock_t = None, 0.0
 
     def refresh(self, geo, now):
-        """The BRDC every 15 min and gpst0 every 30 s, with mirror_clock.py's defaults."""
+        """The BRDC every 15 min (the broker's cache, read only) and gpst0 every 30 s, with
+        mirror_clock.py's defaults."""
         if now - self.eph_t > 900.0:
-            paths = gnss_brdc_supply.fetch_brdc(block=self.eph is None)
-            self.eph, self.eph_t = ge.parse_rinex_nav(paths), now
+            paths = gnss_brdc_supply.cached_brdc()
+            if paths:
+                self.eph, self.eph_t = ge.parse_rinex_nav(paths), now
         if now - self.clock_t > 30.0:
             self.clock_t = now
             a = self.args
@@ -340,7 +342,7 @@ def main():
                 )
             if orbits is not None:
                 orbits.refresh(geo, t0)
-                if orbits.gpst0_ns is not None:
+                if orbits.gpst0_ns is not None and orbits.eph is not None:
                     s = round((t0 - geo.frame0_s) * geo.fs)
                     models += orbits.models(geo, s, args.offset_chips)
             post("%s/%s/set_models" % (args.rest, args.stage), {"models": models})
