@@ -17,16 +17,16 @@ core_map:
     16: 13
     17: 14
     18: 15
-    10: 16   # the CPU searches: NUMA1
-    11: 17
-    12: 18
-    13: 19
-    19: 19   # was 29, now QZSS L6's (KV 12-13): the searches keep 16-19
-    0: 24    # nav decoders, gw_csk / cs_halves stages, guowang_csk: NUMA1
-    1: 25
-    2: 26
-    3: 27
-    4: 28
+    10: 40   # the CPU searches, sharing 42-43 with GnssPwDespread (12-15: NUMA1 goes to CHORD's stack)
+    11: 41
+    12: 42
+    13: 43
+    19: 43
+    0: 44    # gw_csk / cs_halves stages (gx10 1-3); 0 and 4 are only in qzss_l6's list, replaced below
+    1: 44
+    2: 45
+    3: 46
+    4: 46
 # FFTW wisdom for GnssMirrorBand's 393216-point transform, made on cx40 core 53 (fftwf-wisdom -n cof393216, PATIENT,
 # 12-09): 1.0 ms a transform; cf06's MEASURE wisdom (fftwf_wisdom_xeon5416s) ran 1.86 ms here.
 # Regenerate on cx40 if its CPU differs.
@@ -64,9 +64,9 @@ drop_units: [gnss-viewer.service]
 # Stages pinned to their own idle isolated cores (node cores, not mapped). On the pool (8-15, 70-90% busy)
 # GnssMirrorBand's single-threaded FFTW ran at 100% of a core and mirror_valve shed 24-28% of frames (12-09 19:20Z).
 stage_cores:
-    # semi-codeless P(Y) (gx10 12-09: ~1/3 of an X925 core with six satellites): an isolated NUMA1 core. Its
+    # semi-codeless P(Y) (gx10 12-09: ~1/3 of an X925 core with six satellites). Its
     # pw_valve stays on the pool (three Valves share the kind).
-    GnssPwDespread: [20, 21]  # threads: 2 (gx10 a992b87ff), one core each
+    GnssPwDespread: [42, 43]  # threads: 2 (gx10 a992b87ff); NUMA0 since 12-15, beside two search CPUs
 # Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
 # stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
 # sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births.
@@ -82,9 +82,9 @@ stage_config:
         # libbladeRF's ring: 1024 x 32768 samples, 273 ms (the default 64 is 17 ms, about one
         # in-flight queue: a reader 17 ms late lost 1046528 samples, 12-11/12).
         num_buffers: 1024
-# Every unit but kotekan's: off the physical cores of kotekan's input chain and pool (4-15 with their
-# hyperthreads 36-47), off the search and decoder cores (16-19, 24-28) and off QZSS L6's (29-31, 61-63).
-unit_cpus: 0-3 32-35 48-51 56-60
+# Every unit but kotekan's: NUMA0's 3/35 and the four NUMA1 cores CHORD's stack lends the site (28-31, 60-63;
+# 12-15 move of the CHORD stack onto cx40, coord's PLAN.md). Off kotekan's input chain, pool and QZSS L6.
+unit_cpus: 3 35 28-31 60-63
 # The stages that back-pressure the bladeRF (quant) or drop frames (the valves) when they wait for a
 # CPU: idle isolated cores, out of the pool (they waited 15-240 ms there in the 12-12 drops).
 stage_name_cores:
@@ -92,14 +92,13 @@ stage_name_cores:
     valve: [7]
     pw_valve: [7]
     # QZSS L6 (~1.4-1.7 cores per satellite while it is up) on three whole cores and their siblings that
-    # nothing else uses (KV 12-13: it fell up to 29 s behind sharing 24/28 with the decoders and 30/31/62/63
-    # with the units). 29 came from the searches, 30/31/61-63 from unit_cpus.
-    qzss_l6: [29, 30, 31, 61, 62, 63]
-    # Code discovery, one thread each on an idle isolated NUMA1 core (0% busy 12-12 19:40Z, as their
-    # siblings 54 and 55, left idle). One core each: threads that share a mask of isolated cores are
+    # nothing else uses (KV 12-13: it fell up to 29 s behind sharing cores with the decoders and the units).
+    qzss_l6: [0, 1, 2, 32, 33, 34]
+    # Code discovery, one thread each on an idle isolated NUMA0 core (36-37, siblings of the input
+    # chain's 4-5, stay idle). One core each: threads that share a mask of isolated cores are
     # not balanced across it.
-    gw_discover: [22]
-    cs_discover: [23]
+    gw_discover: [38]
+    cs_discover: [39]
 # R13 carries L3OC and L2OC (prnmap SLOT_CARRIES); R19's slot goes to it.
 prn_swaps:
     l3oc_prns: {19: 13}

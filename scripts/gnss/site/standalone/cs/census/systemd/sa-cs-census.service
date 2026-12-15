@@ -18,7 +18,7 @@ Nice=19
 IOSchedulingClass=idle
 # cx40's housekeeping cores: 4-7 are isolated for the bladeRF input (4) and fengine (5), and
 # any task there, even at nice 19, drops samples (12-11 trigger tests).
-CPUAffinity=0-3
+CPUAffinity=3 35 28-31 60-63
 MemoryMax=1G
 TimeoutStartSec=300
 WorkingDirectory=/home/kvand/gnss/standalone-wt/scripts/gnss/site/standalone/cs/census
