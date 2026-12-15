@@ -20,7 +20,7 @@
 #include <memory>       // for __shared_ptr_access, shared_ptr
 #include <stdexcept>    // for runtime_error
 #include <strings.h>    // for bzero
-#include <sys/socket.h> // for send, MSG_NOSIGNAL, AF_INET, connect, setsockopt, socket
+#include <sys/socket.h> // for send, recv, MSG_NOSIGNAL, AF_INET, connect, setsockopt, socket
 #include <sys/time.h>   // for timeval
 #include <thread>       // for thread
 #include <unistd.h>     // for close
@@ -110,6 +110,16 @@ void bufferSend::main_thread() {
                  buf->buffer_name, frame_id, server_ip, server_port);
             dropped_frame_counter.inc();
         } else if (connected) {
+            // send() succeeds on a connection that the server has closed until the reset comes
+            // back, and those frames are lost. A server that restarts while there is nothing to
+            // send is only noticed here.
+            if (server_closed_connection()) {
+                INFO("Server {:s}:{:d} closed the connection, reconnecting.", server_ip,
+                     server_port);
+                close_connection();
+                continue;
+            }
+
             int32_t n = 0;
             int32_t n_sent = 0;
 
@@ -254,6 +264,13 @@ void bufferSend::main_thread() {
 
     close_connection();
     connect_thread.join();
+}
+
+bool bufferSend::server_closed_connection() const {
+    // The server sends nothing, so there is only the end of the stream or an error to read
+    char byte;
+    const ssize_t n = recv(socket_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+    return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 }
 
 void bufferSend::close_connection() {
