@@ -5,10 +5,17 @@ Operation
 REST endpoints
 --------------
 
-- ``/start`` (POST JSON config) – start a pipeline from a posted config.
-- ``/stop`` (GET) – stop the running pipeline.
-- ``/status`` (GET) – returns whether kotekan is running.
+- ``/start`` (POST JSON config) – returns 400 if the config fails the ``--check-config``
+  checks. A 200 response means kotekan accepted the config. Poll ``/status`` for
+  ``running`` while the stages start on another thread. A failure during startup is
+  fatal and kotekan logs the reason. Endpoints registered during startup, such as
+  ``/config`` and the stages' own endpoints, return 503 until startup completes.
+- ``/stop`` (GET) – stop the running pipeline (refused while a start is in progress).
+- ``/status`` (GET) – ``running`` (a pipeline runs) and ``starting`` (a start is in
+  progress).
 - ``/config`` (GET) – returns the active config.
+- ``/baseband`` (POST) – requests a baseband dump. Returns 503 unless the pipeline
+  is running. GET requests for dump status remain available.
 - ``/version`` (GET) – version/build info.
 - ``/logs`` (GET) – the last 1000 log lines, oldest first, as a JSON list of ``time`` (UNIX
   seconds), ``level`` and ``msg``, each line cut to 1 KiB. Off unless the top-level
