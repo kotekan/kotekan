@@ -275,7 +275,9 @@ with no ``dtv_buf`` or ``stat_buf`` (a regular node) writes 1 everywhere,
 clocked by the SK mask, and needs no bundle. A node with either decides with
 the detector's bundle, so a blank ``pilot_profiles_path`` stops it at startup.
 
-The gate buffer is as deep as the correlation buffer, 4 frames on CHIME. The
+The gate buffer is as deep as the correlation buffer, 4 frames on CHIME.
+``N2Accumulate`` holds the previous gate frame while it reads the next, so it
+refuses a gate buffer of fewer than 2 frames at startup. The
 gauge ``kotekan_N2accumulate_dtv_gate_full_frames`` shows the gate frames
 waiting, and ``kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total``
 counts the frames for which ``N2Accumulate`` found the correlation buffer full

@@ -161,7 +161,8 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * sample of a frequency. Any other byte is malformed: it skips like 0, is counted in
  * kotekan_N2accumulate_dtv_gate_invalid_bytes_total, and does not stop the stage. Consumed
  * 1:1 with the correlation frames and checked against them like the RFI frame mask, and
- * against their upchannelization factor and index. A pair is skipped when either sample is
+ * against their upchannelization factor and index. The previous frame is held while the
+ * next is read, so the buffer needs at least 2 frames. A pair is skipped when either sample is
  * not 1: it adds nothing to the visibilities, the variance or the valid count. Its received ticks
  * are left out of n_rfi_only_fpga_ticks and reported only in the metrics below. A pair the RFI
  * frame mask also skips is counted as RFI. Without this input every pair is kept.
