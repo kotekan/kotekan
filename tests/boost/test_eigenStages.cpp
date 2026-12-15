@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -78,7 +79,7 @@ struct EigenStageTestParams {
     std::vector<uint32_t> freq_ids = {0};
     size_t total_frames = 6;
     size_t check_start_frame = 0;
-    uint32_t num_diagonals_filled = 0;
+    std::vector<std::pair<size_t, size_t>> diagonal_bands_filled;
     std::vector<uint32_t> exclude_inputs;
     // Elements the source reports as bad in the frames' flags, from flag_start_frame onwards.
     std::vector<uint32_t> flagged_inputs;
@@ -96,16 +97,22 @@ template<typename Cfloat>
 static void check_phase_vector(const std::vector<Cfloat>& evec,
                                const std::vector<uint32_t>& exclude_inputs, size_t num_elements,
                                double phase_tol, double amp_tol) {
-    const auto base = evec[0];
-    BOOST_CHECK_GT(std::abs(base), 1e-6);
+    // The stage phases each eigenvector so that its element for the first unmasked
+    // input is real and positive.
+    size_t ref = 0;
+    while (std::find(exclude_inputs.begin(), exclude_inputs.end(), ref) != exclude_inputs.end())
+        ref++;
+    const auto base = evec[ref];
+    BOOST_CHECK_GT(static_cast<double>(base.real()), 1e-6);
+    BOOST_CHECK_SMALL(static_cast<double>(base.imag()), 1e-6);
     const double expected_amp = 1.0 / std::sqrt((double)(num_elements - exclude_inputs.size()));
     for (size_t i = 0; i < num_elements; ++i) {
         if (std::find(exclude_inputs.begin(), exclude_inputs.end(), i) != exclude_inputs.end()) {
             BOOST_CHECK_SMALL(static_cast<double>(std::abs(evec[i])), 1e-4);
             continue;
         }
-        auto ratio = evec[i] / base; // cancels global phase
-        auto expected = std::polar(1.0f, (float)i);
+        auto ratio = evec[i] / base;
+        auto expected = std::polar(1.0f, (float)i - (float)ref);
         BOOST_CHECK_SMALL(static_cast<double>(std::abs(evec[i]) - expected_amp), amp_tol);
         BOOST_CHECK_SMALL(static_cast<double>(std::abs(ratio - expected)), phase_tol);
     }
@@ -154,7 +161,7 @@ static EigenResults run_pipeline(const EigenStageTestParams& p) {
     cfg[eigen_name]["kotekan_stage"] = "EigenN2Iter";
     cfg[eigen_name]["in_buf"] = "in_buf";
     cfg[eigen_name]["out_buf"] = "out_buf";
-    cfg[eigen_name]["num_diagonals_filled"] = p.num_diagonals_filled;
+    cfg[eigen_name]["diagonal_bands_filled"] = p.diagonal_bands_filled;
     cfg[eigen_name]["num_ev_conv"] = p.num_ev_conv;
     cfg[eigen_name]["mask_flagged_inputs"] = p.mask_flagged_inputs;
     if (!p.exclude_inputs.empty())
@@ -298,6 +305,42 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_iterative) {
     verify_results(res, params, 1e-4, 1e-4, 1e-4, 1e-5f);
 }
 
+// The two frequencies give an indefinite matrix and the zero matrix. Both
+// decompose exactly in the four-dimensional Krylov space.
+struct IndefiniteVisPattern : PhaseIJVisPattern {
+    using PhaseIJVisPattern::fill;
+    using PhaseIJVisPattern::PhaseIJVisPattern;
+
+    void fill(N2FrameView& frame) override {
+        // The leading block has eigenvalues 3 and -1, followed by -2 and -3.
+        const std::array<float, 10> upper = {1, 2, 0, 0, 1, 0, 0, -2, 0, -3};
+        for (size_t i = 0; i < frame.vis.size(); i++)
+            frame.vis[i] = frame.freq_id == 0 ? upper.at(i) : 0.0f;
+    }
+};
+
+BOOST_AUTO_TEST_CASE(eigenN2Iter_requires_positive_eigenvalues) {
+    FACTORY(FakeVisPattern)::register_type<IndefiniteVisPattern>("indefinite");
+    EigenStageTestParams params;
+    params.mode = "indefinite";
+    params.num_elements = 4;
+    params.freq_ids = {0, 1};
+    params.total_frames = 2;
+    for (size_t count : {0, 1, 2}) {
+        params.num_ev_conv = count;
+        const auto res = run_pipeline(params);
+        BOOST_CHECK_CLOSE(res.eval0[0], 3.0f, 1e-3);
+        BOOST_CHECK_CLOSE(res.eval1[0], -1.0f, 1e-3);
+        if (count == 1)
+            BOOST_CHECK_GT(res.erms[0], 0.0f);
+        else
+            BOOST_CHECK_LT(res.erms[0], 0.0f);
+        BOOST_CHECK_EQUAL(res.eval0[1], 0.0f);
+        BOOST_CHECK_LT(res.erms[1], 0.0f);
+        BOOST_CHECK_GT(res.erms[1], -std::numeric_limits<float>::max());
+    }
+}
+
 // Elements the incoming frames flag as bad are masked out of the
 // decomposition, exactly as the configured exclude_inputs are.
 BOOST_AUTO_TEST_CASE(eigenN2Iter_flagged_inputs) {
@@ -308,6 +351,18 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_flagged_inputs) {
     // The pattern is rank 1, so ask for one eigenpair: a second, ~zero
     // eigenvalue would never satisfy the fractional convergence test and erms
     // would report -eps_eval instead of the residual checked here.
+    params.num_ev = 1;
+    params.num_ev_conv = 1;
+    auto res = run_pipeline(params);
+    verify_results(res, params, 1e-4, 1e-4, 1e-4, 1e-4f);
+}
+
+// With the first inputs flagged, the phase reference moves to the first unmasked input.
+BOOST_AUTO_TEST_CASE(eigenN2Iter_flagged_first_inputs) {
+    EigenStageTestParams params;
+    params.total_frames = 4;
+    params.num_elements = 16;
+    params.flagged_inputs = {0, 1};
     params.num_ev = 1;
     params.num_ev_conv = 1;
     auto res = run_pipeline(params);
@@ -415,6 +470,21 @@ BOOST_AUTO_TEST_CASE(eigenN2Iter_all_inputs_flagged) {
     }
 }
 
+// The diagonal bands can mask every product even when every input is good.
+BOOST_AUTO_TEST_CASE(eigenN2Iter_all_products_masked) {
+    EigenStageTestParams params;
+    params.total_frames = 2;
+    params.num_elements = 16;
+    params.diagonal_bands_filled = {{0, params.num_elements}};
+    const auto res = run_pipeline(params);
+    BOOST_REQUIRE_EQUAL(res.erms.size(), params.total_frames);
+    for (size_t i = 0; i < params.total_frames; i++) {
+        BOOST_CHECK_EQUAL(res.erms[i], -std::numeric_limits<float>::max());
+        BOOST_CHECK_EQUAL(res.eval0[i], 0.0f);
+        BOOST_CHECK_EQUAL(res.eval1[i], 0.0f);
+    }
+}
+
 // Run two independent EigenN2Iter pipelines concurrently within one process,
 // each with its own buffers, stages, and CPU affinity. This exercises the
 // path where two stage threads enter Blaze's shared-memory parallel code at
@@ -486,7 +556,7 @@ run_n2_pipeline_pair(const EigenStageTestParams& params_a, const EigenStageTestP
         cfg[s.eigen_name]["in_buf"] = s.in_buf_name;
         cfg[s.eigen_name]["out_buf"] = s.out_buf_name;
         cfg[s.eigen_name]["num_ev"] = s.params.num_ev;
-        cfg[s.eigen_name]["num_diagonals_filled"] = s.params.num_diagonals_filled;
+        cfg[s.eigen_name]["diagonal_bands_filled"] = s.params.diagonal_bands_filled;
         cfg[s.eigen_name]["num_ev_conv"] = s.params.num_ev_conv;
         cfg[s.eigen_name]["cpu_affinity"] = s.params.cpu_affinity;
         if (s.params.num_blaze_workers > 0)

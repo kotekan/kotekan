@@ -218,6 +218,29 @@ BOOST_AUTO_TEST_CASE(test_chordMetadata_stream_ids_and_rfi_excision) {
     BOOST_TEST(restored.get_rfi_frame_excision_thresholds().size() == size_t(2));
 }
 
+BOOST_AUTO_TEST_CASE(test_chordMetadata_beam_id) {
+    chordMetadata meta;
+    meta.set_fpga_seq_num(4711);
+    check_round_trips(meta);
+
+    std::vector<char> bytes(meta.get_serialized_size());
+    meta.serialize(bytes.data());
+    chordMetadata restored;
+    restored.set_from_bytes(bytes.data(), bytes.size());
+    BOOST_CHECK(!restored.has_beam_id());
+
+    for (const int beam : {0, 15}) {
+        meta.set_beam_id(beam);
+        check_round_trips(meta);
+        meta.serialize(bytes.data());
+        chordMetadata with_beam;
+        with_beam.set_from_bytes(bytes.data(), bytes.size());
+        BOOST_CHECK(with_beam.has_beam_id());
+        BOOST_CHECK_EQUAL(with_beam.get_beam_id(), beam);
+        BOOST_CHECK_EQUAL(with_beam.get_fpga_seq_num(), 4711);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(test_chordMetadata_names_are_truncated) {
     // Names are truncated to CHORD_META_MAX_NAME resp. CHORD_META_MAX_DIMNAME
     // characters. A name of exactly that length fills its field, which is then not

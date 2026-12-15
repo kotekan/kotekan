@@ -14,6 +14,7 @@
 #include <functional>         // for function
 #include <map>                // for map
 #include <mutex>              // for mutex
+#include <set>                // for set
 #include <shared_mutex>       // for shared_timed_mutex
 #include <stdint.h>           // for uint8_t
 #include <string>             // for string, allocator, basic_string
@@ -239,6 +240,19 @@ public:
     void stop_processing();
 
     /**
+     * @brief Holds the endpoints registered from now on, until @c release_new_endpoints().
+     *
+     * A request to a held endpoint is answered 503 without running its callback.
+     * kotekan holds the endpoints a start registers while the start builds the
+     * stages, so that no request reaches a stage, or a config value, that is
+     * still being set up.
+     */
+    void hold_new_endpoints();
+
+    /// Lets requests through to the endpoints held since @c hold_new_endpoints().
+    void release_new_endpoints();
+
+    /**
      * @brief Set the server thread CPU affinity
      *
      * Pulls the CPU thread affinity from the config at "/rest_server"
@@ -340,12 +354,6 @@ public:
      * @param config The config file to use
      */
     void set_cors_from_config(Config& config);
-
-    /// True if CORS is configured at all (allowlist non-empty or the legacy
-    /// boolean set). Used to decide whether to accept OPTIONS preflights.
-    inline bool cors_enabled() const {
-        return _enable_cors || !_cors_allow_origins.empty();
-    }
 
     /// Resolve the @c Access-Control-Allow-Origin value to send for a
     /// request whose @c Origin header is @p request_origin (may be null).
@@ -470,6 +478,12 @@ private:
     /// Mutex to lock changes to the maps while a request is in progress
     std::shared_timed_mutex callback_map_lock;
 
+    /// Set by @c hold_new_endpoints(). Protected by @c callback_map_lock.
+    bool _holding = false;
+
+    /// Endpoints registered while holding. Protected by @c callback_map_lock.
+    std::set<std::string> _held;
+
     /**
      * @brief Waits until no request is executing the callback for @c endpoint.
      *
@@ -526,6 +540,9 @@ private:
     /// Cleared by @c stop_processing to refuse further callback dispatch. Once
     /// false, handle_request answers 503 without invoking any endpoint.
     std::atomic<bool> accepting_requests{true};
+
+    /// Protects both CORS settings while a start updates them.
+    mutable std::mutex _cors_lock;
 
     /// Cached value of /rest_server/enable_cors (legacy "*" mode); see
     /// @c set_cors_from_config.

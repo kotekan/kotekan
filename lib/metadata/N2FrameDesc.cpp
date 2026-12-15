@@ -93,6 +93,37 @@ N2FrameDesc N2FrameDesc::_from_config_impl(kotekan::Config& config, const std::s
     return N2FrameDesc(num_elements, num_ev, num_prod, n2_layout, std::move(product_list));
 }
 
+void N2FrameDesc::get_fringestop_inputs(ElementOrder order, std::vector<vec3d_t>& feed_positions_m,
+                                        std::vector<bool>& fringestop_mask) const {
+    const Telescope& tel = Telescope::instance();
+    if (n2_layout == N2Layout::FullUpperTri) {
+        feed_positions_m = tel.get_feed_positions_m(num_elements, order);
+        fringestop_mask = tel.get_fringestop_mask(num_elements, order);
+        return;
+    }
+
+    if (n2_layout != N2Layout::DishInputs)
+        FATAL_ERROR_NON_OO("Fringestopping requires FullUpperTri or DishInputs, got {:s}",
+                           N2Layout_to_string(n2_layout));
+    if (order != tel.fiducial_element_order())
+        FATAL_ERROR_NON_OO("DishInputs requires input_order {}, got {}",
+                           tel.fiducial_element_order(), order);
+
+    const auto rows = tel.cast<CHORDTelescope>().get_connected_elements(order);
+    if (rows.size() != num_elements)
+        FATAL_ERROR_NON_OO(
+            "DishInputs frame has {:d} elements but the telescope has {:d} connected", num_elements,
+            rows.size());
+
+    feed_positions_m.resize(num_elements);
+    fringestop_mask.resize(num_elements);
+    for (size_t i = 0; i < num_elements; ++i) {
+        const auto station = tel.element_index_to_station_id(rows[i], order);
+        feed_positions_m[i] = tel.station_id_to_feed_position_m(station);
+        fringestop_mask[i] = tel.station_id_is_fringestopped(station);
+    }
+}
+
 Symbol N2FrameDesc::get_quantity_name() const {
     return Symbol("N2");
 }

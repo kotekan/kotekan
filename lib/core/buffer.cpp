@@ -1,19 +1,23 @@
 #include "buffer.hpp"
 
-#include <algorithm>  // for min
+#include <algorithm>  // for fill, min
 #include <assert.h>   // for assert
+#include <atomic>     // for atomic
 #include <chrono>     // for duration, operator+, nanoseconds, seconds, system_clock
 #include <errno.h>    // for errno
 #include <exception>  // for exception_ptr, current_exception, rethrow_exception
 #include <json.hpp>   // for basic_json, json
+#include <limits>     // for numeric_limits
 #include <pthread.h>  // for pthread_create, pthread_detach, pthread_exit, pthread_seta...
 #include <sched.h>    // for CPU_SET, CPU_ZERO, cpu_set_t
 #include <sstream>    // for ostringstream
 #include <stdexcept>  // for runtime_error
 #include <stdlib.h>   // for free, malloc
 #include <string.h>   // for strerror, memset, memcpy
-#include <sys/mman.h> // for mlock, mmap, munmap, MAP_FAILED
+#include <sys/mman.h> // for madvise, mlock, mmap, munmap, MAP_FAILED
+#include <thread>     // for thread
 #include <utility>    // for pair
+#include <vector>     // for vector
 
 // IWYU pragma: no_include <asm/mman-common.h>
 // IWYU pragma: no_include <asm/mman.h>
@@ -37,6 +41,10 @@
 
 // It is assumed this is a power of two in the code.
 #define HUGE_PAGE_SIZE 2097152
+
+// A buffer is allocated on one thread for each of these bytes, up to the maximum.
+static constexpr size_t ALLOC_THREAD_BYTES = 64 * 1024 * 1024;
+static constexpr size_t MAX_ALLOC_THREADS = 8;
 
 struct zero_frames_thread_args {
     Buffer* buf;
@@ -250,6 +258,10 @@ kotekan::BufferState GenericBuffer::dot_buffer_state() {
     return kotekan::BufferState::Unknown;
 }
 
+double GenericBuffer::dot_occupancy() {
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
 std::vector<std::string> GenericBuffer::dot_label_lines(const kotekan::GraphOptions&) {
     // Which kind of buffer this is, and the metadata that travels with its
     // frames -- the two things that decide what a consumer can do with it.
@@ -301,22 +313,38 @@ Buffer::Buffer(int num_frames, size_t len, std::shared_ptr<metadataPool> pool,
         aligned_frame_size = len;
     }
 
-    // Create the frames.
-    for (int i = 0; i < num_frames; ++i) {
-        if (len) {
+    if (!len) {
+        // Put in a pattern != NULL, because NULL is used for signalling, eg in
+        // wait_for_empty_frame.
+        std::fill(frames.begin(), frames.end(), (uint8_t*)0xffffffff);
+        return;
+    }
+
+    // Create the frames. The time goes into writing every page once, so a large buffer is
+    // shared between threads.
+    std::atomic<int> next_frame = 0;
+    std::atomic<int> alloc_errno = 0;
+    auto create_frames = [&]() {
+        for (int i; alloc_errno == 0 && (i = next_frame++) < num_frames;) {
             frames[i] = buffer_malloc(aligned_frame_size, numa_node, use_hugepages, mlock_frames,
                                       zero_new_frames, zero_value);
-            if (frames[i] == nullptr) {
-                throw std::runtime_error(
-                    fmt::format(fmt("Failed to allocate Buffer memory: {} bytes: {} ({})"),
-                                aligned_frame_size, strerror(errno), errno));
-            }
-        } else {
-            // Put in a pattern != NULL, because NULL is used for signalling, eg in
-            // wait_for_empty_frame.
-            frames[i] = (uint8_t*)0xffffffff;
+            if (frames[i] == nullptr)
+                alloc_errno = errno ? errno : ENOMEM;
         }
-    }
+    };
+    const size_t num_threads = std::min({MAX_ALLOC_THREADS, size_t(num_frames),
+                                         1 + num_frames * aligned_frame_size / ALLOC_THREAD_BYTES});
+    std::vector<std::thread> threads;
+    for (size_t t = 1; t < num_threads; ++t)
+        threads.emplace_back(create_frames);
+    create_frames();
+    for (auto& thread : threads)
+        thread.join();
+
+    if (alloc_errno != 0)
+        throw std::runtime_error(
+            fmt::format(fmt("Failed to allocate Buffer memory: {} bytes: {} ({})"),
+                        aligned_frame_size, strerror(alloc_errno), alloc_errno.load()));
 }
 
 Buffer::~Buffer() {
@@ -1135,6 +1163,22 @@ uint8_t* buffer_malloc(size_t len, int numa_node, bool use_hugepages, bool mlock
         numa_bitmask_free(node_mask);
 #endif
         frame = (uint8_t*)mapped_frame;
+#ifdef MADV_POPULATE_WRITE
+        // Have the kernel supply the pages here, one at a time: mlock would do it too, but for
+        // only one frame of the process at a time. Kernels before 5.14 refuse with EINVAL.
+        for (size_t offset = 0; offset < len; offset += HUGE_PAGE_SIZE) {
+            if (madvise(frame + offset, HUGE_PAGE_SIZE, MADV_POPULATE_WRITE) == 0)
+                continue;
+            if (errno == EINVAL)
+                break;
+            const int populate_errno = errno;
+            ERROR_F("Error getting huge pages on NUMA node %d, check available huge pages: %s (%d)",
+                    numa_node, strerror(populate_errno), populate_errno);
+            buffer_free(frame, len, use_hugepages);
+            errno = populate_errno;
+            return nullptr;
+        }
+#endif
 #else
         ERROR_F("Huge pages not supported in Mac OSX.");
         return nullptr;
@@ -1167,8 +1211,8 @@ uint8_t* buffer_malloc(size_t len, int numa_node, bool use_hugepages, bool mlock
 #else
     (void)mlock_frames;
 #endif
-    // Zero the new frame
-    if (zero_new_frames)
+    // Zero the new frame. The kernel has zeroed the huge pages of a new mapping already.
+    if (zero_new_frames && !(use_hugepages && zero_value == 0))
         memset(frame, zero_value, len);
 
     return frame;
