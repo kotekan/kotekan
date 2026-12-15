@@ -263,7 +263,10 @@ the valid count, as with the RFI frame mask. Its received ticks are left out of
 ``n_rfi_only_fpga_ticks`` and are reported only in the metrics
 ``kotekan_N2accumulate_frac_flagged_fpga_ticks_dtv`` and
 ``kotekan_N2accumulate_skipped_frames{reason="dtv"}``; the N2 metadata has no
-DTV field. A pair that the RFI frame mask also skips is counted as RFI. Without
+DTV field, so its DTV-only ticks are the residual ``frame_length_fpga_ticks -
+n_valid_fpga_ticks - n_rfi_only_fpga_ticks - n_pl_fpga_ticks``.
+``n_dtv_mask_enabled_fpga_ticks`` is the time the switch was on, not excised
+data, and overlaps all of these terms. A pair that the RFI frame mask also skips is counted as RFI. Without
 ``in_dtv_gate_buf``, ``N2Accumulate`` reads no gate.
 
 A bound pilot frequency gets the ``pilotproxy_v3_keep`` decision, and every

@@ -502,3 +502,36 @@ BOOST_AUTO_TEST_CASE(gate_wait_time_is_counted) {
     BOOST_CHECK_LT(before, 100'000);
     BOOST_CHECK_GE(metric_value(key) - before, 250'000);
 }
+
+BOOST_AUTO_TEST_CASE(tick_conservation_with_packet_loss_sk_and_dtv) {
+    // Frame 0: the gate skips the pair of frequency 10, and the RFI frame mask and the gate
+    // both skip the pair of 11. Frame 1 keeps both. Every sample has packet loss and SK
+    // rejections (pl_count and the RFI counts of fill).
+    constexpr int F = AccumPipeline::F;
+    AccumPipeline p("mixed", true, "EvenOddPosDef");
+    p.create();
+    p.stage->start();
+    std::vector<uint8_t> mask = all_one, gate = all_one;
+    mask[F + 1] = 0;
+    gate[F + 0] = 0;
+    gate[0 + 1] = 0;
+    p.fill(0, mask, gate);
+    p.fill(1, all_one, all_one);
+    for (int f = 0; f < F; ++f) {
+        const auto out = p.read(f);
+        uint64_t pl[2], sk[2];
+        for (int k = 0; k < 2; ++k) {
+            pl[k] = AccumPipeline::pl_count(k, 0, f) + AccumPipeline::pl_count(k, 1, f);
+            sk[k] = (k + f) % 3 + (k + 1 + f) % 3;
+        }
+        const uint64_t received0 = 2 * sub - pl[0];
+        // packet loss first, then the RFI frame mask, then the gate, then SK, then valid
+        BOOST_CHECK_EQUAL(out.meta.frame_length_fpga_ticks, 4 * sub);
+        BOOST_CHECK_EQUAL(out.meta.n_pl_fpga_ticks, pl[0] + pl[1]);
+        BOOST_CHECK_EQUAL(out.meta.n_valid_fpga_ticks, 2 * sub - pl[1] - sk[1]);
+        BOOST_CHECK_EQUAL(out.meta.n_rfi_only_fpga_ticks, (f == 1 ? received0 : 0) + sk[1]);
+        BOOST_CHECK_EQUAL(out.meta.n_rfi_fpga_ticks, (f == 1 ? 2 * sub : 0) + sk[1]);
+        BOOST_CHECK_EQUAL(unaccounted(out), f == 0 ? received0 : 0);
+        BOOST_CHECK_EQUAL(out.meta.n_usable_variance_pairs, 1);
+    }
+}
