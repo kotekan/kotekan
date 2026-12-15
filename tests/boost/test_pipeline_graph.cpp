@@ -414,7 +414,7 @@ static void add_device(PipelineGraph& graph) {
         auto& node = graph.add_node(commands[i]).add_line(names[i]);
         node.set_category(GraphCategory::Gpu).cluster = work.id;
     }
-    graph.add_node("/s/gpu_0").add_line("gpu_0").cluster = work.id;
+    graph.add_node("/s/gpu_0").add_line("gpu_0").set_category(GraphCategory::Gpu).cluster = work.id;
     graph.add_edge("/s/gpu_0", "/s/gpu_0/commands/0").set_attr("style", "dotted");
     graph.add_edge("host_in", "/s/gpu_0/commands/0");
     graph.add_edge("/s/gpu_0/commands/0", "ring");
@@ -450,6 +450,31 @@ BOOST_AUTO_TEST_CASE(device_svg_draws_memory_rows_and_command_columns) {
     BOOST_CHECK(contains(svg, "to host_out"));
 
     BOOST_CHECK(graph.to_device_svg("__gpu/1").empty());
+}
+
+BOOST_AUTO_TEST_CASE(device_svg_uses_the_id_for_unlabelled_memory) {
+    PipelineGraph graph;
+    add_device(graph);
+    graph.add_node("scratch").label_lines.clear();
+    BOOST_CHECK(contains(graph.to_device_svg("__gpu/0"), ">scratch</text>"));
+}
+
+BOOST_AUTO_TEST_CASE(device_keeps_host_buffers_used_by_a_single_stage) {
+    PipelineGraph graph;
+    add_device(graph);
+    auto& out = graph.add_node("host_out");
+    out.cluster = graph.common_cluster({"/s/gpu_0/commands/2"});
+    out.set_attr("URL", "/buffer_frame?name=host_out");
+    // Changing the palette must leave the data flow alone.
+    graph.add_node("scratch").set_attr("fillcolor", "white");
+
+    const std::string dot = graph.to_dot();
+    BOOST_CHECK(contains(dot, "URL=\"/buffer_frame?name=host_out\""));
+    BOOST_CHECK(contains(dot, "\"__gpu/0\":\"out2\":e -> \"host_out\""));
+    BOOST_CHECK(contains(dot, "<B>scratch_mem</B>"));
+    const std::string svg = graph.to_device_svg("__gpu/0");
+    BOOST_CHECK(contains(svg, "to host_out"));
+    BOOST_CHECK(contains(svg, ">scratch_mem</text>"));
 }
 
 BOOST_AUTO_TEST_CASE(dot_draws_a_device_as_one_table) {
@@ -492,7 +517,10 @@ BOOST_AUTO_TEST_CASE(dot_draws_what_the_table_cannot_hold_beside_it) {
     work.label = "t";
     work.parent = "__gpu/0";
     graph.add_node("mid").add_line("mid").set_category(GraphCategory::Buffer).cluster = "__gpu/0";
-    graph.add_node("/t/gpu_0/commands/0").add_line("copyIn").cluster = work.id;
+    graph.add_node("/t/gpu_0/commands/0")
+        .add_line("copyIn")
+        .set_category(GraphCategory::Gpu)
+        .cluster = work.id;
     auto& t_mem = graph.add_node("t_mem");
     t_mem.add_line("t_mem").set_category(GraphCategory::Memory).cluster = "__gpu/0";
     graph.add_edge("/s/gpu_0/commands/2", "mid");
@@ -502,7 +530,10 @@ BOOST_AUTO_TEST_CASE(dot_draws_what_the_table_cannot_hold_beside_it) {
     graph.add_edge("ring", "scratch").set_attr("color", "red");
     graph.add_edge("host_in", "scratch");
     // A command's time on the device.
-    graph.add_node("/s/gpu_0/commands/1").add_line("kernel").add_line("1.23 ms");
+    graph.add_node("/s/gpu_0/commands/1")
+        .add_line("kernel")
+        .add_line("1.23 ms")
+        .set_attr("fillcolor", "white");
 
     const std::string dot = graph.to_dot();
     check_statements_terminated(dot);
@@ -512,6 +543,8 @@ BOOST_AUTO_TEST_CASE(dot_draws_what_the_table_cannot_hold_beside_it) {
     BOOST_CHECK(contains(dot, "\"__gpu/0\":\"out3\":e -> \"mid\""));
     BOOST_CHECK(contains(dot, "\"mid\" -> \"__gpu/0\":\"in1\":w"));
     BOOST_CHECK(contains(dot, "linked regions"));
+    // Graphviz rejects an empty FONT element for an unlabelled link.
+    BOOST_CHECK(contains(dot, "COLOR=\"red\"> </FONT>"));
     BOOST_CHECK(contains(dot, "kernel · 1.23 ms"));
     BOOST_CHECK(contains(dot, "// not drawn in the GPU table: host_in -> scratch"));
     BOOST_CHECK(!contains(dot, "not drawn in the GPU table: ring"));
@@ -526,13 +559,15 @@ BOOST_AUTO_TEST_CASE(dot_draws_what_the_table_cannot_hold_beside_it) {
 BOOST_AUTO_TEST_CASE(dot_keeps_a_device_box_without_memory) {
     // As with kernels off: stages only, and a ring between them that is a
     // plain buffer node, not device memory.
+    using kotekan::GraphCategory;
     PipelineGraph graph;
     auto& device = graph.add_cluster("__gpu/0");
     device.label = "GPU 0";
     device.set_attr("fillcolor", kotekan::graph_device_fill);
     graph.add_node("host_in").add_line("host_in");
-    for (const char* id : {"/a/gpu_0", "ring", "/b/gpu_0"})
-        graph.add_node(id).add_line(id).cluster = "__gpu/0";
+    graph.add_node("ring").add_line("ring").set_category(GraphCategory::Buffer).cluster = device.id;
+    for (const char* id : {"/a/gpu_0", "/b/gpu_0"})
+        graph.add_node(id).add_line(id).set_category(GraphCategory::Gpu).cluster = device.id;
     graph.add_edge("host_in", "/a/gpu_0");
     graph.add_edge("/a/gpu_0", "ring");
     graph.add_edge("ring", "/b/gpu_0");
