@@ -297,7 +297,7 @@ std::unique_ptr<HighFive::File> N2FileData::_open_or_create_file(const std::stri
         // 3) Create attributes/datasets, if they don't exist.
 
         // General File info
-        _check_create_attribute(*file, "version", std::string("CHORD_0.0"));
+        _check_create_attribute(*file, "version", std::string("CHORD_0.1"));
         _check_create_attribute(*file, "file_mode",
                                 std::string(file_mode_ == CHIME ? "CHIME" : "CHORD"));
         _check_create_attribute(*file, "abs_file_idx", abs_file_idx);
