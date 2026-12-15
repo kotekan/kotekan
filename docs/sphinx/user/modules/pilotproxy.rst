@@ -281,7 +281,11 @@ refuses a gate buffer of fewer than 2 frames at startup. The
 gauge ``kotekan_N2accumulate_dtv_gate_full_frames`` shows the gate frames
 waiting, and ``kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total``
 counts the frames for which ``N2Accumulate`` found the correlation buffer full
-while it waited for the gate; a rising count means the gate holds back the GPU.
+after it waited for the gate. The buffer can be full with no wait at all, for
+example when the gate frames are already there, so this count alone does not
+show that the gate holds back the GPU. Read it with
+``kotekan_N2accumulate_dtv_gate_wait_microseconds_total``, the time spent
+waiting for gate frames.
 
 The flag is set in ``config/chord/dtv.j2`` with ``config/chord/pathfinder.j2``,
 in ``config/fengine/include/dtv_chord.j2`` (with ``dtv_apply_mask``), and in

@@ -231,7 +231,10 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *      Full DTV gate frames when a correlation frame is taken.
  * @metric  kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total
  *      Correlation frames for which the correlation buffer was full after the wait for the
- *      DTV gate; a rising count means the gate holds back the GPU.
+ *      DTV gate. The buffer can be full with no wait at all, so this alone does not show
+ *      that the gate held back the GPU; read it with the wait time below.
+ * @metric  kotekan_N2accumulate_dtv_gate_wait_microseconds_total
+ *      Time spent waiting for DTV gate frames.
  * @metric  kotekan_N2accumulate_dtv_gate_invalid_bytes_total
  *      DTV gate bytes other than 0 and 1, each of which skipped its sample.
  */

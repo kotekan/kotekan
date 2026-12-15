@@ -482,3 +482,23 @@ BOOST_AUTO_TEST_CASE(gate_ring_needs_two_frames) {
         }
     }
 }
+
+BOOST_AUTO_TEST_CASE(gate_wait_time_is_counted) {
+    AccumPipeline p("wait", true, "EvenOddPosDef");
+    p.create();
+    p.stage->start();
+    const std::string key =
+        "kotekan_N2accumulate_dtv_gate_wait_microseconds_total{stage_name=\"/wait\"} ";
+    // gate 0 is there with its correlation frame; gate 1 comes 500 ms after frame 1, and the
+    // stage waits for it for most of that time
+    p.fill(0, all_one, all_one);
+    p.fill(1, all_one, {});
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const double before = metric_value(key);
+    p.fill_gate(1, all_one);
+    for (int f = 0; f < AccumPipeline::F; ++f)
+        p.read(f);
+    BOOST_CHECK_GE(before, 0);
+    BOOST_CHECK_LT(before, 100'000);
+    BOOST_CHECK_GE(metric_value(key) - before, 250'000);
+}
