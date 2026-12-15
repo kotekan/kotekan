@@ -640,6 +640,8 @@ int validate_config_static(Config& config) {
     } catch (const std::exception& ex) {
         report(fmt::format(fmt("root 'log_level': {:s}"), ex.what()));
     }
+    if (config.exists("/", "log_buffer") && !config.get_value("/", "log_buffer").is_boolean())
+        report("root 'log_buffer' must be a boolean");
 
     INFO_NON_OO("config check: {:d} stages, {:d} buffers, {:d} metadata pools", stages.size(),
                 buffers.size(), pools.size());
