@@ -436,7 +436,10 @@ public:
                 tm->check_frame_desc(stat->get_frame_desc<kotekan::GenericNDArray>());
                 if (tm->get_fpga_seq_num() != seq || tm->get_time_downsampling_fpga() != dp
                     || (tm->dims == 3 && tm->dim_scaling[0] != dp) || !tm->has_coarse_freq()
-                    || tm->get_coarse_freq() != freq)
+                    || tm->get_coarse_freq() != freq || !tm->has_freq_upchan_factor()
+                    || tm->get_freq_upchan_factor() != std::vector<int>(frequencies, 1)
+                    || (tm->has_freq_upchan_index()
+                        && tm->get_freq_upchan_index() != std::vector<int>(frequencies, 0)))
                     FATAL_ERROR("DtvRfiMask statistic identity mismatch");
             }
             // the frame's start time is needed only while a switch waits

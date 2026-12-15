@@ -253,7 +253,9 @@ in place of ``dtv_RFImask``. n2k and ``RfiMaskSum`` then read the SK mask
 ``rfi_RFImask``, so no block is masked twice. ``N2Accumulate`` reads the gate
 as ``in_dtv_gate_buf``, one gate frame for each correlation frame, with the
 same ``fpga_seq_num``, ``coarse_freq`` and time-downsampling checks as its
-other inputs. A gate byte of 1 keeps the frequency and 0 skips it. A pair of
+other inputs, and with the correlation's upchannelization factor and index
+(unset means coarse channels). ``DtvRfiMask`` refuses an RFImask, mask, fine
+support or statistic that is not on the coarse grid. A gate byte of 1 keeps the frequency and 0 skips it. A pair of
 frames with either byte 0 adds nothing to the visibilities, the variance or
 the valid count, as with the RFI frame mask. Its received ticks are left out of
 ``n_rfi_only_fpga_ticks`` and are reported only in the metrics

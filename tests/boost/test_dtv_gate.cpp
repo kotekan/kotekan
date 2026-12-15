@@ -326,6 +326,23 @@ BOOST_AUTO_TEST_CASE(gate_with_detector_needs_a_v3_bundle) {
     std::remove(("/tmp/test_dtv_gate_" + std::to_string(getpid()) + ".json").c_str());
 }
 
+BOOST_AUTO_TEST_CASE(gate_refuses_a_statistic_on_another_fine_grid) {
+    // same coarse IDs and valid pairs, but the statistic is on an upchannelized grid
+    for (const bool factor : {true, false}) {
+        GatePipeline p(true);
+        p.fill(0, {3, 2, 3, 1, 0, not_evaluated, 0, not_evaluated});
+        auto meta = get_chord_metadata(p.stat, 0);
+        if (factor) {
+            meta->set_freq_upchan_factor({2, 2, 2, 2});
+            meta->set_freq_upchan_index({0, 1, 0, 1});
+        } else {
+            meta->set_freq_upchan_index({1, 0, 0, 0});
+        }
+        BOOST_CHECK_THROW(p.stage->main_thread(), FatalError);
+        BOOST_CHECK_EQUAL(p.gate->get_num_full_frames(), 0);
+    }
+}
+
 namespace {
 
 /// N2Accumulate on two frequencies with two sub-integrations per frame and two frames per bin,

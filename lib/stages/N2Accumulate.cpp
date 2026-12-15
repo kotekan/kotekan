@@ -348,6 +348,15 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     }
 }
 
+/// The upchannelization factor and index of each frequency; unset means coarse channels.
+static std::pair<std::vector<int>, std::vector<int>> fine_grid(const chordMetadata& meta,
+                                                               const size_t num_freq) {
+    return {meta.has_freq_upchan_factor() ? meta.get_freq_upchan_factor()
+                                          : std::vector<int>(num_freq, 1),
+            meta.has_freq_upchan_index() ? meta.get_freq_upchan_index()
+                                         : std::vector<int>(num_freq, 0)};
+}
+
 void N2Accumulate::main_thread() {
 
     auto& comp_time_seconds_metric =
@@ -602,6 +611,12 @@ void N2Accumulate::main_thread() {
                 FATAL_ERROR("N2Accumulate time-downsampling mismatch in {} stream", stream.first);
             }
         }
+
+        // The gate must be on the correlation's fine frequency grid, not only its coarse IDs.
+        if (in_dtv_gate_buf != nullptr
+            && fine_grid(*dtv_gate_metadata, frame_coarse_freq.size())
+                   != fine_grid(*frame_metadata, frame_coarse_freq.size()))
+            FATAL_ERROR("N2Accumulate upchannelization mismatch in DTV gate stream");
 
         // The correlation period in the metadata must be the configured sub-integration.
         if (frame_time_downsampling != _n_fpga_samples_per_n2k_correlation) {
