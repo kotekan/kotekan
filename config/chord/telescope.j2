@@ -65,10 +65,11 @@
 {% set bb_fixed_power_port = 11049 -%}
 {#- Triggered dumps of the beams, to the baseband receiver -#}
 {% set bb_dump_port = 11051 -%}
-{#- Time samples per frame of a dump of the beams: those of a frame of the GPU's beams
-    (pathfinder.j2's samples_per_data_set). bb.j2 sends these frames and recv_baseband.j2
+{#- Time samples per frame of a dump of the beams (5.2 ms, 4 KiB), at most those of a frame
+    of the GPU's beams. Frames start at a frequency's first sample, so only its last frame is
+    padded: about 6 % for a 112 ms span. bb.j2 sends these frames and recv_baseband.j2
     receives them. -#}
-{% set bb_dump_samples_per_frame = 8192 -%}
+{% set bb_dump_samples_per_frame = 1024 -%}
 {#- Where the X-engines send: the recv node and the baseband receiver, at their addresses on
     the 25 GbE data network (10.225.0.0/16; the X-engines are 10.225.1.<node>), so that the
     frames leave a node by its 25 GbE port. Their addresses on the site network, 10.222.0.51
