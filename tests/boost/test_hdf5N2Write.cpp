@@ -317,7 +317,7 @@ static void validate_dataset_content(File& file, size_t num_input, size_t num_ev
         BOOST_REQUIRE_EQUAL(dims.size(), 2u);
         BOOST_REQUIRE_GE(dims[0], nfreq);
         BOOST_REQUIRE_EQUAL(dims[1], file_nt);
-        BOOST_CHECK(rfi_ds.getDimensions() == dims);
+        BOOST_REQUIRE(rfi_ds.getDimensions() == dims);
         std::vector<uint8_t> rfi_out(dims[0] * dims[1]), fs_out(dims[0] * dims[1]);
         rfi_ds.read_raw(rfi_out.data(), HighFive::create_datatype<bool>());
         fs_ds.read_raw(fs_out.data(), HighFive::create_datatype<bool>());
