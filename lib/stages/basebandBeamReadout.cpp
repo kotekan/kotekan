@@ -45,7 +45,7 @@ basebandBeamReadout::basebandBeamReadout(Config& config, const std::string& uniq
     _max_request_ahead_s(config.get_default<double>(unique_name, "max_request_ahead_s", 60.)),
     in_buf(get_buffer("in_buf")), out_buf(get_buffer("out_buf")),
     _num_samples(in_buf->frame_size / (4 * std::max(_num_beams * _num_freq, 1))),
-    frame_seq(in_buf->num_frames),
+    _out_samples(out_buf->frame_size / 4), frame_seq(in_buf->num_frames),
     readout_counter(kotekan::prometheus::Metrics::instance().add_counter(
         "kotekan_baseband_beam_readout_total", unique_name, {"freq_id", "status"})),
     readout_sent_frame_counter(kotekan::prometheus::Metrics::instance().add_counter(
@@ -60,11 +60,12 @@ basebandBeamReadout::basebandBeamReadout(Config& config, const std::string& uniq
             fmt::format(fmt("in_buf frames have {:d} bytes, not 4 for each sample of {:d} beams "
                             "and {:d} frequencies"),
                         in_buf->frame_size, _num_beams, _num_freq));
-    if (out_buf->frame_size != size_t(4 * _num_samples))
+    if (_out_samples < 1 || _out_samples > _num_samples
+        || out_buf->frame_size != size_t(4 * _out_samples))
         throw std::runtime_error(
-            fmt::format(fmt("out_buf frames have {:d} bytes, not the {:d} of one beam and "
-                            "frequency of an in_buf frame"),
-                        out_buf->frame_size, 4 * _num_samples));
+            fmt::format(fmt("out_buf frames have {:d} bytes, not 4 for each of 1 to {:d} "
+                            "samples of one beam and frequency"),
+                        out_buf->frame_size, _num_samples));
     if (in_buf->num_frames <= _num_frames_buffer)
         throw std::runtime_error(
             fmt::format(fmt("in_buf has {:d} frames, not more than the {:d} to keep"),
@@ -286,7 +287,8 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
     const int num_beams = dump.beams.size();
 
     while (!freq.done) {
-        int64_t frame, frame_fpga_seq;
+        // The output frame has the samples [out_start, out_end), from the ring frame `frame` on
+        int64_t frame, out_start, out_end;
         {
             std::lock_guard<std::mutex> lock(ring_mtx);
             freq.next_frame = std::max(freq.next_frame, oldest_frame);
@@ -294,17 +296,27 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
                 // The rest of the dump is not in the ring yet
                 return true;
             frame = freq.next_frame;
-            frame_fpga_seq = frame_seq[frame % in_buf->num_frames];
+            const int64_t frame_fpga_seq = frame_seq[frame % in_buf->num_frames];
+            if (freq.next_fpga >= frame_fpga_seq + _num_samples) {
+                // The frame is before the dump
+                ++freq.next_frame;
+                continue;
+            }
+            out_start = std::max(freq.next_fpga, frame_fpga_seq);
+            out_end = std::min(out_start + _out_samples, freq.end_fpga);
+            // Wait until the ring has the samples of the whole output frame, unless it
+            // skips some of them
+            int64_t f = frame;
+            int64_t ring_end = frame_fpga_seq + _num_samples;
+            while (ring_end < out_end && f + 1 < next_frame
+                   && frame_seq[(f + 1) % in_buf->num_frames] == ring_end) {
+                ++f;
+                ring_end += _num_samples;
+            }
+            if (out_start < out_end && ring_end < out_end && f + 1 == next_frame)
+                return true;
         }
-        if (freq.next_fpga >= frame_fpga_seq + _num_samples) {
-            // The frame is before the dump
-            ++freq.next_frame;
-            continue;
-        }
-        // The samples to copy are [first, last) on the T axis of the frame
-        const int64_t first = std::max<int64_t>(freq.next_fpga - frame_fpga_seq, 0);
-        const int64_t last = std::min(freq.end_fpga - frame_fpga_seq, _num_samples);
-        if (last <= first) {
+        if (out_end <= out_start) {
             // The frame is past the dump, and so the rest of the dump was not in the ring
             end_frequency(dump, freq_idx, freq.num_copied ? "" : "No data captured.");
             break;
@@ -316,25 +328,41 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
             if (out_frames[i] == nullptr)
                 return false;
         }
+        // The output frame has the samples [out_start, out_start + copied)
+        int64_t copied = 0;
         {
             std::lock_guard<std::mutex> lock(ring_mtx);
             if (frame < oldest_frame)
                 // The ring released the frame while the readout waited for output frames
                 continue;
-            const uint8_t* in_frame = in_buf->frames[frame % in_buf->num_frames];
-            for (int i = 0; i < num_beams; ++i) {
-                for (int pol = 0; pol < 2; ++pol) {
-                    const int64_t in_offset =
-                        ((int64_t(dump.beams[i]) * _num_freq + freq_idx) * 2 + pol) * _num_samples;
-                    uint8_t* out = out_frames[i] + pol * _num_samples * 2;
-                    memcpy(out, in_frame + (in_offset + first) * 2, (last - first) * 2);
-                    memset(out + (last - first) * 2, 0, (_num_samples - (last - first)) * 2);
+            for (int64_t f = frame; f < next_frame && out_start + copied < out_end; ++f) {
+                const int64_t seq = frame_seq[f % in_buf->num_frames];
+                if (f > frame && seq != out_start + copied)
+                    // The ring skips samples
+                    break;
+                const int64_t first = out_start + copied - seq;
+                const int64_t n = std::min(out_end - out_start - copied, _num_samples - first);
+                const uint8_t* in_frame = in_buf->frames[f % in_buf->num_frames];
+                for (int i = 0; i < num_beams; ++i) {
+                    for (int pol = 0; pol < 2; ++pol) {
+                        const int64_t in_offset =
+                            ((int64_t(dump.beams[i]) * _num_freq + freq_idx) * 2 + pol)
+                            * _num_samples;
+                        memcpy(out_frames[i] + (pol * _out_samples + copied) * 2,
+                               in_frame + (in_offset + first) * 2, n * 2);
+                    }
                 }
+                copied += n;
+                freq.next_frame = f;
             }
         }
+        for (int i = 0; i < num_beams; ++i)
+            for (int pol = 0; pol < 2; ++pol)
+                memset(out_frames[i] + (pol * _out_samples + copied) * 2, 0,
+                       (_out_samples - copied) * 2);
 
         if (freq.num_copied == 0) {
-            freq.time0_fpga = frame_fpga_seq + first;
+            freq.time0_fpga = out_start;
             const timespec time0 = Telescope::instance().to_time(freq.time0_fpga);
             freq.time0_ctime = ts_to_double(time0);
             freq.time0_ctime_offset = (time0.tv_nsec - fmod(freq.time0_ctime, 1.) * 1e9) / 1e9;
@@ -354,8 +382,8 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
             // The beams have no packet arrival time
             out_metadata->first_packet_recv_time = 0;
             out_metadata->fpga0_ns = fpga0_ns;
-            out_metadata->frame_fpga_seq = frame_fpga_seq + first;
-            out_metadata->valid_to = last - first;
+            out_metadata->frame_fpga_seq = out_start;
+            out_metadata->valid_to = copied;
             out_metadata->num_elements = 4;
             out_metadata->beam = dump.beams[i];
             out_buf->mark_frame_full(unique_name, out_frame_id);
@@ -363,9 +391,8 @@ bool basebandBeamReadout::read_frequency(beamDump& dump, const uint32_t freq_idx
         }
         readout_sent_frame_counter.labels({std::to_string(freq_id)}).inc(num_beams);
 
-        freq.num_copied += last - first;
-        freq.next_fpga = frame_fpga_seq + last;
-        ++freq.next_frame;
+        freq.num_copied += copied;
+        freq.next_fpga = out_start + copied;
         if (freq.next_fpga >= freq.end_fpga)
             end_frequency(dump, freq_idx, "");
     }

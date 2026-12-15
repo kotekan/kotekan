@@ -70,7 +70,7 @@ write_baseband:
 ## Triggered dumps of the beams (bb.j2)
 
 # A request with "beamformed" gives beams in place of the inputs: int8
-# [2, bb_dump_samples_per_frame, 2] {P, T, C}, one beam of one frequency per frame, 32 KiB
+# [2, bb_dump_samples_per_frame, 2] {P, T, C}, one beam of one frequency per frame, 4 KiB
 # each. Shape must match the X-engine's baseband_beam_buffer_<n>.
 baseband_beam_recv_buffer:
     kotekan_buffer: ndarray

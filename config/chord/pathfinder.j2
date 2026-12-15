@@ -70,11 +70,13 @@
 {% if bb_enabled %}
 {% set baseband_buffer_depth = baseband_buffer_depth - bb_beam_ring_depth // 2 %}
 {% endif %}
-# Frames of a dump of the beams buffered per half: the longest dump of all the beams at every
-# frequency (8.4 GiB of ordinary memory), see bb.j2.
+# Frames of a dump of the beams buffered per half: 0.25 s of all the beams at every frequency
+# (1.4 GiB of ordinary memory, 364k frames), see bb.j2. A longer dump also drains while the
+# ring holds its later samples.
 {% from "telescope.j2" import bb_dump_samples_per_frame %}
+{% set bb_dump_buffer_samples = 48828 %}
 {% set bb_dump_buffer_depth = num_local_freq * bb_num_beams
-    * ((baseband_max_dump_samples - 1) // bb_dump_samples_per_frame + 2) %}
+    * ((bb_dump_buffer_samples - 1) // bb_dump_samples_per_frame + 2) %}
 {% set n2k_rfi_name = "dtv_RFImask" if dtv_enabled and not dtv_gate|default(false) else "rfi_RFImask" %}
 
 # The two NUMA halves. Each owns a NIC port, a GPU and a set of cores, and every per-half
