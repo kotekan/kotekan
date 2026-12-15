@@ -72,7 +72,8 @@
  * @conf lose_sigma     Double (default 3). A loop window under this many sigma holds the loop.
  * @conf lose_windows   Int (default 30). Tracking ends when these last windows together are
  *                      under lose_sigma (60 s at dll_s 2).
- * @conf axis_s         Double (default 1). Seconds of dumps in each record's axis.
+ * @conf axis_s         Double (default 1). Seconds of dumps in each record's axis, and in each
+ *                      window of the carrier loop, which pulls in +-1 / (4 axis_s) Hz.
  * @conf max_searching  Int (default 2). Satellites searching at once.
  * @conf retry_s        Double (default 10). A satellite whose search found nothing searches
  *                      again after retry_s times its misses in a row, at most six.

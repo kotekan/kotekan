@@ -216,9 +216,9 @@ BOOST_AUTO_TEST_CASE(missed_search_backs_off) {
     BOOST_CHECK(out.empty());
 }
 
-// A model whose Doppler is off by enough that sum(z^2) turns a whole cycle in each axis window
-// (live: ~0.5 Hz against 1 s): the carrier loop stops the turn, so the axis holds and the W sign
-// stays put from record to record.
+// A model whose Doppler is off by enough that the axis turns over a third of a cycle in ten
+// records, inside the loop's pull-in (+-1 / (4 axis_s)): the carrier loop stops the turn, so the
+// axis holds and the W sign stays put from record to record.
 BOOST_AUTO_TEST_CASE(carrier_loop_holds_the_axis) {
     gnss::PwParams p;
     p.search_s = 0.05;
@@ -232,7 +232,7 @@ BOOST_AUTO_TEST_CASE(carrier_loop_holds_the_axis) {
     m.week = WEEK;
     m.chip_int = sky.chip0;
     m.carrier_cycles = sky.carr0 - sky.axis;
-    m.doppler_hz = sky.fd - 11.1; // a whole turn of sum(z^2) per 45 ms axis window
+    m.doppler_hz = sky.fd - 2.5; // pull-in +-5.6 Hz at 45 ms
     m.doppler_hz_per_s = sky.fdd;
     d.set_models({m});
     const size_t n = 245760;
@@ -243,11 +243,15 @@ BOOST_AUTO_TEST_CASE(carrier_loop_holds_the_axis) {
         d.process(iq.data(), n, sky.s0 + (int64_t)f * (int64_t)n, out);
     }
     BOOST_REQUIRE_GE(out.size(), 20u);
-    BOOST_CHECK_SMALL(d.status()[0].carrier_corr_hz - 11.1, 0.5);
-    // The last ten records: the W sign along the sent axis agrees with W, all the same way.
+    BOOST_CHECK_SMALL(d.status()[0].carrier_corr_hz - 2.5, 0.2);
+    // The last ten records: the axis holds (unheld, it turns 0.0375 cycles a record), and the W
+    // sign along it agrees with W, all the same way.
     int sign = 0;
     for (size_t k = out.size() - 10; k < out.size(); ++k) {
         const auto& r = out[k];
+        double da = r.axis_cycles - out[out.size() - 10].axis_cycles;
+        da -= 0.5 * std::round(da / 0.5);
+        BOOST_CHECK_SMALL(da, 0.02);
         const double c = std::cos(6.283185307179586 * r.axis_cycles),
                      s = std::sin(6.283185307179586 * r.axis_cycles);
         double agree = 0;
