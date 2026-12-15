@@ -64,6 +64,15 @@ enum class AccumState {
 };
 
 
+static std::vector<int> element_reorder(const Telescope& tel, int64_t num_elements,
+                                        ElementOrder from, ElementOrder to) {
+    std::vector<int> reorder(num_elements);
+    for (int64_t el = 0; el < num_elements; ++el)
+        reorder[el] =
+            tel.station_id_to_element_index(tel.element_index_to_station_id(el, from), to);
+    return reorder;
+}
+
 N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                            bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&N2Accumulate::main_thread, this)),
@@ -99,13 +108,7 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                                                   _tel.fiducial_element_order())),
     _output_order(config.get_default<ElementOrder>(unique_name, "output_order",
                                                    _tel.fiducial_element_order())),
-    _reorder([&]() {
-        std::vector<int> reorder(_num_elements);
-        for (int idx_in = 0; idx_in < _num_elements; ++idx_in)
-            reorder.at(idx_in) = _tel.station_id_to_element_index(
-                _tel.element_index_to_station_id(idx_in, _input_order), _output_order);
-        return reorder;
-    }()),
+    _reorder(element_reorder(_tel, _num_elements, _input_order, _output_order)),
     _feed_positions_m(_tel.get_feed_positions_m(_num_elements, _input_order)),
     _fringestop_mask(_tel.get_fringestop_mask(_num_elements, _input_order)),
     n_valid_gauge(Metrics::instance().add_gauge("kotekan_N2accumulate_frac_valid_fpga_ticks",
@@ -324,6 +327,8 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     if (in_gains_buf != nullptr) {
         in_gains_buf->require_frame_desc(
             gains_frame_desc(_num_freq_per_n2k_frame, _num_polarizations, _num_dishes));
+        _gain_reorder =
+            element_reorder(_tel, _num_elements, _tel.fiducial_element_order(), _output_order);
         _gains.assign(_num_freq_per_n2k_frame * _num_elements, N2::cfloat{-1.0f, 0.0f});
     }
 
@@ -1504,7 +1509,7 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
         // The gains in force now, when wired; they are recorded, not applied.
         if (in_gains_buf != nullptr)
             for (int64_t el = 0; el < _num_elements; ++el)
-                out_vis.gain[_reorder.at(el)] = _gains[f * _num_elements + el];
+                out_vis.gain[_gain_reorder.at(el)] = _gains[f * _num_elements + el];
         else
             std::fill(out_vis.gain.begin(), out_vis.gain.end(), N2::cfloat{-1.0f, 0.0f});
 
