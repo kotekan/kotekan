@@ -9,20 +9,15 @@
 # TODO: Remove this
 upchannelization_factor: 16
 
-# This mapping was suggested by Seth Siegel.
+# This mapping was suggested by Seth Siegel. Channels count down in frequency (Nyquist zone 2).
 upchannelization_factor_mapping:
-    # - 0: 32
-    # - 557.05: 16
-    # - 739.42: 8
-    # - 800.00: 4
-    # - 800.00: 2
-    # - 800.00: 1
-    -    0: 32                  # Fmin = 0
-    - 1426: 16                  # Fmin = 26
-    - 1893:  8                  # Fmin = 55
-    - 2048:  4                  # Fmin = 64
-    - 2048:  2                  # Fmin = 64
-    - 2048:  1                  # Fmin = 64
+    # - 800.00: 8
+    # - 739.42: 16
+    # - 557.05: 32
+    # - 400.00
+    -    0:  8                  # Fmin = 0
+    -  156: 16                  # Fmin = 9
+    -  623: 32                  # Fmin = 38
 
 
 
@@ -33,11 +28,12 @@ max_upchannelization_factor: 32
 upchan_factors: [8, 16, 32]
 # ranges are [min, max)
 upchan_channel_ranges:
-    32: [0, 1426]
-    16: [1426, 1893]
-    8: [1893, 2048]
+    8: [0, 156]
+    16: [156, 623]
+    32: [623, 1024]
 
-# The GPU-local (not global) channel index range for each upchannelization factor
+# The GPU-local (not global) channel index range for each upchannelization factor. The local
+# channels count down in frequency, so the output channels run from U = 8 to U = 32.
 
 # actual = 0, scaled = 0
 upchan_U64_max_num_channels: 0
@@ -46,32 +42,32 @@ upchan_U64_max_channel: 0
 upchan_U64_min_output_channel: upchan_all_min_output_channel
 upchan_U64_max_output_channel: upchan_U64_min_output_channel + (upchan_U64_max_channel - upchan_U64_min_channel) * 64
 
-# actual = 26, scaled = 832
-upchan_U32_max_num_channels: 32
-upchan_U32_min_channel: 0
-upchan_U32_max_channel: 26
-upchan_U32_min_output_channel: upchan_U64_min_output_channel
-upchan_U32_max_output_channel: upchan_U32_min_output_channel + (upchan_U32_max_channel - upchan_U32_min_channel) * 32
-
-# actual = 19, scaled = 304
-upchan_U16_max_num_channels: 32
-upchan_U16_min_channel: 26
-upchan_U16_max_channel: 55
-upchan_U16_min_output_channel: upchan_U32_max_output_channel
-upchan_U16_max_output_channel: upchan_U16_min_output_channel + (upchan_U16_max_channel - upchan_U16_min_channel) * 16
-
 # actual = 9, scaled = 72
 upchan_U8_max_num_channels: 16
-upchan_U8_min_channel: 55
-upchan_U8_max_channel: 64
-upchan_U8_min_output_channel: upchan_U16_max_output_channel
+upchan_U8_min_channel: 0
+upchan_U8_max_channel: 9
+upchan_U8_min_output_channel: upchan_U64_max_output_channel
 upchan_U8_max_output_channel: upchan_U8_min_output_channel + (upchan_U8_max_channel - upchan_U8_min_channel) * 8
+
+# actual = 29, scaled = 464
+upchan_U16_max_num_channels: 32
+upchan_U16_min_channel: 9
+upchan_U16_max_channel: 38
+upchan_U16_min_output_channel: upchan_U8_max_output_channel
+upchan_U16_max_output_channel: upchan_U16_min_output_channel + (upchan_U16_max_channel - upchan_U16_min_channel) * 16
+
+# actual = 26, scaled = 832
+upchan_U32_max_num_channels: 32
+upchan_U32_min_channel: 38
+upchan_U32_max_channel: 64
+upchan_U32_min_output_channel: upchan_U16_max_output_channel
+upchan_U32_max_output_channel: upchan_U32_min_output_channel + (upchan_U32_max_channel - upchan_U32_min_channel) * 32
 
 # actual = 0, scaled = 0
 upchan_U4_max_num_channels: 0
 upchan_U4_min_channel: 64
 upchan_U4_max_channel: 64
-upchan_U4_min_output_channel: upchan_U8_max_output_channel
+upchan_U4_min_output_channel: upchan_U32_max_output_channel
 upchan_U4_max_output_channel: upchan_U4_min_output_channel + (upchan_U4_max_channel - upchan_U4_min_channel) * 4
 
 # actual = 0, scaled = 0
