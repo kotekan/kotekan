@@ -29,6 +29,7 @@
 #include <algorithm>  // for fill
 #include <array>      // for array
 #include <assert.h>   // for assert
+#include <chrono>     // for steady_clock, duration_cast
 #include <cmath>      // for isfinite
 #include <complex>    // for complex, operator*, conj, operator-, norm
 #include <exception>  // for exception
@@ -371,10 +372,11 @@ void N2Accumulate::main_thread() {
     auto& skipped_input_frames = Metrics::instance().add_gauge(
         "kotekan_N2accumulate_skipped_frames", unique_name, {"freq_id", "reason"});
     // DTV gate frames full when a correlation frame is taken, how often the correlation
-    // buffer was full after waiting for the gate, and the gate bytes other than 0 and 1;
-    // registered only with the gate input
+    // buffer was full after waiting for the gate, the time spent waiting, and the gate bytes
+    // other than 0 and 1; registered only with the gate input
     kotekan::prometheus::Gauge* dtv_gate_full_frames_metric = nullptr;
     kotekan::prometheus::Counter* dtv_gate_stalls_metric = nullptr;
+    kotekan::prometheus::Counter* dtv_gate_wait_metric = nullptr;
     kotekan::prometheus::Counter* dtv_gate_invalid_metric = nullptr;
     uint64_t dtv_gate_stalls = 0;
     uint64_t dtv_gate_invalid = 0;
@@ -383,6 +385,8 @@ void N2Accumulate::main_thread() {
             "kotekan_N2accumulate_dtv_gate_full_frames", unique_name);
         dtv_gate_stalls_metric = &Metrics::instance().add_counter(
             "kotekan_N2accumulate_dtv_gate_correlation_buffer_full_total", unique_name);
+        dtv_gate_wait_metric = &Metrics::instance().add_counter(
+            "kotekan_N2accumulate_dtv_gate_wait_microseconds_total", unique_name);
         dtv_gate_invalid_metric = &Metrics::instance().add_counter(
             "kotekan_N2accumulate_dtv_gate_invalid_bytes_total", unique_name);
     }
@@ -511,9 +515,13 @@ void N2Accumulate::main_thread() {
             dtv_gate_full_frames_metric->set(in_dtv_gate_buf->get_num_full_frames());
             DEBUG("Waiting for new DTV gate frame {:s}[{:d}].", in_dtv_gate_buf->buffer_name,
                   in_dtv_gate_frame_id);
+            const auto wait_start = std::chrono::steady_clock::now();
             dtv_gate = in_dtv_gate_buf->wait_for_full_frame(unique_name, in_dtv_gate_frame_id);
             if (dtv_gate == nullptr)
                 break;
+            dtv_gate_wait_metric->inc(std::chrono::duration_cast<std::chrono::microseconds>(
+                                          std::chrono::steady_clock::now() - wait_start)
+                                          .count());
             // only 0 and 1 are gate bytes; any other skips like 0 and is counted
             uint64_t invalid = 0;
             for (size_t i = 0; i < in_dtv_gate_buf->frame_size; ++i)
