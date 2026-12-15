@@ -106,6 +106,13 @@ Configuration
 ``config/fengine/chord.j2`` loads ``include/dtv_chord.j2`` when either switch
 below is true. Both switches default to false.
 
+.. note::
+   The detector writes the fine decision v3 statistic, and
+   ``include/dtv_chord.j2`` and ``config/chord/dtv.j2`` read powers. So
+   ``config/fengine/chord.j2`` and ``config/chord/pathfinder.j2`` stop the
+   render when either switch is set. Use ``config/chime/chime_upgrade_2numa.j2``
+   (:doc:`/dev/dev_pilotproxy_chime`).
+
 ``dtv_enabled: true`` (record only)
     The detector runs, and its mask and powers are written to HDF5. n2k still
     reads the SK mask, so the visibilities do not change.

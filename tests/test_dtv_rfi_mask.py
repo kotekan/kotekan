@@ -598,43 +598,16 @@ def test_finite_threshold_requires_full_rate_support(tmp_path, runtime):
     assert "required fine thresholds need fine_support_buf" in log, log[-12000:]
 
 
-@pytest.mark.parametrize("apply", [False, True])
-def test_template_routes_both_correlators_and_rfi_counts(apply):
+def test_template_routes_both_correlators_and_rfi_counts():
     env = Environment(loader=FileSystemLoader(str(ROOT / "config/fengine")))
-    source = env.get_template("chord.j2").render(dtv_apply_mask=apply)
-    cfg = yaml.safe_load(source)
-    name = "dtv_RFImask" if apply else "rfi_RFImask"
+    cfg = yaml.safe_load(env.get_template("chord.j2").render())
+    name = "rfi_RFImask"
     for stage in ("run_n2k_correlation", "run_n2k_counts"):
         gpu = cfg[stage]["gpu_0"]
         assert gpu["commands"][0]["rfi_RFImask_name"] == name
         assert f"host_{name}_ringbuffer" in gpu["in_buffers"]
     assert cfg["run_n2_counting"]["count_rfi_mask"]["in_buf"] == f"host_{name}_buffer"
-    assert ("run_combine_dtv_mask" in cfg) is apply
-    if apply:
-        assert (
-            cfg["run_combine_dtv_mask"]["fine_support_buf"]
-            == "host_dtv_fine_support_buffer"
-        )
-
-
-def test_template_passes_the_same_reject_all_limit_to_both_stages():
-    env = Environment(loader=FileSystemLoader(str(ROOT / "config/fengine")))
-    cfg = yaml.safe_load(
-        env.get_template("chord.j2").render(
-            dtv_apply_mask=True,
-            dtv_permanent_mask_freq_ids=[4000],
-            dtv_require_fine_freq_ids=[2408],
-        )
-    )
-    detector = cfg["run_dtv_detector"]["gpu_0"]["commands"][0]
-    combine = cfg["run_combine_dtv_mask"]
-    assert (
-        detector["permanent_mask_freq_ids"]
-        == combine["permanent_mask_freq_ids"]
-        == [4000]
-    )
-    assert combine["require_fine_freq_ids"] == [2408]
-    assert detector["dtv_fine_support_name"] == "dtv_fine_support"
+    assert "run_combine_dtv_mask" not in cfg
 
 
 def test_chime_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):
