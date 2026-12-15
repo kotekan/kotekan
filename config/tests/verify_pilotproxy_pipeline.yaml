@@ -12,7 +12,7 @@
 #       --bundle-dir fake_data/pilotproxy_bundle
 #   mkdir -p fake_data/pilotproxy_verify
 #   ./kotekan -c config/tests/verify_pilotproxy_pipeline.yaml
-#   python3 tests/verify_pilotproxy_pipeline.py \
+#   python3 tests/verify_pilotproxy_pipeline.py --pilots 2408 2623 \
 #       --dump-dir fake_data/pilotproxy_verify --bundle-dir fake_data/pilotproxy_bundle
 #
 type: config

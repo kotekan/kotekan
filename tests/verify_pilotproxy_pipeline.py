@@ -10,13 +10,16 @@ reference package. The detector makes no decision, so every mask row is 0.
 Usage:
     python3 tests/verify_pilotproxy_pipeline.py --calibrate \
         --bundle-dir fake_data/pilotproxy_bundle
-    python3 tests/verify_pilotproxy_pipeline.py \
+    python3 tests/verify_pilotproxy_pipeline.py --pilots 2408 2623 \
         --dump-dir fake_data/pilotproxy_verify --bundle-dir fake_data/pilotproxy_bundle
 
 With --calibrate, a synthetic fine calibration for this test is written into
 the bundle, and the bundle digests checked by the stage at load are restamped.
 Without it, the script returns 0 when all expected captures and detector
-products agree and 1 otherwise.
+products agree and 1 otherwise. --pilots names the frequency IDs the bundle must
+bind; the check fails unless the bundle binds exactly those, so a pass always
+compares at least one pilot. Every frame of every product must carry the
+coarse frequency IDs of --freq-ids, in order, before any value is compared.
 """
 
 import argparse
@@ -44,6 +47,10 @@ NUM_INPUT_FRAMES = 8
 CHORD_METADATA_SIZE = 148888
 CHORD_METADATA_LIMITS = (10, 24, 24, 12288, 128, 8)
 CHORD_METADATA_PREFIX = struct.Struct("<7i4xqq")
+# The fields up to nfreq: name, type, dims, dim, dim_name, dim_scaling, stride, offset,
+# nfreq. coarse_freq (int32[max_freq]) follows directly.
+CHORD_METADATA_HEAD = struct.Struct("<7i4xqq24s2i10i240s10q10qqi")
+COARSE_FREQ_UNSET = -1
 
 
 @dataclass
@@ -51,10 +58,11 @@ class RawFrame:
     payload: np.ndarray
     fpga_seq_num: int
     time_downsampling_fpga: int
+    coarse_freq: tuple = None  # ordered coarse frequency IDs, None when unset
 
 
 def read_raw_frames(pattern, frame_size):
-    """Read rawFileWrite dumps and keep the timing fields of chordMetadataFormat.
+    """Read rawFileWrite dumps and keep the timing and frequency fields of chordMetadataFormat.
 
     Each frame is stored as a u32 metadata_size, the metadata, and the frame bytes.
     """
@@ -84,19 +92,36 @@ def read_raw_frames(pattern, frame_size):
             sequence, downsampling = prefix[-2:]
             if sequence < 0 or downsampling <= 0:
                 raise ValueError(f"{path}: missing or invalid FPGA timing")
+            nfreq = CHORD_METADATA_HEAD.unpack_from(metadata)[-1]
+            if not 0 <= nfreq <= CHORD_METADATA_LIMITS[3]:
+                raise ValueError(f"{path}: invalid nfreq {nfreq}")
+            coarse_freq = struct.unpack_from(
+                f"<{nfreq}i", metadata, CHORD_METADATA_HEAD.size
+            )
+            if not coarse_freq or coarse_freq[0] == COARSE_FREQ_UNSET:
+                coarse_freq = None
             offset += metadata_size
             frame = data[offset : offset + frame_size]
             if len(frame) != frame_size:
                 raise ValueError(f"{path}: truncated frame at offset {offset}")
             frames.append(
-                RawFrame(np.frombuffer(frame, dtype=np.uint8), sequence, downsampling)
+                RawFrame(
+                    np.frombuffer(frame, dtype=np.uint8),
+                    sequence,
+                    downsampling,
+                    coarse_freq,
+                )
             )
             offset += frame_size
     return frames
 
 
-def validate_frames(voltage, masks, stats, expected_input_frames):
-    """Require a complete capture with matching absolute frame identities."""
+def validate_frames(voltage, masks, stats, expected_input_frames, freq_ids=None):
+    """Require a complete capture with matching absolute frame identities.
+
+    With freq_ids, every frame of every product must also carry exactly these
+    coarse frequency IDs, in this order.
+    """
     frames_per_block = BLOCK_SAMPLES // NUM_TIMES
     if (
         expected_input_frames <= 0
@@ -134,6 +159,14 @@ def validate_frames(voltage, masks, stats, expected_input_frames):
                     f"(expected {expected_sequence}, {BLOCK_SAMPLES * downsampling}; "
                     f"got {frame.fpga_seq_num}, {frame.time_downsampling_fpga})"
                 )
+    if freq_ids is not None:
+        for name, frames in (("voltage", voltage), ("mask", masks), ("stat", stats)):
+            for index, frame in enumerate(frames):
+                if frame.coarse_freq != tuple(freq_ids):
+                    raise ValueError(
+                        f"{name} frame {index}: coarse frequencies {frame.coarse_freq} "
+                        f"are not the expected {tuple(freq_ids)}"
+                    )
     return num_blocks
 
 
@@ -261,9 +294,6 @@ def expected_products(
     [0, 2^64 - 1]. The fine powers [F, 3, 256] are zero for a frequency without
     a profile.
     """
-    from pilot_proxy.fine_decision import FINE_DECISION_VERSION, fine_stat_v3
-    from pilot_proxy.fxfft import fine_power_fx
-
     profiles = {
         row.get("receiver_channel_id", row.get("chord_channel_id")): row
         for row in bundle["profiles"]
@@ -280,6 +310,9 @@ def expected_products(
         profile = profiles.get(freq_id)
         if profile is None:
             continue
+        from pilot_proxy.fine_decision import FINE_DECISION_VERSION, fine_stat_v3
+        from pilot_proxy.fxfft import fine_power_fx
+
         offset = profile["weight_bank_offset_bytes"]
         weights = weight_bank[offset : offset + profile["weight_bank_nbytes"]]
         real, imag = detector_rows_from_voltage(
@@ -319,6 +352,19 @@ def main():
         help="expected voltage frame count (default: %(default)s)",
     )
     parser.add_argument(
+        "--freq-ids",
+        type=int,
+        nargs=NUM_FREQ,
+        default=FREQ_IDS,
+        help="coarse frequency IDs of the capture, in order (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--pilots",
+        type=int,
+        nargs="+",
+        help="frequency IDs the bundle must bind as pilots; required to compare",
+    )
+    parser.add_argument(
         "--calibrate",
         action="store_true",
         help="write a synthetic fine calibration into the bundle and exit",
@@ -349,8 +395,16 @@ def main():
         for row in pilot_profiles["profiles"]
         if row.get("receiver_channel_id", row.get("chord_channel_id")) is not None
     }
-    if not profiles_by_id:
-        print("FAIL: bundle carries no receiver channel IDs")
+    if not args.pilots:
+        print("FAIL: give the expected pilot bindings with --pilots")
+        return 1
+    freq_ids = list(args.freq_ids)
+    bound = [freq_id for freq_id in freq_ids if freq_id in profiles_by_id]
+    if sorted(bound) != sorted(args.pilots):
+        print(
+            f"FAIL: the bundle binds {bound} of the capture's frequencies {freq_ids}; "
+            f"expected {sorted(args.pilots)}"
+        )
         return 1
 
     voltage_size = NUM_TIMES * NUM_FREQ * NUM_POL * NUM_DISHES
@@ -362,13 +416,16 @@ def main():
         stats = read_raw_frames(
             os.path.join(args.dump_dir, "dtv_stat_*.raw"), NUM_FREQ * 2 * 8
         )
-        num_blocks = validate_frames(voltage, masks, stats, args.num_input_frames)
+        num_blocks = validate_frames(
+            voltage, masks, stats, args.num_input_frames, freq_ids
+        )
     except (OSError, ValueError) as exc:
         print(f"FAIL: {exc}")
         return 1
 
     frames_per_block = BLOCK_SAMPLES // NUM_TIMES
     failures = 0
+    compared = {freq_id: [0, 0] for freq_id in bound}  # [blocks, mismatches]
     for block in range(num_blocks):
         block_bytes = np.concatenate(
             [
@@ -386,12 +443,12 @@ def main():
         )
         try:
             want_masks, want_block_stats, _, _ = expected_products(
-                block_bytes, FREQ_IDS, pilot_profiles, weight_bank
+                block_bytes, freq_ids, pilot_profiles, weight_bank
             )
         except ValueError as exc:
             print(f"FAIL: {exc}")
             return 1
-        for f, freq_id in enumerate(FREQ_IDS):
+        for f, freq_id in enumerate(freq_ids):
             profile = profiles_by_id.get(freq_id)
             want_stat = want_block_stats[f].tolist()
             want_mask = int(want_masks[f])
@@ -408,11 +465,23 @@ def main():
             )
             if not (ok_stat and ok_mask):
                 failures += 1
+            if freq_id in compared:
+                compared[freq_id][0] += 1
+                compared[freq_id][1] += not (ok_stat and ok_mask)
 
+    for freq_id, (blocks, mismatches) in compared.items():
+        channel = profiles_by_id[freq_id]["physical_channel"]
+        print(
+            f"pilot ch {channel} (freq_id {freq_id}): {blocks} blocks compared, "
+            f"{mismatches} mismatching"
+        )
     if failures:
         print(f"FAIL: {failures} mismatching channel-block(s)")
         return 1
-    print(f"PASS: {num_blocks} blocks x {NUM_FREQ} channels bit-exact")
+    print(
+        f"PASS: {num_blocks} blocks x {NUM_FREQ} channels bit-exact, "
+        f"{len(compared)} pilot(s) tested"
+    )
     return 0
 
 
