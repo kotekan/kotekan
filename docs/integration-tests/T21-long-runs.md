@@ -16,7 +16,7 @@ Keep both tests for the shorter runs.
 | Continuity | T10 with production lifetimes, all telescopes | 100800 input frames, 70 min 28 s | FPGA |
 | Counters | T10 past 2³² samples since the start, all telescopes | 525288 input frames, 6 h 7 min (CHIME 263144, 3 h 4 min) | FPGA |
 | Rate | Pathfinder X-engine and receiver | Five 40-bin N2 files per stream, 70 min 7 s | Real time |
-| Restart | Pathfinder X-engine and receiver | One stop and start inside a file, one lost stream | Real time |
+| Restart | Pathfinder X-engine and receiver | Separate restarts inside a file, lost stream and stalled writer | Real time |
 | Replay | Pathfinder BB power writer | Three 4096-frame files per output under test | Replay |
 | Replay | Pathfinder N2 accumulation | Three Earth rotations, 12288 bins | Replay |
 | Replay | CHIME science receivers | Three 512-sample files per writer | Replay |
@@ -51,8 +51,8 @@ spans 70 weight lifetimes for FRB2 and, on CHIME, HFB2.
 ## Counters
 
 [T1](T1-timing.md) starts above 2³³ and covers the absolute FPGA count. It does not
-cover counts since the start of the run. Run the continuity variant for 2³² samples
-plus 1000 frames: 525288 frames on the pathfinder and CHORD and 263144 on CHIME.
+cover counts since the start of the run. Run this variant manually. Continue for 1000 frames
+past 2³² samples, giving 525288 frames on the pathfinder and CHORD and 263144 on CHIME.
 Write every stream for 16 frames at the start, around 2³¹ samples and around 2³²
 samples, and one frame in 1000 otherwise. Apply T10's checks to all written frames.
 The tone must stay in its predicted slot with the same power on both sides of each
@@ -103,16 +103,22 @@ including the first frame after each long idle interval.
 
 ## Restart and lost input
 
-Use the two processes of the rate test. The service daemon restarts kotekan after a
-fatal error, so the files must survive a stop at any time.
+Use the rate test setup with [T22](T22-calibration-closure.md)'s gains in force.
+In separate runs, send SIGTERM to the X-engine or the receiver in the middle of
+a file and restart that process after 60 s.
+Keep the FPGA clock advancing. When the receiver stops, require each writer to
+close its open file within `join_timeout` and leave nothing in `.partial/`.
+Check that writers using acquisition directories start a new one.
 
-- **Restart.** Send SIGTERM to the X-engine in the middle of a file and start it again
-  after 60 s. Repeat for the receiver. Each writer must close its open file within
-  `join_timeout` and leave nothing in `.partial/`. A writer with `acq_dir` must start
-  a new acquisition directory. FPGA intervals and bin indices on both sides must differ
-  by the downtime and nothing else. After the restart the N2 files must record unit
-  gains until the gains of [T22](T22-calibration-closure.md) are posted again, and the
-  BB pointing file must start with a record.
+- **X-engine restart.** Predict the missing bins from the last input before shutdown
+  and the first usable FPGA ticks after startup, including the fine PFB delay.
+  `N2Accumulate` waits for the next complete bin. Check the first complete ERA
+  bin of each stream and account for every missing interval. Require unit gains
+  until the solution is posted again and a fresh BB pointing record at startup.
+- **Receiver restart.** Keep the X-engine running. Compare the files across the
+  restart with the frames sent and received, allowing for buffered frames. The
+  X-engine must retain its gains and pointing schedule. Check for missing or
+  duplicate data by frequency and absolute bin index across both acquisitions.
 - **Lost stream.** Stop one of the 16 GPU streams for two bins and resume it. Its
   frames must be missing from `frames_added` for those bins only. The other frequencies
   must be complete, and the stream must rejoin in the bin of its FPGA interval.

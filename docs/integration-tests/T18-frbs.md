@@ -118,16 +118,21 @@ trigger to 400 MHz, not to 715 MHz.
    reconstruction check to reject a scale taken from the wrong chunk.
 4. With excision on, report the fraction of flagged samples along the sweep and away
    from it, and the change in fluence and width in FRB2 and FRB3 at both fluxes.
-5. Check the uint16 power against `round(256 S1 / S0)` of the written RFI statistics.
-   The burst at 60 s must give no candidate. Each later burst must give one candidate
-   without flags. Its arrival must be within one sample of the prediction and its DM
-   within one trial step (0.15). Its `num_channels` must count the channels the masks
-   leave, and its cutout must hold the pulse in the middle column. Predict the SNR
-   and width from the summed power with the search's normalization, zero-DM
-   subtraction and rounded delays. Compare them over the eight bursts with the
+5. Check the uint16 power against `round(256 S1 / S0)` of the written RFI statistics
+   for valid data and zero for missing data. Match candidates to the injected bursts
+   in time and DM. The burst at 60 s must give no candidate. Each later burst must
+   give one candidate without flags. Predict the winning boxcar from the summed
+   power with the search's normalization, zero-DM subtraction and rounded delays.
+   The reported `fpga_seq` and zero-based column 128 of the 256-sample cutout mark
+   the start of that window at the top frequency. Count nonzero int8 values in that
+   column for `num_channels`. A valid channel can round to zero.
+
+   Compare the midpoint of the first and last sample centres in that window with
+   the predicted pulse peak to within one sample. Require DM within
+   one trial step (0.15). Compare SNR and width over the eight bursts with the
    [shared criteria](README.md#acceptance-criteria), and between the two directions.
    The burst at DM = 0 must give no candidate without a flag. The noise run must give
-   none above 8σ; report its rate above the reporting threshold of 5.5σ. The check
+   none above 8σ. Report its rate above the reporting threshold of 5.5σ. The check
    must fail when the power frames are shifted by two samples or the frequency order
    is reversed.
 6. For every frequency the dump must start and end at the samples that `K_DM` and the
