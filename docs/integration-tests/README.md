@@ -72,8 +72,8 @@ and the Boost `sky_tone_phase` case passed.
 
 ## Level 4. Planned astronomy tests
 
-These tests are proposals for review. The T0 pulse variants and T16 `tones` have runner
-entries; the other tests have none yet.
+These tests are proposals for review. The T0 pulse variants and T16 `tones` and `n2` have
+runner entries; the other tests have none yet.
 Level 3 is reserved for RFI excision: the false-flag rate of the spectral kurtosis on
 Gaussian noise, and whether a bright noise-like source is flagged. It has no plan yet.
 
@@ -107,6 +107,13 @@ kernel). #1980 is not merged, so the U=8 N2 chain was left out.
 - [T16](T16-frequency-boundaries.md) `tones`: five boundaries in the upchannelizers, gain
   ratios within 0.25 % (errors 0.14 %), phase steps at most 0.002 rad, residual delay
   0.0002 ± 0.0002 ns. All four deliberate errors fail.
+
+The same day, a second build added develop at `082298040` and #1980 at `463a5b1d0`, with the
+pathfinder BB, upchannelizer and FRB kernels regenerated from the merged sources. The runs
+above repeat unchanged, T11 `adjacent` now with the split at 6656. T16 `n2` (8128 baselines,
+errors from a jackknife over inputs): the baseline phases of coarse 6656 and of its eight
+U=8 fine channels agree with coarse 6655 within 0.0019 rad (at most 1.5σ); a 0.05 rad step
+fails at 35σ or more. The Boost N2 tests pass on that build.
 
 ### Coverage
 

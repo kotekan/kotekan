@@ -255,20 +255,36 @@ def audit_files(directory, var, config):
             f"{name}: missing or unexpected frames",
         )
         start = var["first_fpga_seq_num"]
-        if name == "n2_vis":
+        if name in ("n2_vis", "n2_U8_vis"):
+            (accumulate,) = [
+                s
+                for s in find_stages(config, "N2Accumulate")
+                if s["out_buf"] == writer["in_buf"]
+            ]
+            length = accumulate["num_subintegrations_per_bin"] * value(
+                config, "n2k_samples_per_data_set"
+            )
             channels = value(config, "frequency_channels")
-            length = find_stages(config, "N2Accumulate")[0][
-                "num_subintegrations_per_bin"
-            ] * value(config, "n2k_samples_per_data_set")
+            fine = [0] * len(channels)
+            if name == "n2_U8_vis":
+                # The fine channels of the U=8 chain, which starts one frame later
+                lo, hi = value(config, "n2k_U8_min_channel"), value(
+                    config, "n2k_U8_max_channel"
+                )
+                channels = [c for c in channels[lo:hi] for _ in range(8)]
+                fine = list(range(8)) * (hi - lo)
+                start += value(config, "num_times")
             first = -(-start // length) * length
             for k, filename in files.items():
                 with h5py.File(filename, "r") as f:
                     require(
                         f.attrs["freq_id"] == channels[k % len(channels)]
+                        and f.attrs.get("freq_upchan_index", 0)
+                        == fine[k % len(channels)]
                         and f.attrs["fpga_start_tick"]
                         == first + k // len(channels) * length
                         and f.attrs["frame_length_fpga_ticks"] == length,
-                        f"n2_vis: wrong frequency or integration at frame {k}",
+                        f"{name}: wrong frequency or integration at frame {k}",
                     )
             continue
         if name.startswith(("upchan_", "frb", "hfb")):

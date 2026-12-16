@@ -1,7 +1,8 @@
 # T16. Frequency boundaries
 
-**`tones` implemented** (python/integration-tests/check_boundaries.py) for the boundaries
-where both channels pass through an upchannelizer; the N2 and pulse checks are planned.
+**`tones` and `n2` implemented** (python/integration-tests/check_boundaries.py): `tones` for
+the boundaries where both channels pass through an upchannelizer, `n2` for the baseline phases
+at the start of the pathfinder's U=8 N2 chain. The pulse checks are planned.
 Compare the response on both sides of each change in spectral resolution.
 [T11](T11-upchan-response.md) checks adjacent coarse channels within a band. T16 uses the
 same predictions to look for a discontinuity between bands. Use one flux scale and one
