@@ -36,7 +36,7 @@ Bundle installed(const std::string& name, int window_samples) {
             {window_samples, 3, 4, 2}};
 }
 
-const char* const chime = "chime/dtv_bundles/chime-fixed-word-5a180a8b";
+const char* const chime = "chime/dtv_bundles/chime-fixed-word-e54db645";
 // a fine_decision_v1 bundle, which the loader refuses after this check, but whose files agree
 const char* const pathfinder = "chord/dtv_bundles/pathfinder-commissioning-b8026807";
 
@@ -107,11 +107,11 @@ BOOST_AUTO_TEST_CASE(input_coordinates_must_suit_the_weights) {
 BOOST_AUTO_TEST_CASE(fixed_word_must_be_the_word) {
     // channel 29's word changed without its fixed_word record
     Bundle b = installed(chime, 128);
-    b.profiles["profiles"][4]["fine_calibration"]["cfar_multiplier_q16"] = 72744;
+    b.profiles["profiles"][5]["fine_calibration"]["cfar_multiplier_q16"] = 76030;
     check_refused(b, "fixed_word: physical channel 29 has word_q16");
     // a power limit word would take the fixed word's place in DtvRfiMask
     Bundle limit = installed(chime, 128);
-    limit.profiles["profiles"][4]["fine_calibration"]["power_limit_multiplier_q16"] = 72743;
+    limit.profiles["profiles"][5]["fine_calibration"]["power_limit_multiplier_q16"] = 76029;
     check_refused(limit, "fixed_word: physical channel 29 also has");
 }
 

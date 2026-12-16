@@ -17,7 +17,7 @@
   bytes plus its metadata).
 -#}
 {#- make install puts the bundle under <prefix>/etc/kotekan/chime/dtv_bundles; a run may name another. #}
-{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chime/dtv_bundles/chime-fixed-word-5a180a8b") %}
+{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chime/dtv_bundles/chime-fixed-word-e54db645") %}
 {% set dtv_output_dir = dtv_output_dir|default("/scratch/dtv") %}
 {% set dtv_write_raw = dtv_write_raw|default(false) %}
 {% set dtv_write = dtv_write_raw or dtv_write_enabled|default(false) %}
