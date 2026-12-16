@@ -84,6 +84,8 @@ def rename(name):
         return "sa-" + name[len("gnss-"):]
     if name.startswith(("gw-", "cs-")):
         return "sa-" + name
+    if name.startswith("sa-"):  # the site's own units (sa-sq-line), already named for it
+        return name
     raise ValueError("site_render: no rename rule for %s" % name)
 
 
@@ -185,6 +187,10 @@ class Render:
             if n != 1:
                 raise SystemExit("site_render: no ExecStart in %s for the chrony wait" % f)
             notes.append("Waits for chrony to sync before kotekan places sample 0.")
+        if "sq_line.py" in txt and not self.node.get("mirror", True):
+            # No mirror band: MPHS epochs from kotekan's frame0 and sq_line's own grid instead.
+            txt = re.sub(r"^(ExecStart=.*sq_line\.py)", r"\1 --band ''", txt, flags=re.M)
+            notes.append("--band '': no mirror band (NODE.yaml mirror: false).")
         if "mirror_clock.py" in txt:
             txt = re.sub(r"^(ExecStart=.*mirror_clock\.py)", r"\1 --unit sa-kotekan", txt, flags=re.M)
             notes.append("--unit is the site's kotekan unit: mirror_clock ignores obs rows from before its start.")

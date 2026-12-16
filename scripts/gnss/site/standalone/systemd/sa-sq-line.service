@@ -17,7 +17,7 @@ StandardOutput=append:/home/kvand/gnss/standalone/run/runs/live/sa-sq-line.log
 StandardError=inherit
 Type=simple
 WorkingDirectory=/home/kvand/gnss/standalone-wt/python/scripts/gnss
-ExecStart=/home/kvand/gnss/standalone/venv/bin/python3 -u sq_line.py --band '' --broker http://127.0.0.1:12060 --server 127.0.0.1:12091
+ExecStart=/home/kvand/gnss/standalone/venv/bin/python3 -u sq_line.py --broker http://127.0.0.1:12060 --server 127.0.0.1:12091
 Restart=always
 RestartSec=10
 

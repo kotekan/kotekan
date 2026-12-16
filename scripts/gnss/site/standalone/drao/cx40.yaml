@@ -48,13 +48,20 @@ cs_prior: /home/gnss_tunnel/oddsats/gx10_nav/gx10_cs_orbit.json
 gain: 47
 # gnss-sky's listen address. KV 12-09 ~01:45Z: visible from elsewhere on site (the gx10 bound it to localhost, off site).
 sky_bind: 0.0.0.0
-# CHORD's relay on the gnss VM (KV 12-09): semi-codeless P(Y) WBIT :12094.
-mirror_relay: 127.0.0.1  # CHORD mirror relay on cx40 since 12-15 (was the gnss VM 10.222.0.56)
-# No raw L2 mirror (KV 12-10): CHORD's mirror row stayed dark (12-09 22:26Z) and P(Y) goes as WBIT records, so the
-# mirror stages, sa-mirror-clock and sa-mirror-phase are gone. To bring it back: mirror: true plus
-# mirror_grid_offset_ns (CHORD's channel-sample grid, ns past an even GPS second; it changes at every F-engine
-# start), stage_cores GnssMirrorBand [6] / GnssMirrorCheck [7] and mirror_freq_ids [6233, 6338].
-mirror: false
+# CHORD's mirror relay on cx40 (since 12-15; was the gnss VM 10.222.0.56): L2 mirror MIRR :12090, MPHS :12091,
+# semi-codeless P(Y) WBIT :12094.
+mirror_relay: 127.0.0.1
+# The raw L2 mirror, back for the SVN 49 live mirror test (KV 12-16 ~11:50Z; retired 12-10 when CHORD's mirror row
+# stayed dark). CHORD's channel-sample grid, ns past an even GPS second, for the running F-engine start:
+# frame0 1797380148.000003890 (an even GPS second; builds/gw1202/frame0.json 12-16) + CHORD's receiver clock
+# tau 14841 ns (gps_l5 donor 151.82 chips), mod 5120 (thinking 12-16). It changes at every F-engine start:
+# re-render and restart sa-mirror-clock.
+mirror: true
+mirror_grid_offset_ns: 3371
+# The mirror band, freq_ids inclusive: GPS L2 P(Y)'s main lobe, which is all a CHORD mirror row takes (thinking 12-09:
+# the generator's --mirror-freq-ids default). Never narrower: the node drops a record missing any of its channels.
+# The full 6180-6390 cost GnssMirrorBand more than a cx40 core (mirror_valve shed 20-27%).
+mirror_freq_ids: [6233, 6338]
 # The nav-symbol feed (GnssNavSymbolSend) straight to CHORD's navrelay, which runs on cx40 itself since 12-13 ~16:00Z
 # (KV; coord's gnss-navrelay on 127.0.0.1:12080; before, on the gnss VM at 10.222.0.56), not through sa-chord-tunnel's
 # ssh -L. Set, so the tunnel unit is not rendered.
@@ -67,6 +74,10 @@ stage_cores:
     # semi-codeless P(Y) (gx10 12-09: ~1/3 of an X925 core with six satellites). Its
     # pw_valve stays on the pool (three Valves share the kind).
     GnssPwDespread: [42, 43]  # threads: 2 (gx10 a992b87ff); NUMA0 since 12-15, beside two search CPUs
+    # The mirror (12-16): its FFT on an isolated core of its own (gw_discover's, which moves to 39 with
+    # cs_discover); the check on 47 (NUMA0, ~15% busy; NUMA1 is CHORD's and full).
+    GnssMirrorBand: [38]
+    GnssMirrorCheck: [47]
 # Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
 # stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
 # sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births.
@@ -91,13 +102,15 @@ stage_name_cores:
     quant: [6]
     valve: [7]
     pw_valve: [7]
+    mirror_valve: [7]  # 12-16, with the mirror
     # QZSS L6 (~1.4-1.7 cores per satellite while it is up) on three whole cores and their siblings that
     # nothing else uses (KV 12-13: it fell up to 29 s behind sharing cores with the decoders and the units).
     qzss_l6: [0, 1, 2, 32, 33, 34]
     # Code discovery, one thread each on an idle isolated NUMA0 core (36-37, siblings of the input
     # chain's 4-5, stay idle). One core each: threads that share a mask of isolated cores are
     # not balanced across it.
-    gw_discover: [38]
+    # 12-16: both on 39 (38 went to GnssMirrorBand); ~30% each when busy.
+    gw_discover: [39]
     cs_discover: [39]
 # R13 carries L3OC and L2OC (prnmap SLOT_CARRIES); R19's slot goes to it.
 prn_swaps:
