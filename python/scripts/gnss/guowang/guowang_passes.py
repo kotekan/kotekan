@@ -48,6 +48,10 @@ OMM_URL = "https://celestrak.org/NORAD/elements/gp.php?NAME=HULIANWANG&FORMAT=CS
 # front of their names, so every tool that strips it reads them: 2026-284A-J came as
 # "GUOWANG 31 OBJECT A-J" (-> "GUOWANG-31-OBJECT-A"), in no NAME=HULIANWANG answer (12-16).
 EXTRA_OMM_URLS = ["https://celestrak.org/NORAD/elements/gp.php?NAME=GUOWANG&FORMAT=CSV"]
+# CelesTrak's last-30-days group (the orbit archive's daily copy, gnss-broker kv/gp-refresh): launches
+# still unnamed that look like a GuoWang batch (candidate_launches) are merged as
+# "HULIANWANG CANDIDATE <OBJECT_ID>" until CelesTrak names them.
+LAST30_CSV = os.path.expanduser("~/.cache/celestrak_gp/gp_last30_latest.csv")
 CACHE_DIR = os.path.expanduser("~/.cache/guowang")
 # Satellites seen NOT to transmit while inside the dish beam (10-26 subset archive + rail recorder;
 # burstspec1028 / tier2_1028): both from the first polar launch, 2024-240 (DIGUI-01..10). Later polar
@@ -100,6 +104,12 @@ def fetch_omm(cache_dir, min_age_s=7200.0):
             txt = merge_omm(txt, url)
         except Exception as e:  # the HULIANWANG objects alone still make a cache
             print("# %s failed (%s): not merged" % (url, e), file=sys.stderr)
+    try:
+        if os.path.exists(LAST30_CSV):
+            with open(LAST30_CSV) as fh:
+                txt = merge_candidates(txt, fh.read())
+    except Exception as e:
+        print("# %s: candidates not merged (%s)" % (LAST30_CSV, e), file=sys.stderr)
     path = os.path.join(
         cache_dir, time.strftime("gp_hulianwang_%Y%m%dT%H%M%SZ.csv", time.gmtime())
     )
@@ -139,6 +149,52 @@ def merge_omm(txt, url):
             w.writerow(r)
             n += 1
     print("# %s: %d objects merged" % (url, n), file=sys.stderr)
+    return out.getvalue()
+
+
+def candidate_launches(rows):
+    """The launches (OBJECT_ID's first 8 characters) among last-30-days rows (dicts) that look like
+    a GuoWang batch while CelesTrak leaves them unnamed (thinking 12-16, from every GuoWang launch:
+    batches of 5-10 at inc 50.0 or 86.5, tests at 50.0, 55.0 or 86.5; 13.24-13.29 rev/d on station,
+    13.35-13.93 while raising, the 55-deg tests 15.19-15.40): at least 4 unnamed payloads (name
+    with OBJECT, or the bare designation; no R/B or DEB) within 0.3 deg of 50.0, 55.0 or 86.5 at
+    13.1-14.3 rev/d (15.0-15.5 at 55.0)."""
+    count = {}
+    for r in rows:
+        name, oid = r["OBJECT_NAME"].strip(), r["OBJECT_ID"].strip()
+        if "R/B" in name or "DEB" in name or not ("OBJECT" in name or name == oid):
+            continue
+        inc, mm = float(r["INCLINATION"]), float(r["MEAN_MOTION"])
+        near = [i for i in (50.0, 55.0, 86.5) if abs(inc - i) <= 0.3]
+        if near and (13.1 <= mm <= 14.3 or (near[0] == 55.0 and 15.0 <= mm <= 15.5)):
+            count[oid[:8]] = count.get(oid[:8], 0) + 1
+    return set(k for k, n in count.items() if n >= 4)
+
+
+def merge_candidates(txt, last30):
+    """txt with the payloads of candidate_launches(last30) whose launch txt lacks, named
+    "HULIANWANG CANDIDATE <OBJECT_ID>"."""
+    import csv
+    import io
+
+    base = list(csv.reader(io.StringIO(txt)))
+    hdr = base[0]
+    have = set(r[hdr.index("OBJECT_ID")][:8] for r in base[1:] if r)
+    rows = [r for r in csv.DictReader(io.StringIO(last30))]
+    launches = candidate_launches(r for r in rows if r["OBJECT_ID"][:8] not in have)
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerows(r for r in base if r)
+    n = 0
+    for r in rows:
+        name, oid = r["OBJECT_NAME"].strip(), r["OBJECT_ID"].strip()
+        if oid[:8] in launches and "R/B" not in name and "DEB" not in name:
+            r = dict(r, OBJECT_NAME="HULIANWANG CANDIDATE " + oid)
+            w.writerow([r[k] for k in hdr])
+            n += 1
+    if launches:
+        print("# candidate GuoWang batches %s: %d objects merged" % (sorted(launches), n),
+              file=sys.stderr)
     return out.getvalue()
 
 
