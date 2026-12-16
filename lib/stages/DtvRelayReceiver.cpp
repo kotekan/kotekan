@@ -971,7 +971,10 @@ void DtvRelayReceiver::stop_writer() {
 bool DtvRelayReceiver::room_needed() {
     // Correlation frames whose gate this stage has not written. N2Accumulate may hold one more
     // frame for its pair, and the correlator needs spare_frames free, which leaves C - spare - 1.
-    const int waiting = corr_buf->get_num_full_frames() - out_buf->get_num_full_frames();
+    // Count the gates first: N2Accumulate frees a data frame before its gate, so a frame freed
+    // between the two counts is never taken for a waiting one.
+    const int written = out_buf->get_num_full_frames();
+    const int waiting = corr_buf->get_num_full_frames() - written;
     return receiver->queue_size() > 0 && waiting >= corr_buf->num_frames - params.spare - 1;
 }
 

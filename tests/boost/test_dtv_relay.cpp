@@ -1180,8 +1180,10 @@ BOOST_AUTO_TEST_CASE(stage_masks_only_the_oldest_of_two_late_frames) {
     p.fill(2, {1, 1, 1, 1});
     p.fill_corr(2);
     // frame 1 leaves; frame 1's gate, not yet consumed, does not make frame 2 leave too
+    p.wait_released(1);
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     p.send(2, 29, KEEP);
+    p.wait_released(2); // before gate(0) frees a gate whose data frame stays full here
     BOOST_CHECK(p.gate(0) == (std::vector<int>{1, 1, 1, 1}));
     BOOST_CHECK(p.gate(1) == (std::vector<int>{1, 1, 0, 1}));
     BOOST_CHECK(p.gate(2) == (std::vector<int>{1, 1, 1, 1}));
