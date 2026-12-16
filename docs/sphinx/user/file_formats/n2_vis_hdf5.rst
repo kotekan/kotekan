@@ -519,8 +519,9 @@ uncompressed.
      - (:math:`N_f`, :math:`N_e`, :math:`N_t`)
      - complex64
      - The calibration gain of each input, as posted to the X-engine
-       (bufferGains). With each integration the accumulator records the
-       newest gains it has when it writes the integration. The gains are
+       (bufferGains). Each integration records the gains in force at the
+       first FPGA sample of the correlation frame that closes the bin.
+       Earlier changes within the integration are not recorded. The gains are
        not applied: ``vis`` is not calibrated. -1+0j when the accumulator
        has no gains buffer. The F-engine's digital gains are not these;
        they are in ``/digital_gains``.

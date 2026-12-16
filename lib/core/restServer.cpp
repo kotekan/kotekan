@@ -796,6 +796,8 @@ string restServer::get_http_responce_code_text(const HTTP_RESPONSE& status) {
     switch (status) {
         case HTTP_RESPONSE::OK:
             return "OK";
+        case HTTP_RESPONSE::ACCEPTED:
+            return "Accepted";
         case HTTP_RESPONSE::NOT_FOUND:
             return "NOT_FOUND";
         case HTTP_RESPONSE::INTERNAL_ERROR:
@@ -888,7 +890,7 @@ void connectionInstance::send_error(const string& message, const HTTP_RESPONSE& 
                       restServer::get_http_responce_code_text(status).c_str(), event_buffer);
 }
 
-void connectionInstance::send_json_reply(const json& json_reply) {
+void connectionInstance::send_json_reply(const json& json_reply, HTTP_RESPONSE status) {
     string json_string = json_reply.dump(0);
 
     maybe_add_cors_headers(request);
@@ -902,7 +904,8 @@ void connectionInstance::send_json_reply(const json& json_reply) {
         throw std::runtime_error("Failed to add JSON string to reply message");
     }
 
-    evhttp_send_reply(request, static_cast<int>(HTTP_RESPONSE::OK), "OK", event_buffer);
+    evhttp_send_reply(request, static_cast<int>(status),
+                      restServer::get_http_responce_code_text(status).c_str(), event_buffer);
 }
 
 std::map<std::string, std::string> connectionInstance::get_query() {

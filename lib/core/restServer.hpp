@@ -27,6 +27,7 @@ namespace kotekan {
 
 enum class HTTP_RESPONSE {
     OK = 200,
+    ACCEPTED = 202,
     BAD_REQUEST = 400,
     REQUEST_FAILED = 402,
     NOT_FOUND = 404,
@@ -65,8 +66,10 @@ public:
      * @brief Sends a json reply to the client
      *
      * @param json_reply The json object to send to the client.
+     * @param status HTTP response status, default 200.
      */
-    void send_json_reply(const nlohmann::json& json_reply);
+    void send_json_reply(const nlohmann::json& json_reply,
+                         HTTP_RESPONSE status = HTTP_RESPONSE::OK);
 
     /**
      * @brief Sends a binary reply to the client

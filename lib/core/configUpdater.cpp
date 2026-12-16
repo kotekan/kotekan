@@ -40,6 +40,10 @@ void configUpdater::reset() {
     }
 
     // clear all memory of endpoints, callbacks and updatable blocks
+    for (const auto& entry : shared)
+        restServer::instance().remove_get_callback(entry.first + "/status");
+    producers.clear();
+    shared.clear();
     _endpoints.clear();
     _callbacks.clear();
     _init_values.clear();
@@ -124,6 +128,8 @@ void configUpdater::subscribe(
 
 void configUpdater::subscribe(const std::string& name,
                               std::function<bool(nlohmann::json&)> callback) {
+    if (shared.count(name))
+        throw std::runtime_error("Cannot mix legacy and shared subscriptions at " + name);
     if (!callback)
         throw std::runtime_error("configUpdater: Was passed a callback function for endpoint '"
                                  + name + "', that does not exist.");
@@ -141,13 +147,20 @@ void configUpdater::create_endpoint(const std::string& name) {
     // register POST endpoint
     // this will add any missing / in the beginning of the name
     restServer::instance().register_post_callback(name, std::bind(&configUpdater::rest_callback,
-                                                                  this, std::placeholders::_1,
+                                                                  this, name, std::placeholders::_1,
                                                                   std::placeholders::_2));
     _endpoints.push_back(name);
 }
 
-void configUpdater::rest_callback(connectionInstance& con, nlohmann::json& json) {
-    std::string uri = con.get_uri();
+nlohmann::json configUpdater::snapshot(const Config& config) const {
+    auto result = config.get_full_config_json();
+    for (const auto& entry : shared)
+        result.at(nlohmann::json::json_pointer(entry.first)) = entry.second.snapshot();
+    return result;
+}
+
+void configUpdater::rest_callback(const std::string& uri, connectionInstance& con,
+                                  nlohmann::json& json) {
     DEBUG_NON_OO("configUpdater: received message on endpoint: {:s}", uri);
 
     // Check the incoming json for extra values
@@ -193,6 +206,12 @@ void configUpdater::rest_callback(connectionInstance& con, nlohmann::json& json)
             con.send_error(msg, HTTP_RESPONSE::BAD_REQUEST);
             return;
         }
+    }
+
+    auto group = shared.find(uri);
+    if (group != shared.end()) {
+        group->second.post(con, json);
+        return;
     }
 
     // Call subscriber callbacks, on a copy shared between them: the config keeps the POST
