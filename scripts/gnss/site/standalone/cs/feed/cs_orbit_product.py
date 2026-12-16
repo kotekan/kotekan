@@ -94,7 +94,10 @@ def build(fitj, frame, days):
         s = {"norad": int(name), "pilot_prn": g1 + 1, "data_prn": g2 + 1, "g2_shift": [g1, g2],
              "elements": tle.get(name)}
         if L is None:
-            s["status"] = "no live passes"
+            # fit_failed: fitlive could not fit this satellite (its error is kept); not usable.
+            s["status"] = "fit_failed" if name in F.get("failed", {}) else "no live passes"
+            if name in F.get("failed", {}):
+                s["error"] = F["failed"][name]
             sats[name] = s
             continue
         P = sorted([p for p in F["passes"] if str(p["norad"]) == name], key=lambda p: p["tca_unix"])
@@ -199,10 +202,15 @@ def main():
         old = json.load(open(latest))
     except (OSError, ValueError):
         old = None
-    # A clock step shows as the new line missing the previous product's at its newest pass.
+    # A clock step shows as the new line missing the previous product's at its newest pass. A
+    # satellite without a line this run carries the last one forward (last_clock), so a step
+    # across the gap is still caught when its line returns.
     for name, s in prod["satellites"].items():
-        o = (old or {}).get("satellites", {}).get(name, {}).get("clock")
+        os_ = (old or {}).get("satellites", {}).get(name, {})
+        o = os_.get("clock") or os_.get("last_clock")
         c = s.get("clock")
+        if o and not c:
+            s["last_clock"] = o
         if o and c:
             t = c["t_ref_unix"]
             d = (c["theta_us"] - (o["theta_us"] + o["rate_ns_s"] * 1e-3 * (t - o["t_ref_unix"])) + 500) % 1000 - 500
