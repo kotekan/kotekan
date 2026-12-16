@@ -1,15 +1,16 @@
 #include "metadataFactory.hpp"
 
-#include "BasebandMetadata.hpp" // for BasebandMetadata
-#include "BeamMetadata.hpp"     // for BeamMetadata
-#include "Config.hpp"           // for Config
-#include "HFBMetadata.hpp"      // for HFBMetadata
-#include "N2Metadata.hpp"       // for N2Metadata
-#include "chordMetadata.hpp"    // for chordMetadata
-#include "kotekanLogging.hpp"   // for INFO_NON_OO
-#include "metadata.hpp"         // for metadataPool
-#include "oneHotMetadata.hpp"   // for oneHotMetadata
-#include "visBuffer.hpp"        // for VisMetadata
+#include "BasebandMetadata.hpp"   // for BasebandMetadata
+#include "BeamMetadata.hpp"       // for BeamMetadata
+#include "Config.hpp"             // for Config
+#include "HFBMetadata.hpp"        // for HFBMetadata
+#include "N2Metadata.hpp"         // for N2Metadata
+#include "SingleBeamMetadata.hpp" // for SingleBeamMetadata
+#include "chordMetadata.hpp"      // for chordMetadata
+#include "kotekanLogging.hpp"     // for INFO_NON_OO
+#include "metadata.hpp"           // for metadataPool
+#include "oneHotMetadata.hpp"     // for oneHotMetadata
+#include "visBuffer.hpp"          // for VisMetadata
 
 #include "fmt.hpp" // for compile_string_to_view, format, fmt
 
@@ -103,6 +104,11 @@ std::shared_ptr<metadataPool> metadataFactory::new_pool(const std::string& pool_
 
     if (pool_type == "BasebandMetadata") {
         return metadataPool::create(num_metadata_objects, sizeof(BasebandMetadata), location,
+                                    pool_type);
+    }
+
+    if (pool_type == "SingleBeamMetadata") {
+        return metadataPool::create(num_metadata_objects, sizeof(SingleBeamMetadata), location,
                                     pool_type);
     }
     // No metadata found

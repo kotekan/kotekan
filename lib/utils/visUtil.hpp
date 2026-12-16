@@ -400,6 +400,16 @@ inline double current_time() {
 }
 
 /**
+ * @brief Seconds on a monotonic clock, for measuring intervals within one process.
+ * @return  Monotonic time as double.
+ **/
+inline double monotonic_time() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts_to_double(ts);
+}
+
+/**
  * @brief Calculate the size of GPU packed data.
  *
  * @note This is the length of a *single* frequency.

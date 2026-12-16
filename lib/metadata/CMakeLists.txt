@@ -7,6 +7,7 @@ add_library(
     HFBMetadata.cpp
     BasebandMetadata.cpp
     BeamMetadata.cpp
+    SingleBeamMetadata.cpp
     N2Metadata.cpp
     N2Layout.cpp
     N2FrameDesc.cpp
