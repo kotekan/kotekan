@@ -40,13 +40,13 @@ namespace kotekan {
 kotekanMode::kotekanMode(Config& config_) : config(config_) {
 
     restServer::instance().register_get_callback("/config", [&](connectionInstance& conn) {
-        conn.send_json_reply(config.get_full_config_json());
+        conn.send_json_reply(configUpdater::instance().snapshot(config));
     });
 
 #ifdef WITH_SSL
     restServer::instance().register_get_callback("/config_md5sum", [&](connectionInstance& conn) {
         nlohmann::json reply;
-        reply["md5sum"] = config.get_md5sum();
+        reply["md5sum"] = Config::get_md5sum(configUpdater::instance().snapshot(config));
         conn.send_json_reply(reply);
     });
 #endif

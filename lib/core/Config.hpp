@@ -257,6 +257,8 @@ public:
      * @return The MD5sum as 32 char hex std::string
      */
     std::string get_md5sum() const;
+    /// Use the same encoding for a snapshot including shared updates.
+    static std::string get_md5sum(const nlohmann::json& snapshot);
 #endif
 
     /**
