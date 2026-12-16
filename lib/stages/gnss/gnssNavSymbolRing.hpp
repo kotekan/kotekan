@@ -10,7 +10,7 @@
 #include <algorithm> // for fill
 #include <cmath>     // for floor, llround
 #include <cstddef>   // for size_t
-#include <cstdint>   // for int64_t, int8_t, uint32_t
+#include <cstdint>   // for int64_t, int8_t, uint8_t, uint32_t
 #include <vector>    // for vector
 
 namespace gnss {
@@ -24,14 +24,21 @@ namespace gnss {
  * counted from the GPS epoch in GPS time (BeiDou: BDT + 14 s), so every receiver labels a
  * symbol alike. Symbols may arrive out of order or twice. A new stream_id drops what is held:
  * the sender restarts its demodulator there, and a restarted stream's sign need not match.
+ *
+ * Each symbol also holds the sender's confidence in it, |projection| / sigma coded as
+ * round(conf * 16) in a byte (gnss::nav_conf_code), CONF_FULL for a symbol put without one.
  */
 template<typename T>
 class NavSymbolRing {
 public:
     static constexpr int N = 4096;
+    /// The confidence code of a symbol put without one: full confidence.
+    static constexpr uint8_t CONF_FULL = 255;
 
-    /// Hold the @p n symbols of @p syms, the first at index @p sym0, from @p stream_id.
-    void put(int64_t sym0, int n, const T* syms, uint32_t stream_id) {
+    /// Hold the @p n symbols of @p syms, the first at index @p sym0, from @p stream_id, with
+    /// their confidence codes @p conf (nullptr: CONF_FULL each).
+    void put(int64_t sym0, int n, const T* syms, uint32_t stream_id,
+             const uint8_t* conf = nullptr) {
         if (have_stream && stream_id != stream)
             clear();
         stream = stream_id;
@@ -40,6 +47,7 @@ public:
             const size_t s = slot(sym0 + k);
             tag[s] = sym0 + k;
             sym[s] = syms[k];
+            cnf[s] = conf ? conf[k] : CONF_FULL;
         }
     }
 
@@ -55,8 +63,25 @@ public:
         return true;
     }
 
+    /// Each symbol of indices [first, first + n), held or not: @p held[k] 1 if symbol
+    /// first + k is held, and then its value in @p out[k] and its confidence code in
+    /// @p conf[k]; for one not held both are 0. Returns the count held.
+    int get_held(int64_t first, int n, uint8_t* held, T* out, uint8_t* conf) const {
+        int n_held = 0;
+        for (int k = 0; k < n; ++k) {
+            const size_t s = slot(first + k);
+            const bool h = tag[s] == first + k;
+            held[k] = h ? 1 : 0;
+            out[k] = h ? sym[s] : T(0);
+            conf[k] = h ? cnf[s] : 0;
+            n_held += h ? 1 : 0;
+        }
+        return n_held;
+    }
+
     void clear() {
         std::fill(tag.begin(), tag.end(), -1);
+        std::fill(cnf.begin(), cnf.end(), CONF_FULL);
         have_stream = false;
     }
 
@@ -66,6 +91,7 @@ private:
     }
     std::vector<int64_t> tag = std::vector<int64_t>(N, -1);
     std::vector<T> sym = std::vector<T>(N, 0);
+    std::vector<uint8_t> cnf = std::vector<uint8_t>(N, CONF_FULL);
     uint32_t stream = 0;
     bool have_stream = false;
 };

@@ -62,6 +62,57 @@ BOOST_AUTO_TEST_CASE(code_shifts) {
     BOOST_TEST(!r.get(999, 2, out));
 }
 
+BOOST_AUTO_TEST_CASE(confidence_held_per_symbol) {
+    NavSymbolRing<int8_t> r;
+    const int8_t a[4] = {1, -1, -1, 1};
+    const uint8_t c[4] = {0, 9, 200, 255};
+    // Put without a confidence: full.
+    r.put(10, 4, a, 1);
+    uint8_t held[6], conf[6];
+    int8_t out[6];
+    BOOST_TEST(r.get_held(10, 4, held, out, conf) == 4);
+    for (int k = 0; k < 4; ++k) {
+        BOOST_TEST(held[k] == 1);
+        BOOST_TEST(out[k] == a[k]);
+        BOOST_TEST(conf[k] == NavSymbolRing<int8_t>::CONF_FULL);
+    }
+    // With one, overwriting the same symbols.
+    r.put(10, 4, a, 1, c);
+    BOOST_TEST(r.get_held(10, 4, held, out, conf) == 4);
+    for (int k = 0; k < 4; ++k)
+        BOOST_TEST(conf[k] == c[k]);
+    // A span past the held symbols reports each one: 8 and 9 are not held, 10..13 are.
+    BOOST_TEST(r.get_held(8, 6, held, out, conf) == 4);
+    BOOST_TEST(held[0] == 0);
+    BOOST_TEST(held[1] == 0);
+    BOOST_TEST(out[0] == 0);
+    BOOST_TEST(conf[0] == 0);
+    BOOST_TEST(held[2] == 1);
+    BOOST_TEST(out[3] == -1);
+    BOOST_TEST(conf[3] == 9);
+    // get() is unchanged by the confidence: all held, or false.
+    BOOST_TEST(r.get(10, 4, out));
+    BOOST_TEST(!r.get(9, 2, out));
+}
+
+BOOST_AUTO_TEST_CASE(new_stream_drops_confidence) {
+    NavSymbolRing<uint8_t> r;
+    const uint8_t v[3] = {26, 207, 252};
+    const uint8_t c[3] = {3, 4, 5};
+    r.put(100, 3, v, 1, c);
+    // A new stream drops the old symbols with their confidences; a symbol put without one is
+    // full again even at an index that held a low one.
+    r.put(102, 2, v, 2);
+    uint8_t held[4], out[4], conf[4];
+    BOOST_TEST(r.get_held(100, 4, held, out, conf) == 2);
+    BOOST_TEST(held[0] == 0);
+    BOOST_TEST(held[1] == 0);
+    BOOST_TEST(held[2] == 1);
+    BOOST_TEST(out[2] == 26);
+    BOOST_TEST(conf[2] == NavSymbolRing<uint8_t>::CONF_FULL);
+    BOOST_TEST(conf[3] == NavSymbolRing<uint8_t>::CONF_FULL);
+}
+
 BOOST_AUTO_TEST_CASE(negative_index) {
     NavSymbolRing<int8_t> r;
     const int8_t a[2] = {-1, 1};
