@@ -527,6 +527,169 @@ int main(int argc, char** argv) {
                 cudaFree(d_nen);
             }
 
+            // --- Masked symbols (nav 0) on the waveform path: job 0 carries four symbols, +1,
+            // 0, -1, +1, the masked one across job 0's head gate at hop 40. Checked against a
+            // CPU reference from the unsigned rows: the wave rows are the unsigned ones times
+            // the symbol's sign, zero over the masked hops, in the plain and the rotated
+            // synthesis; the energy rows the unsigned hops' energy summed over the unmasked
+            // hops; the correlation the coherent sum over the unmasked hops alone. Job 1 must
+            // not change.
+            {
+                const int e[3] = {20, n_hops / 2, 3 * n_hops / 4};
+                const int8_t sym_sign[4] = {1, 0, -1, 1};
+                std::vector<gnss_cuda::DespreadJob> mj = jobs;
+                mj[0].nav_n = 4;
+                for (int k = 0; k < 3; ++k)
+                    mj[0].nav_edge[k] = e[k];
+                for (int k = 0; k < 4; ++k)
+                    mj[0].nav[k] = sym_sign[k];
+                // The sign the reference applies at (job, hop).
+                std::vector<float> sg((size_t)n_hops, 1.f);
+                for (int m = 0; m < n_hops; ++m) {
+                    int k = 0;
+                    while (k < 3 && m >= e[k])
+                        ++k;
+                    sg[m] = (float)sym_sign[k];
+                }
+                const size_t nw = (size_t)3 * n_spec * n_chan * n_hops;
+                const size_t n_en = (size_t)4 * n_spec * n_chan;
+                const size_t n_cr = (size_t)4 * n_spec * n_chan * n_elem;
+                gnss_cuda::DespreadJob* d_mj = nullptr;
+                float2* d_mw = nullptr;
+                double* d_men = nullptr;
+                double2* d_mc = nullptr;
+                float* d_mrot = nullptr;
+                CK(cudaMalloc(&d_mj, mj.size() * sizeof(gnss_cuda::DespreadJob)));
+                CK(cudaMalloc(&d_mw, nw * sizeof(float2)));
+                CK(cudaMalloc(&d_men, n_en * sizeof(double)));
+                CK(cudaMalloc(&d_mc, n_cr * sizeof(double2)));
+                CK(cudaMalloc(&d_mrot, (size_t)n_spec * n_chan * sizeof(float)));
+                CK(cudaMemcpy(d_mj, mj.data(), mj.size() * sizeof(gnss_cuda::DespreadJob),
+                              cudaMemcpyHostToDevice));
+                std::vector<float> h_mrot((size_t)n_spec * n_chan);
+                for (size_t i = 0; i < h_mrot.size(); ++i)
+                    h_mrot[i] = 0.1f * (float)(i + 1);
+                CK(cudaMemcpy(d_mrot, h_mrot.data(), h_mrot.size() * sizeof(float),
+                              cudaMemcpyHostToDevice));
+                auto synth = [&](const gnss_cuda::DespreadJob* dj, const float* rot,
+                                 std::vector<float2>& w, std::vector<double>& en) {
+                    w.resize(nw);
+                    en.resize(n_en);
+                    CK(gnss_cuda::launch_waveform(d_code, dj, n_spec, n_chan, p, rot, d_mw, d_men,
+                                                  0));
+                    CK(cudaDeviceSynchronize());
+                    CK(cudaMemcpy(w.data(), d_mw, nw * sizeof(float2), cudaMemcpyDeviceToHost));
+                    CK(cudaMemcpy(en.data(), d_men, n_en * sizeof(double), cudaMemcpyDeviceToHost));
+                };
+                // The masked job's wave rows must be the unsigned ones times sg; its energy rows
+                // the unsigned rows' energy over the unmasked hops (E and L equal to P under rot).
+                // Job 1's rows must be the unsigned ones exactly.
+                auto check_rows = [&](const char* what, const float* rot) {
+                    std::vector<float2> w0, w1;
+                    std::vector<double> en0, en1;
+                    synth(d_jobs, rot, w0, en0);
+                    synth(d_mj, rot, w1, en1);
+                    long bad = 0, zeroed = 0, flipped = 0;
+                    double erel = 0.0;
+                    for (int b = 0; b < n_spec; ++b)
+                        for (int t = 0; t < 3; ++t)
+                            for (int c = 0; c < n_chan; ++c)
+                                for (int m = 0; m < n_hops; ++m) {
+                                    const size_t k =
+                                        ((size_t)(3 * b + t) * n_chan + c) * n_hops + m;
+                                    const float s = b == 0 ? sg[m] : 1.f;
+                                    if (w1[k].x != s * w0[k].x || w1[k].y != s * w0[k].y)
+                                        ++bad;
+                                    else if (s == 0.f && (w0[k].x != 0.f || w0[k].y != 0.f))
+                                        ++zeroed;
+                                    else if (s < 0.f && (w0[k].x != 0.f || w0[k].y != 0.f))
+                                        ++flipped;
+                                }
+                    for (int c = 0; c < n_chan; ++c)
+                        for (int j = 0; j < 4; ++j) {
+                            const int t = rot ? 1 : (j == 3 ? 1 : j);
+                            double ref = 0.0;
+                            for (int m = 0; m < n_hops; ++m) {
+                                if (sg[m] == 0.f || (j == 3 && m >= ftrials[0].m_head))
+                                    continue;
+                                const float2 v = w0[((size_t)t * n_chan + c) * n_hops + m];
+                                ref += (double)(v.x * v.x + v.y * v.y);
+                            }
+                            const double got = en1[(size_t)j * n_chan + c];
+                            erel = std::max(erel, std::fabs(got - ref) / std::max(1e-30, ref));
+                        }
+                    const bool other_ok =
+                        std::equal(en1.begin() + 4 * n_chan, en1.end(), en0.begin() + 4 * n_chan);
+                    const bool ok =
+                        bad == 0 && zeroed > 0 && flipped > 0 && erel < 1e-6 && other_ok;
+                    printf("masked symbol, %s: %ld samples differ from sign x unsigned (%ld "
+                           "zeroed, %ld flipped), energy vs unmasked hops %.2e, job 1 %s: %s\n",
+                           what, bad, zeroed, flipped, erel, other_ok ? "equal" : "DIFFERS",
+                           ok ? "OK" : "FAIL");
+                    return ok;
+                };
+                bool mask_ok = check_rows("plain", nullptr);
+                mask_ok = check_rows("rotated", d_mrot) && mask_ok;
+
+                // The correlation of the plain masked rows against the coherent sum of the
+                // unsigned rows over the unmasked hops, each signed, in double.
+                std::vector<float2> w0, w1;
+                std::vector<double> en0, en1;
+                synth(d_jobs, nullptr, w0, en0);
+                synth(d_mj, nullptr, w1, en1);
+                CK(gnss_cuda::launch_correlate_nm(d_qt, d_scale, d_chan_ids, d_mw, d_mj, nullptr,
+                                                  n_spec, n_chan, n_elem, n_elem, n_chan, p, d_mc,
+                                                  0));
+                CK(cudaDeviceSynchronize());
+                std::vector<double2> mc(n_cr);
+                CK(cudaMemcpy(mc.data(), d_mc, n_cr * sizeof(double2), cudaMemcpyDeviceToHost));
+                double cworst = 0.0, cleft = 0.0;
+                for (int j = 0; j < 4; ++j) {
+                    const int t = j == 3 ? 1 : j;
+                    double d2 = 0.0, r2 = 0.0, l2 = 0.0;
+                    for (int c = 0; c < n_chan; ++c) {
+                        std::complex<double> ref(0.0, 0.0), left(0.0, 0.0);
+                        for (int m = 0; m < n_hops; ++m) {
+                            if (j == 3 && m >= ftrials[0].m_head)
+                                continue;
+                            const float2 dd = deq[(size_t)c * n_hops + m];
+                            const float2 v = w0[((size_t)t * n_chan + c) * n_hops + m];
+                            const std::complex<double> term =
+                                std::complex<double>(dd.x, dd.y)
+                                * std::conj(std::complex<double>(v.x, v.y));
+                            if (sg[m] == 0.f)
+                                left += term;
+                            else
+                                ref += (double)sg[m] * term;
+                        }
+                        const size_t k = ((size_t)j * n_chan + c) * n_elem;
+                        d2 += std::norm(std::complex<double>(mc[k].x, mc[k].y) - ref);
+                        r2 += std::norm(ref);
+                        l2 += std::norm(left);
+                    }
+                    cworst = std::max(cworst, std::sqrt(d2 / std::max(1e-60, r2)));
+                    // What the masked hops would have added, against the masked prompt: the
+                    // check above can only fail if this is well over its tolerance.
+                    if (j == 1)
+                        cleft = std::sqrt(l2 / std::max(1e-60, r2));
+                }
+                // Job 1's correlation is the unsigned one exactly.
+                bool other_c = true;
+                for (size_t k = (size_t)4 * n_chan * n_elem; k < n_cr; ++k)
+                    other_c = other_c && mc[k].x == nc[k].x && mc[k].y == nc[k].y;
+                const bool corr_ok = cworst < CORR_TOL && cleft > 100.0 * CORR_TOL && other_c;
+                printf("masked symbol, correlation vs the unmasked hops' coherent sum: %.2e (< "
+                       "%.0e; the masked hops would add %.2e), job 1 %s: %s\n",
+                       cworst, CORR_TOL, cleft, other_c ? "equal" : "DIFFERS",
+                       corr_ok ? "OK" : "FAIL");
+                pass &= mask_ok && corr_ok;
+                cudaFree(d_mj);
+                cudaFree(d_mw);
+                cudaFree(d_men);
+                cudaFree(d_mc);
+                cudaFree(d_mrot);
+            }
+
             // --- Code shift keying on the waveform path: job 0's middle symbol is shifted by
             // csk chips. Over that symbol's hops its wave rows must match a job whose code phase
             // is advanced by the same chips, and elsewhere the unshifted rows exactly.

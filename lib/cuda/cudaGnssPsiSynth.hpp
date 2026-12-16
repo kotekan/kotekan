@@ -83,9 +83,10 @@ struct PsiJob {
     float dcg_r = 0.f;              ///< dcg / (G*L*2^shift): the per-hop wrap-count estimate
     float cg_r = 0.f;               ///< cg_ref / (G*L*2^shift)
     /// Data sign per code-period wrap since cp_ref (nav[0] = hop 0's period, nav[k] = the k-th
-    /// wrap), +-1, applied to the hop's carrier phasor; the index is clamped to the table.
-    /// nav_on = 0 applies none. GuoWang's ranging frame carries a 4 ms data sign that the host
-    /// predicts (guowang1202Nav); a record of ~10 ms spans up to six periods.
+    /// wrap), +-1, applied to the hop's carrier phasor; the index is clamped to the table. 0
+    /// masks the period: its hops' replica and energy are zero. nav_on = 0 applies none. GuoWang's
+    /// ranging frame carries a 4 ms data sign that the host predicts (guowang1202Nav); a record of
+    /// ~10 ms spans up to six periods.
     int8_t nav[PSI_NAV_N] = {};
     int nav_on = 0;
 };

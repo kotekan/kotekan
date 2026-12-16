@@ -29,8 +29,8 @@ using gnss_cuda::cmulf;
 /// DATA (with ROT): also the data component's prompt, from @p code2 at @p jobs2's code offset
 /// and length, gathered in the same chip walk (chip_gather3); @p wave2 and @p energy2 are laid
 /// out as @p wave and @p energy, and only their prompt rows are synthesised.
-/// A job's streamed data signs (DespreadJob::nav) multiply each hop's carrier phasor; not with
-/// DATA, whose pair carries no data signs.
+/// A job's streamed data signs (DespreadJob::nav) multiply each hop's carrier phasor, a masked
+/// symbol's (0) zeroing it; not with DATA, whose pair carries no data signs.
 template<int MAXT, class PHI = float2, bool ROT = false, bool IMAGE_A = true, bool DATA = false>
 __global__ __launch_bounds__(MAXT) void gnss_waveform_kernel(
     const int8_t* __restrict__ code, const gnss_cuda::DespreadJob* __restrict__ jobs,
@@ -102,8 +102,12 @@ __global__ __launch_bounds__(MAXT) void gnss_waveform_kernel(
             int k = 0;
             while (k < job.nav_n - 1 && mh >= job.nav_edge[k])
                 ++k;
+            // A masked symbol (0) zeroes the hop's replica: no trial correlates it and it adds
+            // no replica energy.
             if (job.nav[k] < 0)
                 pa = make_float2(-pa.x, -pa.y);
+            else if (job.nav[k] == 0)
+                pa = make_float2(0.f, 0.f);
             if (job.csk[k] != 0) {
 #pragma unroll
                 for (int u = 0; u < (ROT ? 1 : 3); ++u) {

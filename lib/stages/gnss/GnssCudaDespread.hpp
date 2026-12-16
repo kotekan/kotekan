@@ -108,7 +108,8 @@ public:
         long long nav_frame = -1;
         const guowang::Gw1202NavPages* nav_pages = nullptr;
         /// Streamed data signs (TrackChain's set_nav_symbols), used without nav_pages: nav[k]
-        /// is the sign of the k-th data symbol from this record's first. Under psi_synth a
+        /// is the sign of the k-th data symbol from this record's first, or 0 to mask it (its
+        /// hops are left out of the correlations and the replica energy). Under psi_synth a
         /// symbol is one code period (gnss_cuda::PsiJob::nav); on the waveform path it is
         /// nav_symbol_chips long (combined chips; 0 = one code period).
         static constexpr int NAV_N = 16;
@@ -116,7 +117,7 @@ public:
         bool nav_on = false;
         double nav_symbol_chips = 0.0;
         /// Code shift keyed symbols (QZSS L6), with nav_on: the replica of symbol k is the code
-        /// shifted by csk[k] combined chips. Waveform path only.
+        /// shifted by csk[k] combined chips, or none where nav[k] is 0. Waveform path only.
         std::array<int16_t, NAV_N> csk{};
     };
 

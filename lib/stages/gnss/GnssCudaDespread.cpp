@@ -3,6 +3,7 @@
 #include "cudaGnssChordDespread.hpp"
 #include "cudaGnssDespreadKernel.hpp"
 #include "cudaGnssPsiSynth.hpp"
+#include "gnssNavMask.hpp"    // for nav_symbol_edges
 #include "guowang1202Nav.hpp" // for gw1202_nav_signs
 #include "kotekanLogging.hpp"
 #include "kotekanNvtx.hpp"
@@ -802,21 +803,15 @@ struct GnssCudaDespread::Impl {
             // Streamed data signs on the waveform path: symbol k + 1 starts at the first hop whose
             // prompt code phase (cp_ref plus the hop advance, as the kernel's hop_phase) reaches
             // the next multiple of the symbol length. The Psi path takes them per code period.
+            // An entry of 0 masks its symbol (DespreadJob::nav).
             if (sp.nav_on && !psi_on) {
                 const double P = sp.nav_symbol_chips > 0.0 ? sp.nav_symbol_chips : (double)code_len;
-                const double C0 = h_jobs[i].cp_ref;
-                const double adv = (double)bank.fft_len() * cps;
-                double edge = (std::floor(C0 / P) + 1.0) * P;
-                int n = 0;
-                for (; n < gnss_cuda::DESPREAD_NAV_N - 1; ++n, edge += P) {
-                    const int m = (int)std::ceil((edge - C0) / adv);
-                    if (m >= n_hops)
-                        break;
-                    h_jobs[i].nav_edge[n] = std::max(m, 0);
-                }
-                h_jobs[i].nav_n = n + 1;
-                std::copy(sp.nav.begin(), sp.nav.begin() + n + 1, h_jobs[i].nav);
-                std::copy(sp.csk.begin(), sp.csk.begin() + n + 1, h_jobs[i].csk);
+                const int n =
+                    gnss::nav_symbol_edges(h_jobs[i].cp_ref, P, (double)bank.fft_len() * cps,
+                                           n_hops, gnss_cuda::DESPREAD_NAV_N, h_jobs[i].nav_edge);
+                h_jobs[i].nav_n = n;
+                std::copy(sp.nav.begin(), sp.nav.begin() + n, h_jobs[i].nav);
+                std::copy(sp.csk.begin(), sp.csk.begin() + n, h_jobs[i].csk);
             }
             // Record what the kernel is given, read back from the job (see last_ang0).
             last_ang0[(size_t)sp.p] = h_jobs[i].ang0;

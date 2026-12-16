@@ -87,12 +87,14 @@ struct DespreadJob {
     int d_first = 0;
     /// Streamed data signs on the waveform path (launch_waveform): nav[k] is the sign of the
     /// k-th data symbol from the window's first, applied to the hop's carrier phasor, and symbol
-    /// k + 1 starts at hop nav_edge[k]. nav_n = 0 applies none.
+    /// k + 1 starts at hop nav_edge[k]. nav[k] = 0 masks the symbol: its hops' replica is zero
+    /// in every trial, so they add nothing to the correlations or the energy rows. nav_n = 0
+    /// applies none.
     int nav_n = 0;
     int nav_edge[DESPREAD_NAV_N - 1] = {};
     int8_t nav[DESPREAD_NAV_N] = {};
     /// Code shift keying (QZSS L6), with nav_n: symbol k's code index is advanced by csk[k]
-    /// chips, in [0, code_len).
+    /// chips, in [0, code_len). A masked symbol's shift is not used.
     int16_t csk[DESPREAD_NAV_N] = {};
 };
 
