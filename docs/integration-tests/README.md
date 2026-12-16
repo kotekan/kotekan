@@ -73,6 +73,9 @@ and the Boost `sky_tone_phase` case passed.
 ## Level 4. Planned astronomy tests
 
 These tests are proposals for review. None has a runner entry or validation results yet.
+Level 3 is reserved for RFI excision: the false-flag rate of the spectral kurtosis on
+Gaussian noise, and whether a bright noise-like source is flagged. It has no plan yet.
+
 Use the same build, Jinja templates, generators, readers and Python checks as Levels 1 and 2.
 Each astronomy test runs one X-engine node. Choose its coarse channels for the signal under
 test and keep the number of local slots in each band. Recover the source parameters from the
@@ -82,10 +85,35 @@ written products. T21 also proposes separate receiver tests.
 | --- | --- | --- |
 | [T16. Frequency boundaries](T16-frequency-boundaries.md) | All | Relative gain, phase, delay, arrival time and fluence across changes of resolution |
 | [T17. Pulsars](T17-pulsars.md) | All | Period, profile, polarization and rotation measure from tracking BB voltages |
-| [T18. FRBs](T18-frbs.md) | All | Dispersion measure, arrival time, width and fluence from FRB3 and FRB2 |
+| [T18. FRBs](T18-frbs.md) | All | Dispersion measure, arrival time, width and fluence from FRB3 and FRB2, the incoherent beam and baseband dumps |
 | [T19. H I emission](T19-hi-emission.md) | All | Source structure and line profiles from N2, including fine channels on the pathfinder |
 | [T20. H I absorption](T20-hi-absorption.md) | CHIME | Absorption lines in the hyperfine beams (HFB) |
-| [T21. Long runs](T21-long-runs.md) | All | Continuity at production cadences, sustained rate on the pathfinder and receiver file changes |
+| [T21. Long runs](T21-long-runs.md) | All | Continuity at production cadences, sustained rate on the pathfinder, restarts and receiver file changes |
+| [T22. Calibration closure](T22-calibration-closure.md) | All | Input gains from a calibrator, and the beams and visibilities of a second source with those gains |
+
+### Coverage
+
+The templates under `config/integration-tests` follow the F-engine examples in
+`config/fengine`. The production configs run other sets of stages. On the `chord` branch,
+`config/chord/pathfinder.j2` has no upchannelizer and no FRB beamformer. On `develop`,
+`config/chime/chime_upgrade_2numa.j2` has no BB beams and no HFB. CHORD has no production
+config yet. The table lists the config that runs each path today.
+
+| Science path | Production config | Test |
+| --- | --- | --- |
+| N2 visibilities | Pathfinder, CHIME | T19 |
+| Fine N2 at U=8 | None; [#1980](https://github.com/kotekan/kotekan/pull/1980) adds it to `config/fengine` | T19 |
+| Eigenvectors and gains | Pathfinder, CHIME | T22 |
+| Tracking BB beams | Pathfinder | T17 |
+| Triggered baseband dumps | Pathfinder, CHIME | T18 |
+| Incoherent-beam pulse search | Pathfinder | T18 |
+| FRB beams | CHIME | T18 |
+| HFB | None | T20 |
+| Receivers and writers | Pathfinder, CHIME | T19, T21 |
+
+A test of a path on a telescope whose production config does not run it checks the
+template only. Level 4 leaves out the DTV detector, packet capture and the FRB packets
+of `frbNetworkSend`.
 
 ### Shared setup
 
@@ -105,10 +133,33 @@ written products. T21 also proposes separate receiver tests.
   [#2002](https://github.com/kotekan/kotekan/pull/2002), the tracking changes from
   [#2019](https://github.com/kotekan/kotekan/pull/2019) and the 464-channel pathfinder
   BB kernel used for Level 2.
+- Merge `develop` for `sumBBBeamPower` ([#2018](https://github.com/kotekan/kotekan/pull/2018))
+  and `bufferGains` ([#1849](https://github.com/kotekan/kotekan/pull/1849)). T18 also needs
+  the incoherent-beam search ([#1903](https://github.com/kotekan/kotekan/pull/1903)) and the
+  beam dumps ([#2022](https://github.com/kotekan/kotekan/pull/2022)).
 - Add the second N2 chain to the shared pathfinder template. Select each accumulator by
   output buffer and give both the same time bins and fringe stopping. Extend the common
   N2 reader to handle one file per frame for both streams, including the fine-channel
-  metadata in T19. T21 exercises the production writers separately.
+  metadata in T19. T19 and T21 exercise the production writers.
+- Run with first-stage RFI excision off, as in [T14](T14-n2-noise.md), unless a variant
+  says otherwise. The spectral kurtosis responds to bright pulsed signals. T17, T18 and
+  T20 each add one run with the production excision settings.
+
+### External references
+
+The generator and the Python predictions share one model of the sky and of kotekan's
+conventions. An error in both cancels. [T0](T0-inputs.md) notes that this model ignores
+DUT1, polar motion and diurnal aberration. Three checks do not rely on it.
+
+- **Catalogue position.** T17 computes the apparent direction of a catalogued source with
+  Astropy and Earth orientation data, and gives kotekan the coordinates as an operator would.
+- **Independent input.** T18 repeats one burst with voltages from RadioTelescopeFEngine.jl,
+  as T12 does for noise.
+- **Recorded sky.** On CHIME replay the 20 s voltage dump of B0329+54 from 2026-09-23
+  through `hdf5FileRead`. The pulsar must appear in the FRB2 beam predicted from its
+  catalogue position, at its catalogue period. The sweep within a coarse channel must have
+  the sign of its dispersion measure in the second Nyquist zone. Add a pathfinder dump of
+  a known pulsar when one exists.
 
 ### Acceptance criteria
 
@@ -117,9 +168,14 @@ before fitting the data. Apply the existing rounding bounds from T11–T15 where
 For each family of n statistical comparisons, require every residual to lie within
 `kit.sigma_threshold(n)` standard errors of zero. Estimate errors from independent
 realizations or disjoint blocks longer than the correlation time. Include the covariance
-of measurements that share samples, a source or a noise realization.
+of measurements that share samples, a source or a noise realization. A single burst or
+transit is one realization. Where the error must come from realizations, repeat the run
+with at least eight seeds.
 
 Choose the injected flux and duration before the validation runs. Require the injected
 signal to be detectable at the same threshold and test the corresponding null model on
-control data. Record the flux and all residuals, including failed fits. Verify the
-sensitivity of each check with the deliberate errors described in its test plan.
+control data. Record the flux and all residuals, including failed fits.
+
+Agreement within the errors shows nothing if the errors are large. Each test note states
+deliberate errors and their sizes. Choose the flux and duration so that each of them fails
+at the threshold, and verify that it does.

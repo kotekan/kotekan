@@ -22,7 +22,7 @@ of the two bands. Keep the other slots in their original bands.
 | CHORD and pathfinder | 1749/1750, 2263/2264, 2911/2912 | FRB1 grouping changes within U=64 |
 | CHORD and pathfinder | 3660/3661, 4645/4646, 5984/5985 | PFB factor changes, ending at direct U=1 |
 | Pathfinder | 6655/6656 | Additional U=8 N2 coverage starts at 1300 MHz |
-| CHIME | Adjacent pairs including 512/513 and 955/956 | Descending sky frequencies, eight U=128 channels per FRB1 bin |
+| CHIME | Adjacent pairs including 217/218, 512/513 and 955/956 | Descending sky frequencies, eight U=128 channels per FRB1 bin |
 
 With #1980, split the pathfinder U=1 range at 6656 when choosing channels for T11
 `adjacent` as well. Keep exactly 96 channels at or above 6656 in local slots 368–463.
@@ -53,5 +53,11 @@ Centring all 137 U=1 channels together would put all of them above the cutoff.
 3. Integrate the predicted pulse over each output's spectral and time response.
    Compare arrival-time and spectral-fluence residuals across boundaries using
    [the shared criteria](README.md#acceptance-criteria). Include covariance where
-   adjacent filters overlap. Repeat the analysis after inserting a gain step, a phase
-   jump, a timestamp shift and swapped channel labels, one at a time. Each must fail.
+   adjacent filters overlap.
+4. Repeat the analysis after changing the data on one side of a boundary, one error
+   at a time: a gain step of 1 %, a phase jump of 0.05 rad, a shift by one output
+   sample, and the labels of the two bins at the boundary swapped. Each must fail.
+   [T5](T5-gains.md) already requires FRB1 ratios within 1 %.
+
+The predicted phase of each PFB includes its own window centre and start (T11), so
+a step between bands is an alignment error even though no product carries that phase.

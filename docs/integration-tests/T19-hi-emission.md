@@ -10,6 +10,8 @@ recover a line resolved by the additional U=8 correlator in
 - Station reordering or complex conjugation that reverses the apparent motion of a source.
 - Wrong frequency order, line broadening or a flux error at a coarse-channel boundary.
 - Mismatched time bins, incorrect sample counts or a loss mask applied at the wrong resolution.
+- Cross-polarization products that are conjugated or assigned to the wrong pair.
+- Index maps, weights or conjugation in the production N2 files that differ from the buffers.
 
 ## Input
 
@@ -23,11 +25,16 @@ the coarse-channel width and the opposite frequency order. Keep receiver noise i
 slots. Include neighbouring frequencies in the F-engine response even where the node
 receives only one of the overlapping channels.
 
-Generate independent complex Gaussian fields per sky pixel and polarization. Share a
-pixel's field across feeds and overlapping channels with the appropriate geometric
-delays and beam factors. For the prediction, sum the brightness times the complex fringe
-over the map for each distinct baseline. Check this sum against the analytic case and
-refine the grid until the quadrature error is small compared with the statistical error.
+Build every sky from point components, each an independent complex Gaussian field per
+polarization with its own spectrum. Share a component's field across feeds and overlapping
+channels with the appropriate geometric delays and beam factors. The correlator is linear
+in the sky covariance, so a few components with known spectra test it as well as a
+pixel map does. The generator's cost grows with components × inputs × channels. Put the
+components only in the channels of the table, and state their number and the generation
+time per frame in the test note. For the prediction, sum the brightness times the complex
+fringe over the components for each distinct baseline. For the Gaussian of the analytic
+case use Gauss–Hermite nodes, and add nodes until the quadrature error is small compared
+with the statistical error.
 
 ## Variants
 
@@ -48,19 +55,27 @@ and non-parallel baselines, including those that resolve out the source. Fit the
 centroid, size and orientation jointly. Include receiver noise in autocorrelations and
 check that cross-polarization products have zero mean.
 
+Repeat with a point source that has [T17](T17-pulsars.md)'s polarization ellipse and no
+Faraday rotation. The cross-polarization products must then hold the predicted complex
+`X conj(Y)` on every baseline, with the sign of its imaginary part.
+
 ### Drifting sky
 
 Enable fringe stopping. Observe two short intervals centred 60 s before and after
 transit by setting the start times independently. Use a fixed seed and a single H I
-brightness scale per cube. Add a smooth continuum. Repeat with the continuum alone,
+brightness scale per sky. Add a smooth continuum. Repeat with the continuum alone,
 keeping its noise realization and the receiver noise fixed between the paired runs.
+The int4 rounding does not cancel in the difference of a pair. Use the pair to show
+the line, and take the errors from eight seeds.
 
-- **Redshifted emission.** Near 600 MHz (redshift 1.37) use the same intensity cube
-  on all three telescopes. Generate a lognormal field with Gaussian correlations in
-  log intensity, with widths of 0.2° and 0.5 MHz (one standard deviation). Fit the
-  predicted visibility amplitude after continuum subtraction. Compare correlations
-  between frequency planes as a function of their separation. Check the continuum
-  control for a false detection. See the [CHIME 21 cm measurements](https://arxiv.org/abs/2202.01242).
+- **Redshifted emission.** Near 600 MHz (redshift 1.37) use the same sky on all three
+  telescopes: 16 point components within 2° of the transit point, each with a Gaussian
+  line of 0.5 MHz (one standard deviation) at a centre between 597 and 603 MHz. Fit
+  the amplitude of the predicted visibilities after continuum subtraction, and the
+  centre and width of each line. Check the continuum control for a false detection.
+  A statistical detection of a random field, as in the
+  [CHIME 21 cm measurements](https://arxiv.org/abs/2202.01242), would test the analysis
+  more than the correlator and is left out.
 - **Galactic emission.** Use a cloud with a velocity gradient from −10 to +10 km/s
   and a local line FWHM of 12 km/s. Add a spatially offset component at +40 km/s
   with a 30 km/s FWHM. Use topocentric radio velocities about the
@@ -105,8 +120,15 @@ with one scale for both bins and line positions.
    and fitted parameters. Include covariance between redundant baselines and between
    streams. Reject conjugated visibilities, swapped frequency planes, a missing edge
    channel and a one-frame shift of the fine data.
-3. Disable RFI excision and repeat a short run with T14's packet loss across a frame
+3. Repeat a short run with T14's packet loss across a frame
    boundary. Predict the fine-channel mask from the PFB support. Check valid, lost
    and flagged FPGA ticks and the usable variance pairs for `EvenOddPosDef`. Use
    N = `n_valid_fpga_ticks` / U for T14's mean N / weight check. A clean short bin
    on the pathfinder has 65536 ticks and 8192 samples per fine channel.
+4. Write one analytic run on the pathfinder through `hdf5N2Write` as well, with the
+   rounding, bitshuffle and LZ4 settings of `config/chord/recv.j2`. Read it with the
+   common reader. The frequency, input and product maps, the conjugation, the time
+   axis, the flags and `frames_added` must equal those of the test writer. Visibilities
+   and weights must agree within `err_sq_lim` and `weight_fixed_precision`. On CHIME
+   pass the same frames through `n2FrameToVisFrame` and check the product order and
+   conjugation of its output.

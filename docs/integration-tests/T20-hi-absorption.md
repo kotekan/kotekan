@@ -13,10 +13,14 @@ the resulting spectrum to measure line positions, widths and optical depths.
 ## Input
 
 Include coarse channels 953–956 in the node's 16 channels. Use the shared U=128 PFB
-from [T16](T16-frequency-boundaries.md). The HFB spacing is 3.05176 kHz. Let the
-source drift across fixed beams using the sky motion from [T15](T15-fringe-stop.md).
+from [T16](T16-frequency-boundaries.md). The HFB spacing is 3.05176 kHz. Move the
+source with the sky as in [T15](T15-fringe-stop.md). At that rate it crosses only a
+small part of a beam in a short run. Observe five short intervals instead, with start
+times that put the source at the beam centre, at both half-power points and midway to
+both neighbouring beams, as [T19](T19-hi-emission.md) does around transit.
 Increase the continuum flux to measure the profile in a short run and check for
-clipping with [T12](T12-loading.md).
+clipping with [T12](T12-loading.md). `chime_upgrade_2numa.j2` has no HFB, so this
+test checks the template's HFB chain.
 
 Use the two Gaussian optical-depth components towards NVSS J164725+375218 from
 [Amiri et al., Table 1](https://doi.org/10.3847/1538-4357/ae3de7).
@@ -55,5 +59,9 @@ same continuum, pointing and noise realization for each comparison.
    (the frequency integral of 1 − exp(−τ)) and SNR with the predictions using
    the [shared criteria](README.md#acceptance-criteria). Check the change in
    centroid and conservation of fitted line area across both edges. Repeat the
-   analysis with the two edge channels interchanged and with a gain step in one
-   coarse channel. Both errors must be detected.
+   analysis with the two edge channels interchanged and with a gain step of 1 % in
+   one coarse channel. Both errors must be detected. The fitted line parameters must
+   agree between the five intervals.
+4. Repeat the two-component run at the beam centre with the production RFI excision.
+   Report the fraction of flagged samples in and next to the line channels, and the
+   change in the fitted depths.
