@@ -72,7 +72,8 @@ and the Boost `sky_tone_phase` case passed.
 
 ## Level 4. Planned astronomy tests
 
-These tests are proposals for review. None has a runner entry or validation results yet.
+These tests are proposals for review. The T0 pulse variants and T16 `tones` have runner
+entries; the other tests have none yet.
 Level 3 is reserved for RFI excision: the false-flag rate of the spectral kurtosis on
 Gaussian noise, and whether a bright noise-like source is flagged. It has no plan yet.
 
@@ -91,6 +92,21 @@ written products. T21 also proposes separate receiver tests.
 | [T21. Long runs](T21-long-runs.md) | All | Continuity at production cadences, sustained rate on the pathfinder, restarts and receiver file changes |
 | [T22. Calibration closure](T22-calibration-closure.md) | All | Input gains from a calibrator, and the beams and visibilities of a second source with those gains |
 | [T23. Sky structure and foregrounds](T23-sky-structure.md) | All | Extended-source visibilities and weak H I emission against a bright continuum |
+
+### 2026-12-16
+
+Ran the pathfinder on cx67 (A40) with a Release CUDA build of #2030 with the pulse generator,
+over the Level 2 production changes (#1968, #1976, #2002, #2019 and the 464-channel BB
+kernel). #1980 is not merged, so the U=8 N2 chain was left out.
+
+- [T0](T0-inputs.md) `pulse`: peak bin 13.604 LSB² (model 13.595), 433 values within 4.52σ,
+  covariances of 120 dish pairs within 3.0σ. `pulse_dm`: χ²/dof 1.017 over 2048 bins, all
+  within 4.84σ; arrival centroids 3.142, 2.000, 0.863 and 0.157 frames in channels 768–771.
+  All three deliberate errors fail.
+- [T11](T11-upchan-response.md) `adjacent` passes unchanged.
+- [T16](T16-frequency-boundaries.md) `tones`: five boundaries in the upchannelizers, gain
+  ratios within 0.25 % (errors 0.14 %), phase steps at most 0.002 rad, residual delay
+  0.0002 ± 0.0002 ns. All four deliberate errors fail.
 
 ### Coverage
 

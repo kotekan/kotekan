@@ -1,6 +1,8 @@
 # T16. Frequency boundaries
 
-**Planned.** Compare the response on both sides of each change in spectral resolution.
+**`tones` implemented** (python/integration-tests/check_boundaries.py) for the boundaries
+where both channels pass through an upchannelizer; the N2 and pulse checks are planned.
+Compare the response on both sides of each change in spectral resolution.
 [T11](T11-upchan-response.md) checks adjacent coarse channels within a band. T16 uses the
 same predictions to look for a discontinuity between bands. Use one flux scale and one
 FPGA time origin across the band. A separate fit in each band could hide the error.
