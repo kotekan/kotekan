@@ -1305,6 +1305,13 @@ l5i_symbols:
     symbol_records: 10
     offset_deg: 90
     out_buf: l5i_navsym_buf
+    # Period boundaries from each record's code phase (GPS_L5_I_NH's 102300 chips, 10 ms: one symbol), as gw_symbols (12-16):
+    # counted from the records' head energy, every boundary the code Doppler carried across a
+    # record edge (no head split in a record's first hop) read as a missed period and ended the
+    # stream, one satellite every 1000 f_c / |f_D| / 1e6 s (~9 min at 2 kHz).
+    period_chips: 102300.0
+    chip_rate: 10.23e6
+    carrier_hz: 1176.45e6
 
 e5a_assemble:
     kotekan_stage: GnssGpuRecordAssemble
@@ -1338,6 +1345,13 @@ e5ai_symbols:
     symbol_records: 20
     offset_deg: 90
     out_buf: e5ai_navsym_buf
+    # Period boundaries from each record's code phase (GAL_E5A_I_CS's 204600 chips, 20 ms: one F/NAV symbol), as gw_symbols (12-16):
+    # counted from the records' head energy, every boundary the code Doppler carried across a
+    # record edge (no head split in a record's first hop) read as a missed period and ended the
+    # stream, one satellite every 1000 f_c / |f_D| / 1e6 s (~9 min at 2 kHz).
+    period_chips: 204600.0
+    chip_rate: 10.23e6
+    carrier_hz: 1176.45e6
 
 b2a_assemble:
     kotekan_stage: GnssGpuRecordAssemble
@@ -1371,6 +1385,13 @@ b2ad_symbols:
     symbol_records: 5
     offset_deg: 90
     out_buf: b2ad_navsym_buf
+    # Period boundaries from each record's code phase (BDS_B2A_D_CS's 51150 chips, 5 ms: one B-CNAV2 symbol), as gw_symbols (12-16):
+    # counted from the records' head energy, every boundary the code Doppler carried across a
+    # record edge (no head split in a record's first hop) read as a missed period and ended the
+    # stream, one satellite every 1000 f_c / |f_D| / 1e6 s (~9 min at 2 kHz).
+    period_chips: 51150.0
+    chip_rate: 10.23e6
+    carrier_hz: 1176.45e6
 
 gw_assemble:
     kotekan_stage: GnssGpuRecordAssemble
@@ -1866,6 +1887,13 @@ b3id_symbols:
     n_prn: 32
     symbol_records: 20
     out_buf: b3id_navsym_buf
+    # Period boundaries from each record's code phase (BDS_B3I_NH's 204600 chips, 20 ms: one D1 symbol), as gw_symbols (12-16):
+    # counted from the records' head energy, every boundary the code Doppler carried across a
+    # record edge (no head split in a record's first hop) read as a missed period and ended the
+    # stream, one satellite every 1000 f_c / |f_D| / 1e6 s (~9 min at 2 kHz).
+    period_chips: 204600.0
+    chip_rate: 10.23e6
+    carrier_hz: 1268.52e6
 
 # B2b-I has no pilot: its symbols are decided as GuoWang's are, against the squared periods, for
 # the nav-symbol feed (the combiner's bit_export above feeds the B-CNAV3 decoder).
@@ -1875,6 +1903,13 @@ b2bi_symbols:
     n_prn: 34
     symbol_records: 1
     out_buf: b2bi_navsym_buf
+    # Period boundaries from each record's code phase (BDS_B2B_I's 10230-chip, 1 ms code), as gw_symbols (12-16):
+    # counted from the records' head energy, every boundary the code Doppler carried across a
+    # record edge (no head split in a record's first hop) read as a missed period and ended the
+    # stream, one satellite every 1000 f_c / |f_D| / 1e6 s (~9 min at 2 kHz).
+    period_chips: 10230.0
+    chip_rate: 10.23e6
+    carrier_hz: 1207.14e6
 
 # ---- Telemetry ----
 # Every chain's records as a CHORD node ships them (GnssTelemPack), gathered in this instance
