@@ -1392,3 +1392,183 @@ def source_visibility(config, source, dishes=None, lag=0):
     w = pol[:, None] * on  # [P, D']
     vis *= 2 * source["snr"] * gen["noise_rms"] ** 2 / power
     return vis[:, None, :, None, :] * w[None, :, :, None, None] * w[None, None, None]
+
+
+# The dispersion constant of basebandApiManager (lib/core/basebandApiManager.hpp), in
+# Hz² s / (pc cm⁻³)
+K_DM = (
+    1.6021766208e-19**2
+    / 2
+    / math.pi
+    / 4
+    / math.pi
+    / 8.854187817620389e-12
+    / 9.10938356e-31
+    / C0
+    * (3.0856775813057292e16 / 1e-6)
+)
+PULSE_MARGIN = 2048  # testSkySignal's samples beyond the residual delays of a pulse
+PULSE_REFERENCE_FREQUENCY = 715e6  # the default `reference_frequency` of a pulse [Hz]
+
+
+def dispersion_delay(config, pulse, nu):
+    """The dispersion delay (coarse samples) of `pulse` (an entry of `pulses`) at sky
+    frequencies `nu` (Hz): K_DM dm (ν⁻² - ν_ref⁻²) times the sample rate."""
+    ref = pulse.get("reference_frequency", PULSE_REFERENCE_FREQUENCY)
+    nu = np.asarray(nu, dtype=float)
+    return K_DM * pulse.get("dm", 0) * (nu**-2 - ref**-2) * channel_width(config)
+
+
+def pulse_blocks(config):
+    """testSkySignal's overlap-save blocks for the pulses: (samples discarded before the valid
+    outputs, after them, block size N_p), from the largest residual dispersion delays within a
+    line over all pulses and configured channels (with their aliases)."""
+    gen = config["generate_voltage"]
+    lines = np.add.outer(value(config, "frequency_channels"), np.arange(-2, 3)).ravel()
+    if fengine_shape(config) is None:
+        lines = np.asarray(value(config, "frequency_channels"))
+    before = after = 0.0
+    for pulse in gen["pulses"]:
+        centre = dispersion_delay(config, pulse, sky_frequency(config, lines))
+        for x in (-0.5, 0.5):
+            residual = dispersion_delay(config, pulse, sky_frequency(config, lines, x))
+            residual = residual - centre
+            before = max(before, residual.max())
+            after = max(after, (-residual).max())
+    before = math.ceil(before) + PULSE_MARGIN
+    after = math.ceil(after) + PULSE_MARGIN
+    size = 4096
+    while size < 2 * (before + after):
+        size *= 2
+    return before, after, gen.get("pulse_block_size", size)
+
+
+def fengine_response_grid(shape, size, lines):
+    """H(δ_k + j) [J, size] of the PFB `shape` (`fengine_response`) on the bins δ_k of a block
+    of `size` (in [-1/2, 1/2), FFT order) for the lines j in `lines`, by the chirp-z transform:
+    x = m / size, H(x) = Re Σ_r h[r] W^{r m} W^{-m (L-1)/2} / Σ_r h[r], W = exp(2πi / (N size)),
+    with r m = (r² + m² - (m - r)²) / 2 (Bluestein). The exponents are reduced exactly."""
+    h, num_chan = shape
+    h = np.asarray(h, dtype=np.float64)
+    length = len(h)
+    period = 2 * num_chan * size  # W^{k/2} = exp(iπ k / (N size)) repeats after this
+    lines = list(lines)
+    m0 = (min(lines) * size) - size // 2
+    num = (max(lines) - min(lines) + 1) * size
+
+    def w_half(k):
+        """W^{k/2} for integers k."""
+        return np.exp(1j * np.pi * (np.asarray(k, dtype=np.int64) % period) / (num_chan * size))
+
+    r = np.arange(length, dtype=np.int64)
+    n = np.arange(num, dtype=np.int64)
+    a = h * w_half(2 * ((r * (m0 % period)) % period))  # h[r] W^{r m0}
+    b = a * w_half(r * r)
+    k = np.arange(-(length - 1), num, dtype=np.int64)
+    c = w_half(-(k * k))
+    fft_len = 1 << (len(b) + len(c) - 2).bit_length()
+    conv = np.fft.ifft(np.fft.fft(b, fft_len) * np.fft.fft(c, fft_len))
+    x = w_half(n * n) * conv[length - 1 : length - 1 + num]  # Σ_r h[r] W^{r (m0 + n)}
+    m = m0 + n
+    centre = w_half(-((m % period) * (length - 1)))  # W^{-m (L-1)/2}
+    response = (x * centre).real / h.sum()
+    # Rows by line, columns in FFT order of δ_k
+    rows = response.reshape(len(lines), size)
+    return np.roll(rows, -(size // 2), axis=1)
+
+
+def pulse_filters(config, pulse, channel, chirp=True):
+    """The lines |j| <= 2 (j = 0 only without the channel shape) of `pulse` in coarse `channel`,
+    as testSkySignal filters them: the integer delay k_j (samples) applied to the emitted
+    samples of line channel + j, and the response R_j[k] [J, N_p] on the bins δ_k of a block,
+
+        H(δ_k + j) exp(-i Φ(δ_k) - 2πi δ_k ε_j),   Φ(δ) = 2π z_s K_DM dm (-x² / (ν_c² (ν_c + x))),
+
+    with x = δ Δν (negative in even zones), ν_c the line centre and ε_j the fractional delay. Its
+    impulse response is g_j[m] = Σ_k R_j[k] exp(2πi δ_k m) / N_p (`pulse_impulse`). Without
+    the geometric delay of the dishes. With `chirp` false, Φ is left out (a deliberate error)."""
+    shape = fengine_shape(config)
+    _, _, size = pulse_blocks(config)
+    k = np.arange(size)
+    delta = np.where(k < size // 2, k, k - size) / size
+    zone = 1 if config["telescope"].get("nyquist_zone", 1) % 2 else -1
+    lines = range(-2, 3) if shape else [0]
+    grid = None if shape is None else fengine_response_grid(shape, size, lines)
+    shifts, responses = [], []
+    for i, j in enumerate(lines):
+        nu_c = float(sky_frequency(config, channel + j))
+        delay = float(dispersion_delay(config, pulse, nu_c))
+        shift = int(np.rint(delay))  # llround for |delay| < 2^52; ties do not occur
+        x = delta * zone * channel_width(config)
+        phi = (
+            2
+            * math.pi
+            * zone
+            * K_DM
+            * pulse.get("dm", 0)
+            * (-(x**2) / (nu_c**2 * (nu_c + x)))
+        )
+        h = 1.0 if shape is None else grid[i]
+        h = np.asarray(h, dtype=np.float32).astype(float)
+        phase = -2 * np.pi * delta * (delay - shift) - (phi if chirp else 0)
+        responses.append(h * np.exp(1j * phase))
+        shifts.append(shift)
+    return np.array(shifts), np.array(responses)
+
+
+def pulse_impulse(response):
+    """The impulse responses g_j[m] [J, N_p] of the responses R_j[k] of `pulse_filters`, at the
+    lags m = 0, 1, ..., N_p - 1 (lags from N_p / 2 on stand for m - N_p)."""
+    return np.fft.ifft(response, axis=-1)
+
+
+def pulse_amplitude(config, pulse):
+    """The rms a (per component) of the emitted samples of `pulse` at its peak: σ sqrt(snr / P)
+    with P = Σ_j Σ_k H(δ_k + j)² / N_p, as testSkySignal scales it."""
+    shape = fengine_shape(config)
+    _, _, size = pulse_blocks(config)
+    if shape is None:
+        power = 1.0
+    else:
+        grid = fengine_response_grid(shape, size, range(-2, 3))
+        power = (grid.astype(np.float32).astype(float) ** 2).sum() / size
+    return config["generate_voltage"]["noise_rms"] * math.sqrt(pulse["snr"] / power)
+
+
+def pulse_envelope(pulse, seqs):
+    """The intensity I(s - s_p) = exp(-4 ln 2 ((s - s_p) / fwhm)²) of `pulse` at emitted FPGA
+    samples `seqs`, zero beyond 4 fwhm as in testSkySignal."""
+    u = np.asarray(seqs, dtype=float) - pulse["peak_seq"]
+    reach = math.ceil(4 * pulse["fwhm_samples"])
+    return np.where(
+        np.abs(u) > reach,
+        0.0,
+        np.exp(-4 * math.log(2) * (u / pulse["fwhm_samples"]) ** 2),
+    )
+
+
+def pulse_power(config, pulse, channel, seqs, response=None, chirp=True):
+    """The expected power per component (LSB²) of `pulse` in coarse `channel` at the FPGA samples
+    `seqs` (consecutive) of an input with polarization weight 1, before int4 rounding and without
+    the receiver noise: a² Σ_j Σ_m |g_j[m]|² I(s - m - k_j), with a from `pulse_amplitude` and
+    g_j, k_j from `pulse_filters` (and its `chirp`). `response` [N_p] multiplies every R_j."""
+    shifts, filters = pulse_filters(config, pulse, channel, chirp)
+    if response is not None:
+        filters = filters * response
+    g2 = np.abs(pulse_impulse(filters)) ** 2  # [J, N_p]
+    size = g2.shape[1]
+    half = size // 2
+    # Lags -N_p/2 .. N_p/2 - 1, in order
+    g2 = np.roll(g2, half, axis=1)
+    seqs = np.asarray(seqs)
+    first = int(seqs[0])
+    power = np.zeros(len(seqs))
+    for shift, kernel in zip(shifts, g2):
+        # I at the emitted samples first - shift - (N_p/2 - 1) ... last - shift + N_p/2
+        emitted = np.arange(first - shift - half + 1, int(seqs[-1]) - shift + half + 1)
+        envelope = pulse_envelope(pulse, emitted)
+        # The valid part of the linear convolution, by FFT
+        n = 1 << (len(envelope) + size - 2).bit_length()
+        conv = np.fft.irfft(np.fft.rfft(envelope, n) * np.fft.rfft(kernel, n), n)
+        power += conv[size - 1 : size - 1 + len(seqs)]
+    return pulse_amplitude(config, pulse) ** 2 * power

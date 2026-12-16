@@ -508,3 +508,103 @@ BOOST_AUTO_TEST_CASE(sky_tone_phase) {
         }
     }
 }
+
+#ifdef WITH_FFTW
+namespace {
+constexpr int pulse_num_times = 8192, pulse_num_frames = 6, pulse_num_dishes = 2,
+              pulse_num_pols = 2;
+const std::vector<int> pulse_channels = {768, 769};
+constexpr std::ptrdiff_t pulse_num_elements = 2 * pulse_num_pols * pulse_num_dishes;
+// 1024 channels of the pathfinder width, so that the channel response is cheap
+constexpr int pulse_num_chan = 1024;
+constexpr double pulse_width = 3.2e9 / 16384; // channel width [Hz]
+constexpr std::int64_t pulse_peak = 24000;
+
+// The voltages of all frames, with a pulse of `snr` and the overlap-save block `block` (0: the
+// default); with `split`, frame 2 is filled in two parts
+std::vector<kotekan::int4x2_swapped_withoffset_t> pulse_voltages(const double snr, const int block,
+                                                                 const bool split) {
+    json data = json::parse(default_tel_config_str);
+    data["adc_frequency"] = pulse_num_chan * pulse_width;
+    data["num_samples_per_frame"] = pulse_num_chan;
+    data["noise_rms"] = 2.0;
+    data["noise_period_frames"] = 0;
+    data["fengine_num_taps"] = 4;
+    if (block > 0)
+        data["pulse_block_size"] = block;
+    data["pulses"] = json::array({{{"snr", snr},
+                                   {"direction", {0.2, 0.1}},
+                                   {"peak_seq", pulse_peak},
+                                   {"fwhm_samples", 781},
+                                   {"dm", 100},
+                                   {"reference_frequency", 768 * pulse_width}}});
+    auto& tel = data["telescope"];
+    tel["dish_separation_x_m"] = 6.3;
+    tel["dish_separation_y_m"] = 8.5;
+    for (int d = 0; d < pulse_num_dishes; ++d)
+        tel["dish_inputs"].push_back({{"dish_idx", d},
+                                      {"grid_x_idx", d},
+                                      {"grid_y_idx", 0},
+                                      {"type", "ArrayDish"},
+                                      {"feed_pos_disp_m", {0., 0., 0.}}});
+    Config config;
+    config.update_config(data);
+    testSkySignal sky(config, "/", pulse_num_times, pulse_channels, pulse_num_pols,
+                      pulse_num_dishes);
+    std::vector<kotekan::int4x2_swapped_withoffset_t> voltage(
+        std::size_t(pulse_num_frames) * pulse_num_times * pulse_num_elements);
+    for (int n = 0; n < pulse_num_frames; ++n) {
+        auto* const frame = &voltage[std::size_t(n) * pulse_num_times * pulse_num_elements];
+        if (split && n == 2) {
+            sky.fill(frame, n * pulse_num_times, 0, 3000, false);
+            sky.fill(frame, n * pulse_num_times, 3000, pulse_num_times, false);
+        } else {
+            sky.fill(frame, n * pulse_num_times, 0, pulse_num_times, false);
+        }
+    }
+    return voltage;
+}
+
+std::complex<double> voltage_value(const kotekan::int4x2_swapped_withoffset_t v) {
+    return std::complex<double>(v[1], v[0]); // the arguments are (imaginary, real)
+}
+} // namespace
+
+// A dispersed pulse does not depend on the overlap-save blocks or on how the rows of a frame are
+// filled, and arrives at the dispersion delay of each channel.
+BOOST_AUTO_TEST_CASE(sky_pulse_blocks) {
+    BOOST_CHECK_CLOSE(testSkySignal::K_DM, 4.148808e15, 1e-4); // [Hz^2 s / (pc cm^-3)]
+    const auto pulse = pulse_voltages(1.0, 0, false);
+    const auto other = pulse_voltages(1.0, 65536, true);
+    const auto noise = pulse_voltages(0.0, 0, false);
+    double diff = 0, signal = 0;
+    std::vector<double> sum_t(pulse_channels.size(), 0), sum(pulse_channels.size(), 0);
+    for (std::size_t i = 0; i < pulse.size(); ++i) {
+        diff += std::norm(voltage_value(pulse[i]) - voltage_value(other[i]));
+        const double p = std::norm(voltage_value(pulse[i]) - voltage_value(noise[i]));
+        signal += p;
+        const std::size_t f = i % pulse_num_elements / (pulse_num_pols * pulse_num_dishes);
+        sum_t[f] += p * double(i / pulse_num_elements);
+        sum[f] += p;
+    }
+    BOOST_TEST_MESSAGE(fmt::format("pulse rms {:.3f}, block difference rms {:.3f}",
+                                   std::sqrt(signal / pulse.size()),
+                                   std::sqrt(diff / pulse.size())));
+    // The blocks differ only in the truncated tails of the band edges (about 1e-4 of the power),
+    // which change the rounding of a few samples; a wrong block boundary differs by about the
+    // pulse itself
+    BOOST_CHECK(diff < 0.1 * signal);
+
+    // The arrival time in each channel: the reference channel at the peak, the next one earlier
+    // by the delay between the channel centres (to a fraction of the width)
+    for (std::size_t f = 0; f < pulse_channels.size(); ++f) {
+        const double nu = pulse_channels[f] * pulse_width, nu_ref = pulse_channels[0] * pulse_width;
+        const double expected =
+            pulse_peak
+            + testSkySignal::K_DM * 100 * (1 / (nu * nu) - 1 / (nu_ref * nu_ref)) * pulse_width;
+        BOOST_TEST_MESSAGE(fmt::format("channel {:d}: arrival {:.1f}, expected {:.1f}",
+                                       pulse_channels[f], sum_t[f] / sum[f], expected));
+        BOOST_CHECK(std::abs(sum_t[f] / sum[f] - expected) < 100);
+    }
+}
+#endif

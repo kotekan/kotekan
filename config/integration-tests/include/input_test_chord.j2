@@ -35,6 +35,9 @@
 #                   lib/testing/testSkySignal.hpp
 #     noise_sources for input_kind `sky`: correlated noise sources (default: none), see
 #                   lib/testing/testSkySignal.hpp
+#     pulses, pulse_block_size
+#                   for input_kind `sky`: pulsed, dispersed noise sources (default: none), see
+#                   lib/testing/testSkySignal.hpp
 #     pl_box_begin, pl_box_end
 #                   lost FPGA samples (default: none)
 #     loss_rate, loss_seed, loss_boxes
@@ -125,6 +128,12 @@ generate_voltage:
 {% endif %}
 {% if noise_sources is defined %}
     noise_sources: {{ noise_sources | tojson }}
+{% endif %}
+{% if pulses is defined %}
+    pulses: {{ pulses | tojson }}
+{% endif %}
+{% if pulse_block_size is defined %}
+    pulse_block_size: {{ pulse_block_size }}
 {% endif %}
 {% if active_inputs is defined %}
     active_inputs: {{ active_inputs | tojson }}
