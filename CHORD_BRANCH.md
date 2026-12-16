@@ -2,14 +2,13 @@
 
 This file exists only on the `chord` branch. It lists how `chord` differs from `develop`. See the "chord branch" section of AGENTS.md for the workflow.
 
-Base: `develop` at `7f77e6f9b`.
+Base: `develop` at `082298040`.
 
 ## Open PRs carried in chord
 
 | PR | Branch | Head in chord | In chord since | Head since | Subject |
 |---|---|---|---|---|---|
 | #1848 | `jbm/n2-switch-per-freq` | `08e06079d` | 2026-11-05 | 2026-12-15 | hdf5N2Write: record fringestop and second-stage RFI switches per frequency |
-| #1849 | `jbm/n2-gains` | `29fcb40cf` | 2026-11-05 | 2026-12-15 | bufferGains: buffer posted calibration gains; N2Accumulate records them |
 | #1903 | `jbm/incoherent-search` | `8c8b798a8` | 2026-11-17 | 2026-12-09 | Incoherent-beam pulse search: IncoherentBeamPower and IncoherentBeamSearch |
 | #1979 | `jbm/pathfinder-464` | `89744c18d` | 2026-12-01 | 2026-12-02 | Pathfinder kernels for 464 frequencies, with the upchannelization schedule applied to 150 to 1600 MHz. #1979 merged into `eschnett-claude/frb-upchan-fds` (#1976) as `803544608`, not into `develop`; `chord` keeps our regeneration until #1976 merges. The upchan kernels were regenerated with #1987's `upchan.jl` in the merge of `develop` `4396c7942`, and the baseband beamformer kernel with `develop`'s `bb.jl` in the merges of `728e22560` (#2010) and `bd8612a78` (#2013 with #2020: int8 beams, 7 blocks per SM); `verify_baseband_beam_power.j2` has 464 frequencies |
 | #2019 | `jbm/bb-fixed-pointing` | `b2356c958` | 2026-12-11 | 2026-12-12 | setBBBeams: a tracking beam can have a fixed pointing (`az_deg`, `el_deg`); choco's tracking job sends them |
