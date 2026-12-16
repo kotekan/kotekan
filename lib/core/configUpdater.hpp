@@ -10,6 +10,7 @@
 #include <functional> // for function
 #include <map>        // for map, multimap
 #include <string>     // for string
+#include <utility>    // for pair
 #include <vector>     // for vector
 
 namespace kotekan {
@@ -165,6 +166,26 @@ public:
      */
     void subscribe(const std::string& name, std::function<bool(nlohmann::json&)> callback);
 
+    /// A validator's verdict on a POSTed update: @c HTTP_RESPONSE::OK accepts it; any other
+    /// status rejects it with the given reason.
+    using validation = std::pair<HTTP_RESPONSE, std::string>;
+
+    /**
+     * @brief Subscribe to an updatable block, checking each POST before it is applied.
+     *
+     * On a POST, the validators of all subscribers of the endpoint run before any callback.
+     * If one rejects the update, the POST is answered with its status and reason, no callback
+     * runs, and the config keeps the last accepted values. A callback must then not fail on an
+     * update its validator accepted. The initial value is passed to the callback without
+     * validation.
+     *
+     * @param name       Name of the dynamic attribute.
+     * @param callback   Callback function for attribute updates.
+     * @param validator  Checks a POSTed update.
+     */
+    void subscribe(const std::string& name, std::function<bool(nlohmann::json&)> callback,
+                   std::function<validation(const nlohmann::json&)> validator);
+
     /// This should be called by restServer
     void rest_callback(connectionInstance& con, nlohmann::json& json);
 
@@ -185,6 +206,9 @@ private:
     /// mmap of all subscriber callback functions for the registered dynamic
     /// attributes
     std::multimap<std::string, std::function<bool(nlohmann::json&)>> _callbacks;
+
+    /// Validators of POSTed updates, by endpoint
+    std::multimap<std::string, std::function<validation(const nlohmann::json&)>> _validators;
 
     /// Initial values found in config yaml file
     std::map<std::string, nlohmann::json> _init_values;
