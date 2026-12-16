@@ -554,8 +554,13 @@ uncompressed.
    * - ``rfi_only_fpga_count``
      - (:math:`N_f`, :math:`N_t`)
      - uint64
-     - FPGA ticks excised by RFI only (excluding ticks also lost to packet
-       loss).
+     - Received FPGA ticks excised for RFI: in pairs the RFI frame mask skips,
+       and SK-flagged ticks of the pairs that mask and the DTV gate keep.
+       ``N2Accumulate`` gives each tick one term, in this order: packet loss,
+       RFI frame mask, the optional DTV gate, SK mask, valid. Received ticks
+       of pairs the DTV gate skips are in no dataset:
+       ``frame_length_fpga_ticks`` = ``valid_fpga_count`` +
+       ``rfi_only_fpga_count`` + ``pl_fpga_count`` + DTV only.
    * - ``pl_fpga_count``
      - (:math:`N_f`, :math:`N_t`)
      - uint64
@@ -681,7 +686,8 @@ verifies consistency, within ns-level tolerance, as frames arrive).
        one the node's system clock has passed, applies from the next whole 5 s
        at least 1 s ahead in both. N2Accumulate
        reads the switch only when ``dtv_mask_enabled_updatable_config`` is set;
-       otherwise this is 0.0.
+       otherwise this is 0.0. It is a fraction of time, not of excised data,
+       and overlaps every term of the ``rfi_only_fpga_count`` sum.
    * - ``fringestop_enabled``
      - bool
      - Whether fringestopping was enabled for this bin. Only ``ArrayDish``
