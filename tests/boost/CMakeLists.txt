@@ -26,6 +26,10 @@ target_link_libraries(test_synchronized_queue PRIVATE pthread kotekan_libs kotek
 add_executable(test_modulo test_modulo.cpp)
 target_link_libraries(test_modulo PRIVATE libexternal kotekan_libs kotekan_utils kotekan_core)
 
+# logBuffer: the line ring behind /logs
+add_executable(test_log_buffer test_log_buffer.cpp)
+target_link_libraries(test_log_buffer PRIVATE libexternal kotekan_libs kotekan_utils kotekan_core)
+
 # test_cuda_stream_assignment - stream-by-role and the pipeline's lock order. The functions under
 # test are header-only and call no CUDA, so this runs in the CPU-only builds; lib/gpu is named
 # explicitly because gpuCommand.hpp (for gpuCommandType) is only on an include path via kotekan_gpu,
@@ -374,6 +378,33 @@ endif()
 target_include_directories(test_N2Subset PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
                                                  ${KOTEKAN_SOURCE_DIR}/lib/utils)
 
+# test_N2Accumulate - tests for N2Accumulate stage
+add_executable(test_N2Accumulate test_N2Accumulate.cpp)
+if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+    target_link_libraries(
+        test_N2Accumulate
+        PRIVATE libexternal
+                kotekan_stages
+                kotekan_libs
+                kotekan_utils
+                kotekan_core
+                -Wl,-all_load
+                kotekan_metadata)
+else()
+    target_link_libraries(
+        test_N2Accumulate
+        PRIVATE libexternal
+                kotekan_stages
+                kotekan_libs
+                kotekan_utils
+                kotekan_core
+                -Wl,--whole-archive
+                kotekan_metadata
+                -Wl,--no-whole-archive)
+endif()
+target_include_directories(test_N2Accumulate PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
+                                                     ${KOTEKAN_SOURCE_DIR}/lib/utils)
+
 # test_N2AutoSpectrum - tests for N2AutoSpectrum stage
 add_executable(test_N2AutoSpectrum test_N2AutoSpectrum.cpp)
 if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
@@ -455,6 +486,33 @@ endif()
 target_include_directories(test_bufferBadInputs PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
                                                         ${KOTEKAN_SOURCE_DIR}/lib/utils)
 
+# test_bufferGains - tests for bufferGains stage
+add_executable(test_bufferGains test_bufferGains.cpp)
+if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+    target_link_libraries(
+        test_bufferGains
+        PRIVATE libexternal
+                kotekan_stages
+                kotekan_libs
+                kotekan_utils
+                kotekan_core
+                -Wl,-all_load
+                kotekan_metadata)
+else()
+    target_link_libraries(
+        test_bufferGains
+        PRIVATE libexternal
+                kotekan_stages
+                kotekan_libs
+                kotekan_utils
+                kotekan_core
+                -Wl,--whole-archive
+                kotekan_metadata
+                -Wl,--no-whole-archive)
+endif()
+target_include_directories(test_bufferGains PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
+                                                    ${KOTEKAN_SOURCE_DIR}/lib/utils)
+
 # test_basebandReadout - tests for the basebandReadout stage and the baseband API
 add_executable(test_basebandReadout test_basebandReadout.cpp)
 if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
@@ -524,6 +582,12 @@ add_executable(test_setBBBeams test_setBBBeams.cpp ${KOTEKAN_SOURCE_DIR}/lib/sta
 target_link_libraries(test_setBBBeams PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                               libexternal)
 target_include_directories(test_setBBBeams PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
+
+add_executable(test_sumBBBeamPower test_sumBBBeamPower.cpp
+                                   ${KOTEKAN_SOURCE_DIR}/lib/stages/sumBBBeamPower.cpp)
+target_link_libraries(test_sumBBBeamPower PRIVATE kotekan_core kotekan_metadata kotekan_utils
+                                                  libexternal)
+target_include_directories(test_sumBBBeamPower PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages)
 
 add_executable(test_DtvRfiMask test_DtvRfiMask.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRfiMask.cpp)
 target_link_libraries(test_DtvRfiMask PRIVATE kotekan_core kotekan_metadata kotekan_utils

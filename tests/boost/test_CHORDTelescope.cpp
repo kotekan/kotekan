@@ -2,6 +2,7 @@
 
 #include "CHORDTelescope.hpp"
 #include "Config.hpp"
+#include "N2FrameDesc.hpp"
 #include "Telescope.hpp"
 #include "configUpdater.hpp"
 #include "errors.h" // _global_log_level
@@ -36,7 +37,7 @@ const std::string default_config_str = R"config_str({
     "name": "CHORDTelescope",
     "origin_itrs_lon_deg":  -119.621,
     "origin_itrs_lat_deg":   49.321,
-    "dish_coelev_deg":   100.0,
+    "dish_coelev_deg":   10.0,
     "grid_x_axis":   [1.0, 0.0, 0.0],
     "grid_y_axis":   [0.0, 1.0, 0.0],
     "dish_elev_axis": [1.0, 0.0, 0.0],
@@ -251,6 +252,28 @@ BOOST_AUTO_TEST_CASE(_dish_coelev) {
     const CHORDTelescope& tel = get_telescope(json_config);
 
     BOOST_CHECK_EQUAL(tel.get_dish_coelev_deg(), coelev);
+    BOOST_CHECK(tel.phase_center_is_set());
+
+    json_config["telescope"].erase("dish_coelev_deg");
+    const CHORDTelescope& tel_default = get_telescope(json_config);
+    BOOST_CHECK_EQUAL(tel_default.get_dish_coelev_deg(), 0.0);
+    BOOST_CHECK(!tel_default.phase_center_is_set());
+
+    // A value above the telescope block is found as get_default finds it.
+    json_config["dish_coelev_deg"] = coelev;
+    const CHORDTelescope& tel_parent = get_telescope(json_config);
+    BOOST_CHECK_EQUAL(tel_parent.get_dish_coelev_deg(), coelev);
+    BOOST_CHECK(tel_parent.phase_center_is_set());
+}
+
+/*
+ * @brief   Test rejection of bad coelev config.
+ */
+BOOST_AUTO_TEST_CASE(_dish_coelev_bad) {
+    json json_config = json::parse(default_config_str);
+
+    json_config["telescope"]["dish_coelev_deg"] = 90.5;
+    BOOST_CHECK_THROW(get_telescope(json_config), FatalError);
 }
 
 
@@ -1228,8 +1251,9 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
     const CHORDTelescope& tel = get_telescope(json_config);
 
     std::vector<vec3d_t> feed_pos_m = tel.get_feed_positions_m(8, ElementOrder::CHORDBeamformer);
+    std::vector<bool> fs_mask = tel.get_fringestop_mask(8, ElementOrder::CHORDBeamformer);
 
-    tel.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, tel_phases);
+    tel.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, fs_mask, tel_phases);
 
     for (int i = 0; i < 8; i++) {
         check_close_float(std::norm(tel_phases.at(i)), 1.0, 1.0e-12, 1.0e-12, "|e^i*phase|", "1");
@@ -1250,7 +1274,7 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
 
     const CHORDTelescope& tel2 = get_telescope(json_config);
     feed_pos_m = tel2.get_feed_positions_m(8, ElementOrder::CHORDBeamformer);
-    tel2.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, tel_phases);
+    tel2.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, fs_mask, tel_phases);
 
     for (int i = 0; i < 8; i++) {
         check_close_float(std::norm(tel_phases.at(i)), 1.0, 1.0e-12, 1.0e-12, "|e^i*phase|", "1");
@@ -1271,7 +1295,7 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
 
     const CHORDTelescope& tel3 = get_telescope(json_config);
     feed_pos_m = tel3.get_feed_positions_m(8, ElementOrder::CHORDBeamformer);
-    tel3.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, tel_phases);
+    tel3.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, fs_mask, tel_phases);
 
     for (int i = 0; i < 8; i++) {
         check_close_float(std::norm(tel_phases.at(i)), 1.0, 1.0e-12, 1.0e-12, "|e^i*phase|", "1");
@@ -1293,13 +1317,100 @@ BOOST_AUTO_TEST_CASE(_fringestop_phases_1d) {
 
     const CHORDTelescope& tel4 = get_telescope(json_config);
     feed_pos_m = tel4.get_feed_positions_m(8, ElementOrder::CHORDBeamformer);
-    tel4.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, tel_phases);
+    tel4.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, fs_mask, tel_phases);
 
     for (int i = 0; i < 8; i++) {
         check_close_float(std::norm(tel_phases.at(i)), 1.0, 1.0e-12, 1.0e-12, "|e^i*phase|", "1");
         check_close_float(atan2(tel_phases.at(i).imag(), tel_phases.at(i).real()),
                           test_phases4.at(i), 1.0e-7, 1.0e-5, "tel_phase4", "test_phase4");
     }
+
+    // An even Nyquist zone conjugates the signal, which reverses the fringe rate.
+    // Zone 2 at the default 3.2 GS/s covers 1600–3200 MHz; keep the science band inside it.
+    json_config["telescope"]["nyquist_zone"] = 2;
+    json_config["telescope"]["min_science_freq_MHz"] = 2000.0;
+    json_config["telescope"]["max_science_freq_MHz"] = 3000.0;
+
+    const CHORDTelescope& tel5 = get_telescope(json_config);
+    feed_pos_m = tel5.get_feed_positions_m(8, ElementOrder::CHORDBeamformer);
+    tel5.fill_fringestop_phases_1d(freq_MHz, eop, eop0, feed_pos_m, fs_mask, tel_phases);
+
+    for (int i = 0; i < 8; i++) {
+        check_close_float(std::norm(tel_phases.at(i)), 1.0, 1.0e-12, 1.0e-12, "|e^i*phase|", "1");
+        check_close_float(atan2(tel_phases.at(i).imag(), tel_phases.at(i).real()),
+                          -test_phases4.at(i), 1.0e-7, 1.0e-5, "tel_phase5", "-test_phase4");
+    }
+}
+
+/*
+ * @brief   Test that only ArrayDish elements get fringestopping phases.
+ */
+BOOST_AUTO_TEST_CASE(_fringestop_mask) {
+    json json_config = json::parse(default_config_str);
+    json_config["num_dishes"] = 3;
+    json_config["telescope"]["dish_inputs"] = {
+        dishInfo(0, 1, 1, {0.0, 0.0, 0.0}, 0.0, DishType::ArrayDish, "D00"),
+        dishInfo(1, 2, 2, {0.0, 0.0, 0.0}, 0.0, DishType::RFIDish, "R00")};
+
+    const CHORDTelescope& tel = get_telescope(json_config);
+
+    // CHORDBeamformer element = dish + pol * num_dishes; dish 2 is Missing.
+    const uint64_t num_elements = 6;
+    const std::vector<bool> expected_mask = {true, false, false, true, false, false};
+    std::vector<bool> fs_mask =
+        tel.get_fringestop_mask(num_elements, ElementOrder::CHORDBeamformer);
+    BOOST_CHECK(fs_mask == expected_mask);
+
+    EOP eop0 = eop_null;
+    EOP eop = eop_null;
+    eop.ERA_deg = 1.0;
+    std::vector<std::complex<float>> phases(num_elements, 0);
+    tel.fill_fringestop_phases_1d(
+        1000.0, eop, eop0, tel.get_feed_positions_m(num_elements, ElementOrder::CHORDBeamformer),
+        fs_mask, phases);
+
+    for (uint64_t i = 0; i < num_elements; i++) {
+        if (expected_mask[i])
+            BOOST_CHECK_MESSAGE(phases[i] != std::complex<float>(1.0f, 0.0f),
+                                fmt::format("element {:d} should be fringestopped", i));
+        else
+            BOOST_CHECK_MESSAGE(phases[i] == std::complex<float>(1.0f, 0.0f),
+                                fmt::format("element {:d} should have phase 1", i));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(_fringestop_dish_inputs) {
+    json cfg = json::parse(default_config_str);
+    cfg["num_dishes"] = 32;
+    cfg["num_elements"] = 64;
+    cfg["num_ev"] = 0;
+    cfg["n2_layout"] = "DishInputs";
+    cfg["telescope"]["dish_inputs"] = {
+        dishInfo(1, 1, 0, {0.0, 0.0, 0.0}, 0.0, DishType::ArrayDish, "D01"),
+        dishInfo(2, 2, 0, {0.0, 0.0, 0.0}, 0.0, DishType::RFIDish, "R02")};
+    const auto& tel = get_telescope(cfg);
+    Config config;
+    config.update_config(cfg);
+    const kotekan::N2FrameDesc desc(config, "/");
+    const auto order = tel.fiducial_element_order();
+    std::vector<vec3d_t> positions;
+    std::vector<bool> mask;
+    desc.get_fringestop_inputs(order, positions, mask);
+
+    // Only dishes 1 and 2 are connected, in both polarizations.
+    const std::vector<uint64_t> rows = {1, 2, 33, 34};
+    BOOST_REQUIRE_EQUAL(desc.get_num_elements(), rows.size());
+    BOOST_REQUIRE_EQUAL(positions.size(), rows.size());
+    for (size_t i = 0; i < rows.size(); ++i)
+        check_equal_vec3d(positions[i], tel.element_index_to_feed_position_m(rows[i], order));
+    BOOST_CHECK(mask == std::vector<bool>({true, false, true, false}));
+
+    BOOST_CHECK_THROW(desc.get_fringestop_inputs(ElementOrder::CHORDEarly, positions, mask),
+                      FatalError);
+    const kotekan::N2FrameDesc mismatch(6, 0, 21, N2Layout::DishInputs);
+    BOOST_CHECK_THROW(mismatch.get_fringestop_inputs(order, positions, mask), FatalError);
+    const kotekan::N2FrameDesc autos(64, 0, 64, N2Layout::Autocorrelations);
+    BOOST_CHECK_THROW(autos.get_fringestop_inputs(order, positions, mask), FatalError);
 }
 
 /*

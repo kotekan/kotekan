@@ -8,7 +8,6 @@
 
 #include "Config.hpp"          // for Config
 #include "Stage.hpp"           // for Stage
-#include "Telescope.hpp"       // for ElementOrder
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
 #include "geoUtil.hpp"         // for vec3d_t
@@ -16,6 +15,7 @@
 #include <stddef.h> // for size_t
 #include <stdint.h> // for uint32_t
 #include <string>   // for string
+#include <vector>   // for vector
 
 /**
  * @class N2TimeDownsample
@@ -31,19 +31,20 @@
  * Will throw an exception if more than one frequency is found in the stream.
  *
  * @par Buffers
- * @buffer in_buf The kotekan buffer of the incoming single-frequency stream.
- *     @buffer_format VisBuffer structured
- *     @buffer_metadata VisMetadata
- * @buffer out_buf The kotekan buffer into which low cadence stream is fed.
- *     @buffer_format VisBuffer structured
- *     @buffer_metadata VisMetadata
+ * @buffer in_buf   N2 frame with FullUpperTri or DishInputs layout.
+ * @buffer out_buf  N2 frame with the same descriptor as the input.
  *
- * @conf  num_samples  Int. The number of time frames to average.
+ * @conf  num_bins_per_rotation  Int. Number of output bins per sidereal day.
  * @conf  max_age      Float. How old can a frame be in seconds before it is dropped.
  *                     Default is 120 (i.e. two minutes).
- * @conf  do_fringestop  Bool. Whether to apply fringestopping phases before averaging.
- *                       Every input frame's `fringestop_enabled` must match it, or
- *                       the stage exits with a fatal error.
+ * @conf  do_fringestop  Bool. Whether to apply fringestopping phases before averaging. Only
+ *                       stations the telescope fringestops (ArrayDish for CHORD) get phases,
+ *                       and the telescope phase center must be set. Every input frame's
+ *                       `fringestop_enabled` must match it, or the stage exits with a fatal
+ *                       error. Default: true.
+ * @conf  input_order  String. Ordering of the elements in the input frames: the
+ *                     @c output_order of the N2Accumulate upstream.
+ *                     Default: Telescope::fiducial_element_order(), required for DishInputs.
  *
  * @metric  kotekan_timedownsample_skipped_frame_total
  *      The number of frames skipped entirely because they were too old.
@@ -79,6 +80,7 @@ private:
 
     // Feed positions in grid frame
     std::vector<vec3d_t> feed_positions_m;
+    std::vector<bool> fringestop_mask;
 
     // Buffers
     Buffer* in_buf;

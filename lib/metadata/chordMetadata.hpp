@@ -305,6 +305,22 @@ public:
         return metadata.at(jsonMetadata::FRAME_COUNTER).template get<int>();
     }
 
+    /// The beam of a frame that holds a single beam: its index along the beam axis upstream
+    void set_beam_id(const int beam_id) {
+        std::lock_guard<std::mutex> lock(this->lock);
+        metadata[jsonMetadata::BEAM_ID] = beam_id;
+    }
+
+    bool has_beam_id() const {
+        std::lock_guard<std::mutex> lock(this->lock);
+        return metadata.contains(jsonMetadata::BEAM_ID);
+    }
+
+    int get_beam_id() const {
+        std::lock_guard<std::mutex> lock(this->lock);
+        return metadata.at(jsonMetadata::BEAM_ID).template get<int>();
+    }
+
     bool has_nfreq() const {
         std::lock_guard<std::mutex> lock(this->lock);
         return metadata.contains(jsonMetadata::COARSE_FREQ);

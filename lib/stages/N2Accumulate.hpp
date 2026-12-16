@@ -12,6 +12,7 @@
 #include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "bufferGains.hpp"       // for gainsReader
 #include "prometheusMetrics.hpp" // for Counter, MetricFamily
 #include "timeUtil.hpp"          // for EOP
 
@@ -20,6 +21,7 @@
 #include <iosfwd>   // for ostream
 #include <json.hpp> // for json
 #include <mutex>    // for mutex
+#include <optional> // for optional
 #include <string>   // for string
 #include <time.h>   // for timespec
 #include <vector>   // for vector
@@ -168,6 +170,15 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * frame mask also skips is counted as RFI. Without this input every pair is kept.
  *         @buffer_format   NDArray uint8 [num_integrations, num_freq]
  *         @buffer_metadata chordMetadata
+ * @buffer  in_gains_buf  Optional per-input complex gains, as produced by bufferGains: one
+ * frame per posted update in the telescope's fiducial [P][D] order, independent of
+ * @c input_order. The stage waits for the first frame, then polls at each correlation frame.
+ * It records the newest gains in @c output_order when it writes a bin. It does not apply them
+ * to the visibilities.
+ * Without this input `gain` holds the sentinel -1+0j.
+ *         @buffer_format   NDArray float32 [num_freq_per_n2k_frame, num_polarizations,
+ *                          num_dishes, 2]
+ *         @buffer_metadata chordMetadata, with the correlation frames' coarse_freq
  * @buffer  out_buf         The accumulated and tagged data. The metadata carries k, in either
  * variance mode, as n_usable_variance_pairs.
  *      @buffer_format N2Buffer. layout=FullUpperTri, num_ev=0
@@ -190,14 +201,18 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * @conf    num_elements                    int64_t Number of elements (num_dish x num_pol) in
  *                                          the buffers.
  * @conf    do_fringestop                   bool    Whether to fringestop incoming correlations.
- *                                          Default: False
+ *                                          Only stations the telescope fringestops (ArrayDish
+ *                                          for CHORD) get phases, and the telescope phase
+ *                                          center must be set. Default: False
  * @conf    fringestop_updatable_config     String  Optional path to an updatable config block
  *                                          with fields `enabled` (bool) and `valid_at_time_ns`
- *                                          (int64, instrument time). Overrides do_fringestop;
- *                                          a change takes effect at the first accumulation bin
- *                                          starting at or after valid_at_time_ns. Only one
- *                                          change is pending at a time; a new post replaces
- *                                          a pending one.
+ *                                          (int64, instrument time). A change overrides
+ *                                          do_fringestop from the first bin starting at or
+ *                                          after valid_at_time_ns (0 means startup). Only one
+ *                                          change can be pending at a time. A new post replaces
+ *                                          a pending one. An update that enables
+ *                                          fringestopping while the telescope phase center is
+ *                                          not set stops kotekan.
  * @conf    input_order                     String. Ordering of data in input correlation matrix.
  *                                          Default: Telescope::fiducial_element_order()
  * @conf    output_order                    String. Ordering of data in ouput correlation matrix.
@@ -324,6 +339,7 @@ private:
     Buffer* in_rfiframemask_buf;  /// Buffer containing input rfiframemask
     Buffer* in_bad_feed_mask_buf; /// Optional buffer containing the bad feed mask; may be null
     Buffer* in_dtv_gate_buf;      /// Optional buffer containing the DTV gate; may be null
+    Buffer* in_gains_buf;         /// Optional buffer containing the gains to record; may be null
     Buffer* out_buf;              /// Output for the main vis dataset only
 
     // Parameters saved from the config files
@@ -407,6 +423,12 @@ private:
     std::vector<uint8_t> _accum_bad_feed_mask;
     /// AND a bad feed mask frame (@c _num_elements bytes, input order) into @c _accum_bad_feed_mask
     void fold_bad_feed_mask_into_accum(const uint8_t* bad_feed_mask);
+    /// Map the gains buffer's fiducial [P][D] order to the output element order.
+    std::vector<int> _gain_reorder;
+    /// The newest gains frame taken from @c in_gains_buf, [freq][element], fiducial order
+    std::vector<N2::cfloat> _gains;
+    /// Takes the newest frame of @c in_gains_buf; set when it is wired
+    std::optional<gainsReader> _gains_reader;
     int64_t _vis_samples_in_out_frame;
     /// FPGA ticks of the current bin during which first-stage RFI excision was enabled
     uint64_t _n_rfi_first_stage_enabled_ticks;
@@ -426,6 +448,7 @@ private:
 
     const std::vector<vec3d_t>
         _feed_positions_m; ///< The position of each element in the telescope grid frame
+    const std::vector<bool> _fringestop_mask; ///< Whether each element is fringestopped
     static constexpr std::complex<float> _sentinel_phase =
         std::complex<float>(2.0f, 2.0f); //  fringestop phases have |z| = 1.0
 

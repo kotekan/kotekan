@@ -30,7 +30,7 @@
 #include <sys/time.h>              // for timeval
 #include <thread>                  // for thread, this_thread
 #include <unistd.h>                // for close
-#include <utility>                 // for pair
+#include <utility>                 // for move, pair
 #include <vector>                  // for vector
 #ifdef MAC_OSX
 #include "osxBindCPU.hpp"
@@ -220,10 +220,8 @@ void restServer::start(const std::vector<std::string>& bind_addresses, u_short p
         ERROR_NON_OO("restServer: Failed to create libevent http server");
         exit(1);
     }
-    // Always allow OPTIONS (browser CORS preflights), not just when
-    // cors_enabled(): start() runs before the config is parsed, so the
-    // allowlist isn't known yet. A preflight with CORS off gets a 200 with no
-    // CORS headers, which the browser rejects anyway -- same net effect.
+    // Always allow OPTIONS (browser CORS preflights). The allowlist is
+    // configured later. With CORS off the reply has no CORS headers.
     evhttp_set_allowed_methods(ev_server, EVHTTP_REQ_GET | EVHTTP_REQ_POST | EVHTTP_REQ_OPTIONS);
     evhttp_set_gencb(ev_server, handle_request, (void*)this);
 
@@ -339,6 +337,7 @@ void restServer::handle_request(struct evhttp_request* request, void* cb_data) {
         connectionInstance conn(request);
         std::function<void(connectionInstance&)> callback;
         busy_guard busy;
+        bool held;
         {
             // Resolve the alias and look the callback up under one shared
             // lock, but invoke a copy of it after releasing the lock:
@@ -349,11 +348,16 @@ void restServer::handle_request(struct evhttp_request* request, void* cb_data) {
             if (alias != server->aliases.end()) {
                 url = alias->second;
             }
+            held = server->_held.count(url) > 0;
             auto it = server->get_callbacks.find(url);
-            if (it != server->get_callbacks.end()) {
+            if (!held && it != server->get_callbacks.end()) {
                 callback = it->second;
                 busy.set(server, url);
             }
+        }
+        if (held) {
+            conn.send_error("kotekan is starting", HTTP_RESPONSE::SERVICE_UNAVAILABLE);
+            return;
         }
         if (!callback) {
             DEBUG_NON_OO("restServer: GET Endpoint {:s} called, but not found", url);
@@ -376,6 +380,7 @@ void restServer::handle_request(struct evhttp_request* request, void* cb_data) {
         connectionInstance conn(request);
         std::function<void(connectionInstance&, json&)> callback;
         busy_guard busy;
+        bool held;
         {
             // See the GET block above for the locking scheme.
             std::shared_lock<std::shared_timed_mutex> lock(server->callback_map_lock);
@@ -383,11 +388,16 @@ void restServer::handle_request(struct evhttp_request* request, void* cb_data) {
             if (alias != server->aliases.end()) {
                 url = alias->second;
             }
+            held = server->_held.count(url) > 0;
             auto it = server->json_callbacks.find(url);
-            if (it != server->json_callbacks.end()) {
+            if (!held && it != server->json_callbacks.end()) {
                 callback = it->second;
                 busy.set(server, url);
             }
+        }
+        if (held) {
+            conn.send_error("kotekan is starting", HTTP_RESPONSE::SERVICE_UNAVAILABLE);
+            return;
         }
         if (!callback) {
             DEBUG_NON_OO("restServer: POST Endpoint {:s} called, but not found", url);
@@ -432,6 +442,8 @@ void restServer::register_get_callback(string endpoint,
                         endpoint);
         }
         get_callbacks[endpoint] = callback;
+        if (_holding)
+            _held.insert(endpoint);
     }
     INFO_NON_OO("restServer: Adding GET endpoint: {:s}", endpoint);
 }
@@ -449,6 +461,8 @@ void restServer::register_post_callback(string endpoint,
                         endpoint);
         }
         json_callbacks[endpoint] = callback;
+        if (_holding)
+            _held.insert(endpoint);
     }
     INFO_NON_OO("restServer: Adding POST endpoint: {:s}", endpoint);
 }
@@ -469,6 +483,17 @@ void restServer::drain_endpoint(const std::string& endpoint) {
         FATAL_ERROR_NON_OO("restServer: timed out waiting for the in-flight request on endpoint "
                            "{:s} to finish; cannot safely destroy the callback's owner.",
                            endpoint);
+}
+
+void restServer::hold_new_endpoints() {
+    std::unique_lock<std::shared_timed_mutex> lock(callback_map_lock);
+    _holding = true;
+}
+
+void restServer::release_new_endpoints() {
+    std::unique_lock<std::shared_timed_mutex> lock(callback_map_lock);
+    _holding = false;
+    _held.clear();
 }
 
 void restServer::remove_get_callback(string endpoint) {
@@ -691,19 +716,23 @@ void restServer::http_server_thread() {
 }
 
 void restServer::set_cors_from_config(Config& config) {
-    _cors_allow_origins =
+    auto origins =
         config.get_default<std::vector<std::string>>("/rest_server", "cors_allow_origins", {});
-    _enable_cors = config.get_default<bool>("/rest_server", "enable_cors", false);
-    if (!_cors_allow_origins.empty()) {
+    const bool enabled = config.get_default<bool>("/rest_server", "enable_cors", false);
+    if (!origins.empty()) {
         INFO_NON_OO("restServer: CORS enabled, scoped to {:d} allowlisted origin(s).",
-                    _cors_allow_origins.size());
-    } else if (_enable_cors) {
+                    origins.size());
+    } else if (enabled) {
         INFO_NON_OO("restServer: CORS enabled with wildcard origin (*). Consider "
                     "setting /rest_server/cors_allow_origins to scope it.");
     }
+    std::lock_guard<std::mutex> lock(_cors_lock);
+    _cors_allow_origins = std::move(origins);
+    _enable_cors = enabled;
 }
 
 std::string restServer::cors_allow_origin_for(const char* request_origin) const {
+    std::lock_guard<std::mutex> lock(_cors_lock);
     if (!_cors_allow_origins.empty()) {
         // Validated reflection: only echo back an Origin we were told to
         // trust. Anything else gets no header and the browser blocks the
@@ -727,8 +756,6 @@ std::string restServer::cors_allow_origin_for(const char* request_origin) const 
 /// from any reply path.
 static void maybe_add_cors_headers(struct evhttp_request* request) {
     auto& server = kotekan::restServer::instance();
-    if (!server.cors_enabled())
-        return;
     const char* req_origin =
         evhttp_find_header(evhttp_request_get_input_headers(request), "Origin");
     const std::string allow_origin = server.cors_allow_origin_for(req_origin);
