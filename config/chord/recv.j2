@@ -259,6 +259,10 @@ write_bb_power:
     # 0.97 GB before compression: 10.7 s of one beam at every bin
     frames_per_file: 4096
     record_per_frame_metadata: true
+    # Level 9 takes five times as long as 3 on this noise for the same size
+    compression_level: 3
+    # 1 s of one beam at every bin
+    frames_per_flush: 384
 
 # The beams' second output (bb_fixed_outputs in pathfinder.j2, a second sumBBBeamPower in
 # bb.j2): frames of the same kind on their own port, written to their own directory. The beams
