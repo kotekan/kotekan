@@ -63,10 +63,33 @@ of that frame, with codes, offsets and scales before compression.
 
 Add `IncoherentBeamPower` and `IncoherentBeamSearch` from
 [#1903](https://github.com/kotekan/kotekan/pull/1903) to the pathfinder template. This is
-the pulse search the production pathfinder runs. It sums power over the D feeds, so its
-SNR grows as √D where a coherent beam's grows as D. Raise the burst flux by √D relative
-to the FRB2 runs. Run the timing control and the dispersed variant at DM = 100, and noise
-alone for the false-alarm rate. Write the candidates and the dedispersed sums.
+the pulse search the production pathfinder runs. Use the search settings of
+`config/chord/recv.j2`, including its masked bands. One node sends one of the 16 halves,
+and the search treats the other channels as missing. Of the 464 local slots, 48 lie
+below the first searched channel at 300 MHz and 177 in masked bands. That leaves 239.
+
+The search differs from the FRB path in ways that set the input.
+
+- It sums power over the D feeds. Its SNR grows as √D where a coherent beam's grows as
+  D, and does not depend on the source direction.
+- It limits single samples to 3σ and masks a sixteenth of the band that is far above its
+  noise. One 1.31 ms sample of one channel has a thermal σ of 1/√(256 D) of its mean,
+  1/181 for 128 feeds. Choose the flux for a predicted SNR of 15. That is a peak S/SEFD
+  of about 0.004 per input, or 0.7σ in one sample of one channel.
+- It subtracts the channel average at each time, which removes a burst at DM = 0. A
+  candidate below `trigger_min_dm` = 100 gets the flag `low_dm`. Use DM = 150 pc cm⁻³.
+- It refers arrival times to the top channel at 1599.8 MHz. At DM = 150 the burst
+  arrives there 0.974 s before it arrives at 715 MHz, and at 300 MHz 6.67 s later.
+- It reports nothing for `holdoff_s` = 120 s after the start. It writes a candidate
+  once the highest trial DM has been searched for its arrival, 66.7 s later.
+
+Use three runs of 370 s (8822 input frames). Only the RFI statistics, the power frames
+and the search outputs are written.
+
+- **Bursts.** One burst at 60 s and eight from 150 s to 290 s, 20 s apart, alternating
+  between two directions. Each has its own noise.
+- **Undispersed.** One burst at DM = 0 at 150 s with ten times the flux.
+- **Noise.** No burst.
 
 ### Baseband dump
 
@@ -95,10 +118,18 @@ trigger to 400 MHz, not to 715 MHz.
    reconstruction check to reject a scale taken from the wrong chunk.
 4. With excision on, report the fraction of flagged samples along the sweep and away
    from it, and the change in fluence and width in FRB2 and FRB3 at both fluxes.
-5. The incoherent search must report one candidate with the injected arrival time and
-   DM within the trial spacing, at the SNR that the summed power predicts, and none in
-   the noise run above the threshold. Check the uint16 power against `256 S1 / S0` of
-   the written RFI statistics.
+5. Check the uint16 power against `round(256 S1 / S0)` of the written RFI statistics.
+   The burst at 60 s must give no candidate. Each later burst must give one candidate
+   without flags. Its arrival must be within one sample of the prediction and its DM
+   within one trial step (0.15). Its `num_channels` must count the channels the masks
+   leave, and its cutout must hold the pulse in the middle column. Predict the SNR
+   and width from the summed power with the search's normalization, zero-DM
+   subtraction and rounded delays. Compare them over the eight bursts with the
+   [shared criteria](README.md#acceptance-criteria), and between the two directions.
+   The burst at DM = 0 must give no candidate without a flag. The noise run must give
+   none above 8σ; report its rate above the reporting threshold of 5.5σ. The check
+   must fail when the power frames are shifted by two samples or the frequency order
+   is reversed.
 6. For every frequency the dump must start and end at the samples that `K_DM` and the
    trigger give, and hold the burst at the predicted sample. Its voltages must equal
    the saved input, or the BB output for a beam dump. Also send a trigger so late that
