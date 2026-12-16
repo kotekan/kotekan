@@ -87,8 +87,8 @@ constexpr int ROW_PH = 3;
 constexpr int ROW_RES_P = 4;  ///< peel only
 constexpr int ROW_RES_PH = 5; ///< peel only
 
-/// PrnCtl::run bits. RUN_SIGNS: the replica carried every data sign of the record (record slot
-/// gnss::REC_SIGNS).
+/// PrnCtl::run bits. RUN_SIGNS: every hop the replica correlates carries its data sign, a masked
+/// symbol's hops being left out (record slot gnss::REC_SIGNS).
 constexpr uint8_t RUN = 1;
 constexpr uint8_t RUN_SIGNS = 2;
 

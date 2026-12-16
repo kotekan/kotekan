@@ -101,8 +101,9 @@
  *                           overlay: a nav-bit or overlay sign flip would slip it by half a cycle.
  * @conf adr_full_cycle_signs Bool (default false). The same on a data chain whose replica takes
  *                           its data signs (streamed symbols, nav pages, a per-PRN overlay): the
- *                           plain product on records with REC_SIGNS set; a record without it
- *                           carries only the commanded increment, as a record of zeros does.
+ *                           plain product on records with REC_SIGNS set, whose prompt leaves out
+ *                           the hops of any masked symbol; a record without it carries only the
+ *                           commanded increment, as a record of zeros does.
  * @conf reset_on_prn_change Bool (default true). When a slot's records carry a new PRN (a live
  *                           swap), its state restarts cold, as GnssGpuRecordAssemble's does.
  * @conf chain               String, set by each row of @c chains. The row's broker chain (e.g.

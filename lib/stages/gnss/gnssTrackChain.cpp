@@ -4,6 +4,7 @@
 #include "configUpdater.hpp" // for configUpdater
 #include "dspPfbPrototype.hpp"
 #include "gnssGpuChain.hpp"
+#include "gnssNavSymbolPost.hpp" // for parse_nav_symbols, parse_nav_mask
 #include "gnssPrnMap.hpp"        // for parse_track_prn_map
 #include "gnssSeedTransport.hpp" // for propagate_seed
 #include "gnssSignal.hpp"
@@ -263,6 +264,17 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
         FATAL_ERROR("cudaGnssChordTrack: under psi_synth a streamed symbol is one code period "
                     "({:d} chips), not nav_symbol_chips {:d}",
                     code_chips, nav_symbol_chips);
+    _nav_mask.conf_min = config.get_default<double>(cfg_path, "nav_conf_min", 0.0);
+    _nav_mask.max_frac = config.get_default<double>(cfg_path, "nav_mask_max_frac", 0.0);
+    const std::string mask_err = gnss::nav_mask_error(_nav_mask);
+    if (!mask_err.empty())
+        FATAL_ERROR("cudaGnssChordTrack: nav_conf_min {:g}, nav_mask_max_frac {:g}: {:s}",
+                    _nav_mask.conf_min, _nav_mask.max_frac, mask_err);
+    if (!_set_nav_ep.empty()) {
+        const std::string dir = _set_nav_ep.substr(0, _set_nav_ep.rfind('/') + 1);
+        _set_nav_mask_ep = dir + "set_nav_mask";
+        _get_nav_mask_ep = dir + "get_nav_mask";
+    }
     INFO_NON_OO("cudaGnssChordTrack: {:d} PRN x {:d} chan x {:d} elem, {:d} hops/record "
                 "({:d} rec/frame), seeds on {:s}",
                 n_prn, n_chan, n_elem, hops_per_record, n_rec, _seed_ep);
@@ -288,9 +300,14 @@ std::vector<RestVerb> TrackChain::rest_verbs() {
         {"get_prns", _get_prns_ep, std::bind(&TrackChain::get_prns, this), nullptr},
         {"set_prns", _set_prns_ep, nullptr,
          std::bind(&TrackChain::set_prns_callback, this, _1, _2)}};
-    if (!_set_nav_ep.empty())
+    if (!_set_nav_ep.empty()) {
         verbs.push_back({"set_nav_symbols", _set_nav_ep, nullptr,
                          std::bind(&TrackChain::set_nav_symbols_callback, this, _1, _2)});
+        verbs.push_back({"set_nav_mask", _set_nav_mask_ep, nullptr,
+                         std::bind(&TrackChain::set_nav_mask_callback, this, _1, _2)});
+        verbs.push_back({"get_nav_mask", _get_nav_mask_ep,
+                         std::bind(&TrackChain::get_nav_mask, this), nullptr});
+    }
     return verbs;
 }
 
@@ -301,6 +318,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
     const long long wstart = hop0 * (long long)fft_len;
     std::vector<GnssCudaDespread::Spec> specs;
     specs.reserve((size_t)n_prn);
+    NavCounts nav_rec; // this record's streamed-symbol counts
     for (int p = 0; p < n_prn; ++p) {
         if (slot2spec)
             slot2spec[p] = -1;
@@ -346,7 +364,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         }
 
         GnssCudaDespread::Spec sp;
-        bool nav_tried = false; // counted in _nav_tried this record
+        bool nav_tried = false; // counted in nav_rec.tried
         sp.p = p;
         sp.doppler_hz = pr.doppler_hz;
         sp.cp_seed = pr.cp;
@@ -384,8 +402,11 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             }
         } else if (sd.nav_frame_at_ref >= 0 && !_set_nav_ep.empty()) {
             // Streamed data symbols: the symbols of this record's first and last hops (at each
-            // hop's newest sample, as the kernels count) and those between, all held, or no
-            // wipe. The table repeats its last entry.
+            // hop's newest sample, as the kernels count) and those between. Each covers the
+            // hops the despread's symbol edges give it; one not held or held under
+            // nav_conf_min is masked, and the record is wiped unless the masked symbols cover
+            // more than nav_mask_max_frac of its hops (gnssNavMask.hpp). The table repeats its
+            // last entry.
             const gnss::SeedPropagation pe =
                 gnss::propagate_seed(*replica, ss, hop0 + hops_per_record - 1, sample_rate,
                                      sig->carrier_hz, trim_now[(size_t)p]);
@@ -394,30 +415,51 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             const long long q0 = gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pr.phase_now);
             const long long n_span =
                 gnss::nav_symbol_index(sd.nav_frame_at_ref, F, S, pe.phase_now) - q0 + 1;
-            ++_nav_tried;
+            ++nav_rec.tried;
             nav_tried = true;
-            if (q0 >= 0 && n_span >= 1 && n_span <= GnssCudaDespread::Spec::NAV_N) {
+            constexpr int NAV_N = GnssCudaDespread::Spec::NAV_N;
+            if (q0 >= 0 && n_span >= 1 && n_span <= NAV_N) {
+                const int ns = (int)n_span;
+                double cps = 0.0;
+                const double C0 = despread->code_phase_at(sp, wstart + fft_len - 1, &cps);
+                int edge[NAV_N - 1];
+                const int n_sym = gnss::nav_symbol_edges(C0, S, (double)fft_len * cps,
+                                                         hops_per_record, NAV_N, edge);
+                int hops[NAV_N];
+                gnss::nav_symbol_hops(edge, n_sym, hops_per_record, ns, hops);
+                uint8_t held[NAV_N], conf[NAV_N], masked[NAV_N];
+                gnss::NavMaskResult m;
                 std::lock_guard<std::mutex> lk(nav_mtx);
                 if (_csk) {
                     // Code shift keyed: symbol k's replica is the code shifted by its value, in
                     // combined chips.
-                    std::array<uint8_t, GnssCudaDespread::Spec::NAV_N> v{};
+                    uint8_t v[NAV_N];
                     const auto it = csk_rings.find(prns[(size_t)p]);
-                    if (it != csk_rings.end() && it->second.get(q0, (int)n_span, v.data())) {
-                        for (int k = 0; k < GnssCudaDespread::Spec::NAV_N; ++k)
-                            sp.csk[k] = (int16_t)(cm * v[std::min(k, (int)n_span - 1)]);
-                        sp.nav.fill(1);
-                        sp.nav_on = true;
-                        sp.nav_symbol_chips = S;
-                        ++_nav_held;
+                    if (it != csk_rings.end()) {
+                        it->second.get_held(q0, ns, held, v, conf);
+                        m = gnss::nav_mask_decide(ns, hops, held, conf, _nav_mask, masked);
+                        if (m.wipe)
+                            gnss::nav_mask_csk(ns, v, masked, replica->comb_mult(), NAV_N,
+                                               sp.nav.data(), sp.csk.data());
                     }
                 } else {
+                    int8_t v[NAV_N];
                     const auto it = nav_rings.find(prns[(size_t)p]);
-                    if (it != nav_rings.end() && it->second.get(q0, (int)n_span, sp.nav.data())) {
-                        std::fill(sp.nav.begin() + n_span, sp.nav.end(), sp.nav[n_span - 1]);
-                        sp.nav_on = true;
-                        sp.nav_symbol_chips = S;
-                        ++_nav_held;
+                    if (it != nav_rings.end()) {
+                        it->second.get_held(q0, ns, held, v, conf);
+                        m = gnss::nav_mask_decide(ns, hops, held, conf, _nav_mask, masked);
+                        if (m.wipe)
+                            gnss::nav_mask_signs(ns, v, masked, NAV_N, sp.nav.data());
+                    }
+                }
+                if (m.wipe) {
+                    sp.nav_on = true;
+                    sp.nav_symbol_chips = S;
+                    if (m.masked_hops > 0) {
+                        ++nav_rec.masked;
+                        nav_rec.sym_masked += m.n_masked_live;
+                    } else {
+                        ++nav_rec.held;
                     }
                 }
             }
@@ -439,7 +481,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
                 continue;
             }
             if (!nav_tried)
-                ++_nav_tried;
+                ++nav_rec.tried;
         }
 
         // PrnCtl, the gnssGpuChain.hpp contract the assembler reads. job0 indexes the 4 rows
@@ -487,14 +529,32 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             slot2spec[p] = (int)specs.size();
         specs.push_back(sp);
     }
-    // The streamed symbols' coverage: a record whose symbols were not all held is despread
-    // without them (no wipe), so its seed's lane carries less signal; on a code shift keyed
-    // chain it is dark, or despread on the bare code if its PRN was never streamed in the slot.
+    // The streamed symbols' coverage: a record that is not wiped is despread without them, so
+    // its seed's lane carries less signal; on a code shift keyed chain it is dark, or despread
+    // on the bare code if its PRN was never streamed in the slot. A record wiped with masked
+    // symbols carries no signal over their hops.
+    if (nav_rec.tried > 0) {
+        _nav_win.add(nav_rec);
+        std::lock_guard<std::mutex> lk(nav_mtx);
+        _nav_total.add(nav_rec);
+    }
     const auto now = std::chrono::steady_clock::now();
-    if (_nav_tried > 0 && now - _nav_log_t >= std::chrono::seconds(60)) {
-        INFO_NON_OO("cudaGnssChordTrack: {:s}: streamed symbols held for {:d} of {:d} records",
-                    sig->name, _nav_held, _nav_tried);
-        _nav_tried = _nav_held = 0;
+    if (_nav_win.tried > 0 && now - _nav_log_t >= std::chrono::seconds(60)) {
+        gnss::NavMask mask;
+        {
+            std::lock_guard<std::mutex> lk(nav_mtx);
+            mask = _nav_mask;
+        }
+        if (mask.conf_min > 0.0 || mask.max_frac > 0.0)
+            INFO_NON_OO("cudaGnssChordTrack: {:s}: streamed symbols held for {:d} of {:d} "
+                        "records, {:d} more wiped with {:d} symbols masked (nav_conf_min {:g}, "
+                        "nav_mask_max_frac {:g})",
+                        sig->name, _nav_win.held, _nav_win.tried, _nav_win.masked,
+                        _nav_win.sym_masked, mask.conf_min, mask.max_frac);
+        else
+            INFO_NON_OO("cudaGnssChordTrack: {:s}: streamed symbols held for {:d} of {:d} records",
+                        sig->name, _nav_win.held, _nav_win.tried);
+        _nav_win = NavCounts{};
         _nav_log_t = now;
     }
     return specs;
@@ -778,64 +838,55 @@ std::vector<TrackChain::Seed> TrackChain::snapshot_seeds(std::vector<int>& expir
 
 void TrackChain::set_nav_symbols_callback(kotekan::connectionInstance& conn,
                                           nlohmann::json& request) {
-    struct Row {
-        int prn;
-        long long sym0;
-        std::vector<int8_t> signs;
-        std::vector<uint8_t> values;
-        uint32_t stream_id;
-    };
-    std::vector<Row> rows;
-    try {
-        if (!request.is_array())
-            throw std::runtime_error("expected an array");
-        rows.reserve(request.size());
-        for (const auto& r : request) {
-            Row row{r.at("prn").get<int>(),
-                    r.at("sym0").get<long long>(),
-                    {},
-                    {},
-                    r.value("stream_id", (uint32_t)0)};
-            if (_csk) {
-                const auto& v = r.at("values");
-                if (!v.is_array() || v.size() > (size_t)gnss::NavSymbolRing<uint8_t>::N)
-                    throw std::runtime_error("values: an array of at most a ring's symbols");
-                row.values.reserve(v.size());
-                for (const auto& x : v) {
-                    const int n = x.get<int>();
-                    if (n < 0 || n > 255)
-                        throw std::runtime_error("values: code shifts 0..255");
-                    row.values.push_back((uint8_t)n);
-                }
-                rows.push_back(std::move(row));
-                continue;
-            }
-            const std::string s = r.at("signs").get<std::string>();
-            if (s.size() > (size_t)gnss::NavSymbolRing<int8_t>::N)
-                throw std::runtime_error("more signs than a ring holds");
-            row.signs.reserve(s.size());
-            for (char c : s) {
-                if (c != '+' && c != '-')
-                    throw std::runtime_error("signs: only '+' and '-'");
-                row.signs.push_back(c == '+' ? 1 : -1);
-            }
-            rows.push_back(std::move(row));
-        }
-    } catch (const std::exception& e) {
-        conn.send_error(std::string("bad nav symbols payload: ") + e.what(),
-                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+    std::vector<gnss::NavSymbolRow> rows;
+    const std::string err =
+        gnss::parse_nav_symbols(request, _csk, gnss::NavSymbolRing<int8_t>::N, rows);
+    if (!err.empty()) {
+        conn.send_error(err, kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
     {
         std::lock_guard<std::mutex> lk(nav_mtx);
         for (const auto& r : rows) {
+            const uint8_t* conf = r.conf.empty() ? nullptr : r.conf.data();
             if (_csk)
-                csk_rings[r.prn].put(r.sym0, (int)r.values.size(), r.values.data(), r.stream_id);
+                csk_rings[r.prn].put(r.sym0, (int)r.values.size(), r.values.data(), r.stream_id,
+                                     conf);
             else
-                nav_rings[r.prn].put(r.sym0, (int)r.signs.size(), r.signs.data(), r.stream_id);
+                nav_rings[r.prn].put(r.sym0, (int)r.signs.size(), r.signs.data(), r.stream_id,
+                                     conf);
         }
     }
     conn.send_empty_reply(kotekan::HTTP_RESPONSE::OK);
+}
+
+void TrackChain::set_nav_mask_callback(kotekan::connectionInstance& conn, nlohmann::json& request) {
+    gnss::NavMask m;
+    std::string err;
+    {
+        std::lock_guard<std::mutex> lk(nav_mtx);
+        m = _nav_mask;
+        err = gnss::parse_nav_mask(request, m);
+        if (err.empty())
+            _nav_mask = m;
+    }
+    if (!err.empty()) {
+        conn.send_error(err, kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    INFO_NON_OO("cudaGnssChordTrack: {:s}: set_nav_mask: nav_conf_min {:g}, nav_mask_max_frac {:g}",
+                sig->name, m.conf_min, m.max_frac);
+    conn.send_empty_reply(kotekan::HTTP_RESPONSE::OK);
+}
+
+nlohmann::json TrackChain::get_nav_mask() {
+    std::lock_guard<std::mutex> lk(nav_mtx);
+    return {{"conf_min", _nav_mask.conf_min},
+            {"mask_max_frac", _nav_mask.max_frac},
+            {"records_tried", _nav_total.tried},
+            {"records_wiped", _nav_total.held + _nav_total.masked},
+            {"records_wiped_masked", _nav_total.masked},
+            {"symbols_masked", _nav_total.sym_masked}};
 }
 
 void TrackChain::set_trim_callback(kotekan::connectionInstance& conn, nlohmann::json& request) {

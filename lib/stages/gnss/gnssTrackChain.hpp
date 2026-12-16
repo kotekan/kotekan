@@ -13,6 +13,7 @@
 #include "gnssChannelizedReplica.hpp" // for ChannelizedReplicaBank
 #include "gnssGpuChain.hpp"           // for PrnCtl
 #include "gnssHostRows.hpp"           // for RestVerb
+#include "gnssNavMask.hpp"            // for NavMask
 #include "gnssNavSymbolRing.hpp"      // for NavSymbolRing
 #include "guowang1202Nav.hpp"         // for Gw1202NavPages
 #include "kotekanLogging.hpp"         // for kotekanLogging
@@ -99,14 +100,24 @@ namespace gnss {
  *                       with `slots_config: /cs_slots` on both.
  * @conf set_nav_symbols_endpoint String. POST /set_nav_symbols, optional (empty: none). Data
  *                       symbols streamed from another receiver, a JSON array of {prn, sym0,
- *                       signs, stream_id}: signs a string of '+' and '-', sym0 the first's index
- *                       as gnss::NavSymbolRing keys it. A seed's nav_frame_at_ref is then the
- *                       index of the frame its code phase 0 falls in (gnss::nav_symbol_index),
- *                       and a record whose symbols are all held has their signs wiped from its
- *                       replica. QZSS_L6D and QZSS_L6E are code shift keyed: their rows carry
- *                       values, a list of code shifts 0..255, instead of signs, and the replica
- *                       of each symbol is the code shifted by its value; a record without all
- *                       its shifts is dark (as a slot without a seed). Not under psi_synth.
+ *                       signs, stream_id, conf} (gnss::parse_nav_symbols): signs a string of '+'
+ *                       and '-', sym0 the first's index as gnss::NavSymbolRing keys it, conf
+ *                       (optional) each symbol's confidence in sigma. A seed's nav_frame_at_ref
+ *                       is then the index of the frame its code phase 0 falls in
+ *                       (gnss::nav_symbol_index), and a record's replica takes the signs of the
+ *                       symbols of its span, masking those not held or held under
+ *                       nav_conf_min (gnssNavMask.hpp): the record is wiped unless its masked
+ *                       symbols cover more than nav_mask_max_frac of its hops. QZSS_L6D and
+ *                       QZSS_L6E are code shift keyed: their rows carry values, a list of code
+ *                       shifts 0..255, instead of signs, and the replica of each symbol is the
+ *                       code shifted by its value; a record that is not wiped is dark (as a
+ *                       slot without a seed). Not under psi_synth. The chain also serves POST
+ *                       set_nav_mask and GET get_nav_mask beside it, in the same directory.
+ * @conf nav_conf_min     Double, default 0. A held symbol whose confidence is under this many
+ *                       sigma is masked, as one not held is. POST set_nav_mask changes it.
+ * @conf nav_mask_max_frac Double in [0, 1], default 0. The share of a record's hops its masked
+ *                       symbols may cover with the record still wiped. 0: every symbol of the
+ *                       span must be held at nav_conf_min or over. POST set_nav_mask changes it.
  * @conf nav_frame_chips  Int, default the code length. Component chips per unit of a seed's
  *                       nav_frame_at_ref: the broker counts its primary periods (GLO_L2P: 1 ms,
  *                       5110 chips, of the 1 s code).
@@ -139,6 +150,13 @@ public:
     void set_trim_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
     /// POST endpoint: streamed data symbols (@c set_nav_symbols_endpoint).
     void set_nav_symbols_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
+    /// POST endpoint: {"conf_min": sigma, "mask_max_frac": share}, the masking of streamed
+    /// symbols (nav_conf_min, nav_mask_max_frac); a key left out keeps its value.
+    void set_nav_mask_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
+    /// GET endpoint: the masking of streamed symbols and its counts since start: records of
+    /// seeds that index the stream, of them those wiped with no symbol masked and those wiped
+    /// with masked symbols, and the symbols those masked.
+    nlohmann::json get_nav_mask();
     /// The slot and clamped trim of each entry of a /set_trim request whose PRN is in the map,
     /// into @p upd, or why the request is refused. The caller holds prn_mtx.
     std::string parse_trims(const nlohmann::json& request,
@@ -342,14 +360,17 @@ public:
     std::vector<uint64_t> slot_chan_mask;
 
 private:
-    /// The paths of its endpoints, from its config.
+    /// The paths of its endpoints, from its config; the nav mask's beside _set_nav_ep.
     std::string _seed_ep, _set_trim_ep, _get_prns_ep, _set_prns_ep, _set_nav_ep;
+    std::string _set_nav_mask_ep, _get_nav_mask_ep;
     /// The path of the updatable block that sets the map; empty for none.
     std::string _slots_config;
     /// Component chips per unit of a seed's nav_frame_at_ref, and per streamed symbol.
     long nav_frame_chips = 0, nav_symbol_chips = 0;
-    /// Streamed data symbols per PRN, written by set_nav_symbols, read by record_specs.
+    /// Streamed data symbols per PRN, written by set_nav_symbols, read by record_specs; and the
+    /// masking and counts below.
     std::mutex nav_mtx;
+    gnss::NavMask _nav_mask;
     std::map<int, gnss::NavSymbolRing<int8_t>> nav_rings;
     /// The signal is code shift keyed (QZSS L6): its streamed symbols are code shifts, held in
     /// csk_rings instead of nav_rings.
@@ -357,9 +378,20 @@ private:
     std::map<int, gnss::NavSymbolRing<uint8_t>> csk_rings;
     /// Per slot: a ring for its PRN since the slot took it (GPU thread only).
     gnss::CskStreamSeen csk_seen;
-    /// Records of seeds that index the stream, and those whose symbols were all held, since
-    /// the last log line (record_specs only, the GPU thread).
-    long long _nav_tried = 0, _nav_held = 0;
+    /// Records of seeds that index the stream (tried), of them those wiped with no symbol
+    /// masked (held) and those wiped with masked symbols (masked), and the symbols masked in
+    /// those that cover a hop (sym_masked).
+    struct NavCounts {
+        long long tried = 0, held = 0, masked = 0, sym_masked = 0;
+        void add(const NavCounts& o) {
+            tried += o.tried;
+            held += o.held;
+            masked += o.masked;
+            sym_masked += o.sym_masked;
+        }
+    };
+    /// Since the last log line (record_specs only, the GPU thread), and since start (nav_mtx).
+    NavCounts _nav_win, _nav_total;
     std::chrono::steady_clock::time_point _nav_log_t = std::chrono::steady_clock::now();
     /// The signal has a per-PRN overlay (gnss::prn_overlay), and each PRN's, made at its first
     /// record. record_specs only (the GPU thread).
