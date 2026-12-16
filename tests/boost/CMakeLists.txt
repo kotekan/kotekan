@@ -574,7 +574,8 @@ add_executable(test_upchannelizeReference test_upchannelizeReference.cpp
 target_include_directories(test_upchannelizeReference PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/cuda)
 
 add_executable(test_calcBBPhase test_calcBBPhase.cpp
-                                ${KOTEKAN_SOURCE_DIR}/lib/stages/calcBBPhase.cpp)
+                                ${KOTEKAN_SOURCE_DIR}/lib/stages/calcBBPhase.cpp
+                                ${KOTEKAN_SOURCE_DIR}/lib/stages/bufferGains.cpp)
 target_link_libraries(test_calcBBPhase PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                                libexternal)
 
