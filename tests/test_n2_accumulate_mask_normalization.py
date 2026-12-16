@@ -181,22 +181,22 @@ def _run_accumulation(
             raw = n[:, None] * means[:, None] * phase[None, :]
             reference = _reference(n, admitted, raw)
             pair_admit = admitted[::2] & admitted[1::2]
-            # Exercise merged first-stage RFI and packet-loss counts. A
-            # second-stage frame rejection attributes the whole pair to RFI.
+            # Exercise merged first-stage RFI and packet-loss counts, decoupled from
+            # second-stage frame rejection.
             first_stage_rfi = np.zeros(_SUBS_PER_BIN, dtype=np.int64)
             if case in ("single-member-zero", "mixed-missing-and-rejected"):
                 first_stage_rfi[n == 0] = subintegration
             lost = subintegration - n - first_stage_rfi
             packet_loss = int(np.sum(lost))
-            rfi_per_pair = first_stage_rfi.reshape(-1, 2).sum(axis=1)
-            rfi_ticks = int(
-                np.sum(np.where(pair_admit, rfi_per_pair, 2 * subintegration))
-            )
+            rfi_ticks = int(np.sum(first_stage_rfi))
+            n_per_pair = n.reshape(-1, 2).sum(axis=1)
+            rfi_second_stage_only = int(np.sum(np.where(pair_admit, 0, n_per_pair)))
             expected[(bin_idx + 1, int(frequencies[f]))] = {
                 "case": case,
                 "reference": reference,
                 "packet_loss": packet_loss * period,
                 "rfi_ticks": rfi_ticks * period,
+                "rfi_second_stage_only_ticks": rfi_second_stage_only * period,
                 "valid_ticks": reference[2] * period,
                 "first_seq": first_seq
                 + bin_idx * _SUBS_PER_BIN * subintegration * period,
@@ -284,8 +284,15 @@ def test_masked_mean_counts_and_precision(masked_accumulation, case):
         assert frame.metadata.n_pl_fpga_ticks == record["packet_loss"], context
         assert frame.metadata.n_usable_variance_pairs == usable, context
         assert frame.metadata.n_rfi_fpga_ticks == record["rfi_ticks"], context
+        assert (
+            frame.metadata.n_rfi_second_stage_only_fpga_ticks
+            == record["rfi_second_stage_only_ticks"]
+        ), context
         assert frame.metadata.n_rfi_only_fpga_ticks == (
-            record["ticks"] - record["valid_ticks"] - record["packet_loss"]
+            record["ticks"]
+            - record["valid_ticks"]
+            - record["rfi_second_stage_only_ticks"]
+            - record["packet_loss"]
         ), context
         assert frame.metadata.fpga_start_tick == record["first_seq"], context
         assert frame.metadata.frame_length_fpga_ticks == record["ticks"], context

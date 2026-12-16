@@ -79,8 +79,10 @@ public:
     uint64_t& n_valid_fpga_ticks;
     /// The number of lost samples due to RFI (rfi_total). Might contain Packet Loss as well.
     uint64_t& n_rfi_fpga_ticks;
-    /// The number of lost samples due to RFI only
+    /// The number of lost samples due to first-stage RFI only
     uint64_t& n_rfi_only_fpga_ticks;
+    /// The number of valid first-stage samples dropped by second-stage RFI frame excision
+    uint64_t& n_rfi_second_stage_only_fpga_ticks;
     /// The number of lost samples due to Packet Loss (PL)
     uint64_t& n_pl_fpga_ticks;
     /// FPGA ticks during which first-stage (GPU) RFI excision was enabled
