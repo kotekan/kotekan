@@ -30,3 +30,4 @@ The PR branches carry the site config they need, so config/chord in `chord` is `
 | `5d4dfe65a` | `config/chord/recv.j2` | `join_timeout` 300 s on `hdf5_N2_write_subset`, which finalizes its open file on exit (~115 s) |
 | `838828e36` | `lib/stages/N2AutoSpectrum.{cpp,hpp}`, `tests/boost/test_N2AutoSpectrum.cpp` | N2AutoSpectrum leaves the Missing elements' columns NaN for a DishInputs input; chord-only by choice, no PR to `develop` |
 | `d0f93d638` | `lib/stages/hdf5FileWrite.cpp`, `config/chord/recv.j2` | `compression_level` and `frames_per_flush`; recv1 writes the tracking beams at level 3, flushed at most every 384 frames. Directly on `chord`, no PR to `develop` (2026-12-16) |
+| `1dfc4b74f` | `config/chord/recv.j2` | `bb_power_buffer` 65536 frames: recv1 keeps a tracking beam's frames while `hdf5N2Write` writes its file. Directly on `chord`, no PR to `develop` (2026-12-16) |
