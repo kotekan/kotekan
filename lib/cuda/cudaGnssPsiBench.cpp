@@ -366,27 +366,31 @@ int run_tiled(int n_job) {
     printf("   energy rows split vs full: max rel %.3e\n", emax);
     print_stats("PSI full-length table vs NOA (NH bank)",
                 compare_sets(w_full, w_noa, n_job, n_chan, n_hops), chans);
-    // Data-sign mechanism (PsiJob::nav): with alternating signs per code period every hop's
-    // synthesis must be the plain one times the sign of the period the host counts from
-    // cp_ref, flipping exactly where the kernel's wrap count (psi_hop qw) steps.
-    {
+    // Data-sign mechanism (PsiJob::nav): with an entry per code period alternating between +1
+    // and -1, then between +1 and 0 (masked), every hop's synthesis must be the plain one times
+    // the entry of the period the host counts from cp_ref, changing exactly where the kernel's
+    // wrap count (psi_hop qw) steps; and the prompt's energy row the sum over the synthesised
+    // hops, so a masked period adds none.
+    for (const int odd : {-1, 0}) {
         std::vector<gnss_cuda::PsiJob> pn = pf;
         for (auto& P : pn) {
             P.nav_on = 1;
             for (int k = 0; k < gnss_cuda::PSI_NAV_N; ++k)
-                P.nav[k] = (k & 1) ? -1 : 1;
+                P.nav[k] = (int8_t)((k & 1) ? odd : 1);
         }
         CK(cudaMemcpy(d_pf, pn.data(), pn.size() * sizeof(gnss_cuda::PsiJob),
                       cudaMemcpyHostToDevice));
         std::vector<float2> w_nav(wn);
+        std::vector<double> e_nav(en);
         CK(gnss_cuda::launch_psi_waveform(d_jn, d_pf, d_theta, n_job, n_chan, p, nullptr, 1, d_wave,
                                           d_energy, 0));
         CK(cudaDeviceSynchronize());
         CK(cudaMemcpy(w_nav.data(), d_wave, wn * sizeof(float2), cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(e_nav.data(), d_energy, en * sizeof(double), cudaMemcpyDeviceToHost));
         CK(cudaMemcpy(d_pf, pf.data(), pf.size() * sizeof(gnss_cuda::PsiJob),
                       cudaMemcpyHostToDevice));
         double worst = 0.0;
-        long n_flip = 0, n_border = 0;
+        long n_odd = 0, n_border = 0;
         for (int j = 0; j < n_job; ++j)
             for (int mh = 0; mh < n_hops; ++mh) {
                 const double C = jn[(size_t)j].cp_ref + (double)mh * fft_len * jn[(size_t)j].cps;
@@ -397,8 +401,8 @@ int run_tiled(int n_job) {
                     continue;
                 }
                 const int q = std::min((int)qd, gnss_cuda::PSI_NAV_N - 1);
-                const float sg = (q & 1) ? -1.f : 1.f;
-                n_flip += (q & 1);
+                const float sg = (q & 1) ? (float)odd : 1.f;
+                n_odd += (q & 1);
                 for (int t = 0; t < 3; ++t)
                     for (int c = 0; c < n_chan; ++c) {
                         const size_t i = ((size_t)(3 * j + t) * n_chan + c) * n_hops + (size_t)mh;
@@ -406,10 +410,21 @@ int run_tiled(int n_job) {
                         worst = std::max(worst, (double)std::fabs(w_nav[i].y - sg * w_full[i].y));
                     }
             }
-        printf("   data signs (nav, alternating per period): max |nav - sign x plain| %.3e over "
-               "%ld hops (%ld flipped, %ld at a period edge skipped) %s\n",
-               worst, (long)n_job * n_hops - n_border, n_flip, n_border,
-               worst < 1e-6 ? "OK" : "MISMATCH");
+        double erel = 0.0;
+        for (int j = 0; j < n_job; ++j)
+            for (int c = 0; c < n_chan; ++c) {
+                double ref = 0.0;
+                for (int mh = 0; mh < n_hops; ++mh) {
+                    const float2 v = w_nav[((size_t)(3 * j + 1) * n_chan + c) * n_hops + mh];
+                    ref += (double)v.x * v.x + (double)v.y * v.y;
+                }
+                const double got = e_nav[(size_t)(4 * j + 1) * n_chan + c];
+                erel = std::max(erel, std::fabs(got - ref) / std::max(1e-300, ref));
+            }
+        printf("   data signs (nav, per period +1 and %d): max |nav - sign x plain| %.3e over "
+               "%ld hops (%ld %s, %ld at a period edge skipped), P energy vs its hops %.2e %s\n",
+               odd, worst, (long)n_job * n_hops - n_border, n_odd, odd ? "flipped" : "masked",
+               n_border, erel, worst < 1e-6 && n_odd > 0 && erel < 1e-5 ? "OK" : "MISMATCH");
     }
     double mn, md;
     time_launch(
