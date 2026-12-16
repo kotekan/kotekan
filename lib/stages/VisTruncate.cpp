@@ -4,7 +4,7 @@
 #include "StageFactory.hpp"   // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"         // for Buffer
 #include "kotekanLogging.hpp" // for FATAL_ERROR, DEBUG
-#include "truncate.hpp"       // for bit_truncate_float
+#include "truncate.hpp"       // for bit_truncate_float, valid_weight_or_zero
 #include "visBuffer.hpp"      // for VisFrameView
 #include "visUtil.hpp"        // for cfloat
 
@@ -106,6 +106,8 @@ void VisTruncate::main_thread() {
 
 #pragma omp parallel for private(err_r, err_i, tr_vis)
         for (size_t i = 0; i < frame.num_prod; i++) {
+            // A channel that is switched off has zero variance and so infinite weight.
+            output_frame.weight[i] = valid_weight_or_zero(output_frame.weight[i]);
             // Get truncation precision from weights
             if (output_frame.weight[i] == 0.) {
                 zero_weight_found = true;

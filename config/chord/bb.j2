@@ -394,9 +394,9 @@ send_bb_pointing:
 # refused. The readout waits while baseband_beam_buffer_<n> is full, and the ring moves on:
 # a frequency whose samples leave the ring before they are read ends in an error.
 {% for n in numa_halves %}
-# int8 [2, bb_dump_samples_per_frame, 2] {P, T, C}, one beam of one frequency for the samples
-# of one frame of the ring, with BasebandMetadata that names the beam. The samples past
-# valid_to are 0.
+# int8 [2, bb_dump_samples_per_frame, 2] {P, T, C}, one beam of one frequency for consecutive
+# samples of a dump, with BasebandMetadata that names the beam. The samples past valid_to are
+# 0.
 baseband_beam_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
     num_frames: {{ bb_dump_buffer_depth }}

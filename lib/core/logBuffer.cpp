@@ -2,13 +2,15 @@
 
 #include "errors.h" // for get_log_level_string, MAX_LOG_MSG_LEN
 
-#include <atomic>  // for atomic
-#include <deque>   // for deque
-#include <mutex>   // for mutex, lock_guard
-#include <string>  // for string
-#include <time.h>  // for clock_gettime, timespec, CLOCK_REALTIME
-#include <utility> // for move
-#include <vector>  // for vector
+#include <algorithm>   // for min
+#include <atomic>      // for atomic
+#include <deque>       // for deque
+#include <mutex>       // for mutex, lock_guard
+#include <string>      // for string
+#include <string_view> // for string_view
+#include <time.h>      // for clock_gettime, timespec, CLOCK_REALTIME
+#include <utility>     // for move
+#include <vector>      // for vector
 
 namespace {
 
@@ -32,27 +34,32 @@ log_buffer& buffer() {
 
 } // namespace
 
-void log_buffer_append(int level, const char* prefix, const char* msg) {
+namespace kotekan {
+
+void log_buffer_append_f(int level, const char* msg) {
+    log_buffer_append(level, "", msg);
+}
+
+void log_buffer_append(int level, std::string_view prefix, std::string_view msg) {
     log_buffer& b = buffer();
     if (!b.on.load(std::memory_order_relaxed))
         return;
 
-    timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    log_line line{ts.tv_sec + ts.tv_nsec * 1e-9, level,
-                  prefix[0] ? std::string(prefix) + ": " + msg : std::string(msg)};
-    if (line.msg.size() > MAX_LOG_MSG_LEN)
-        line.msg.resize(MAX_LOG_MSG_LEN);
+    const std::string_view separator = prefix.empty() ? "" : ": ";
+    std::string text;
+    text.reserve(std::min<size_t>(MAX_LOG_MSG_LEN, prefix.size() + separator.size() + msg.size()));
+    for (const auto part : {prefix, separator, msg})
+        text += part.substr(0, MAX_LOG_MSG_LEN - text.size());
 
     std::lock_guard<std::mutex> lock(b.mutex);
     if (!b.on.load(std::memory_order_relaxed))
         return;
     if (b.lines.size() == LOG_BUFFER_LINES)
         b.lines.pop_front();
-    b.lines.push_back(std::move(line));
+    timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    b.lines.push_back({ts.tv_sec + ts.tv_nsec * 1e-9, level, std::move(text)});
 }
-
-namespace kotekan {
 
 void set_log_buffer(bool on) {
     log_buffer& b = buffer();

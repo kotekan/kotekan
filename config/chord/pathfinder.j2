@@ -69,11 +69,13 @@
 {% if bb_enabled %}
 {% set baseband_buffer_depth = baseband_buffer_depth - bb_beam_ring_depth // 2 %}
 {% endif %}
-# Frames of a dump of the beams buffered per half: the longest dump of all the beams at every
-# frequency (8.4 GiB of ordinary memory), see bb.j2.
+# Frames of a dump of the beams buffered per half: 0.25 s of all the beams at every frequency
+# (1.4 GiB of ordinary memory, 364k frames), see bb.j2. A longer dump also drains while the
+# ring holds its later samples.
 {% from "telescope.j2" import bb_dump_samples_per_frame %}
+{% set bb_dump_buffer_samples = 48828 %}
 {% set bb_dump_buffer_depth = num_local_freq * bb_num_beams
-    * ((baseband_max_dump_samples - 1) // bb_dump_samples_per_frame + 2) %}
+    * ((bb_dump_buffer_samples - 1) // bb_dump_samples_per_frame + 2) %}
 {% set n2k_rfi_name = "dtv_RFImask" if dtv_enabled else "rfi_RFImask" %}
 
 # The two NUMA halves. Each owns a NIC port, a GPU and a set of cores, and every per-half
@@ -163,7 +165,7 @@ updatable_config:
             - {id: {{ b }}, ra_cirs_deg: {{ t[0] }}, dec_cirs_deg: {{ t[1] }}, active: {{ 'true' if b < bb_targets|length else 'false' }}}
 {%- endfor %}
     # The beams' outputs (sumBBBeamPower in bb.j2): whether a beam's power is sent to the recv
-    # node, the time bins summed per output sample (1 to 65536) and the largest rounding error
+    # node, the time bins summed per output sample (1 to 32768) and the largest rounding error
     # over the noise (0 keeps every bit). POST the whole list of {{ bb_num_beams }} to
     # /updatable_config/bb_beam_outputs (choco's tracking job does).
     bb_beam_outputs:
@@ -743,10 +745,10 @@ crs_board_remap: *crs_board_remap
 #   12     9    10    Et21   E01-F04 pol 1
 #    5    10    11    Et23   E05-F08 pol 0
 #   13    11    12    Et24   E05-F08 pol 1
-#    6    12    13    Et14   G01-G08 pol 0
-#   14    13    14    Et18   G01-G08 pol 1
-#    7    14    15    Et20   H01-H08 pol 0
-#   15    15    16    Et22   H01-H08 pol 1
+#    6    12    13    Et14   G01-G04, H01-H04 pol 0
+#   14    13    14    Et18   G01-G04, H01-H04 pol 1
+#    7    14    15    Et20   G05-G08, H05-H08 pol 0
+#   15    15    16    Et22   G05-G08, H05-H08 pol 1
 #
 # List only boards that send nothing; a listed board's inputs must also be flagged in
 # choco's bffs manual grid. Oct 22 2026: every board delivers.

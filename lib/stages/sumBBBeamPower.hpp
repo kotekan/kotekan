@@ -17,7 +17,7 @@
 #include "json.hpp" // for json
 
 #include <cstddef> // for ptrdiff_t
-#include <cstdint> // for int16_t, int32_t, int64_t
+#include <cstdint> // for int16_t, int32_t, int64_t, uint64_t
 #include <memory>  // for shared_ptr
 #include <mutex>   // for mutex
 #include <string>  // for string
@@ -28,13 +28,16 @@
  * @brief Sum the baseband beam polarization products in time, one output frame per beam.
  *
  * The input is the output of cudaBasebandBeamPower: for each time bin, beam and frequency the
- * four products, each the mean over the bin's valid samples, and 0 where the bin has none. Each
- * beam has its own output: whether it is written, how many input time bins one output time
+ * four products, each the mean over the bin's valid samples. Input frames must have the same
+ * ordered coarse frequencies and time sampling, and may skip whole frames.
+ *
+ * Each beam has its own output: whether it is written, how many input time bins one output time
  * sample sums (`num_times_per_output`), and a truncation. The settings come from
  * `beam_outputs`, or from the updatable config block named by `updatable_config/beam_outputs`,
- * whose `beam_outputs` entry is the same list: a POST to it changes the outputs from the next
- * input frame. An update with another number of beams or a value out of range is rejected, which
- * stops kotekan, as it does for every updatable config block.
+ * whose `beam_outputs` entry is the same list. The stage checks for updates at each input
+ * frame. Each beam changes at the next output sample boundary common to the old and new
+ * cadences. When switching a beam on or off, only the enabled cadence matters. A later update
+ * replaces a pending change. Invalid updates stop kotekan.
  *
  * An output frame holds one beam. It has as many time samples as an input frame, so a beam with
  * `num_times_per_output` k sends one frame per k input frames, when the last of them arrives.
@@ -42,15 +45,16 @@
  * has the same quotient by k, so every stage on the array cuts the time at the same samples.
  * Its metadata is that of the first input frame added to it, with `fpga_seq_num` of its first
  * time sample, even if the beam was switched on after it, `time_downsampling_fpga` the FPGA
- * samples per output time sample, and `beam_id` the beam's index in the input. A change of a
- * beam's settings ends its frame in the making, which is sent as it is, and the next input
- * frame starts another: the two can have the same `fpga_seq_num`, each 0 where the other has
- * values. The scaling of the time axis in the array description is that of the input,
- * whatever k is.
+ * samples per output time sample, and `beam_id` the beam's index in the input. A beam
+ * switched off keeps its frame until the frame's k input frames end, and continues it if
+ * switched on again at the same cadence. A cadence change ends the frame, so two frames can
+ * have the same `beam_id` and `fpga_seq_num`, with different `time_downsampling_fpga`.
+ * A truncation change keeps the frame and applies to subsequent samples. The scaling of
+ * the time axis in the array description is that of the input, whatever k is.
  *
- * A value is the sum of the k input bins. An input bin with |J_X|^2 and |J_Y|^2 both 0 has no
- * valid sample; it and an input frame that did not arrive are left out, and the sum of the
- * n others is scaled by k / n. A value with no input bin is 0.
+ * A value is the sum of the k input bins. Empty bins marked (-1, -1, 0, 0) and missing frames
+ * are left out. The sum of the n remaining bins, including valid zeros, is scaled by k / n.
+ * A value with no contributing bin is (-1, -1, 0, 0), as in the input.
  *
  * With `truncation` f > 0 each value is rounded to a multiple of a power of two with an error
  * of at most f times its noise. The noise of |J_X|^2 and |J_Y|^2 is the value over sqrt(N),
@@ -66,8 +70,8 @@
  *     @buffer_metadata chordMetadata
  *
  * @conf beam_outputs  List with one entry per beam, in the order of the input: `write` (bool),
- *                     `num_times_per_output` (int, 1 to 65536; the sum of that many input bins
- *                     fits an int32) and `truncation` (float >= 0, default 0: all bits kept).
+ *                     `num_times_per_output` (int, 1 to 32768, allowing for rounding in int32)
+ *                     and `truncation` (float >= 0, default 0: all bits kept).
  * @conf updatable_config/beam_outputs  String, optional. Path of an updatable config block
  *                     holding `beam_outputs`, in place of the config parameter.
  */
@@ -95,9 +99,14 @@ private:
     // One beam's output frame in the making
     struct BeamSum {
         BeamOutput output;
+        BeamOutput requested;
+        // First input bin on the new cadence, counted from the start of frame zero
+        uint64_t change_bin = 0;
         // False until the first input frame of an output frame is added
         bool started = false;
-        // The number of the output frame: the input frame number over num_times_per_output
+        // The frame's num_times_per_output, which outlasts a switch-off
+        int64_t frame_k = 1;
+        // The number of the output frame: the input frame number over frame_k
         int64_t output_frame = 0;
         // FPGA sample of its first time sample
         int64_t fpga_seq_num = 0;
@@ -106,10 +115,12 @@ private:
         // Sums [Tbp][F][4] and the number of input bins in them [Tbp][F]
         std::vector<int64_t> sum;
         std::vector<int32_t> count;
+        std::vector<float> truncation;
     };
 
-    void add_frame(BeamSum& beam, int b, const int16_t* in, int64_t frame_number,
-                   const std::shared_ptr<chordMetadata>& meta);
+    void schedule_outputs(uint64_t first_bin, bool initial);
+    void add_bins(BeamSum& beam, int b, const int16_t* in, std::ptrdiff_t begin, std::ptrdiff_t end,
+                  int64_t frame_number, const std::shared_ptr<chordMetadata>& meta);
     /// Write the output frame of `beam`; false if the buffer is shutting down
     bool send_frame(BeamSum& beam, int b);
 
@@ -123,7 +134,7 @@ private:
     // FPGA samples per input time bin
     int64_t in_time_downsampling = 0;
 
-    // The settings in force and the mutex of the update callback
+    // Latest update, cleared when the stage takes it
     std::mutex outputs_mtx;
     std::vector<BeamOutput> outputs;
 

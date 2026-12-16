@@ -317,7 +317,7 @@ static void validate_dataset_content(File& file, size_t num_input, size_t num_ev
         BOOST_REQUIRE_EQUAL(dims.size(), 2u);
         BOOST_REQUIRE_GE(dims[0], nfreq);
         BOOST_REQUIRE_EQUAL(dims[1], file_nt);
-        BOOST_CHECK(rfi_ds.getDimensions() == dims);
+        BOOST_REQUIRE(rfi_ds.getDimensions() == dims);
         std::vector<uint8_t> rfi_out(dims[0] * dims[1]), fs_out(dims[0] * dims[1]);
         rfi_ds.read_raw(rfi_out.data(), HighFive::create_datatype<bool>());
         fs_ds.read_raw(fs_out.data(), HighFive::create_datatype<bool>());
@@ -477,7 +477,7 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_add_frame_truncate) {
     // Product 6 has a visibility far below its error, which rounds to 0.
     const size_t tiny_p = 6;
     const std::array<float, 10> weights = {1.0f,     1e6f, 0.0f,     -5.0f, 1e-4f,
-                                           123.456f, 1.0f, INFINITY, NAN,   7.0f};
+                                           123.456f, 1.0f, INFINITY, NAN,   1.2801f};
     BOOST_REQUIRE_EQUAL(num_prod, weights.size());
 
     const size_t frame_size = N2FrameDesc::calculate_frame_size(num_input, num_ev, num_prod);
@@ -500,6 +500,8 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_add_frame_truncate) {
         fv.weight[p] = weights[p];
     }
     fv.vis[tiny_p] = N2::cfloat(1e-6f, -1e-6f);
+    // Rounding weight 9 down across 1.28 doubles the step from 1/16 to 1/8.
+    fv.vis[9] = N2::cfloat(1.0625f, -1.0625f);
 
     const std::string base_dir = "test_visfiledata_truncate";
     rm_tree_if_exists(base_dir);
@@ -514,6 +516,9 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_add_frame_truncate) {
     BOOST_CHECK_EQUAL(attr, err_sq_lim);
     data.h5_file->getAttribute("weight_fixed_precision").read(attr);
     BOOST_CHECK_EQUAL(attr, weight_fixed_precision);
+    BOOST_CHECK_EQUAL(data.get_weight(f_index, 5, 0), 123.5f);
+    BOOST_CHECK_EQUAL(data.get_weight(f_index, 9, 0), 1.279296875f);
+    BOOST_CHECK(data.get_vis(f_index, 9, 0) == N2::cfloat(1.0f, -1.0f));
 
     for (size_t p = 0; p < num_prod; ++p) {
         const N2::cfloat v_in = fv.vis[p];
@@ -525,8 +530,8 @@ BOOST_AUTO_TEST_CASE(test_visfiledata_add_frame_truncate) {
             BOOST_CHECK(std::memcmp(&w_out, &w_in, sizeof(float)) == 0);
             continue;
         }
-        BOOST_CHECK_LE(std::abs(w_out - w_in), weight_fixed_precision * w_in);
-        const float err = std::sqrt(0.5f * err_sq_lim / w_out);
+        BOOST_CHECK_LE(std::abs(w_out - w_in), static_cast<double>(weight_fixed_precision) * w_in);
+        const double err = std::sqrt(0.5 * err_sq_lim / w_out);
         BOOST_CHECK_LE(std::abs(v_out.real() - v_in.real()), err);
         BOOST_CHECK_LE(std::abs(v_out.imag() - v_in.imag()), err);
         BOOST_CHECK(v_out != v_in);

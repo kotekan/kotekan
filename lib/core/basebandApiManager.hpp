@@ -13,11 +13,12 @@
 
 #include "json.hpp" // for json
 
-#include <map>      // for map, map<>::iterator
-#include <math.h>   // for M_PI
-#include <mutex>    // for mutex
-#include <stdint.h> // for uint32_t, int64_t, uint64_t
-#include <vector>   // for vector
+#include <functional> // for function
+#include <map>        // for map, map<>::iterator
+#include <math.h>     // for M_PI
+#include <mutex>      // for mutex
+#include <stdint.h>   // for uint32_t, int64_t, uint64_t
+#include <vector>     // for vector
 
 
 namespace kotekan {
@@ -54,11 +55,12 @@ public:
     static basebandApiManager& instance();
 
     /**
-     * @brief Registers this class with the REST server, creating the
-     *        ``/baseband`` end point
+     * @brief Register the GET and POST handlers for ``/baseband``.
      * @param rest_server The server to register with.
+     * @param is_running Refuse triggers with 503 while this returns false.
+     *                   Omit only if the telescope is always available.
      */
-    void register_with_server(restServer* rest_server);
+    void register_with_server(restServer* rest_server, std::function<bool()> is_running = {});
 
     /**
      * @brief The call back function for GET requests to `/baseband[?event_id=<event_id>]`
@@ -168,8 +170,7 @@ public:
      *   - length_fpga : int
      *     Length of the dump in FPGA time
      *
-     * @note This function is never called directly, but as a callback
-     * registered with the `restServer`.
+     * @pre The pipeline is running and its telescope is available.
      *
      * @param conn The connection instance to send results to
      * @param request JSON dictionary with the request data

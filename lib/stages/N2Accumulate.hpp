@@ -160,9 +160,10 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *         @buffer_format   NDArray int8 [1, num_polarizations, num_dishes]
  *         @buffer_metadata chordMetadata
  * @buffer  in_gains_buf  Optional per-input complex gains, as produced by bufferGains: one
- * frame per posted update, elements in the input order. Waited for once, then polled without
- * blocking at every correlation frame; the newest frame taken is recorded in the output frames'
- * `gain` field when a bin is written. The gains are recorded, not applied to the visibilities.
+ * frame per posted update in the telescope's fiducial [P][D] order, independent of
+ * @c input_order. The stage waits for the first frame, then polls at each correlation frame.
+ * It records the newest gains in @c output_order when it writes a bin. It does not apply them
+ * to the visibilities.
  * Without this input `gain` holds the sentinel -1+0j.
  *         @buffer_format   NDArray float32 [num_freq_per_n2k_frame, num_polarizations,
  *                          num_dishes, 2]
@@ -222,10 +223,10 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *                                          center must be set. Default: False
  * @conf    fringestop_updatable_config     String  Optional path to an updatable config block
  *                                          with fields `enabled` (bool) and `valid_at_time_ns`
- *                                          (int64, instrument time). Overrides do_fringestop;
- *                                          a change takes effect at the first accumulation bin
- *                                          starting at or after valid_at_time_ns. Only one
- *                                          change is pending at a time; a new post replaces
+ *                                          (int64, instrument time). A change overrides
+ *                                          do_fringestop from the first bin starting at or
+ *                                          after valid_at_time_ns (0 means startup). Only one
+ *                                          change can be pending at a time. A new post replaces
  *                                          a pending one. An update that enables
  *                                          fringestopping while the telescope phase center is
  *                                          not set stops kotekan.
@@ -460,7 +461,9 @@ private:
     std::vector<uint8_t> _accum_bad_feed_mask;
     /// AND a bad feed mask frame (@c _num_elements bytes, input order) into @c _accum_bad_feed_mask
     void fold_bad_feed_mask_into_accum(const uint8_t* bad_feed_mask);
-    /// The newest gains frame taken from @c in_gains_buf, [freq][element], output order
+    /// Map the gains buffer's fiducial [P][D] order to the output element order.
+    std::vector<int> _gain_reorder;
+    /// The newest gains frame taken from @c in_gains_buf, [freq][element], fiducial order
     std::vector<N2::cfloat> _gains;
     /// Takes the newest frame of @c in_gains_buf; set when it is wired
     std::optional<gainsReader> _gains_reader;

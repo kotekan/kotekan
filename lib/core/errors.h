@@ -53,6 +53,16 @@ extern "C" {
 // Note both DEBUG and DEBUG2 are removed entirely when building in release mode.
 extern int _global_log_level;
 
+// The start thread sets the level while REST requests can log. Use the
+// same atomic operations in C and C++ without ordering unrelated accesses.
+static inline int get_global_log_level(void) {
+    return __atomic_load_n(&_global_log_level, __ATOMIC_RELAXED);
+}
+
+static inline void set_global_log_level(int level) {
+    __atomic_store_n(&_global_log_level, level, __ATOMIC_RELAXED);
+}
+
 // If set to 1 use printf instead of syslog
 extern int __enable_syslog;
 
@@ -93,7 +103,7 @@ char* get_exit_code_string(enum ReturnCode code);
 // Requires a build with -DCMAKE_BUILD_TYPE=Debug
 #define DEBUG_F(m, a...)                                                                           \
     do {                                                                                           \
-        if (_global_log_level > 3) {                                                               \
+        if (get_global_log_level() > 3) {                                                          \
             internal_logging_f(LOG_DEBUG, m, ##a);                                                 \
         }                                                                                          \
     } while (0)
@@ -105,7 +115,7 @@ char* get_exit_code_string(enum ReturnCode code);
 // Requires a build with -DCMAKE_BUILD_TYPE=Debug
 #define DEBUG2_F(m, a...)                                                                          \
     do {                                                                                           \
-        if (_global_log_level > 4) {                                                               \
+        if (get_global_log_level() > 4) {                                                          \
             internal_logging_f(LOG_DEBUG, m, ##a);                                                 \
         }                                                                                          \
     } while (0)
@@ -137,7 +147,7 @@ char* get_exit_code_string(enum ReturnCode code);
 // Always prints, no check for log level
 #define ERROR_F(m, a...)                                                                           \
     do {                                                                                           \
-        if (_global_log_level > 0) {                                                               \
+        if (get_global_log_level() > 0) {                                                          \
             internal_logging_f(LOG_ERR, m, ##a);                                                   \
         }                                                                                          \
     } while (0)
@@ -146,7 +156,7 @@ char* get_exit_code_string(enum ReturnCode code);
 // but don't cause the program to fail.
 #define WARN_F(m, a...)                                                                            \
     do {                                                                                           \
-        if (_global_log_level > 1) {                                                               \
+        if (get_global_log_level() > 1) {                                                          \
             internal_logging_f(LOG_WARNING, m, ##a);                                               \
         }                                                                                          \
     } while (0)
@@ -155,7 +165,7 @@ char* get_exit_code_string(enum ReturnCode code);
 // Should be used sparingly, and limited to useful areas.
 #define INFO_F(m, a...)                                                                            \
     do {                                                                                           \
-        if (_global_log_level > 2) {                                                               \
+        if (get_global_log_level() > 2) {                                                          \
             internal_logging_f(LOG_INFO, m, ##a);                                                  \
         }                                                                                          \
     } while (0)

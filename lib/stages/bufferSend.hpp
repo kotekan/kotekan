@@ -184,6 +184,9 @@ private:
     /// Used to wakeup the connect thread after a change to the connection state
     std::condition_variable connection_state_cv;
 
+    /// Whether the server has closed the open connection, or it has failed
+    bool server_closed_connection() const;
+
     /// Closes the open connection and starts the process of trying to reconnect
     void close_connection();
 

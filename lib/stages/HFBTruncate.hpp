@@ -13,7 +13,7 @@
  * @brief Truncates absorber data and weight values.
  *
  * Absorber values are truncated to a precision based on their
- * weight.
+ * weight. Negative and nonfinite weights are set to zero.
  *
  * @warning Don't run this anywhere but on the transpose (gossec) node.
  * The OpenMP calls could cause issues on systems using kotekan pin

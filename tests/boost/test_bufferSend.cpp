@@ -11,6 +11,7 @@
 
 #include "json.hpp" // for json
 
+#include <algorithm>                         // for fill
 #include <arpa/inet.h>                       // for htonl, htons, ntohs
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK, BOOST_REQUIRE
 #include <cerrno>                            // for errno, EINPROGRESS, ETIMEDOUT
@@ -23,10 +24,11 @@
 #include <poll.h>                            // for poll, pollfd, POLLIN, POLLOUT
 #include <stdint.h>                          // for uint16_t, uint8_t
 #include <string>                            // for string
-#include <sys/socket.h>                      // for socket, bind, listen, accept, recv, connect
-#include <thread>                            // for sleep_for
-#include <unistd.h>                          // for close
-#include <vector>                            // for vector
+#include <sys/socket.h> // for socket, bind, listen, accept, recv, connect, shutdown
+#include <sys/time.h>   // for timeval
+#include <thread>       // for sleep_for
+#include <unistd.h>     // for close
+#include <vector>       // for vector
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -363,6 +365,69 @@ BOOST_AUTO_TEST_CASE(test_connect_after_timeout, *boost::unit_test::timeout(10))
     close(conn);
     close(listener);
 }
+
+// The server closes the connection while the sender has nothing to send, as a receiver that
+// restarts between two dumps does. The next frame must reach the new connection.
+BOOST_AUTO_TEST_CASE(test_server_restart_while_idle, *boost::unit_test::timeout(20)) {
+    uint16_t port = 0;
+    const int listener = bind_localhost(port, true);
+
+    json cfg = sender_config("send_restart", port);
+    cfg["send_restart"]["drop_frames"] = false;
+    Config config;
+    config.update_config(cfg);
+
+    const size_t frame_size = 1024;
+    auto pool = send_pool();
+    Buffer buf(4, frame_size, pool, "send_buf", "standard", 0, false, false, std::vector<int>{},
+               true);
+    buf.register_producer("test");
+    bufferContainer bc;
+    bc.add_buffer("send_buf", &buf);
+    bufferSend send(config, "/send_restart", bc);
+    send.start();
+
+    const int first_conn = accept(listener, nullptr, nullptr);
+    BOOST_REQUIRE(first_conn >= 0);
+    // Let the sender see the connection before it is closed
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // End the stream without a reset: over a network a whole frame can be sent before the reset
+    // of a closed connection comes back, while on localhost it comes back at once.
+    BOOST_REQUIRE(shutdown(first_conn, SHUT_WR) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    for (int i = 0; i < 2; i++) {
+        uint8_t* frame = buf.wait_for_empty_frame("test", i);
+        BOOST_REQUIRE(frame != nullptr);
+        std::fill(frame, frame + frame_size, uint8_t(i + 1));
+        buf.allocate_new_metadata_object(i);
+        get_chord_metadata(&buf, i)->set_fpga_seq_num(i);
+        buf.mark_frame_full("test", i);
+    }
+
+    const timeval accept_timeout = {5, 0};
+    setsockopt(listener, SOL_SOCKET, SO_RCVTIMEO, &accept_timeout, sizeof(accept_timeout));
+    const int conn = accept(listener, nullptr, nullptr);
+    BOOST_CHECK_MESSAGE(conn >= 0, "the sender did not connect again");
+    for (int i = 0; conn >= 0 && i < 2; i++) {
+        bufferFrameHeaderNoConfigTracker header;
+        BOOST_REQUIRE_EQUAL(recv(conn, &header, sizeof(header), MSG_WAITALL), sizeof(header));
+        BOOST_REQUIRE_EQUAL(header.frame_size, frame_size);
+        std::vector<uint8_t> data(header.metadata_size + header.frame_size);
+        BOOST_REQUIRE_EQUAL(recv(conn, data.data(), data.size(), MSG_WAITALL), data.size());
+        BOOST_CHECK_EQUAL(int(data[header.metadata_size]), i + 1);
+        BOOST_CHECK_EQUAL(int(data.back()), i + 1);
+    }
+
+    send.stop();
+    buf.send_shutdown_signal();
+    send.join();
+    if (conn >= 0)
+        close(conn);
+    close(first_conn);
+    close(listener);
+}
+
 
 // test_frame_without_metadata has already set the FATAL_ERROR exit code, so this case checks the
 // thrown FatalError and its message.

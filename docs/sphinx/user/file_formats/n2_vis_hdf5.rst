@@ -210,6 +210,19 @@ Root attributes
 All attributes are attached to the file's root group. Scalar HDF5 types are
 given as NumPy-style names.
 
+Format versions
+---------------
+
+``CHORD_0.1``
+   ``rfi_frame_excision_enabled``, ``rfi_frame_excision_num``,
+   ``rfi_frame_excision_threshold``, ``rfi_frame_excision_fraction`` and
+   ``fringestop_enabled`` have a leading ``frequency`` axis.
+
+``CHORD_0.0``
+   These five datasets start at the ``time`` axis. Some CHORD pathfinder files
+   written from November 2026 have the ``frequency`` axis but still carry this
+   version, so readers of old files should check the ``axis`` attribute.
+
 File identity and structure
 ---------------------------
 
@@ -222,7 +235,7 @@ File identity and structure
      - Description
    * - ``version``
      - string
-     - File format version; ``"CHORD_0.0"``.
+     - File format version; ``"CHORD_0.1"``. See `Format versions`_.
    * - ``file_mode``
      - string
      - ``"CHORD"`` or ``"CHIME"`` (see Conventions).
@@ -268,8 +281,10 @@ File identity and structure
      - float32
      - Truncation limit for ``vis``: each component is within
        :math:`\sqrt{0.5 \cdot \mathrm{err\_sq\_lim} / w}` of the accumulated
-       value, where :math:`w` is its ``vis_weight``. The truncation adds at
-       most ``err_sq_lim`` / 3 of the noise variance. 0 means not truncated.
+       value, where :math:`w` is the stored ``vis_weight``. For independent,
+       uniformly distributed rounding errors, the estimated added variance is
+       at most ``err_sq_lim`` / 3 of the estimated noise variance. 0 disables
+       truncation.
    * - ``weight_fixed_precision``
      - float32
      - Relative truncation limit for ``vis_weight``. 0 means not truncated.
@@ -510,7 +525,9 @@ uncompressed.
      - (:math:`N_f`, :math:`N_t`)
      - float32
      - RMS of residual visibilities after removing the modelled eigenmodes.
-       Sentinel (-1 or -FLT_MAX) when not computed.
+       Sentinel (-1 or -FLT_MAX) when not computed. Other negative values
+       mean the decomposition did not converge or a tested eigenvalue was not
+       positive; the eigenpairs are kept.
    * - ``gain``
      - (:math:`N_f`, :math:`N_e`, :math:`N_t`)
      - complex64
@@ -650,6 +667,8 @@ the datasets with a frequency axis, which hold one value per stream.
        frequency and bin. Each frequency comes from one stream, and the
        streams switch independently. Channels listed in RfiFrameMask's
        ``rfi_first_stage_excision_exempt_freq_ids`` are not excised.
+       RfiFrameMask can change its settings within a bin. This dataset and
+       the three below record the settings of the last input frame in the bin.
    * - ``rfi_frame_excision_num``
      - int32 (:math:`N_f`, :math:`N_t`)
      - Number of active excision thresholds (<= :math:`N_k`); only the
@@ -682,10 +701,11 @@ the datasets with a frequency axis, which hold one value per stream.
        otherwise this is 0.0.
    * - ``fringestop_enabled``
      - bool (:math:`N_f`, :math:`N_t`)
-     - Whether the visibilities of this frequency and bin were
-       fringestopped. Only ``ArrayDish`` inputs get fringestopping phases
-       (see the input ``type`` table); a product with an RFI or missing
-       input uses a phase of 1 for that input.
+     - Whether fringestopping was enabled for this frequency and bin. Only ``ArrayDish``
+       inputs receive a phase correction. ``RFIDish`` and ``Missing`` inputs
+       contribute a factor of 1, so a mixed product retains the array
+       dish's correction. Use ``input_a`` and ``input_b`` from ``/index_map/prod``
+       to index ``/index_map/type`` directly, even for ``DishInputs``.
 
 Completeness tracking and configuration snapshots
 =================================================

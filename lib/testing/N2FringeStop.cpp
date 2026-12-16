@@ -1,7 +1,7 @@
 #include "N2FringeStop.hpp"
 
 #include "Config.hpp"            // for Config
-#include "FrameDesc.hpp"         // for FrameDesc
+#include "N2FrameDesc.hpp"       // for N2FrameDesc
 #include "N2FrameView.hpp"       // for N2FrameView
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "Telescope.hpp"         // for Telescope, ElementOrder
@@ -42,30 +42,21 @@ N2FringeStop::N2FringeStop(Config& config, const std::string& unique_name,
     out_buf = get_buffer("out_buf");
     out_buf->register_producer(unique_name);
 
-    // Validate that input and output buffers have compatible N2 frame descriptors
-    auto in_desc = in_buf->get_frame_desc();
-    auto out_desc = out_buf->get_frame_desc();
-    if (!in_desc || !out_desc) {
-        FATAL_ERROR("N2FringeStop: Input and output buffers must have frame descriptors set");
-    }
-    if (*in_desc != *out_desc) {
-        FATAL_ERROR("N2FringeStop: Input and output buffer frame descriptors must match");
-    }
+    const auto in_desc = in_buf->require_frame_desc<kotekan::N2FrameDesc>();
+    out_buf->require_frame_desc(in_desc);
+    num_elements = in_desc->get_num_elements();
 
     fringestop_mode = config.get_default<int>(unique_name, "fringestop_mode", 1);
     num_rot_target = config.get_default<int>(unique_name, "num_rot_target", 9000);
     era_target_deg = config.get_default<double>(unique_name, "era_target_deg", 0.0);
     xp_target_as = config.get_default<double>(unique_name, "xp_target_as", 0.0);
     yp_target_as = config.get_default<double>(unique_name, "yp_target_as", 0.0);
-    input_order =
+
+    const Telescope& tel = Telescope::instance();
+    const ElementOrder input_order =
         config.get_default<ElementOrder>(unique_name, "input_order", ElementOrder::CHORDBeamformer);
-    num_elements = config.get<size_t>(unique_name, "num_elements");
-
-    nprod = num_elements * (num_elements + 1) / 2;
-
-    feed_positions_m = Telescope::instance().get_feed_positions_m(num_elements, input_order);
-    fringestop_mask = Telescope::instance().get_fringestop_mask(num_elements, input_order);
-    if (fringestop_mode > 0 && !Telescope::instance().phase_center_is_set())
+    in_desc->get_fringestop_inputs(input_order, feed_positions_m, fringestop_mask);
+    if (fringestop_mode > 0 && !tel.phase_center_is_set())
         FATAL_ERROR("fringestop_mode is set but the telescope phase center (dish_coelev_deg) is "
                     "not.");
 }

@@ -12,20 +12,20 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format, format_string, fmt
 
-#include <arpa/inet.h>  // for htons, inet_addr
-#include <cerrno>       // for errno, EINPROGRESS, EINTR, ETIMEDOUT
-#include <chrono>       // for seconds, steady_clock
-#include <cstring>      // for strerror, size_t
-#include <fcntl.h>      // for fcntl, F_GETFL, F_SETFL, O_NONBLOCK
-#include <functional>   // for bind, ref, function
-#include <memory>       // for __shared_ptr_access, shared_ptr
-#include <poll.h>       // for poll, pollfd, POLLOUT
-#include <stdexcept>    // for runtime_error
-#include <strings.h>    // for bzero
-#include <sys/socket.h> // for send, MSG_NOSIGNAL, AF_INET, connect, getsockopt, setsockopt, socket
-#include <sys/time.h>   // for timeval
-#include <thread>       // for thread
-#include <unistd.h>     // for close
+#include <arpa/inet.h> // for htons, inet_addr
+#include <cerrno>      // for errno, EINPROGRESS, EINTR, ETIMEDOUT
+#include <chrono>      // for seconds, steady_clock
+#include <cstring>     // for strerror, size_t
+#include <fcntl.h>     // for fcntl, F_GETFL, F_SETFL, O_NONBLOCK
+#include <functional>  // for bind, ref, function
+#include <memory>      // for __shared_ptr_access, shared_ptr
+#include <poll.h>      // for poll, pollfd, POLLOUT
+#include <stdexcept>   // for runtime_error
+#include <strings.h>   // for bzero
+#include <sys/socket.h> // for send, recv, MSG_NOSIGNAL, AF_INET, connect, getsockopt, setsockopt, socket
+#include <sys/time.h> // for timeval
+#include <thread>     // for thread
+#include <unistd.h>   // for close
 
 // Some systems don't support MSG_NOSIGNAL and don't include it in socket.h
 #ifndef MSG_NOSIGNAL
@@ -147,6 +147,16 @@ void bufferSend::main_thread() {
                  buf->buffer_name, frame_id, server_ip, server_port);
             dropped_frame_counter.inc();
         } else if (connected) {
+            // send() succeeds on a connection that the server has closed until the reset comes
+            // back, and those frames are lost. A server that restarts while there is nothing to
+            // send is only noticed here.
+            if (server_closed_connection()) {
+                INFO("Server {:s}:{:d} closed the connection, reconnecting.", server_ip,
+                     server_port);
+                close_connection();
+                continue;
+            }
+
             int32_t n = 0;
             int32_t n_sent = 0;
 
@@ -302,6 +312,13 @@ void bufferSend::end_connect_thread(std::thread& connect_thread) {
 
 size_t bufferSend::frame_send_bytes(int) {
     return buf->frame_size;
+}
+
+bool bufferSend::server_closed_connection() const {
+    // The server sends nothing, so there is only the end of the stream or an error to read
+    char byte;
+    const ssize_t n = recv(socket_fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+    return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 }
 
 void bufferSend::close_connection() {

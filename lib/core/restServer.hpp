@@ -362,12 +362,6 @@ public:
      */
     void set_cors_from_config(Config& config);
 
-    /// True if CORS is configured at all (allowlist non-empty or the legacy
-    /// boolean set). Used to decide whether to accept OPTIONS preflights.
-    inline bool cors_enabled() const {
-        return _enable_cors || !_cors_allow_origins.empty();
-    }
-
     /// Resolve the @c Access-Control-Allow-Origin value to send for a
     /// request whose @c Origin header is @p request_origin (may be null).
     /// Returns the empty string when no CORS header should be emitted.
@@ -553,6 +547,9 @@ private:
     /// Cleared by @c stop_processing to refuse further callback dispatch. Once
     /// false, handle_request answers 503 without invoking any endpoint.
     std::atomic<bool> accepting_requests{true};
+
+    /// Protects both CORS settings while a start updates them.
+    mutable std::mutex _cors_lock;
 
     /// Cached value of /rest_server/enable_cors (legacy "*" mode); see
     /// @c set_cors_from_config.

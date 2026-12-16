@@ -30,7 +30,7 @@
 #include <sys/time.h>              // for timeval
 #include <thread>                  // for thread, this_thread
 #include <unistd.h>                // for close
-#include <utility>                 // for pair
+#include <utility>                 // for move, pair
 #include <vector>                  // for vector
 #ifdef MAC_OSX
 #include "osxBindCPU.hpp"
@@ -220,10 +220,8 @@ void restServer::start(const std::vector<std::string>& bind_addresses, u_short p
         ERROR_NON_OO("restServer: Failed to create libevent http server");
         exit(1);
     }
-    // Always allow OPTIONS (browser CORS preflights), not just when
-    // cors_enabled(): start() runs before the config is parsed, so the
-    // allowlist isn't known yet. A preflight with CORS off gets a 200 with no
-    // CORS headers, which the browser rejects anyway -- same net effect.
+    // Always allow OPTIONS (browser CORS preflights). The allowlist is
+    // configured later. With CORS off the reply has no CORS headers.
     evhttp_set_allowed_methods(ev_server, EVHTTP_REQ_GET | EVHTTP_REQ_POST | EVHTTP_REQ_OPTIONS);
     evhttp_set_gencb(ev_server, handle_request, (void*)this);
 
@@ -727,19 +725,23 @@ void restServer::http_server_thread() {
 }
 
 void restServer::set_cors_from_config(Config& config) {
-    _cors_allow_origins =
+    auto origins =
         config.get_default<std::vector<std::string>>("/rest_server", "cors_allow_origins", {});
-    _enable_cors = config.get_default<bool>("/rest_server", "enable_cors", false);
-    if (!_cors_allow_origins.empty()) {
+    const bool enabled = config.get_default<bool>("/rest_server", "enable_cors", false);
+    if (!origins.empty()) {
         INFO_NON_OO("restServer: CORS enabled, scoped to {:d} allowlisted origin(s).",
-                    _cors_allow_origins.size());
-    } else if (_enable_cors) {
+                    origins.size());
+    } else if (enabled) {
         INFO_NON_OO("restServer: CORS enabled with wildcard origin (*). Consider "
                     "setting /rest_server/cors_allow_origins to scope it.");
     }
+    std::lock_guard<std::mutex> lock(_cors_lock);
+    _cors_allow_origins = std::move(origins);
+    _enable_cors = enabled;
 }
 
 std::string restServer::cors_allow_origin_for(const char* request_origin) const {
+    std::lock_guard<std::mutex> lock(_cors_lock);
     if (!_cors_allow_origins.empty()) {
         // Validated reflection: only echo back an Origin we were told to
         // trust. Anything else gets no header and the browser blocks the
@@ -763,8 +765,6 @@ std::string restServer::cors_allow_origin_for(const char* request_origin) const 
 /// from any reply path.
 static void maybe_add_cors_headers(struct evhttp_request* request) {
     auto& server = kotekan::restServer::instance();
-    if (!server.cors_enabled())
-        return;
     const char* req_origin =
         evhttp_find_header(evhttp_request_get_input_headers(request), "Origin");
     const std::string allow_origin = server.cors_allow_origin_for(req_origin);

@@ -182,7 +182,7 @@ hdf5_N2_write_subset:
     compression: "lz4"
     compression_level: 3
     # Round vis and weights below their noise so bitshuffle drops the low bits.
-    # Adds at most err_sq_lim / 3 (0.1%) to the vis noise variance, as in CHIME.
+    # For uniform rounding errors, expect up to err_sq_lim / 3 (0.1%) extra noise variance.
     err_sq_lim: 0.003
     weight_fixed_precision: 0.001
     # Chunk /vis as [16 freq, all prods, all 40 times]: readers take whole
@@ -191,6 +191,9 @@ hdf5_N2_write_subset:
     blocksize_p: 0
     num_file_t: 40
     late_frame_grace_seconds: 30
+    # Finalizing the open file on exit takes ~115 s; the default 60 s aborts
+    # kotekan and leaves the file in .partial/.
+    join_timeout: 300
 
 
 # DTV products, 448 frames per file: 28 frames of ~43 s from each of the 16 halves, about 20

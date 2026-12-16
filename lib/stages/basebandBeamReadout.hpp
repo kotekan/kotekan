@@ -26,7 +26,9 @@
  * The stage keeps the last ``num_frames_buffer`` frames of the GPU's baseband beams in
  * ``in_buf``. A POST to ``/baseband`` with ``beamformed`` asks for the samples of a time
  * span, which differs between the frequencies by the dispersion delay, in some or all of
- * the beams. The stage copies them to ``out_buf`` as the ring gets them.
+ * the beams. The stage copies them to ``out_buf`` as the ring gets them, in frames of
+ * ``out_buf``'s size from the first sample of each frequency on, so that only the last frame
+ * of a frequency is partly empty.
  *
  * The stage works on all the requests it has at a time, so the spans of two requests can
  * overlap. It never holds a frame of the ring back: when ``out_buf`` is full the readout
@@ -48,10 +50,12 @@
  *                frames than ``num_frames_buffer``.
  *         @buffer_format int8 [Thi=1][B][F][P][T][C], C = (real, imaginary)
  *         @buffer_metadata chordMetadata
- * @buffer out_buf One beam of one frequency for the samples of one input frame. Must have
- *                 at least ``bb_num_beams`` frames.
+ * @buffer out_buf One beam of one frequency for consecutive samples of the dump, at most
+ *                 those of an input frame. Must have at least ``bb_num_beams`` frames.
  *         @buffer_format int8 [P][T][C], with the samples of the dump from the start of
- *                        the T axis and 0 past the metadata's ``valid_to``
+ *                        the T axis and 0 past the metadata's ``valid_to``. A frame is
+ *                        short of its size only at the end of a frequency, or where the
+ *                        ring skips samples.
  *         @buffer_metadata BasebandMetadata
  *
  * @conf  bb_num_beams       Int. The number of beams in an input frame.
@@ -155,6 +159,8 @@ private:
     std::vector<uint8_t*> out_frames;
     /// The number of samples in an input frame
     const int64_t _num_samples;
+    /// The number of samples in an output frame
+    const int64_t _out_samples;
 
     /// The time of FPGA frame=0
     uint64_t fpga0_ns = 0;

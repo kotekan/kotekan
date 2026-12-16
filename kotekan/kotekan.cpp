@@ -19,6 +19,7 @@
 
 #include <algorithm>   // for max
 #include <array>       // for array
+#include <atomic>      // for atomic
 #include <cassert>     // for assert
 #include <chrono>      // for milliseconds
 #include <csignal>     // for signal, size_t, SIGINT, SIGTERM, sig_atomic_t
@@ -29,7 +30,7 @@
 #include <iterator>    // for reverse_iterator
 #include <locale>      // for locale
 #include <map>         // for map, operator!=, _Rb_tree_iterator
-#include <mutex>       // for mutex, lock_guard
+#include <mutex>       // for mutex, lock_guard, unique_lock
 #include <set>         // for set
 #include <stdexcept>   // for runtime_error, out_of_range
 #include <stdio.h>     // for printf, fprintf, fclose, stderr, fdopen, feof, fgets
@@ -40,7 +41,7 @@
 #include <sys/wait.h>  // for waitpid
 #include <syslog.h>    // for closelog, openlog, LOG_CONS, LOG_LOCAL1, LOG_NDELAY
 #include <thread>      // for sleep_for, thread
-#include <type_traits> // for underlying_type
+#include <type_traits> // for underlying_type_t
 #include <unistd.h>    // for close, optarg, dup2, execvp, fork, pipe, sleep, STDOUT...
 #include <utility>     // for pair
 #include <vector>      // for vector
@@ -213,7 +214,8 @@ bool running = false;
 // are being built. /status reports it; /start and /stop are refused meanwhile.
 bool starting = false;
 std::mutex kotekan_state_lock;
-volatile std::sig_atomic_t sig_value = 0;
+std::atomic<std::sig_atomic_t> sig_value{0};
+static_assert(decltype(sig_value)::is_always_lock_free, "signal handler requires lock-free stores");
 
 void signal_handler(int signal) {
     sig_value = signal;
@@ -447,7 +449,7 @@ logLevel parse_log_level(const std::string& s_log_level) {
 void update_log_levels(Config& config) {
     // Adjust the log level
     const logLevel log_level = parse_log_level(config.get<std::string>("/", "log_level"));
-    _global_log_level = static_cast<std::underlying_type<logLevel>::type>(log_level);
+    set_global_log_level(static_cast<std::underlying_type_t<logLevel>>(log_level));
 }
 
 /**
@@ -504,8 +506,8 @@ void run_start(Config* config, bool dump_config) {
         starting = false;
         return;
     }
-    restServer::instance().release_new_endpoints();
     std::lock_guard<std::mutex> lock(kotekan_state_lock);
+    restServer::instance().release_new_endpoints();
     running = true;
     starting = false;
 }
@@ -647,6 +649,8 @@ int validate_config_static(Config& config) {
     } catch (const std::exception& ex) {
         report(fmt::format(fmt("root 'log_level': {:s}"), ex.what()));
     }
+    if (config.exists("/", "log_buffer") && !config.get_value("/", "log_buffer").is_boolean())
+        report("root 'log_buffer' must be a boolean");
 
     INFO_NON_OO("config check: {:d} stages, {:d} buffers, {:d} metadata pools", stages.size(),
                 buffers.size(), pools.size());
@@ -960,7 +964,9 @@ int main(int argc, char** argv) {
         config_file_name = nullptr;
     }
 
-    // Main REST callbacks.
+    // Keep /start from replacing the file config or holding the remaining
+    // main endpoints while we register them.
+    std::unique_lock<std::mutex> startup_lock(kotekan_state_lock);
     rest_server.register_post_callback("/start", [&](connectionInstance& conn, json& json_config) {
         std::lock_guard<std::mutex> lock(kotekan_state_lock);
         // sig_value: a failed start raised SIGTERM and main has not torn down
@@ -1071,14 +1077,16 @@ int main(int argc, char** argv) {
     kotekan_running_metric.set(running);
 
     basebandApiManager& baseband = basebandApiManager::instance();
-    baseband.register_with_server(&rest_server);
-
-    // With -c the start waits until here, so that every endpoint above answers
-    // while the stages are built.
-    if (start_from_file) {
+    baseband.register_with_server(&rest_server, [] {
+        // The REST thread also handles /start and /stop, so the telescope
+        // cannot be replaced during a trigger once we see running.
         std::lock_guard<std::mutex> lock(kotekan_state_lock);
+        return running;
+    });
+
+    if (start_from_file)
         start_in_thread(start_thread, config, dump_config);
-    }
+    startup_lock.unlock();
 
     for (EVER) {
         // A stage stops kotekan by raising SIGTERM on its own thread, which does not wake

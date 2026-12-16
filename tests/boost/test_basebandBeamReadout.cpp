@@ -47,6 +47,8 @@ static const std::vector<int> freq_ids = {1600, 2048, 4096, 7168}; // 312.5, 400
 static const int num_freq = 4;
 static const int num_beams = 3;
 static const int64_t samples_per_frame = 64;
+// Output frames that do not divide the input frames: most take samples from two of them
+static const int64_t out_samples = 40;
 static const int ring_frames = 16;
 static const int64_t seq0 = 1000000;
 
@@ -157,16 +159,16 @@ static std::shared_ptr<BasebandMetadata> check_frame(Buffer& out, int out_frame_
     BOOST_REQUIRE_LT(meta->beam, num_beams);
     BOOST_CHECK_EQUAL(meta->num_elements, 4);
     BOOST_CHECK_EQUAL(meta->first_packet_recv_time, 0.);
-    // A frame has the samples of the dump in one input frame
-    const int64_t in_frame_end = frame_seq((meta->frame_fpga_seq - seq0) / samples_per_frame + 1);
-    BOOST_REQUIRE_EQUAL(meta->valid_to, std::min(int64_t(meta->event_end_fpga), in_frame_end)
-                                            - meta->frame_fpga_seq);
+    // A frame is full, except at the end of the dump
+    BOOST_REQUIRE_EQUAL(
+        meta->valid_to,
+        std::min<int64_t>(meta->event_end_fpga - meta->frame_fpga_seq, out_samples));
 
     bool data_ok = true;
     for (int p = 0; p < 2; ++p)
-        for (int64_t t = 0; t < samples_per_frame; ++t)
+        for (int64_t t = 0; t < out_samples; ++t)
             for (int c = 0; c < 2; ++c)
-                data_ok &= frame[(p * samples_per_frame + t) * 2 + c]
+                data_ok &= frame[(p * out_samples + t) * 2 + c]
                            == (t < meta->valid_to
                                    ? sample(meta->frame_fpga_seq + t, meta->beam, freq_idx, p, c)
                                    : 0);
@@ -294,8 +296,8 @@ BOOST_AUTO_TEST_CASE(test_beam_dumps) {
     auto pools = mfac.build_pools();
     Buffer in(ring_frames + 4, num_beams * num_freq * 2 * samples_per_frame * 2,
               pools["chord_pool"], "beams", "standard", 0, false, false, std::vector<int>{}, true);
-    Buffer out(64, 2 * samples_per_frame * 2, pools["baseband_pool"], "dump", "standard", 0, false,
-               false, std::vector<int>{}, true);
+    Buffer out(64, 2 * out_samples * 2, pools["baseband_pool"], "dump", "standard", 0, false, false,
+               std::vector<int>{}, true);
     in.register_producer("test");
     out.register_consumer("test");
 
