@@ -63,6 +63,7 @@ import json
 import os
 import sys
 import time
+import traceback
 import urllib.request
 
 import numpy as np
@@ -507,6 +508,15 @@ def main():
     stream, stream_mtime, stream_err = None, None, None
     own, own_mtime, own_err = None, None, None
     logf = open(a.log, "a") if a.log else None
+    failed = set()  # (prn, where, error) already reported
+
+    def fail(prn, where):
+        # A bad row or issue is skipped, not fatal: a restart loses every issue in hand and
+        # meets the same row again (12-16: 236 restarts over a page-0 subframe). Once each.
+        key = (prn, where, traceback.format_exc().strip().splitlines()[-1])
+        if key not in failed:
+            failed.add(key)
+            print("PRN %s %s skipped:\n%s" % (prn, where, traceback.format_exc()), flush=True)
     while True:
         try:
             m = os.stat(a.tle_table).st_mtime_ns
@@ -559,36 +569,39 @@ def main():
             rows = []
         synced = set()
         for row in rows:
-            prn = row["prn"]
-            if row["snr_db"] < a.min_snr:
-                continue
-            synced.add(prn)
-            sym = np.array([b[1] for b in row["nav_obs"]["bits"]], dtype=float)
-            for sf in gn.decode_subframes(sym):
-                if (prn, sf.sow) in seen:
+            prn = row.get("prn")
+            try:
+                if row["snr_db"] < a.min_snr:
                     continue
-                seen.add((prn, sf.sow))
-                n_sf[prn] = n_sf.get(prn, 0) + 1
-                ev.setdefault(prn, []).append(
-                    (round(unix_of(sf.sow + 3, time.time()), 2), 1)
-                )
-                # The shell is the sender's, found once an issue is complete (sender).
-                if not is_fill(sf):
-                    ephs.setdefault(prn, gn.Ephemeris(shell=50)).add(sf)
-                if logf:
-                    logf.write(
-                        json.dumps(
-                            dict(
-                                prn=prn,
-                                page=sf.page,
-                                sow=sf.sow,
-                                payload="".join(str(int(b)) for b in sf.payload),
-                                t_unix=time.time(),
-                            )
-                        )
-                        + "\n"
+                synced.add(prn)
+                sym = np.array([b[1] for b in row["nav_obs"]["bits"]], dtype=float)
+                for sf in gn.decode_subframes(sym):
+                    if (prn, sf.sow) in seen:
+                        continue
+                    seen.add((prn, sf.sow))
+                    n_sf[prn] = n_sf.get(prn, 0) + 1
+                    ev.setdefault(prn, []).append(
+                        (round(unix_of(sf.sow + 3, time.time()), 2), 1)
                     )
-                    logf.flush()
+                    # The shell is the sender's, found once an issue is complete (sender).
+                    if not is_fill(sf):
+                        ephs.setdefault(prn, gn.Ephemeris(shell=50)).add(sf)
+                    if logf:
+                        logf.write(
+                            json.dumps(
+                                dict(
+                                    prn=prn,
+                                    page=sf.page,
+                                    sow=sf.sow,
+                                    payload="".join(str(int(b)) for b in sf.payload),
+                                    t_unix=time.time(),
+                                )
+                            )
+                            + "\n"
+                        )
+                        logf.flush()
+            except Exception:
+                fail(prn, "symbol row")
         if a.progress_file:
             t = time.time()
             for prn in ev:
@@ -636,13 +649,17 @@ def main():
                     continue
                 if not (toe + ARC[0] - 300 <= now_sow <= toe + ARC[1]):
                     continue
-                w = eph.words(toe)
-                like, shell = sender(w, recs.get(prn, []))
-                if like is None:
+                try:
+                    w = eph.words(toe)
+                    like, shell = sender(w, recs.get(prn, []))
+                    if like is None:
+                        continue
+                    rec = above_horizon(
+                        nav_record(prn, eph, w, offset_s, a.step_s, like, shell), site
+                    )
+                except Exception:
+                    fail(prn, "issue %d" % toe)
                     continue
-                rec = above_horizon(
-                    nav_record(prn, eph, w, offset_s, a.step_s, like, shell), site
-                )
                 if rec is None:
                     continue
                 nav.append(rec)

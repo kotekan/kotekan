@@ -32,6 +32,7 @@ SUB_BITS = 363  # page 3 + SOW 20 + payload 316 + CRC 24
 CODED_SYMS = 2 * SUB_BITS
 SUBFRAME_SYMS = PRE_SYMS + CODED_SYMS  # 750, 3 s
 PAYLOAD_BITS = 316
+PAGES = (1, 2, 3, 4)  # a subframe's page, (sow // 3) % 4 + 1 on most senders
 CRC24Q_POLY = 0x1864CFB
 G1, G2 = 0o171, 0o133
 
@@ -140,8 +141,15 @@ def decode_subframes(symbols, max_preamble_errors=3):
         bits = viterbi(coded)
         if crc24q(bits[:339]) != int("".join(str(int(b)) for b in bits[339:363]), 2):
             continue
+        # All-zero bits pass the CRC whatever the input: a preamble followed by zeroed
+        # symbols (a stalled or zero-filled row) decoded as page 0, sow 0 (PRN 894, 12-09..11),
+        # and a page outside 1-4 crash-looped gw_nav_table (12-16 00:09-09:42Z).
+        if not np.any(bits[:363]):
+            continue
         page = int("".join(str(int(b)) for b in bits[0:3]), 2)
         sow = int("".join(str(int(b)) for b in bits[3:23]), 2)
+        if page not in PAGES or sow >= 604800:
+            continue
         out.append(Subframe(i, sign, page, sow, bits[23:339].copy()))
         last = i
     return out
@@ -227,6 +235,8 @@ class Ephemeris:
         return ((sow - 12) // 300) * 300
 
     def add(self, sf):
+        if sf.page not in ORBIT_BITS:
+            return
         toe = self.issue_of(sf.sow)
         v = self.versions.setdefault(toe, {}).setdefault(sf.page, {})
         k = orbit_key(sf.page, sf.payload)
@@ -371,6 +381,15 @@ def _selftest():
     x = np.concatenate([rng.normal(0, 1, 137), x])
     got = decode_subframes(x)
     assert len(got) == 6, len(got)
+    # A preamble followed by zeroed symbols, and a CRC-valid page 0 or 5: nothing.
+    assert decode_subframes(np.concatenate([pre, np.zeros(SUBFRAME_SYMS)])) == []
+    for page, n in ((1, 1), (0, 0), (5, 0)):
+        head = [int(b) for b in format(page, "03b") + format(300000, "020b")] + [1] * PAYLOAD_BITS
+        bits = head + [int(b) for b in format(crc24q(head), "024b")]
+        assert len(decode_subframes(np.concatenate([pre, conv_encode(bits)]))) == n, page
+    eph = Ephemeris(shell=50)
+    eph.add(Subframe(0, 1, 0, 300000, np.zeros(PAYLOAD_BITS, dtype=int)))
+    assert not eph.pages
     for sf, (page, sow, payload) in zip(got, sent):
         assert (sf.page, sf.sow, sf.sign) == (page, sow, -1)
         assert np.array_equal(sf.payload, payload)
