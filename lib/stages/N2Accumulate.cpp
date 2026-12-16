@@ -325,8 +325,10 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     }
 
     if (in_gains_buf != nullptr) {
-        in_gains_buf->require_frame_desc(
-            gains_frame_desc(_num_freq_per_n2k_frame, _num_polarizations, _num_dishes));
+        // Read 1:1 with the correlation frames, like the bad feed mask.
+        in_gains_buf->require_frame_desc(gains_frame_desc(_n_fpga_samples_per_n2k_frame,
+                                                          _num_freq_per_n2k_frame,
+                                                          _num_polarizations, _num_dishes));
         _gain_reorder =
             element_reorder(_tel, _num_elements, _tel.fiducial_element_order(), _output_order);
         _gains.assign(_num_freq_per_n2k_frame * _num_elements, N2::cfloat{-1.0f, 0.0f});
@@ -364,6 +366,8 @@ void N2Accumulate::main_thread() {
         Metrics::instance().add_gauge("kotekan_N2accumulate_accum_time", unique_name);
     auto& samples_in_out_frame = Metrics::instance().add_gauge(
         "kotekan_N2accumulate_samples_in_accumulated_out_frame", unique_name);
+    auto& gain_changes_within_bin = Metrics::instance().add_counter(
+        "kotekan_N2accumulate_gain_changes_within_bin", unique_name);
     auto& skipped_input_frames = Metrics::instance().add_gauge(
         "kotekan_N2accumulate_skipped_frames", unique_name, {"freq_id", "reason"});
 
@@ -384,6 +388,8 @@ void N2Accumulate::main_thread() {
     bool have_previous_seq = false;
     int64_t previous_seq = 0;
     std::vector<int> coarse_freq_order;
+    // The update_id of the gains of the current bin's latest sample, once it has one
+    std::optional<std::string> bin_gains_id;
 
     INFO("Accumulating GPU output for {:s}[{:d}] putting result in {:s}[{:d}]", in_buf->buffer_name,
          in_frame_id, out_buf->buffer_name, out_frame_id);
@@ -575,15 +581,12 @@ void N2Accumulate::main_thread() {
             FATAL_ERROR("N2Accumulate coarse-frequency order changed between correlation frames");
         }
 
-        // The newest gains. The first frame is waited for, so that the record never starts on
-        // the sentinel: bufferGains produces it at startup. At shutdown the next buffer wait
-        // returns.
-        if (_gains_reader && _gains_reader->update(frame_coarse_freq, _gains) > 0)
-            INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
-                 _gains_reader->frame_id(), frame_metadata->get_fpga_seq_num());
-
         // The even frame may be saved for the next iteration, so frames must be consecutive.
         const int64_t frame_seq = frame_metadata->get_fpga_seq_num();
+
+        // The gains of this correlation frame, one gains frame per correlation frame.
+        if (_gains_reader && !_gains_reader->read(frame_coarse_freq, frame_seq, _gains))
+            break;
         // Even/odd pairing requires frames to start on the global frame grid.
         if (frame_seq % _n_fpga_samples_per_n2k_frame != 0) {
             FATAL_ERROR("N2Accumulate unaligned correlation frame: sequence {:d} is not a multiple "
@@ -698,6 +701,7 @@ void N2Accumulate::main_thread() {
                     _n_dtv_mask_enabled_ticks = 0;
                     _accum_fpga_start_tick = seq;
                     _accum_bin_idx = bin_idx;
+                    bin_gains_id.reset();
                     target_eop = get_accum_bin_EOP(bin_idx);
                     update_fringestop(seq);
 
@@ -726,6 +730,19 @@ void N2Accumulate::main_thread() {
             // flagged in any frame contributing to the bin is flagged for the whole bin.
             if (bad_feed_mask != nullptr)
                 fold_bad_feed_mask_into_accum(bad_feed_mask);
+
+            // A bin should see one set of gains. It records those of its last frame; each
+            // change within the bin is logged and counted.
+            if (_gains_reader) {
+                const std::string& gains_id = _gains_reader->update_id();
+                if (bin_gains_id && *bin_gains_id != gains_id) {
+                    WARN("Gains changed within accumulation bin {:d}, from '{:s}' to '{:s}' at "
+                         "seq {:d}",
+                         _accum_bin_idx, *bin_gains_id, gains_id, seq);
+                    gain_changes_within_bin.inc();
+                }
+                bin_gains_id = gains_id;
+            }
 
             uint64_t corr_offset_t = t * corr_stride_t;
             uint64_t counts_offset_t = t * counts_stride_t;
@@ -833,6 +850,7 @@ void N2Accumulate::main_thread() {
                           _vis_input_frames_skipped_rfi.end(), 0);
                 _accum_fpga_start_tick = seq + _n_fpga_samples_per_n2k_correlation;
                 _accum_bin_idx = next_bin_idx;
+                bin_gains_id.reset();
                 target_eop = get_accum_bin_EOP(next_bin_idx);
                 update_fringestop(_accum_fpga_start_tick);
             }

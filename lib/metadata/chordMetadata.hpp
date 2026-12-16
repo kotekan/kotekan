@@ -321,6 +321,23 @@ public:
         return metadata.at(jsonMetadata::BEAM_ID).template get<int>();
     }
 
+    /// The `update_id` of the updatable-config update whose values a frame holds. Not
+    /// serialized: frames read from files or the network have none.
+    void set_update_id(const std::string& update_id) {
+        std::lock_guard<std::mutex> lock(this->lock);
+        metadata[jsonMetadata::UPDATE_ID] = update_id;
+    }
+
+    bool has_update_id() const {
+        std::lock_guard<std::mutex> lock(this->lock);
+        return metadata.contains(jsonMetadata::UPDATE_ID);
+    }
+
+    std::string get_update_id() const {
+        std::lock_guard<std::mutex> lock(this->lock);
+        return metadata.at(jsonMetadata::UPDATE_ID).template get<std::string>();
+    }
+
     bool has_nfreq() const {
         std::lock_guard<std::mutex> lock(this->lock);
         return metadata.contains(jsonMetadata::COARSE_FREQ);

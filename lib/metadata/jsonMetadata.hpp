@@ -48,6 +48,7 @@ const std::string
 const std::string STREAM_IDS("STREAM_IDS");       // an array of uint32_t stream identifiers
 const std::string FRAME_COUNTER("FRAME_COUNTER"); // an int
 const std::string BEAM_ID("BEAM_ID");             // an int, the beam of a frame that holds one
+const std::string UPDATE_ID("UPDATE_ID"); // a string, the updatable-config update a frame holds
 
 const std::string FIRST_PACKET_RECV_TIME(
     "FIRST_PACKET_RECV_TIME"); // The system time when the first packet in the frame was captured

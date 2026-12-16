@@ -7,6 +7,7 @@
 #include "Telescope.hpp"             // for Telescope
 #include "buffer.hpp"                // for Buffer
 #include "bufferContainer.hpp"       // for bufferContainer
+#include "bufferGains.hpp"           // for gains_frame_desc
 #include "chordMetadata.hpp"         // for chordMetadata, get_chord_metadata
 #include "kotekanLogging.hpp"        // for FatalError
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
@@ -148,9 +149,7 @@ struct harness {
                         "bf_mask", {1, num_polarizations, num_dishes}, {"Tbf", "P", "D"},
                         {lifetime, 1, 1}));
         gains = make("gains", num_frequencies * num_elements * 2 * sizeof(float),
-                     kotekan::NDArray<float, 4>::describe(
-                         "gain", {num_frequencies, num_polarizations, num_dishes, 2},
-                         {"F", "P", "D", "C"}, {1, 1, 1, 1}));
+                     gains_frame_desc(lifetime, num_frequencies, num_polarizations, num_dishes));
         phase = make("phase", num_frequencies * num_beams * num_elements * 2,
                      kotekan::NDArray<std::int8_t, 6>::describe(
                          "A", {1, num_frequencies, num_polarizations, num_beams, num_dishes, 2},
@@ -208,8 +207,9 @@ struct harness {
         mask->mark_frame_full("test", id);
     }
 
-    // The gains of gain_abs[table]
-    void put_gains(int frame, int table, const std::vector<int>& freq = coarse_freq) {
+    // The gains of gain_abs[table], for the phase frame `frame` or starting at `seq` if given
+    void put_gains(int frame, int table, const std::vector<int>& freq = coarse_freq,
+                   std::int64_t seq = -1) {
         const int id = frame % 2;
         float* g = (float*)gains->wait_for_empty_frame("test", id);
         BOOST_REQUIRE(g != nullptr);
@@ -221,7 +221,11 @@ struct harness {
                 g[2 * i + 1] = float(a * std::sin(gain_angle(f, e)));
             }
         gains->allocate_new_metadata_object(id);
-        get_chord_metadata(gains.get(), id)->set_coarse_freq(freq);
+        auto meta = get_chord_metadata(gains.get(), id);
+        meta->set_coarse_freq(freq);
+        meta->set_fpga_seq_num(seq >= 0 ? seq : frame * lifetime);
+        meta->set_time_downsampling_fpga(lifetime);
+        meta->set_update_id("table" + std::to_string(table));
         gains->mark_frame_full("test", id);
     }
 
@@ -333,23 +337,25 @@ BOOST_AUTO_TEST_CASE(test_second_nyquist_zone) {
 
 BOOST_AUTO_TEST_CASE(test_gain_weights) {
     harness h(true);
-    // The first phase matrix waits for the first gains. Dish 3 in X has the smallest gain by
-    // far and the largest weight.
+    // Each phase matrix uses the gains frame of its own FPGA samples. Dish 3 in X has the
+    // smallest gain by far and the largest weight.
     h.put_position(0);
     h.put_gains(0, 0);
     h.put_mask(0, -1);
     h.check_phase(0, 0, -1);
     // When that dish is a bad feed, the next smallest gain has the largest weight
     h.put_position(1);
+    h.put_gains(1, 0);
     h.put_mask(1, 3);
     h.check_phase(1, 1, 3);
-    // New gains reach the next phase matrix
-    h.put_gains(1, 1);
+    // New gains reach the phase matrix of the same frame
+    h.put_gains(2, 1);
     h.put_position(2);
     h.put_mask(2, -1);
     h.check_phase(2, 2, -1);
     // A beam that is off has scale 0
     h.put_position(3, false);
+    h.put_gains(3, 1);
     h.put_mask(3, -1);
     h.check_phase(3, 2, -1, false);
 }
@@ -362,9 +368,10 @@ BOOST_AUTO_TEST_CASE(test_voltage_scale) {
     h.check_phase(0, 0, -1);
     // The beam voltage of a source does not depend on the bad feeds or on the gains
     h.put_position(1);
+    h.put_gains(1, 0);
     h.put_mask(1, 3);
     h.check_phase(1, 1, 3);
-    h.put_gains(1, 1);
+    h.put_gains(2, 1);
     h.put_position(2, false);
     h.put_mask(2, -1);
     h.check_phase(2, 2, -1, false);
@@ -391,5 +398,13 @@ BOOST_AUTO_TEST_CASE(test_frequency_mismatch) {
     harness h(true, {}, false);
     h.put_position(0);
     h.put_gains(0, 0, {900, 902});
+    BOOST_CHECK_THROW(h.stage->main_thread(), FatalError);
+}
+
+BOOST_AUTO_TEST_CASE(test_gains_seq_mismatch) {
+    // Gains for other FPGA samples than the phase matrix
+    harness h(true, {}, false);
+    h.put_position(0);
+    h.put_gains(0, 0, coarse_freq, lifetime);
     BOOST_CHECK_THROW(h.stage->main_thread(), FatalError);
 }

@@ -645,46 +645,59 @@ def bad_feed_mask_data(setup):
     return bufs
 
 
-def expected_gain(freq_id, num_el):
-    """The gains the gains_data frame holds at `freq_id`: (freq_id + 1) + 1j * element."""
-    return (freq_id + 1) + 1j * np.arange(num_el)
+def expected_gain(freq_id, num_el, frame=0):
+    """
+    The gains gains_data frame `frame` holds at `freq_id`:
+    (freq_id + 1) + 1000 * frame + 1j * element.
+    """
+    return (freq_id + 1) + 1000 * frame + 1j * np.arange(num_el)
+
+
+def last_gains_frame(accum, config):
+    """The index of the gains frame of the last sample of an accumulation."""
+    lifetime = config["bf_mask_lifetime_in_samples"]
+    seq0 = config["first_frame_index"] * lifetime
+    return (accum["seq"] + accum["seq_len"] - 1 - seq0) // lifetime
 
 
 @pytest.fixture(scope="module")
 def gains_data(setup):
     """
-    Generate one input gains frame in a ChordBuffer.
+    Generate the input gains frames in ChordBuffers.
 
-    As produced by bufferGains, a frame is one posted update, [F, P, D, C]
-    float32; N2Accumulate records the newest one it has taken in its output
-    frames. One frame keeps the record the same in every bin.
+    As produced by bufferGains, frame i covers correlation frame i, [1, F, P, D, C]
+    float32. The gains differ from frame to frame; N2Accumulate records those of
+    the last frame of each bin.
 
     Returns
     -------
-    List of one ChordBuffer containing the gains frame.
+    List of ChordBuffers each containing a gains frame.
     """
 
     config = setup["config"]
     num_freq = config["num_local_freq"]
     num_el = config["num_elements"]
+    lifetime = config["bf_mask_lifetime_in_samples"]
 
     bufs = make_zeroed_chord_buffer(
         "gain",
         np.float32,
         "float32",
-        (num_freq, config["num_polarizations"], config["num_dishes"], 2),
-        ("F", "P", "D", "C"),
-        (1, 1, 1, 1),
-        0,
-        0,
-        1,
+        (1, num_freq, config["num_polarizations"], config["num_dishes"], 2),
+        ("Tg", "F", "P", "D", "C"),
+        (lifetime, 1, 1, 1, 1),
+        config["first_frame_index"] * lifetime,
+        lifetime,
+        setup["num_frames"],
         freq_ids=np.arange(num_freq, dtype=np.int32),
+        time_downsampling=lifetime,
     )
 
-    gain = bufs[0].data.reshape(num_freq, num_el, 2)
-    for f in range(num_freq):
-        gain[f, :, 0] = expected_gain(f, num_el).real
-        gain[f, :, 1] = expected_gain(f, num_el).imag
+    for i, buf in enumerate(bufs):
+        gain = buf.data.reshape(num_freq, num_el, 2)
+        for f in range(num_freq):
+            gain[f, :, 0] = expected_gain(f, num_el, i).real
+            gain[f, :, 1] = expected_gain(f, num_el, i).imag
 
     return bufs
 
@@ -1242,7 +1255,8 @@ def test_structure(accum_data, accum_list, setup, accum_setup):
 
     assert len(accum_data) == (len(accum_list) * num_freq)
 
-    for frame in accum_data:
+    for idx, frame in enumerate(accum_data):
+        accum = accum_list[idx // num_freq]
         assert frame.vis.shape == (num_n2_prod,)
         assert frame.vis.dtype == np.complex64
 
@@ -1269,7 +1283,9 @@ def test_structure(accum_data, accum_list, setup, accum_setup):
 
         assert frame.gain.shape == (num_el,)
         assert frame.gain.dtype == np.complex64
-        gain = expected_gain(frame.metadata.freq_id, num_el)
+        gain = expected_gain(
+            frame.metadata.freq_id, num_el, last_gains_frame(accum, config)
+        )
         if accum_setup.get("output_order") == "CHORDEarly":
             gain = gain.reshape(config["num_polarizations"], -1).T.ravel()
         np.testing.assert_array_equal(frame.gain, gain)

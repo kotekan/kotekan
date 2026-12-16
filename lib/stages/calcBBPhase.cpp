@@ -4,6 +4,7 @@
 #include "Telescope.hpp"       // for Telescope
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
+#include "bufferGains.hpp"     // for gainsReader, gains_frame_desc
 #include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata
 #include "kotekanLogging.hpp"  // for DEBUG, FATAL_ERROR, INFO
 
@@ -18,6 +19,7 @@
 #include <cstdint>    // for int8_t, int32_t
 #include <functional> // for function
 #include <memory>     // for allocator, __shared_ptr_access, shared_ptr
+#include <optional>   // for optional
 #include <string>     // for basic_string, string
 #include <vector>     // for vector
 
@@ -57,13 +59,13 @@
  * number of good inputs. Where the gains put S outside [1, 2^31), S is 0 and the beam is off at
  * that frequency and polarization.
  *
- * The gains are polled: the first frame is waited for, and each phase matrix uses the newest
- * frame. For each gains frame, a log line gives the first FPGA sample it applies to.
+ * Gains frame `k` applies to phase frame `k`, as for the bad feed mask, so the gains must have
+ * the lifetime of the phases. A log line reports each change of the gains' update_id.
  *
  * @par Buffers
  * @buffer bb_beam_positions The beam positions, [B][X/Y], float32
  * @buffer bf_mask           The bad feed mask, [Tbf=1][P][D], int8, 1 = good
- * @buffer gains             Optional. The gains, [F][P][D][C], float32
+ * @buffer gains             Optional. The gains, [Tg=1][F][P][D][C], float32
  * @buffer bb_phase          The phases, [Tbb=1][F][P][B][D][C], int8
  * @buffer bb_scale          The scale, [Tbb=1][F][P][B], int32; one frame per phase matrix
  *
@@ -114,6 +116,7 @@ class calcBBPhase : public kotekan::Stage {
     Buffer* const bb_beam_positions_buffer;
     Buffer* const bf_mask_buffer;
     Buffer* const gains_buffer; // optional
+    std::optional<gainsReader> gains_reader;
     Buffer* const A_buffer;
     Buffer* const S_buffer;
 
@@ -133,34 +136,6 @@ class calcBBPhase : public kotekan::Stage {
             }
             gain_phasors[i] = std::complex<float>(gains[2 * i] / a, gains[2 * i + 1] / a);
             gain_abs[i] = a;
-        }
-    }
-
-    /// Take the gains frames produced since the last call, the first one waiting, and set
-    /// the gains from the newest. `seq_num` is the first FPGA sample of the phase matrix that
-    /// will use them. Returns false at shutdown.
-    bool update_gains(int& gains_frame_id, bool& have_gains, const std::uint64_t seq_num) {
-        while (true) {
-            if (have_gains) {
-                if (gains_buffer->wait_for_full_frame_timeout(unique_name, gains_frame_id, {0, 0})
-                    != 0)
-                    return !stop_thread;
-            } else if (gains_buffer->wait_for_full_frame(unique_name, gains_frame_id) == nullptr) {
-                return false;
-            }
-            const std::shared_ptr<const chordMetadata> gains_meta =
-                get_chord_metadata(gains_buffer, gains_frame_id);
-            if (!gains_meta || !gains_meta->has_coarse_freq()
-                || gains_meta->get_coarse_freq() != frequency_channels)
-                FATAL_ERROR("The frequencies of {:s}[{:d}] are not those of the phases",
-                            gains_buffer->buffer_name, gains_frame_id);
-            set_gains(static_cast<const float*>(
-                static_cast<const void*>(gains_buffer->frames[gains_frame_id])));
-            INFO("Gains from {:s}[{:d}] apply from FPGA sample {:d}", gains_buffer->buffer_name,
-                 gains_frame_id, seq_num);
-            gains_buffer->mark_frame_empty(unique_name, gains_frame_id);
-            gains_frame_id = (gains_frame_id + 1) % gains_buffer->num_frames;
-            have_gains = true;
         }
     }
 
@@ -186,10 +161,10 @@ public:
         bb_beam_positions_buffer->register_consumer(unique_name);
         bf_mask_buffer->register_consumer(unique_name);
         if (gains_buffer) {
-            gains_buffer->register_consumer(unique_name);
-            gains_buffer->require_frame_desc(kotekan::NDArray<float, 4>::describe(
-                "gain", {num_frequencies, num_polarizations, num_dishes, 2}, {"F", "P", "D", "C"},
-                {1, 1, 1, 1}));
+            gains_reader.emplace(gains_buffer, unique_name);
+            // Gains frame `k` is applied to phase frame `k`, so the gains must have our lifetime
+            gains_buffer->require_frame_desc(gains_frame_desc(
+                bb_phase_lifetime_in_samples, num_frequencies, num_polarizations, num_dishes));
         }
         A_buffer->register_producer(unique_name);
         S_buffer->register_producer(unique_name);
@@ -246,8 +221,8 @@ public:
         const std::vector<int> freq_upchan_factor(num_frequencies, 1);
         const std::vector<int> freq_upchan_index(num_frequencies, 0);
 
-        int gains_frame_id = 0;
-        bool have_gains = false;
+        // [F][P][D] as read from the gains buffer
+        std::vector<std::complex<float>> gains(gain_abs.size());
         // Scales of the last phase matrix that the gains put out of range
         int num_S_out_of_range = 0;
 
@@ -316,8 +291,16 @@ public:
                 }
             }
 
-            if (gains_buffer && !update_gains(gains_frame_id, have_gains, seq_num))
-                return;
+            if (gains_reader) {
+                const std::string previous_id = gains_reader->update_id();
+                if (!gains_reader->read(frequency_channels, seq_num, gains))
+                    return;
+                set_gains(reinterpret_cast<const float*>(gains.data()));
+                if (frame_index == 0 || gains_reader->update_id() != previous_id)
+                    INFO("Gains '{:s}' from {:s}[{:d}] apply from FPGA sample {:d}",
+                         gains_reader->update_id(), gains_buffer->buffer_name,
+                         gains_reader->frame_id(), seq_num);
+            }
 
             DEBUG("[{:s}/{:d}] Waiting for buffer...", bf_mask_buffer->buffer_name, frame_index);
             const std::int8_t* const bf_mask_frame =
