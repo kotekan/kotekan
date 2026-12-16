@@ -157,15 +157,10 @@ void GnssNavSymbols::push_records(const float* pilot, const float* data, long lo
                 r.data = r.head = 0.0;
         }
         if (_period_chips > 0.0) {
-            // The tracker splits the prompt only at a boundary past its first hop's last sample
-            // (GnssCudaDespread's m_head_for), so a record without a split whose boundary is
-            // near its start, or before it, is all the next period's.
-            const bool split = r.head_frac < 1.0;
+            r.split_frac = r.head_frac;
             r.head_frac = gnss::period_edge_frac(
                 d[gnss::REC_CP], d[gnss::REC_DOPPLER], seq, _rec_samples, _chip_rate, _sample_rate,
                 _carrier_hz, 1.0, _period_chips, gnss::NavSymbolTrack::PERIOD_LEAD);
-            if (!split && r.head_frac < 0.5)
-                r.head = 0.0;
         }
         t.push(r);
         if (_restart_below_min_snr)

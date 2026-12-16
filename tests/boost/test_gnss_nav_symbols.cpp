@@ -382,6 +382,61 @@ double gw_arg(long double ph, long long seq, double dop) {
     return (double)a;
 }
 
+// BDS B2b: a 10230-chip, 1 ms code period, one symbol, per 1 ms record.
+constexpr double B2B_CHIPS = 10230.0, B2B_CHIP_RATE = 10.23e6, B2B_CARRIER = 1207.14e6;
+
+// Records of one B2b satellite, without a pilot, on the GW_FS record grid. Nearly every record
+// holds a boundary, and the code Doppler carries the boundaries across the record edges, one
+// crossing per carrier / |dop| records. The head is the tracker's (the data before the record's
+// first boundary past its first hop, `dead`; all of it where there is none), split_frac where
+// that is, and head_frac the code model's, each record's model off by up to `jitter` chips.
+struct OneRecSky {
+    double dop = 0.0;
+    double arg = 1234.5; // the code model's C(n) = arg + n * cps
+    double dead = 0.01;
+    double jitter = 2.0; // ~8 records' drift at 30 kHz: the lead decision flips at a crossing
+    double resid_hz = 7.0;
+    double sigma = 0.05;
+    long long seq0 = 251206892912640LL;
+    long long n0 = -1;        // the code period at record 0's start, less one
+    std::vector<int> symbols; // symbols[n - n0]: the sign of code period n
+    std::mt19937 rng{5};
+
+    cd noise(double var) {
+        std::normal_distribution<double> n(0.0, std::sqrt(var / 2));
+        return {n(rng), n(rng)};
+    }
+    NavSymbolTrack::Rec record(long long r) {
+        const long double cps = (long double)(B2B_CHIP_RATE / GW_FS * (1.0 + dop / B2B_CARRIER));
+        const long long seq = seq0 + r * GW_REC;
+        const long double c0 = (long double)arg + (long double)seq * cps; // the record's start
+        long long n = (long long)std::floor(c0 / (long double)B2B_CHIPS);
+        if (n0 < 0)
+            n0 = n - 1;
+        const cd carrier = std::polar(1.0, 0.4 + 2 * M_PI * resid_hz * (r + 0.5) * REC_DT);
+        NavSymbolTrack::Rec out;
+        out.seq = seq;
+        out.utc = 1000.0 + r * REC_DT;
+        for (double from = 0.0; from < 1.0; ++n) {
+            const double edge = (double)(((long double)(n + 1) * B2B_CHIPS - c0) / (cps * GW_REC));
+            const double to = std::min(edge, 1.0);
+            const cd part = carrier * (double)symbols[(size_t)(n - n0)] * (to - from)
+                            + noise(sigma * sigma * (to - from));
+            out.data += part;
+            if (out.split_frac >= 1.0)
+                out.head += part;
+            if (out.split_frac >= 1.0 && edge >= dead && edge < 1.0)
+                out.split_frac = edge;
+            from = to;
+        }
+        const double a = arg + std::uniform_real_distribution<double>(-jitter, jitter)(rng);
+        out.head_frac =
+            gnss::period_edge_frac(a, dop, seq, GW_REC, B2B_CHIP_RATE, GW_FS, B2B_CARRIER, 1.0,
+                                   B2B_CHIPS, NavSymbolTrack::PERIOD_LEAD);
+        return out;
+    }
+};
+
 } // namespace
 
 // GuoWang's 2 ms, 4092-chip periods on 1 ms records: the code phase places a boundary in the
@@ -458,6 +513,33 @@ BOOST_AUTO_TEST_CASE(exact_edges_keep_the_gw_stream) {
             BOOST_CHECK_EQUAL(errors(tc, code.symbols, gw_first_symbol(tc, code)), 0);
             const double j = ((tc.t0 - 1000.0) / REC_DT - code.boundary0) / period;
             BOOST_CHECK_SMALL(j - std::round(j), 2e-3);
+        }
+    }
+}
+
+// B2b's one-record periods, the boundaries placed from the code phase, at a code Doppler that
+// carries them across a record edge twice in the run. Either way the stream is kept and every
+// symbol is decided in order: none holds the next one's data while its boundary sits just
+// before a record's start, and none is lost where the records' models disagree on which side of
+// PERIOD_LEAD it is.
+BOOST_AUTO_TEST_CASE(exact_edges_keep_one_record_periods) {
+    for (double dop : {-30000.0, 30000.0}) {
+        OneRecSky sky;
+        sky.dop = dop;
+        sky.symbols = random_symbols(90100, 17);
+        NavSymbolTrack t(1, 1, GW_REC, REC_DT, false, 0.0, 90100, false, true);
+        for (long long r = 0; r < 90000; ++r)
+            t.push(sky.record(r));
+        BOOST_TEST_CONTEXT("doppler " << dop) {
+            BOOST_CHECK_EQUAL(t.n_restart, 0);
+            BOOST_CHECK_GT(t.n_sym, 89900);
+            // The code period stream symbol 0 starts, from t0.
+            const long double s =
+                (long double)sky.seq0 + (long double)((t.t0 - 1000.0) / REC_DT) * GW_REC;
+            const long double cps =
+                (long double)(B2B_CHIP_RATE / GW_FS * (1.0 + dop / B2B_CARRIER));
+            const long long n = std::llround(((long double)sky.arg + s * cps) / B2B_CHIPS);
+            BOOST_CHECK_EQUAL(errors(t, sky.symbols, (int)(n - sky.n0)), 0);
         }
     }
 }

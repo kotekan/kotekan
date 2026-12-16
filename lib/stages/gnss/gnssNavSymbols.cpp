@@ -136,14 +136,37 @@ void NavSymbolTrack::push(const Rec& r) {
     // A boundary: the head ends the current period and the tail starts the next. The pilot,
     // which has no head of its own, is split between them by the head's share of the record,
     // so each period's reference covers the same time as its data.
+    //
+    // With exact_edges the head is the tracker's: split at the first boundary past its first
+    // hop's last sample (GnssCudaDespread's m_head_for), which need not be the one head_frac
+    // places. A record without a split whose boundary is near its start, or before it, is all
+    // the next period's; and with one-record periods a split well after head_frac's boundary is
+    // at the record's next one (head_frac's is before the record or in its first hop).
+    std::complex<double> head = r.head;
+    if (_exact
+        && (r.split_frac >= 1.0 ? r.head_frac < 0.5
+                                : _period_records == 1 && r.split_frac - r.head_frac > 0.5))
+        head = 0.0;
     const double share = std::clamp(r.head_frac, 0.0, 1.0);
     if (_in_period) {
-        _cur.data += r.head;
+        double cur_len = _exact ? len : (double)(_cur_records + 1);
+        if (_exact && _period_records == 1 && std::abs(len - 2.0) <= PERIOD_TOL) {
+            // With one-record periods the boundary just before this record can be placed by
+            // neither record: the last one's model placed the boundary before that (PERIOD_LEAD
+            // before its own start), and this one's model puts it past PERIOD_LEAD and places
+            // its own. It ends the current period, which holds the last record.
+            cur_len = 0.5 * len;
+            ++n_boundary;
+            end_period(_cur, cur_len);
+            _cur = {std::complex<double>(), std::complex<double>(),
+                    r.utc + (r.head_frac - cur_len) * _rec_dt};
+        }
+        _cur.data += head;
         _cur.pilot += share * r.pilot;
-        end_period(_cur, _exact ? len : (double)(_cur_records + 1));
+        end_period(_cur, cur_len);
     }
     _in_period = true;
-    _cur = {r.data - r.head, (1.0 - share) * r.pilot, r.utc + r.head_frac * _rec_dt};
+    _cur = {r.data - head, (1.0 - share) * r.pilot, r.utc + r.head_frac * _rec_dt};
     _cur_records = 0;
     _cur_seq = r.seq;
     _cur_frac = r.head_frac;

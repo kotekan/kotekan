@@ -53,7 +53,8 @@ namespace gnss {
  * rather than counted in records: one within PERIOD_TOL records of the nominal length is kept,
  * and a boundary within PERIOD_TOL of the previous one is that one again, placed by the next
  * record's code model (two records' models differ by ~0.01 sample), so the record adds to the
- * period it started.
+ * period it started. With one-record periods, a period two records long holds a boundary that
+ * neither record placed (one each side of PERIOD_LEAD), and is ended as two.
  */
 class NavSymbolTrack {
 public:
@@ -69,6 +70,9 @@ public:
         /// boundary's place from the code phase, down to -PERIOD_LEAD for one just before the
         /// record that the previous record's model put just after it.
         double head_frac = 1.0;
+        /// With exact_edges: where the tracker split the head off, as a share of the record
+        /// (its energy share); >= 1 = no split.
+        double split_frac = 1.0;
     };
 
     /// Periods in a row the other pairing must lead by PAIR_MARGIN before the pairing changes
