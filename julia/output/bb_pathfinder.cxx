@@ -93,7 +93,7 @@ private:
 
     // Kernel compile parameters:
     static constexpr int minthreads = 128;
-    static constexpr int blocks_per_sm = 8;
+    static constexpr int blocks_per_sm = 7;
 
     // Kernel call parameters:
     static constexpr int threads_x = 32;
@@ -103,7 +103,7 @@ private:
 
     // Kernel name:
     static constexpr const char* kernel_symbol =
-        "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES4_S5_S5_";
+        "_Z2bb5Int32S_13CuDeviceArrayI6Int8x4Li1ELi1EES0_I6Int4x8Li1ELi1EES0_IS_Li1ELi1EES2_S5_S5_";
 
     // Kernel arguments:
     enum class args { T_min, T_max, A, E, S, J, info, log, count };
@@ -235,8 +235,9 @@ private:
     //
     // J: bb_beams_name
     static constexpr const char* J_quantity = "J";
-    static constexpr kotekan::DataType J_type = kotekan::int4x2_swapped_withoffset;
+    static constexpr kotekan::DataType J_type = kotekan::int8;
     enum J_indices {
+        J_index_C,
         J_index_T,
         J_index_P,
         J_index_F,
@@ -245,13 +246,13 @@ private:
         J_rank,
     };
     static constexpr std::array<const char*, J_rank> J_labels = {
-        "T", "P", "F", "B", "Thi",
+        "C", "T", "P", "F", "B", "Thi",
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_lengths = {
-        8192, 2, 384, 16, 1,
+        2, 8192, 2, 384, 16, 1,
     };
     static constexpr std::array<std::ptrdiff_t, J_rank> J_dimscalings = {
-        1, 1, 1, 1, 8192,
+        1, 1, 1, 1, 1, 8192,
     };
     static constexpr auto J_calc_stride = [](int dim) {
         std::ptrdiff_t str = 1;
@@ -260,8 +261,9 @@ private:
         return str;
     };
     static constexpr std::array<std::ptrdiff_t, J_rank + 1> J_strides = {
-        J_calc_stride(J_index_T), J_calc_stride(J_index_P),   J_calc_stride(J_index_F),
-        J_calc_stride(J_index_B), J_calc_stride(J_index_Thi), J_calc_stride(J_rank),
+        J_calc_stride(J_index_C), J_calc_stride(J_index_T), J_calc_stride(J_index_P),
+        J_calc_stride(J_index_F), J_calc_stride(J_index_B), J_calc_stride(J_index_Thi),
+        J_calc_stride(J_rank),
     };
     static constexpr std::ptrdiff_t J_length = J_strides[J_rank];
     static constexpr std::ptrdiff_t J_length_in_bytes = type_total_bytes(J_type) * J_length;
@@ -647,7 +649,7 @@ cudaBasebandBeamformer_pathfinder::execute(cudaPipelineState& /*pipestate*/,
     // Copy inputs to device memory
 
     if (poison_buffers) {
-        J_buffer.set_to_poison(0x00);
+        J_buffer.set_to_poison(0x80);
         info_buffer.set_to_poison(0xff);
         log_buffer.set_to_poison(0xff);
 
@@ -726,7 +728,7 @@ cudaBasebandBeamformer_pathfinder::execute(cudaPipelineState& /*pipestate*/,
                      val, i);
         }
 
-        J_buffer.check_for_poison(0x00);
+        J_buffer.check_for_poison(0x80);
     } // if (poison_buffers)
 
     return record_end_event();

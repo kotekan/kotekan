@@ -39,6 +39,8 @@ chord_tel = {
     "dish_inputs": [],
     "origin_itrs_lat_deg": 50.0,
     "origin_itrs_lon_deg": -120.0,
+    # Fringestopping is switched on mid-run, which needs a set pointing.
+    "dish_coelev_deg": 0.0,
 }
 
 chime_tel = {
@@ -210,8 +212,12 @@ def setup(request, accum_setup):
 
     request.param["rng"] = np.random.default_rng(seed=_TEST_SEED)
 
+    accum_setup.pop("output_order", None)
     if request.param["tel"]["name"] == "CHIMETelescope":
         accum_setup["input_order"] = "CHIMEBeamformer"
+    elif accum_setup["bin_in_ERA"]:
+        # Exercise dish-major correlations and output with polarization-major gains.
+        accum_setup["input_order"] = accum_setup["output_order"] = "CHORDEarly"
     else:
         accum_setup["input_order"] = "CHORDBeamformer"
 
@@ -639,6 +645,50 @@ def bad_feed_mask_data(setup):
     return bufs
 
 
+def expected_gain(freq_id, num_el):
+    """The gains the gains_data frame holds at `freq_id`: (freq_id + 1) + 1j * element."""
+    return (freq_id + 1) + 1j * np.arange(num_el)
+
+
+@pytest.fixture(scope="module")
+def gains_data(setup):
+    """
+    Generate one input gains frame in a ChordBuffer.
+
+    As produced by bufferGains, a frame is one posted update, [F, P, D, C]
+    float32; N2Accumulate records the newest one it has taken in its output
+    frames. One frame keeps the record the same in every bin.
+
+    Returns
+    -------
+    List of one ChordBuffer containing the gains frame.
+    """
+
+    config = setup["config"]
+    num_freq = config["num_local_freq"]
+    num_el = config["num_elements"]
+
+    bufs = make_zeroed_chord_buffer(
+        "gain",
+        np.float32,
+        "float32",
+        (num_freq, config["num_polarizations"], config["num_dishes"], 2),
+        ("F", "P", "D", "C"),
+        (1, 1, 1, 1),
+        0,
+        0,
+        1,
+        freq_ids=np.arange(num_freq, dtype=np.int32),
+    )
+
+    gain = bufs[0].data.reshape(num_freq, num_el, 2)
+    for f in range(num_freq):
+        gain[f, :, 0] = expected_gain(f, num_el).real
+        gain[f, :, 1] = expected_gain(f, num_el).imag
+
+    return bufs
+
+
 @pytest.fixture(scope="module")
 def accum_data(
     tmpdir_factory,
@@ -650,6 +700,7 @@ def accum_data(
     plcount_data,
     rfiframemask_data,
     bad_feed_mask_data,
+    gains_data,
     accum_list,
 ):
     """
@@ -675,6 +726,8 @@ def accum_data(
         input RFIFrameMask
     bad_feed_mask_data : fixture
         input bad feed mask
+    gains_data : fixture
+        input gains
     accum_list : fixture
         List of expected output accumulation frame metadata. Used only to set the number of expected output frames.
 
@@ -700,6 +753,8 @@ def accum_data(
     rfiframemask_buffer.write()
     bad_feed_mask_buffer = runner.ReadChordBuffer(str(tmpdir), bad_feed_mask_data)
     bad_feed_mask_buffer.write()
+    gains_buffer = runner.ReadChordBuffer(str(tmpdir), gains_data)
+    gains_buffer.write()
 
     # Make the output buffer we'll read from
     dump_buffer = runner.DumpN2Buffer(
@@ -738,6 +793,7 @@ def accum_data(
             "in_plcounts_buf": plcount_buffer,
             "in_rfiframemask_buf": rfiframemask_buffer,
             "in_bad_feed_mask_buf": bad_feed_mask_buffer,
+            "in_gains_buf": gains_buffer,
         },
         dump_buffer,
         config,
@@ -1172,7 +1228,7 @@ def expected_accum(
     return vis, w, accum_count, accum_rficount, accum_plcount, accum_usable_pairs
 
 
-def test_structure(accum_data, accum_list, setup):
+def test_structure(accum_data, accum_list, setup, accum_setup):
 
     config = setup["config"]
     num_el = config["num_elements"]
@@ -1213,6 +1269,10 @@ def test_structure(accum_data, accum_list, setup):
 
         assert frame.gain.shape == (num_el,)
         assert frame.gain.dtype == np.complex64
+        gain = expected_gain(frame.metadata.freq_id, num_el)
+        if accum_setup.get("output_order") == "CHORDEarly":
+            gain = gain.reshape(config["num_polarizations"], -1).T.ravel()
+        np.testing.assert_array_equal(frame.gain, gain)
 
         assert frame.mask.shape == (num_el,)
         assert frame.mask.dtype == np.uint8

@@ -72,6 +72,7 @@ add_library(
     InputSubset.cpp
     setScatterIndices.cpp
     setBBBeams.cpp
+    sumBBBeamPower.cpp
     calcBBPhase.cpp
     setUpchanGain.cpp
     setFRB1Phase.cpp
@@ -91,6 +92,7 @@ add_library(
     lostSamplesToN2Counts.cpp
     rfiBroadcast.cpp
     bufferBadInputs.cpp
+    bufferGains.cpp
     RfiFrameDrop.cpp
     VisSharedMemWriter.cpp
     DataQuality.cpp

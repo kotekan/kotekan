@@ -14,6 +14,7 @@
 
 #include <cstddef>  // for ptrdiff_t
 #include <deque>    // for deque
+#include <limits>   // for numeric_limits
 #include <map>      // for map
 #include <set>      // for set
 #include <stddef.h> // for size_t
@@ -73,7 +74,7 @@ enum class GraphCategory {
     Compute,  ///< a stage doing work on the CPU
     Gpu,      ///< a stage driving a GPU, and the commands it runs
     Io,       ///< a stage moving data off (or onto) this machine
-    Memory,   ///< memory private to a device, not a kotekan buffer
+    Memory,   ///< device memory, including GPU rings
     Endpoint, ///< the far end of an I/O stage: a socket, a port, a file
 };
 
@@ -122,8 +123,7 @@ std::string leaf_name(const std::string& unique_name);
  *
  * Only the GPU stage types are named exactly; everything else is matched on
  * substrings, so a new network or file stage is categorised without having to
- * be listed here. This only picks a colour -- being wrong costs nothing but a
- * misleading shade.
+ * be listed here.
  *
  * @param stage_type The `kotekan_stage` type name from the config.
  */
@@ -133,9 +133,8 @@ GraphCategory stage_category(const std::string& stage_type);
  * @brief A node in the pipeline graph.
  *
  * A node is identified by @c id, which must be unique across the whole graph
- * (it is what edges refer to).  Everything else is presentation: @c label_lines
- * are plain text and are escaped and joined into a single multi-line label at
- * render time, so callers never build markup themselves.
+ * (it is what edges refer to). At render time the graph escapes the plain
+ * text in @c label_lines and joins the lines into a single label.
  */
 struct GraphNode {
     /// Unique identifier; edges refer to nodes by this string.
@@ -150,9 +149,12 @@ struct GraphNode {
     /// Graphviz node attributes (shape, style, color, ...) other than the label.
     std::map<std::string, std::string> attrs;
 
-    /// Set on a buffer whose data flow another node already draws (a host ring
-    /// tracking a GPU region), so its producer/consumer edges are left out.
-    bool flow_drawn_elsewhere = false;
+    /// What this node represents, independent of its Graphviz styling.
+    GraphCategory category = GraphCategory::Compute;
+
+    /// For a buffer: the fraction of its capacity holding data not yet read,
+    /// from 0 to 1. NaN when unknown or not asked for.
+    double occupancy = std::numeric_limits<double>::quiet_NaN();
 
     /// Convenience: append a label line, ignoring empty strings.
     GraphNode& add_line(const std::string& line);
@@ -161,7 +163,7 @@ struct GraphNode {
     GraphNode& set_attr(const std::string& key, const std::string& value);
 
     /**
-     * @brief Applies a category's shape and colours to this node.
+     * @brief Sets the node category and applies its shape and colours.
      *
      * Every contributor styles its nodes through this, so a category looks the
      * same wherever in the pipeline it is drawn.
@@ -243,6 +245,12 @@ struct GraphOptions {
 
     /// Draw each GPU stage's commands and device memory.
     bool kernels = true;
+
+    /// Draw each GPU as one table of its memory and the commands using it, as
+    /// in @c PipelineGraph::to_device_svg(), instead of a box of nodes. Host
+    /// buffer edges end on the row of the command that copies them, and lines
+    /// join each command's marks and each region's users.
+    bool gpu_table = true;
 
     /**
      * @brief Include what the pipeline is doing right now: rates, fill levels,
@@ -350,6 +358,12 @@ public:
      * is terminated and newline separated.  An edge naming a node that was never
      * added is dropped and reported in a comment, since graphviz would otherwise
      * conjure up an empty node for it.
+     *
+     * With @c GraphOptions::gpu_table, a device box with commands and memory
+     * in it is drawn as one table node instead, named for the box. Edges to the nodes
+     * it replaces end on ports `in<n>` and `out<n>`, row @c n's left and right
+     * ends. Other nodes in the box are drawn beside the table, and a data edge
+     * the table has no place for is reported in a comment.
      */
     std::string to_dot() const;
 
@@ -366,6 +380,21 @@ public:
      * a wiring bug here.
      */
     nlohmann::json to_json() const;
+
+    /**
+     * @brief Renders one device's memory and the commands using it as an SVG.
+     *
+     * Rows are GraphCategory::Memory nodes in @p device_cluster or its
+     * descendants. Columns are GraphCategory::Gpu nodes with a data edge
+     * (any edge except dotted execution-order edges). Each column comes after
+     * the writers of the rows it reads. It marks the rows it reads (hollow)
+     * and writes (filled), and runs to the host band above or below for an edge
+     * to a host buffer. A row with an @c occupancy gets a gauge.
+     *
+     * @return The SVG document, or an empty string if @p device_cluster has
+     *         no columns.
+     */
+    std::string to_device_svg(const std::string& device_cluster) const;
 
     /// What was asked to be included; readable by everything building the graph.
     GraphOptions options;
@@ -426,9 +455,23 @@ private:
     std::set<std::string> cyclic_clusters() const;
 
     /// Renders the clusters whose parent is @c parent, and the nodes they hold.
-    /// Clusters named in @p cyclic are drawn at the top level instead.
+    /// Clusters named in @p cyclic are drawn at the top level instead, and
+    /// clusters named in @p skip are not drawn.
     std::string cluster_dot(const std::string& parent, const std::string& indent,
-                            const std::set<std::string>& cyclic) const;
+                            const std::set<std::string>& cyclic,
+                            const std::set<std::string>& skip) const;
+
+    /// A device's memory and the commands using it, both in display order.
+    struct DeviceLayout;
+
+    /// Works out the rows and columns described in @c to_device_svg().
+    DeviceLayout device_layout(const std::string& device_cluster) const;
+
+    /// @return "stage · command" for a column, naming the stage by its box's label.
+    std::string column_label(const GraphNode& node) const;
+
+    /// @return The HTML-like label drawing @p layout as a table, for @c to_dot().
+    std::string device_table(const DeviceLayout& layout, const std::string& title) const;
 
     /// @return True if @p id holds no node, directly or in any cluster under it.
     bool cluster_is_empty(const std::string& id, const std::set<std::string>& cyclic) const;

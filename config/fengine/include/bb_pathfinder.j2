@@ -11,8 +11,9 @@ bb_beam_separation_x: 5.0 / 4   # 5 degrees
 bb_beam_separation_y: 5.0 / 4   # 5 degrees
 
 # The noise of a baseband beam in units of the noise of an input. calcBBPhase
-# normalizes by the number of dishes, the bad feeds and the gains.
-bb_gain: 1
+# normalizes by the number of dishes, the bad feeds and the gains. The beams are
+# int8, so 4 keeps the rounding small and leaves room for bright sources.
+bb_gain: 4
 
 # The phase matrix is valid for this many input samples. It must be a multiple of num_times,
 # the number of input samples the beamformer processes per kernel invocation.
@@ -76,12 +77,12 @@ host_bb_scale_ringbuffer:
 host_bb_beams_buffer:
     kotekan_buffer: ndarray
     num_frames: buffer_depth
-    # frame_size: num_times * num_polarizations * num_frequencies * bb_num_beams
-    value_type: int4x2_swapped_withoffset
-    extents: [1, bb_num_beams, num_frequencies, num_polarizations, num_times]
+    # frame_size: 2 * num_times * num_polarizations * num_frequencies * bb_num_beams
+    value_type: int8
+    extents: [1, bb_num_beams, num_frequencies, num_polarizations, num_times, 2]
     quantity_name: "J"
-    dimnames: ["Thi", "B", "F", "P", "T"]
-    dimscalings: [num_times, 1, 1, 1, 1]
+    dimnames: ["Thi", "B", "F", "P", "T", "C"]
+    dimscalings: [num_times, 1, 1, 1, 1, 1]
     metadata_pool: main_pool
 
 host_bb_pl_mask_ringbuffer:
