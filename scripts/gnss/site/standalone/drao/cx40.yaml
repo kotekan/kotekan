@@ -78,7 +78,8 @@ stage_cores:
     # the valves (on 38, quant's sibling, it pushed quant 53 -> 75 %). It needs ~1.45 cx40 cores at
     # 62.5 records/s and is single-threaded, so ~43/s get through and mirror_valve sheds the rest.
     # The check on 38 (on 47 beside the discoveries it held the band back on full output buffers).
-    GnssMirrorBand: [39]
+    # 12-16 ~13:26Z the band moved live 39 -> 36 when 39 went to the site broker (CPU starvation).
+    GnssMirrorBand: [36]
     GnssMirrorCheck: [38]
 # Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
 # stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
