@@ -44,7 +44,7 @@ namespace {} // namespace
  *   @gpu_mem_quantity  @c pl_mask
  *   @gpu_mem_type      @c uint1x8
  *   @gpu_mem_dim_name  [@c Thi64][@c F][@c P][@c D8][@c Tlo64]
- *   @gpu_mem_shape     [@c num_times / 64][@c num_frequencies][@c num_polarizations]
+ *   @gpu_mem_shape     [@c input_ring_num_times / 64][@c num_frequencies][@c num_polarizations]
  *                      [@c num_dishes / 8][@c 64 / 8]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Input RFI mask ringbuffer
@@ -52,7 +52,7 @@ namespace {} // namespace
  *   @gpu_mem_quantity  @c RFImask
  *   @gpu_mem_type      @c uint1x8
  *   @gpu_mem_dim_name  [@c T8hi128][@c F][@c T8lo128]
- *   @gpu_mem_shape     [@c buffer_depth * num_times / 8 / 128][@c num_local_freq][@c 2][@c 128]
+ *   @gpu_mem_shape     [@c input_ring_num_times / 8 / 128][@c num_local_freq][@c 2][@c 128]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Output N2 counts array
  *   @gpu_mem_buffer    @c standard
@@ -68,6 +68,8 @@ namespace {} // namespace
  * @conf  num_polarizations      Int.     Number of polarizations (2)
  * @conf  num_dishes             Int.     Number of dishes
  * @conf  sub_integration_ntime  Int.     Number of time samples that will be summed into the
+ * @conf  input_ring_num_times   Int.     Optional. Size of the input ring buffers in time
+ *                                        samples. Default: buffer_depth * num_times.
  * @conf  pl_expanded_mask_name  String.  Base name for the pl_expanded_mask buffers.
  * @conf  rfi_RFImask_name       String.  Base name for the RFI mask buffers.
  * @conf  n2k_counts_name        String.  Base name for the N2 counts buffers.
@@ -97,6 +99,8 @@ private:
     const int n2k_sub_integration_ntime;
     // FPGA samples per input time sample
     const int upchannelization_factor;
+    // Size of the input ring buffers in time samples
+    const int input_ring_num_times;
     const bool poison_buffers;
 
     // Kotekan buffer names
@@ -126,6 +130,8 @@ cudaPL1bitCorrelator::cudaPL1bitCorrelator(kotekan::Config& config, const std::s
     n2k_sub_integration_ntime(config.get<int>(unique_name, "sub_integration_ntime")),
     upchannelization_factor(
         config.get_default<int>(unique_name, "input_upchannelization_factor", 1)),
+    input_ring_num_times(
+        config.get_default<int>(unique_name, "input_ring_num_times", buffer_depth * num_times)),
     poison_buffers(config.get_default<bool>(unique_name, "poison_buffers", false)),
     // Buffer names
     pl_expanded_mask_name(config.get<std::string>(unique_name, "pl_expanded_mask_name")),
@@ -133,13 +139,13 @@ cudaPL1bitCorrelator::cudaPL1bitCorrelator(kotekan::Config& config, const std::s
     n2k_counts_name(config.get<std::string>(unique_name, "n2k_counts_name")),
     // Buffers
     pl_expanded_mask(pl_expanded_mask_name, "pl_mask_exp",
-                     std::array<std::ptrdiff_t, 5>{buffer_depth * div_noremainder(num_times, 64),
+                     std::array<std::ptrdiff_t, 5>{div_noremainder(input_ring_num_times, 64),
                                                    num_frequencies, num_polarizations,
                                                    div_noremainder(num_dishes, 8), 64 / 8},
                      std::array<std::string, 5>{"Thi64", "F", "P", "D8", "Tlo64"},
                      {64 * upchannelization_factor, 1, 1, 8, 8 * upchannelization_factor}, *this),
     rfi_RFImask(rfi_RFImask_name, "RFImask",
-                std::array<std::ptrdiff_t, 3>{buffer_depth * div_noremainder(num_times, 8 * 128),
+                std::array<std::ptrdiff_t, 3>{div_noremainder(input_ring_num_times, 8 * 128),
                                               num_frequencies, 128},
                 std::array<std::string, 3>{"T8hi128", "F", "T8lo128"},
                 {8 * 128 * upchannelization_factor, 1, 8 * upchannelization_factor}, *this),

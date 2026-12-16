@@ -40,6 +40,7 @@ set(KERNELFILES
     kernel_128_768.cu
     kernel_128_1024.cu
     kernel_128_2048.cu
+    kernel_128_3072.cu
     kernel_512_64.cu
     kernel_1024_1.cu
     kernel_1024_2.cu

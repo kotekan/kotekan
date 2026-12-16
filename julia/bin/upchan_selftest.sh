@@ -18,7 +18,7 @@ scriptdir=$(dirname "$0")
 cd "$scriptdir/.."
 
 setups='
-    selftest_U2_K4 selftest_U4_K4 selftest_U8_K4 selftest_U16_K4 selftest_U32_K4 selftest_U64_K4 selftest_U128_K4
+    selftest_U2_K4 selftest_U4_K4 selftest_U8_K4 selftest_U16_K4 selftest_U32_K4 selftest_U32_K4_R2 selftest_U64_K4 selftest_U128_K4
     selftest_U2_K8 selftest_U4_K8 selftest_U8_K8 selftest_U16_K8 selftest_U32_K8 selftest_U64_K8 selftest_U128_K8
 '
 
