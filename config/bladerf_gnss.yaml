@@ -1903,10 +1903,13 @@ b2bi_symbols:
     n_prn: 34
     symbol_records: 1
     out_buf: b2bi_navsym_buf
-    # Periods counted from the records' head energy, not from period_chips: with a one-record
-    # period, period_edge_frac keeps the tracker's head on a record whose boundary it places
-    # before the record's start, so for ~0.01 f_c / |f_D| records each cycle every symbol held
-    # the next one's data (12-16), and the boundary that leaves PERIOD_LEAD is still missed.
+    # Period boundaries from each record's code phase (BDS_B2B_I's 10230-chip, 1 ms code), as gw_symbols (12-16):
+    # counted from the records' head energy, every boundary the code Doppler carried across a
+    # record edge (no head split in a record's first hop) read as a missed period and ended the
+    # stream, one satellite every 1000 f_c / |f_D| / 1e6 s (~9 min at 2 kHz).
+    period_chips: 10230.0
+    chip_rate: 10.23e6
+    carrier_hz: 1207.14e6
 
 # ---- Telemetry ----
 # Every chain's records as a CHORD node ships them (GnssTelemPack), gathered in this instance
