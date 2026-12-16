@@ -64,6 +64,15 @@ enum class AccumState {
 };
 
 
+static std::vector<int> element_reorder(const Telescope& tel, int64_t num_elements,
+                                        ElementOrder from, ElementOrder to) {
+    std::vector<int> reorder(num_elements);
+    for (int64_t el = 0; el < num_elements; ++el)
+        reorder[el] =
+            tel.station_id_to_element_index(tel.element_index_to_station_id(el, from), to);
+    return reorder;
+}
+
 N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                            bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&N2Accumulate::main_thread, this)),
@@ -99,13 +108,7 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                                                   _tel.fiducial_element_order())),
     _output_order(config.get_default<ElementOrder>(unique_name, "output_order",
                                                    _tel.fiducial_element_order())),
-    _reorder([&]() {
-        std::vector<int> reorder(_num_elements);
-        for (int idx_in = 0; idx_in < _num_elements; ++idx_in)
-            reorder.at(idx_in) = _tel.station_id_to_element_index(
-                _tel.element_index_to_station_id(idx_in, _input_order), _output_order);
-        return reorder;
-    }()),
+    _reorder(element_reorder(_tel, _num_elements, _input_order, _output_order)),
     _feed_positions_m(_tel.get_feed_positions_m(_num_elements, _input_order)),
     _fringestop_mask(_tel.get_fringestop_mask(_num_elements, _input_order)),
     n_valid_gauge(Metrics::instance().add_gauge("kotekan_N2accumulate_frac_valid_fpga_ticks",
@@ -156,6 +159,12 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                                : nullptr;
     if (in_bad_feed_mask_buf != nullptr)
         in_bad_feed_mask_buf->register_consumer(unique_name);
+
+    // Optional gains, recorded in the output frames. Polled, not consumed 1:1.
+    in_gains_buf =
+        config.exists(unique_name, "in_gains_buf") ? get_buffer("in_gains_buf") : nullptr;
+    if (in_gains_buf != nullptr)
+        _gains_reader.emplace(in_gains_buf, unique_name);
 
     // Sanity checks on initialization
     {
@@ -313,6 +322,14 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
             FATAL_ERROR("each bad feed mask frame must cover exactly one correlation frame: "
                         "{:d} samples != {:d}",
                         mask_desc->get_dimscaling(0), _n_fpga_samples_per_n2k_frame);
+    }
+
+    if (in_gains_buf != nullptr) {
+        in_gains_buf->require_frame_desc(
+            gains_frame_desc(_num_freq_per_n2k_frame, _num_polarizations, _num_dishes));
+        _gain_reorder =
+            element_reorder(_tel, _num_elements, _tel.fiducial_element_order(), _output_order);
+        _gains.assign(_num_freq_per_n2k_frame * _num_elements, N2::cfloat{-1.0f, 0.0f});
     }
 
 
@@ -557,6 +574,13 @@ void N2Accumulate::main_thread() {
         } else if (frame_coarse_freq != coarse_freq_order) {
             FATAL_ERROR("N2Accumulate coarse-frequency order changed between correlation frames");
         }
+
+        // The newest gains. The first frame is waited for, so that the record never starts on
+        // the sentinel: bufferGains produces it at startup. At shutdown the next buffer wait
+        // returns.
+        if (_gains_reader && _gains_reader->update(frame_coarse_freq, _gains) > 0)
+            INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
+                 _gains_reader->frame_id(), frame_metadata->get_fpga_seq_num());
 
         // The even frame may be saved for the next iteration, so frames must be consecutive.
         const int64_t frame_seq = frame_metadata->get_fpga_seq_num();
@@ -1482,9 +1506,15 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
                 if (!_accum_bad_feed_mask[el])
                     out_vis.flags[_reorder.at(el)] = 0.0f;
 
+        // The gains in force now, when wired; they are recorded, not applied.
+        if (in_gains_buf != nullptr)
+            for (int64_t el = 0; el < _num_elements; ++el)
+                out_vis.gain[_gain_reorder.at(el)] = _gains[f * _num_elements + el];
+        else
+            std::fill(out_vis.gain.begin(), out_vis.gain.end(), N2::cfloat{-1.0f, 0.0f});
+
         // Fill with sentinel values to be filled by another stage.
         std::fill(out_vis.radiometer_chi2.begin(), out_vis.radiometer_chi2.end(), -1.0f);
-        std::fill(out_vis.gain.begin(), out_vis.gain.end(), N2::cfloat{-1.0f, 0.0f});
         std::fill(out_vis.mask.begin(), out_vis.mask.end(), static_cast<uint8_t>(255u));
     } // f
 

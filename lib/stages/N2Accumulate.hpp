@@ -12,6 +12,7 @@
 #include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "bufferGains.hpp"       // for gainsReader
 #include "prometheusMetrics.hpp" // for Counter, MetricFamily
 #include "timeUtil.hpp"          // for EOP
 
@@ -20,6 +21,7 @@
 #include <iosfwd>   // for ostream
 #include <json.hpp> // for json
 #include <mutex>    // for mutex
+#include <optional> // for optional
 #include <string>   // for string
 #include <time.h>   // for timespec
 #include <vector>   // for vector
@@ -157,6 +159,15 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * all good.
  *         @buffer_format   NDArray int8 [1, num_polarizations, num_dishes]
  *         @buffer_metadata chordMetadata
+ * @buffer  in_gains_buf  Optional per-input complex gains, as produced by bufferGains: one
+ * frame per posted update in the telescope's fiducial [P][D] order, independent of
+ * @c input_order. The stage waits for the first frame, then polls at each correlation frame.
+ * It records the newest gains in @c output_order when it writes a bin. It does not apply them
+ * to the visibilities.
+ * Without this input `gain` holds the sentinel -1+0j.
+ *         @buffer_format   NDArray float32 [num_freq_per_n2k_frame, num_polarizations,
+ *                          num_dishes, 2]
+ *         @buffer_metadata chordMetadata, with the correlation frames' coarse_freq
  * @buffer  out_buf         The accumulated and tagged data. The metadata carries k, in either
  * variance mode, as n_usable_variance_pairs.
  *      @buffer_format N2Buffer. layout=FullUpperTri, num_ev=0
@@ -297,6 +308,7 @@ private:
     Buffer* in_plcounts_buf;      /// Buffer containing input plcounts
     Buffer* in_rfiframemask_buf;  /// Buffer containing input rfiframemask
     Buffer* in_bad_feed_mask_buf; /// Optional buffer containing the bad feed mask; may be null
+    Buffer* in_gains_buf;         /// Optional buffer containing the gains to record; may be null
     Buffer* out_buf;              /// Output for the main vis dataset only
 
     // Parameters saved from the config files
@@ -380,6 +392,12 @@ private:
     std::vector<uint8_t> _accum_bad_feed_mask;
     /// AND a bad feed mask frame (@c _num_elements bytes, input order) into @c _accum_bad_feed_mask
     void fold_bad_feed_mask_into_accum(const uint8_t* bad_feed_mask);
+    /// Map the gains buffer's fiducial [P][D] order to the output element order.
+    std::vector<int> _gain_reorder;
+    /// The newest gains frame taken from @c in_gains_buf, [freq][element], fiducial order
+    std::vector<N2::cfloat> _gains;
+    /// Takes the newest frame of @c in_gains_buf; set when it is wired
+    std::optional<gainsReader> _gains_reader;
     int64_t _vis_samples_in_out_frame;
     /// FPGA ticks of the current bin during which first-stage RFI excision was enabled
     uint64_t _n_rfi_first_stage_enabled_ticks;
