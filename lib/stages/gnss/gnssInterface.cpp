@@ -228,7 +228,8 @@ json record_row() {
             {"REC_PH_IM", slot(REC_PH_IM, "corr;prompt head;rot=exp(-i*REC_PHI0);sign=r2c")},
             {"REC_PH_ENERGY", slot(REC_PH_ENERGY, "energy;head replica")},
             {"REC_TRIM_INC", slot(REC_TRIM_INC, "cycle;increment of ctrim_hz*dt;0=arc start")},
-            {"REC_SIGNS", slot(REC_SIGNS, "flag;1=every data sign in the replica")},
+            {"REC_SIGNS",
+             slot(REC_SIGNS, "flag;1=every hop the prompt correlates carries its data sign")},
             {"REC_RES_IM", slot(REC_RES_IM, "reserved;0")},
             {"REC_RES_PH_RE", slot(REC_RES_PH_RE, "reserved;0")},
             {"REC_RES_PH_IM", slot(REC_RES_PH_IM, "reserved;0")},
@@ -414,7 +415,7 @@ json enums() {
 // post_half_chains, post_refused and refused_chains. Bump a family's version when one of its
 // endpoints adds, removes or renames a key, or changes a unit or meaning.
 json rest() {
-    return {{"tracker", 4},   {"combiner", 1}, {"search", 1},    {"fleet_trim", 1},
+    return {{"tracker", 5},   {"combiner", 1}, {"search", 1},    {"fleet_trim", 1},
             {"assembler", 1}, {"tap", 1},      {"host_rows", 1}, {"fleet_trim_batch", 1}};
 }
 

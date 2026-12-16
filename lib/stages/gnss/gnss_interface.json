@@ -609,7 +609,7 @@
     "slot": 22
    },
    "REC_SIGNS": {
-    "meaning": "flag;1=every data sign in the replica",
+    "meaning": "flag;1=every hop the prompt correlates carries its data sign",
     "slot": 20
    },
    "REC_SKY_IM": {
@@ -633,7 +633,7 @@
    "host_rows": 1,
    "search": 1,
    "tap": 1,
-   "tracker": 4
+   "tracker": 5
   },
   "signals": {
    "BDS_B1C_D": {
