@@ -107,7 +107,10 @@ stage_name_cores:
     mirror_valve: [7]  # 12-16, with the mirror
     # QZSS L6 (~1.4-1.7 cores per satellite while it is up) on three whole cores and their siblings that
     # nothing else uses (KV 12-13: it fell up to 29 s behind sharing cores with the decoders and the units).
-    qzss_l6: [0, 1, 2, 32, 33, 34]
+    # 12-16 13:26Z: 2 and 34 went to the site broker (its 10 unit cores were saturated, cycles 1.2-1.4 s
+    # with 50-68 % overruns, telemetry dropped and every gps_l2c fleet ADR arc broke each ~25 s; the
+    # installed sa-broker.service adds 2 34 39 by hand). 0, 1, 32, 33 carried J195 and J201 after.
+    qzss_l6: [0, 1, 32, 33]
     # Code discovery, one thread each on an idle isolated NUMA0 core (36-37, siblings of the input
     # chain's 4-5, stay idle). One core each: threads that share a mask of isolated cores are
     # not balanced across it.
