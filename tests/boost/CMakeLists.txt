@@ -126,6 +126,12 @@ target_link_libraries(test_gnss_mirror_pack PRIVATE libexternal kotekan_core kot
 add_executable(test_gnss_nav_symbol_ring test_gnss_nav_symbol_ring.cpp)
 target_include_directories(test_gnss_nav_symbol_ring PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The masking of a record's streamed symbols and the set_nav_symbols and set_nav_mask payloads:
+# header-only.
+add_executable(test_gnss_nav_mask test_gnss_nav_mask.cpp)
+target_include_directories(test_gnss_nav_mask PRIVATE ../../lib/stages ../../lib/stages/gnss)
+target_link_libraries(test_gnss_nav_mask PRIVATE libexternal)
+
 # The shared element model's fleet-common phase pin: header-only, no Telescope/FFTW.
 add_executable(test_gnss_shared_pin test_gnss_shared_pin.cpp)
 target_include_directories(test_gnss_shared_pin PRIVATE ../../lib/stages ../../lib/stages/gnss)
