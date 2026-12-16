@@ -17,7 +17,7 @@ from [T16](T16-frequency-boundaries.md). The HFB spacing is 3.05176 kHz. Move th
 source with the sky as in [T15](T15-fringe-stop.md). At that rate it crosses only a
 small part of a beam in a short run. Observe five short intervals instead, with start
 times that put the source at the beam centre, at both half-power points and midway to
-both neighbouring beams, as [T19](T19-hi-emission.md) does around transit.
+both neighbouring beams, as [T23](T23-sky-structure.md) does around transit.
 Increase the continuum flux to measure the profile in a short run and check for
 clipping with [T12](T12-loading.md). `chime_upgrade_2numa.j2` has no HFB, so this
 test checks the template's HFB chain.

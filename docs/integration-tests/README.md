@@ -86,10 +86,11 @@ written products. T21 also proposes separate receiver tests.
 | [T16. Frequency boundaries](T16-frequency-boundaries.md) | All | Relative gain, phase, delay, arrival time and fluence across changes of resolution |
 | [T17. Pulsars](T17-pulsars.md) | All | Period, profile, polarization and rotation measure from tracking BB voltages |
 | [T18. FRBs](T18-frbs.md) | All | Dispersion measure, arrival time, width and fluence from FRB3 and FRB2, the incoherent beam and baseband dumps |
-| [T19. H I emission](T19-hi-emission.md) | All | Source structure and line profiles from N2, including fine channels on the pathfinder |
+| [T19. H I emission-line spectroscopy](T19-hi-emission.md) | All | Line profiles and the velocity gradient of a cloud, including U=8 N2 on the pathfinder |
 | [T20. H I absorption](T20-hi-absorption.md) | CHIME | Absorption lines in the hyperfine beams (HFB) |
 | [T21. Long runs](T21-long-runs.md) | All | Continuity at production cadences, sustained rate on the pathfinder, restarts and receiver file changes |
 | [T22. Calibration closure](T22-calibration-closure.md) | All | Input gains from a calibrator, and the beams and visibilities of a second source with those gains |
+| [T23. Sky structure and foregrounds](T23-sky-structure.md) | All | Extended-source visibilities and weak H I emission against a bright continuum |
 
 ### Coverage
 
@@ -101,7 +102,7 @@ config yet. The table lists the config that runs each path today.
 
 | Science path | Production config | Test |
 | --- | --- | --- |
-| N2 visibilities | Pathfinder, CHIME | T19 |
+| N2 visibilities | Pathfinder, CHIME | T19, T23 |
 | Fine N2 at U=8 | None; [#1980](https://github.com/kotekan/kotekan/pull/1980) adds it to `config/fengine` | T19 |
 | Eigenvectors and gains | Pathfinder, CHIME | T22 |
 | Tracking BB beams | Pathfinder | T17 |
@@ -165,12 +166,22 @@ DUT1, polar motion and diurnal aberration. Three checks do not rely on it.
 
 Check counts, shapes, channel IDs, order, beam IDs, masks and FPGA intervals exactly
 before fitting the data. Apply the existing rounding bounds from T11–T15 where relevant.
-For each family of n statistical comparisons, require every residual to lie within
-`kit.sigma_threshold(n)` standard errors of zero. Estimate errors from independent
-realizations or disjoint blocks longer than the correlation time. Include the covariance
-of measurements that share samples, a source or a noise realization. A single burst or
-transit is one realization. Where the error must come from realizations, repeat the run
-with at least eight seeds.
+
+For a family of n comparisons use the two-sided tail probability
+`erfc(3 / sqrt(2)) / n` for each residual. Require all residuals to pass.
+Choose the threshold according to how the uncertainty was obtained.
+
+- For Gaussian residuals with a known standard error, use `kit.sigma_threshold(n)`.
+- For the mean of m independent Gaussian measurements with sample standard deviation s,
+  compare the mean residual in units of `s / sqrt(m)` with Student's t distribution
+  with m − 1 degrees of freedom. Use at least eight independent realizations when
+  estimating the error this way. For paired runs each measurement is one difference.
+- For a nonlinear fit or search where neither distribution applies, calibrate the
+  statistic on independent simulations under the null hypothesis.
+
+A single burst or transit is one realization. Only use disjoint blocks as independent
+measurements if they exceed the correlation time and correlations between blocks
+are negligible. Include covariance from shared samples, sources and noise in fits.
 
 Choose the injected flux and duration before the validation runs. Require the injected
 signal to be detectable at the same threshold and test the corresponding null model on
