@@ -81,6 +81,18 @@ At startup, the bundle's digests are checked as in the PilotProxy validator.
 must match ``weights.bin``. This check requires Kotekan to be built with
 OpenSSL.
 
+The digests show only that the files are the listed ones, and a bundle edited
+and rehashed passes them. So the stage also checks that the files agree:
+``detector_contract.json`` must state the geometry the kernel was built for
+(window length, weight terms, sample bits, reference offset), and the
+manifest's ``weight_profile_shape`` must match it. The weight and input
+coordinate systems and ``time_reverse_detector_windows_before_kernel`` must be
+the same in the three JSON files, and the input coordinate system must be
+``raw_input_frequency_coordinate`` exactly when the weight coordinate system
+is, and then without time reversal. A profile with a ``fixed_word`` record
+must have that word as its ``cfar_multiplier_q16`` and no
+``power_limit_multiplier_q16``.
+
 The stage also checks the bundle's structure at startup, but the quality of
 the calibration is not checked. Each node that runs the stage loads the bundle
 and creates its detector handles at startup, even when the node has no pilot.
@@ -93,6 +105,13 @@ Configuration
 
 ``config/fengine/chord.j2`` loads ``include/dtv_chord.j2`` when either switch
 below is true. Both switches default to false.
+
+.. note::
+   The detector writes the fine decision v3 statistic, and
+   ``include/dtv_chord.j2`` and ``config/chord/dtv.j2`` read powers. So
+   ``config/fengine/chord.j2`` and ``config/chord/pathfinder.j2`` stop the
+   render when either switch is set. Use ``config/chime/chime_upgrade_2numa.j2``
+   (:doc:`/dev/dev_pilotproxy_chime`).
 
 ``dtv_enabled: true`` (record only)
     The detector runs, and its mask and powers are written to HDF5. n2k still
@@ -198,11 +217,12 @@ Fatal errors
 The following errors stop the whole Kotekan instance, and the correlator with
 it:
 
-* at startup, a bundle that fails its digest checks, a malformed bundle, or a
-  malformed configuration
+* at startup, a bundle that fails its digest checks or whose files disagree, a
+  malformed bundle, or a malformed configuration
 * at the first frame, missing or miscounted ``coarse_freq`` metadata, a listed
-  receiver ID that is not on the node, or a bound channel that is not
-  calibrated
+  receiver ID that is not on the node, a bound channel that is not
+  calibrated, or a bound channel whose thresholds are qualified for archive
+  review only
 * during the run, a ``coarse_freq`` change after binding, or a CUDA or
   detector error
 * in ``DtvRfiMask``, mismatched timestamps, frequencies, or layouts, a malformed
