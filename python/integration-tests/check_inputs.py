@@ -25,6 +25,18 @@ Input: complex Gaussian noise of `NOISE_RMS` LSB per component with the F-engine
 - `track`: a tone whose direction follows a `track`, with a kink and clamped ends. The coherent
   average of every input over each half frame equals kit.track_coefficient times the int4 tone
   gain.
+- `pulse`: a pulse (`pulses`) without dispersion, 4 ms wide in intensity, peaking at a frame
+  boundary in every channel. The power per bin of `PULSE_BIN` samples, averaged over the
+  inputs, equals kit.pulse_power plus the receiver noise after int4 rounding, with the error
+  from the scatter between channels far enough apart not to share lines; so does the fluence.
+  Near the peak the covariances between dishes equal kit.source_visibility scaled by the
+  pulse power, after rounding.
+- `pulse_dm`: a pulse with DM = 100 pc cm⁻³ in eight adjacent channels at the bottom of the
+  band, referred to the second one. The power per bin follows kit.pulse_power: the arrival
+  time of each channel, the sweep within it, and no power where the overlap-save blocks
+  could wrap around. The errors come from the model's variance of the rounded power,
+  including the covariance of the pulse between inputs. With the sign of DM reversed, or
+  without the sweep within a channel, the model must fail.
 - `models`: the models that later tests share, where kotekan output checks them cheaply. Two BB
   tracking beams (`bb_tracking_beams`) next to fixed beams: their written positions equal
   kit.grid_track at the centre of each phase lifetime, to float32 rounding; a tone that follows
@@ -47,6 +59,7 @@ import check_phases
 from kit import (
     C0,
     WOLA_SIZE,
+    channel_width,
     array_factor,
     audit,
     bb_peak_line,
@@ -65,7 +78,12 @@ from kit import (
     geometric_delay,
     geometric_phases,
     grid_track,
+    INT4_THRESHOLDS,
     large_seq,
+    normal_cdf,
+    normal_pdf,
+    pulse_blocks,
+    pulse_power,
     quantized_correlation,
     read_output,
     require,
@@ -81,7 +99,16 @@ from kit import (
     zone_sign,
 )
 
-VARIANTS = ["noise", "periodic", "tones", "source", "track", "models"]
+VARIANTS = [
+    "noise",
+    "periodic",
+    "tones",
+    "source",
+    "track",
+    "pulse",
+    "pulse_dm",
+    "models",
+]
 NOISE_RMS = 2.8
 FENGINE_NUM_TAPS = 4
 NUM_FRAMES = 3  # voltage frames written
@@ -108,6 +135,19 @@ NUM_DELAY_BINS = 4
 WOLA_HOP = WOLA_SIZE // 2
 NUM_POSITION_BINS = WOLA_HOP // SEGMENT
 TRACK_PHASE = 0.25  # the largest phase change per frame of the tracked tone, in turns
+# The pulses: peak power relative to the receiver noise, FWHM in intensity (s), direction, DM of
+# `pulse_dm` (pc cm⁻³), frames written, samples per power bin, adjacent channels of `pulse_dm`,
+# dishes and time points of the `pulse` covariances
+PULSE_SNR = 1.0
+PULSE_FWHM = 4e-3
+PULSE_DIRECTION = [0.3, 0.2]
+PULSE_DM = 100
+PULSE_FRAMES = {"pulse": 3, "pulse_dm": 4}
+PULSE_BIN = 128
+PULSE_DM_CHANNELS = 8
+PULSE_SUBBANDS = 64  # sub-bands of a channel for the coherence of the dispersed pulse
+NUM_PULSE_DISHES = 16
+PULSE_VIS_POINTS = 33
 # `models`: BB phase lifetime and number of lifetimes written, BB frames written, and the BB
 # tracking beams (id, RA, Dec in degrees) by telescope. These are fixed numbers, so that a model
 # error does not cancel between the input and the check; at the first sample (`large_seq`) they
@@ -168,6 +208,35 @@ def track_source(config):
         "phase": 0.5,
         "pol": [1, 0.6],
     }
+
+
+def pulse_variables(config, variant):
+    """The pulse of `pulse` or `pulse_dm` and, for `pulse_dm`, the frequency channels: the first
+    `PULSE_DM_CHANNELS` slots hold adjacent channels from the first one, and the pulse is
+    referred to the second of them."""
+    seq0 = large_seq(config)
+    num_times = value(config, "num_times")
+    pulse = {
+        "snr": PULSE_SNR,
+        "direction": PULSE_DIRECTION,
+        "fwhm_samples": round(PULSE_FWHM * channel_width(config)),
+    }
+    if variant == "pulse":
+        return None, dict(pulse, peak_seq=seq0 + num_times, dm=0)
+    channels = list(value(config, "frequency_channels"))
+    first = channels[0]
+    adjacent = list(range(first, first + PULSE_DM_CHANNELS))
+    require(
+        channels == sorted(channels) and channels[PULSE_DM_CHANNELS] > adjacent[-1],
+        "pulse_dm: the frequency channels must be sorted with room for adjacent channels",
+    )
+    channels[:PULSE_DM_CHANNELS] = adjacent
+    return channels, dict(
+        pulse,
+        peak_seq=seq0 + 2 * num_times,
+        dm=PULSE_DM,
+        reference_frequency=float(sky_frequency(config, first + 1)),
+    )
 
 
 def model_variables(config):
@@ -239,6 +308,12 @@ def variables(tel, config, variant):
         var["noise_sources"] = [SOURCE]
     if variant == "track":
         var["sources"] = [track_source(config)]
+    if variant in PULSE_FRAMES:
+        channels, pulse = pulse_variables(config, variant)
+        var["pulses"] = [pulse]
+        var["write_frames"]["voltage"] = PULSE_FRAMES[variant]
+        if channels is not None:
+            var["frequency_channels"] = channels
     return var
 
 
@@ -767,6 +842,221 @@ def check_source(voltage, var, config, values, results):
     )
 
 
+def rounded_moments(sigma):
+    """E[Q(x)²] and E[Q(x)⁴] for int4 rounding Q (to [-7, 7]) of a Gaussian x with standard
+    deviation `sigma` [...] (the moments of `rounding_variance`, vectorized)."""
+    sigma = np.asarray(sigma, dtype=float)
+    k = np.arange(-7, 8)
+    edges = np.concatenate([[-np.inf], k[:-1] + 0.5, [np.inf]])
+    cdf = normal_cdf(np.moveaxis(np.divide.outer(edges, sigma), 0, -1))  # [..., 16]
+    prob = np.diff(cdf, axis=-1)
+    return prob @ k**2.0, prob @ k**4.0
+
+
+def pulse_power_bins(voltage, slots, num_bins, dishes):
+    """The power per component [len(slots), num_bins], averaged over both polarizations of
+    `dishes` and over bins of `PULSE_BIN` samples, of the frequency slots `slots`."""
+    power = np.zeros((len(slots), num_bins))
+    for i, f in enumerate(slots):
+        x = voltage.data[: num_bins * PULSE_BIN, f][..., dishes]  # [T, P, D']
+        re = (x >> 4).astype(np.int16) - 8
+        im = (x & 0xF).astype(np.int16) - 8
+        p = (re**2 + im**2).mean(axis=(1, 2)) / 2
+        power[i] = p.reshape(num_bins, PULSE_BIN).mean(axis=1)
+    return power
+
+
+def bin_means(x, num_bins):
+    return (
+        np.asarray(x)[: num_bins * PULSE_BIN].reshape(num_bins, PULSE_BIN).mean(axis=1)
+    )
+
+
+def spaced_slots(channels, spacing=5):
+    """Slots of channels at least `spacing` apart, which share no lines (|j| <= 2)."""
+    slots, last = [], None
+    for f, c in enumerate(channels):
+        if last is None or c - last >= spacing:
+            slots.append(f)
+            last = c
+    return slots
+
+
+def check_pulse(voltage, var, config, values, results):
+    """`pulse`: power per bin, fluence and covariances near the peak against the model."""
+    pulse = var["pulses"][0]
+    sigma = var["noise_rms"]
+    channels = value(config, "frequency_channels")
+    seq0 = var["first_fpga_seq_num"]
+    num_bins = voltage.data.shape[0] // PULSE_BIN
+    seqs = seq0 + np.arange(num_bins * PULSE_BIN)
+    _, exists = dish_positions(config)
+    dishes = np.nonzero(exists)[0]
+    slots = spaced_slots(channels)
+
+    # Without dispersion the pulse power is the same in every channel
+    p = pulse_power(config, pulse, channels[slots[0]], seqs)
+    model = bin_means(rounded_moments(np.sqrt(sigma**2 + p))[0], num_bins)
+    floor = rounding_variance(sigma)
+    power = pulse_power_bins(voltage, slots, num_bins, dishes)
+    mean, err = mean_error(power.T)
+    for b in range(num_bins):
+        compare(values, f"pulse power bin {b}", mean[b], model[b], err[b])
+    fluence, fluence_err = mean_error((power - floor).sum(axis=1)[None, :])
+    compare(values, "pulse fluence", fluence[0], (model - floor).sum(), fluence_err[0])
+    peak = np.argmax(model)
+    results.append(
+        f"pulse: {len(slots)} channels, peak bin {mean[peak]:.4f} (model {model[peak]:.4f}, "
+        f"noise {floor:.4f}), fluence {fluence[0]:.2f} (model {(model - floor).sum():.2f}) "
+        f"LSB² bins"
+    )
+
+    # Deliberate error: the pulse one bin later
+    shifted = np.roll(model, 1)
+    beyond = np.sum(np.abs(mean - shifted) / err > sigma_threshold(len(values)))
+    require(beyond > 0, "pulse: a shift by one bin is not detected")
+    results.append(f"pulse one bin late: {beyond} bins beyond the threshold")
+
+    # Covariances near the peak: pol 0 of `NUM_PULSE_DISHES` dishes
+    sel = source_dishes(config, PULSE_DIRECTION)
+    if len(sel) > NUM_PULSE_DISHES:
+        sel = sel[np.round(np.linspace(0, len(sel) - 1, NUM_PULSE_DISHES)).astype(int)]
+    window = np.nonzero(np.abs(seqs - pulse["peak_seq"]) <= pulse["fwhm_samples"] / 2)[
+        0
+    ]
+    unit = source_visibility(
+        config, dict(pulse, snr=1.0), dishes=sel
+    )  # [F, P, D', P, D']
+    points = window[
+        np.round(np.linspace(0, len(window) - 1, PULSE_VIS_POINTS)).astype(int)
+    ]
+    a, b = np.triu_indices(len(sel), 1)
+    residual = np.zeros((len(slots), len(a)), complex)
+    for i, f in enumerate(slots):
+        v = decode_int4x2(voltage.data[window, f, 0][:, sel])  # [W, D']
+        measured = (v.T @ v.conj())[a, b] / len(window)
+        model_vis = 0
+        for t in points:
+            s = math.sqrt(sigma**2 + p[t])
+            model_vis = model_vis + quantized_covariance(
+                unit[f] * p[t] / sigma**2, [s, s]
+            )[0, a, 0, b] / len(points)
+        residual[i] = measured - model_vis
+    worst = []
+    for part, name in [(residual.real, "re"), (residual.imag, "im")]:
+        res_mean, res_err = mean_error(part.T)
+        for k in range(len(a)):
+            label = f"pulse covariance dishes {sel[a[k]]}-{sel[b[k]]} {name}"
+            compare(values, label, res_mean[k], 0, res_err[k])
+        worst.append(f"{np.abs(res_mean / res_err).max():.1f}σ ({name})")
+    results.append(
+        f"pulse covariances: {len(a)} dish pairs over {len(window)} samples near the peak, "
+        "largest residual " + ", ".join(worst)
+    )
+
+
+def check_pulse_dm(voltage, var, config, values, results):
+    """`pulse_dm`: power per bin of the adjacent channels against the dispersed model."""
+    pulse = var["pulses"][0]
+    sigma = var["noise_rms"]
+    channels = value(config, "frequency_channels")
+    seq0 = var["first_fpga_seq_num"]
+    num_bins = voltage.data.shape[0] // PULSE_BIN
+    seqs = seq0 + np.arange(num_bins * PULSE_BIN)
+    _, exists = dish_positions(config)
+    dishes = np.nonzero(exists)[0]
+    num_inputs = 2 * len(dishes)
+    slots = list(range(PULSE_DM_CHANNELS))
+    power = pulse_power_bins(voltage, slots, num_bins, dishes)
+    # The correlation of the F-engine output between samples, for the error of a bin mean
+    rho = fengine_autocorrelation(fengine_shape(config))
+    correlation = rho[0] ** 2 + 2 * (rho[1:] ** 2).sum()
+
+    # The pulse power [slot, T] and its power in `PULSE_SUBBANDS` sub-bands [slot, K, T]
+    _, _, size = pulse_blocks(config)
+    k = np.arange(size)
+    band = (
+        (np.where(k < size // 2, k, k - size) / size + 0.5) * PULSE_SUBBANDS
+    ).astype(int)
+    masks = (band[None, :] == np.arange(PULSE_SUBBANDS)[:, None]).astype(float)
+    p_bands = np.array(
+        [pulse_power(config, pulse, channels[f], seqs, masks) for f in slots]
+    )
+    p_true = p_bands.sum(axis=1)
+    s2 = sigma**2 + p_true
+    q2, q4 = rounded_moments(np.sqrt(s2))
+    # The gain of int4 rounding for small signals (Bussgang) per sample: Σ_θ φ(θ/s)/s
+    s = np.sqrt(s2)
+    beta = normal_pdf(np.divide.outer(INT4_THRESHOLDS, s)).sum(axis=0) / s
+    # The variance of a bin mean of the input mean of |v|²/2: the rounded power of each input,
+    # correlated over the F-engine filter, and the pulse common to all inputs. At any time the
+    # dispersed pulse fills a narrow sub-band, so its coherence time is long: Σ_L |R(t, t + L)|²
+    # ≈ K Σ_k p_k(t)² over K sub-bands of power p_k, each white within itself.
+    own = 2 * (q4 - q2**2) / (4 * num_inputs) * correlation
+    common = (
+        (num_inputs - 1)
+        / num_inputs
+        * beta**4
+        * PULSE_SUBBANDS
+        * (p_bands**2).sum(axis=1)
+    )
+    err = np.sqrt(np.array([bin_means(v, num_bins) for v in own + common]) / PULSE_BIN)
+    model = np.array([bin_means(q, num_bins) for q in q2])
+    for i, f in enumerate(slots):
+        for b in range(num_bins):
+            compare(
+                values,
+                f"pulse_dm channel {channels[f]} bin {b}",
+                power[i, b],
+                model[i, b],
+                err[i, b],
+            )
+    chi2 = (((power - model) / err) ** 2).mean()
+    centre = bin_means(seqs, num_bins)
+    excess = model - model.min(axis=1, keepdims=True)
+    lit = excess.sum(axis=1) > 0.01 * excess.sum(axis=1).max()
+    results.append(
+        f"pulse_dm: χ²/dof {chi2:.3f} over {power.size} bins; arrival (model centroid, frames "
+        "after the first sample) "
+        + ", ".join(
+            f"{channels[f]}: "
+            f"{((centre * excess[i]).sum() / excess[i].sum() - seq0) / value(config, 'num_times'):.3f}"
+            for i, f in enumerate(slots)
+            if lit[i]
+        )
+    )
+
+    # Deliberate errors: DM reversed, no sweep within a channel
+    threshold = sigma_threshold(len(values))
+    for label, kwargs, change in [
+        ("DM reversed", {}, {"dm": -pulse["dm"]}),
+        ("no sweep within a channel", {"chirp": False}, {}),
+    ]:
+        wrong = np.array(
+            [
+                bin_means(
+                    rounded_moments(
+                        np.sqrt(
+                            sigma**2
+                            + pulse_power(
+                                config,
+                                dict(pulse, **change),
+                                channels[f],
+                                seqs,
+                                **kwargs,
+                            )
+                        )
+                    )[0],
+                    num_bins,
+                )
+                for f in slots
+            ]
+        )
+        beyond = int(np.sum(np.abs(power - wrong) / err > threshold))
+        require(beyond > 0, f"pulse_dm: the model with {label} is not rejected")
+        results.append(f"pulse_dm with {label}: {beyond} bins beyond {threshold:.2f}σ")
+
+
 def check_track(data, seq, var, config, values, results):
     """The coherent average of every input over each half frame at a tracked tone."""
     num_times = value(config, "num_times")
@@ -1012,7 +1302,12 @@ def check(out_dir, var, config):
     data = data.reshape(data.shape[0], -1)
     results = []
     values = []
-    if var.get("noise_sources"):
+    if var.get("pulses"):
+        if var["pulses"][0]["dm"] == 0:
+            check_pulse(voltage, var, config, values, results)
+        else:
+            check_pulse_dm(voltage, var, config, values, results)
+    elif var.get("noise_sources"):
         check_source(voltage, var, config, values, results)
     elif var.get("sources") and "track" in var["sources"][0]:
         check_track(data, voltage.fpga_seq_num, var, config, values, results)

@@ -157,6 +157,15 @@ The voltages are rounded to integers and clamped to [−7, 7]. Let x ~ N(0, σ²
   0.98665 at c = 1. The noise is the same per component, so real and imaginary parts have the
   same gain. Each input carries at most one tone, so there are no intermodulation terms.
 
+**Pulses.** A pulse (`pulses`) is sky noise like a noise source, emitted per line with the
+intensity envelope I(s) = exp(−4 ln 2 (s/FWHM)²) and dispersed with Δt(ν) = K_DM DM (ν⁻² −
+ν_ref⁻²) at every sky frequency of the line: the delay at the line centre as a shift of the
+emitted samples, the rest as a chirp applied by overlap-save in blocks long enough for the
+largest delay spread within a line. `kit.pulse_power` gives the expected power per input and
+sample, Σ_j Σ_m |g_j[m]|² a² I(s − m − k_j), from the same filters g_j. The Boost case
+`sky_pulse_blocks` checks that the voltages do not depend on the block size or on how a frame
+is filled, and that each channel arrives at its delay.
+
 ## Checks
 
 The inputs are independent, so the check takes the statistical error of every mean from the
@@ -251,8 +260,26 @@ the track moves by 0.07° (pathfinder), 0.03° (CHORD) and 0.11° (CHIME).
 - `kit.array_factor` equals the BB beam of the geometric phases, Σ_d g_d(n) g_d(n_b)*
   (`kit.geometric_phases`, as in T2), within 1e-9, and the number of dishes at the beam.
 
+**Pulses** (`pulse`, `pulse_dm`), with S/SEFD 1 at the peak, FWHM 4 ms in intensity and
+n = (0.3, 0.2):
+
+- `pulse`, three frames, DM 0, the peak at the second frame boundary in every channel. The
+  power per component per bin of 128 samples, averaged over the inputs, against the rounded
+  variance of receiver noise plus `kit.pulse_power`, with the error from the scatter between
+  channels at least five apart (they share no lines). The same for the fluence. Over the
+  781 samples around the peak, the covariance of 120 pairs of 16 dishes (pol 0) against
+  `kit.source_visibility` scaled by the pulse power, after rounding, from the scatter of the
+  residuals between channels. The model one bin late must fail.
+- `pulse_dm`, four frames, DM = 100 pc cm⁻³ in the eight adjacent channels from the first
+  configured one, referred to the second. The power per bin against the model. The error
+  combines the rounded power of each input, correlated over the F-engine filter, and the
+  pulse common to all inputs. At any time the dispersed pulse fills a narrow sub-band, so the
+  common part uses K Σ_k p_k² over 64 sub-bands of power p_k. The model with DM reversed and
+  the model without the sweep within a channel must fail.
+
 ## Variants
 
-`noise`, `tones`, `source`, `track` and `models` use `noise_period_frames: 0`, `periodic` uses
+`noise`, `tones`, `source`, `track`, `pulse`, `pulse_dm` and `models` use
+`noise_period_frames: 0`, `periodic` uses
 2. All start at `2^33 + 7·T` rounded up to the output alignment, with σ = 2.8 LSB; all but `models` with the sinc-Hamming F-engine
 shape with M = 4.

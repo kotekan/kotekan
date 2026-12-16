@@ -1447,7 +1447,8 @@ def fengine_response_grid(shape, size, lines):
     """H(δ_k + j) [J, size] of the PFB `shape` (`fengine_response`) on the bins δ_k of a block
     of `size` (in [-1/2, 1/2), FFT order) for the lines j in `lines`, by the chirp-z transform:
     x = m / size, H(x) = Re Σ_r h[r] W^{r m} W^{-m (L-1)/2} / Σ_r h[r], W = exp(2πi / (N size)),
-    with r m = (r² + m² - (m - r)²) / 2 (Bluestein). The exponents are reduced exactly."""
+    with r m = (r² + m² - (m - r)²) / 2 (Bluestein). The exponents are reduced exactly.
+    """
     h, num_chan = shape
     h = np.asarray(h, dtype=np.float64)
     length = len(h)
@@ -1458,7 +1459,9 @@ def fengine_response_grid(shape, size, lines):
 
     def w_half(k):
         """W^{k/2} for integers k."""
-        return np.exp(1j * np.pi * (np.asarray(k, dtype=np.int64) % period) / (num_chan * size))
+        return np.exp(
+            1j * np.pi * (np.asarray(k, dtype=np.int64) % period) / (num_chan * size)
+        )
 
     r = np.arange(length, dtype=np.int64)
     n = np.arange(num, dtype=np.int64)
@@ -1486,7 +1489,8 @@ def pulse_filters(config, pulse, channel, chirp=True):
 
     with x = δ Δν (negative in even zones), ν_c the line centre and ε_j the fractional delay. Its
     impulse response is g_j[m] = Σ_k R_j[k] exp(2πi δ_k m) / N_p (`pulse_impulse`). Without
-    the geometric delay of the dishes. With `chirp` false, Φ is left out (a deliberate error)."""
+    the geometric delay of the dishes. With `chirp` false, Φ is left out (a deliberate error).
+    """
     shape = fengine_shape(config)
     _, _, size = pulse_blocks(config)
     k = np.arange(size)
@@ -1551,24 +1555,35 @@ def pulse_power(config, pulse, channel, seqs, response=None, chirp=True):
     """The expected power per component (LSB²) of `pulse` in coarse `channel` at the FPGA samples
     `seqs` (consecutive) of an input with polarization weight 1, before int4 rounding and without
     the receiver noise: a² Σ_j Σ_m |g_j[m]|² I(s - m - k_j), with a from `pulse_amplitude` and
-    g_j, k_j from `pulse_filters` (and its `chirp`). `response` [N_p] multiplies every R_j."""
+    g_j, k_j from `pulse_filters` (and its `chirp`). `response` [N_p] multiplies every R_j;
+    with several rows [R, N_p] the result has one row per response."""
     shifts, filters = pulse_filters(config, pulse, channel, chirp)
-    if response is not None:
-        filters = filters * response
-    g2 = np.abs(pulse_impulse(filters)) ** 2  # [J, N_p]
-    size = g2.shape[1]
-    half = size // 2
-    # Lags -N_p/2 .. N_p/2 - 1, in order
-    g2 = np.roll(g2, half, axis=1)
+    responses = (
+        np.ones((1, filters.shape[1])) if response is None else np.asarray(response)
+    )
     seqs = np.asarray(seqs)
     first = int(seqs[0])
-    power = np.zeros(len(seqs))
-    for shift, kernel in zip(shifts, g2):
-        # I at the emitted samples first - shift - (N_p/2 - 1) ... last - shift + N_p/2
-        emitted = np.arange(first - shift - half + 1, int(seqs[-1]) - shift + half + 1)
-        envelope = pulse_envelope(pulse, emitted)
-        # The valid part of the linear convolution, by FFT
-        n = 1 << (len(envelope) + size - 2).bit_length()
-        conv = np.fft.irfft(np.fft.rfft(envelope, n) * np.fft.rfft(kernel, n), n)
-        power += conv[size - 1 : size - 1 + len(seqs)]
-    return pulse_amplitude(config, pulse) ** 2 * power
+    size = filters.shape[1]
+    half = size // 2
+    n = 1 << (len(seqs) + 2 * size - 3).bit_length()
+    # The intensity at the emitted samples first - k_j - (N_p/2 - 1) ... last - k_j + N_p/2
+    envelopes = [
+        np.fft.rfft(
+            pulse_envelope(
+                pulse,
+                np.arange(first - shift - half + 1, int(seqs[-1]) - shift + half + 1),
+            ),
+            n,
+        )
+        for shift in shifts
+    ]
+    power = np.zeros((len(responses), len(seqs)))
+    for r, resp in enumerate(np.atleast_2d(responses)):
+        # |g_j|² at the lags -N_p/2 .. N_p/2 - 1, in order
+        g2 = np.roll(np.abs(pulse_impulse(filters * resp)) ** 2, half, axis=1)
+        for envelope, kernel in zip(envelopes, g2):
+            # The valid part of the linear convolution, by FFT
+            conv = np.fft.irfft(envelope * np.fft.rfft(kernel, n), n)
+            power[r] += conv[size - 1 : size - 1 + len(seqs)]
+    power *= pulse_amplitude(config, pulse) ** 2
+    return power[0] if response is None or np.ndim(response) == 1 else power
