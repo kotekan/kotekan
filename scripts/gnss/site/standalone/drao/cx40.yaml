@@ -74,10 +74,12 @@ stage_cores:
     # semi-codeless P(Y) (gx10 12-09: ~1/3 of an X925 core with six satellites). Its
     # pw_valve stays on the pool (three Valves share the kind).
     GnssPwDespread: [42, 43]  # threads: 2 (gx10 a992b87ff); NUMA0 since 12-15, beside two search CPUs
-    # The mirror (12-16): its FFT on an isolated core of its own (gw_discover's, which moves to 39 with
-    # cs_discover); the check on 47 (NUMA0, ~15% busy; NUMA1 is CHORD's and full).
-    GnssMirrorBand: [38]
-    GnssMirrorCheck: [47]
+    # The mirror (12-16, moved live 12:12-12:17Z): the band on isolated 39, whose sibling 7 holds only
+    # the valves (on 38, quant's sibling, it pushed quant 53 -> 75 %). It needs ~1.45 cx40 cores at
+    # 62.5 records/s and is single-threaded, so ~43/s get through and mirror_valve sheds the rest.
+    # The check on 38 (on 47 beside the discoveries it held the band back on full output buffers).
+    GnssMirrorBand: [39]
+    GnssMirrorCheck: [38]
 # Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
 # stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
 # sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births.
@@ -109,9 +111,9 @@ stage_name_cores:
     # Code discovery, one thread each on an idle isolated NUMA0 core (36-37, siblings of the input
     # chain's 4-5, stay idle). One core each: threads that share a mask of isolated cores are
     # not balanced across it.
-    # 12-16: both on 39 (38 went to GnssMirrorBand); ~30% each when busy.
-    gw_discover: [39]
-    cs_discover: [39]
+    # 12-16: both on 47 (NUMA0, not isolated; 38-39 went to the mirror); ~30% each when busy.
+    gw_discover: [47]
+    cs_discover: [47]
 # R13 carries L3OC and L2OC (prnmap SLOT_CARRIES); R19's slot goes to it.
 prn_swaps:
     l3oc_prns: {19: 13}
