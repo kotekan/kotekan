@@ -63,6 +63,16 @@ class SiteGeometry(object):
         return self.gpst0_ns + int(Fraction(s) * 10**9 / self.fs)
 
 
+def band_geometry(rest, band):
+    """mirror_phase's Geometry for a receiver with a mirror band (the MIRR records' grid), with
+    the two fields SiteGeometry adds: fft_len and the LO error (bladeRFInput's, as the band's
+    get_clock serves it)."""
+    geo = Geometry(rest, band)
+    geo.fft_len = int(get(rest + "/config")["fft_length"])
+    geo.lo_err_hz = float(get(rest + "/" + band + "/get_clock")["lo_err_hz"])
+    return geo
+
+
 def post_json(url, body):
     req = urllib.request.Request(
         url, json.dumps(body).encode(), {"Content-Type": "application/json"}
@@ -305,7 +315,7 @@ def main():
         time.sleep(a.poll_s)
         try:
             if time.time() - t_geo > 10:
-                geo = (Geometry(a.rest, a.band) if a.band
+                geo = (band_geometry(a.rest, a.band) if a.band
                        else SiteGeometry(a.rest, a.channel_hz, a.grid_offset_ns))
                 t_geo = time.time()
             rows = get(a.broker + "/" + a.chain + "/get_status")
