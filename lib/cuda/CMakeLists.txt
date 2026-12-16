@@ -169,6 +169,7 @@ if(NOT ${IWYU})
                 generated/cudaUpchannelizer_pathfinder_U8_K4.cpp
                 generated/cudaUpchannelizer_pathfinder_U16_K4.cpp
                 generated/cudaUpchannelizer_pathfinder_U32_K4.cpp
+                generated/cudaUpchannelizer_pathfinder_U32_K4_R2.cpp
                 generated/cudaUpchannelizer_pathfinder_U64_K4.cpp
                 generated/cudaUpchannelizer_pathfinder_U128_K4.cpp)
 endif()

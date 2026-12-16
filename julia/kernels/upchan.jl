@@ -87,6 +87,14 @@ K::Integer                      # output bit depth; see sect. 5.1
 
 const F̄ = F_per_U[U] * U
 
+# Length of the output ring buffer `Ē` in output time samples. This is `T/U` unless the setup
+# sets `Tbar_ring_factor`, for a consumer that reads more than `T/U` samples at a time.
+if !isdefined(@__MODULE__, :Tbar_ring_factor)
+    const Tbar_ring_factor = 1
+end
+const T̄ring = Tbar_ring_factor * idiv(T, U)
+const upchan_name = Tbar_ring_factor == 1 ? "$(setup)_U$(U)_K$(K)" : "$(setup)_U$(U)_K$(K)_R$(Tbar_ring_factor)"
+
 include("upchan_taps.jl")
 const M = upchan_number_of_taps
 # We support 4-bit and 8-bit output. 4-bit output is offset-encoded (see
@@ -600,8 +608,8 @@ function upchan!(emitter)
                 0i32 ≤ Tmin < $(Int32(T)) &&
                 Tmin ≤ Tmax < $(Int32(2 * T)) &&
                 (Tmax - Tmin) % $(Int32(Touter)) == 0i32 &&
-                0i32 ≤ T̄min < $(Int32(idiv(T, U))) &&
-                T̄min ≤ T̄max < $(Int32(2 * idiv(T, U))) &&
+                0i32 ≤ T̄min < $(Int32(T̄ring)) &&
+                T̄min ≤ T̄max < $(Int32(2 * T̄ring)) &&
                 (T̄max - T̄min + $(Int32(M - 1))) % $(Int32(idiv(Touter, U))) == 0i32
             )
         ),
@@ -1637,8 +1645,8 @@ function upchan!(emitter)
             end,
             postprocess=addr -> quote
                 let
-                    offset = $(shrinkmul(tbarstride, :T̄min, idiv(T, U))) - $(shrink(tbarstride * (M - 1)))
-                    length = $(shrink(tbarstride * idiv(T, U)))
+                    offset = $(shrinkmul(tbarstride, :T̄min, T̄ring)) - $(shrink(tbarstride * (M - 1)))
+                    length = $(shrink(tbarstride * T̄ring))
                     mod($addr + offset, length)
                 end
             end,
@@ -1677,7 +1685,7 @@ println("[Creating upchan kernel...]")
 const upchan_kernel = make_upchan_kernel()
 println("[Done creating upchan kernel]")
 
-open("output/upchan_$(setup)_U$(U)_K$(K).jl", "w") do fh
+open("output/upchan_$(upchan_name).jl", "w") do fh
     println(fh, "# Julia source code for the CUDA upchannelizer")
     println(fh, "# This file has been generated automatically by `upchan.jl`.")
     println(fh, "# Do not modify this file, your changes will be lost.")
@@ -1746,7 +1754,7 @@ function main(;
     !silent && println("Allocating input data...")
     G_memory = Array{Float16}(undef, F̄)
     E_memory = Array{Int4x2}(undef, D * P * F * T)
-    Ē_wanted = Array{Complex{Float32}}(undef, D * P * (F̄) * idiv(T, U))
+    Ē_wanted = Array{Complex{Float32}}(undef, D * P * (F̄) * T̄ring)
     info_wanted = Array{Int32}(undef, num_threads * num_warps * num_blocks)
 
     !silent && println("Setting up input data...")
@@ -1765,7 +1773,7 @@ function main(;
         G_memory[fbar + 1] = gain(fbar)
     end
 
-    # `E` and `Ē` are ring buffers, of `T` and `T̄ring = T/U` time samples. The
+    # `E` and `Ē` are ring buffers, of `T` and `T̄ring` time samples. The
     # kernel processes input times `Tmin:Tmax` and writes output times
     # `T̄min:T̄max`, both modulo the respective buffer length -- `Tmax` may exceed
     # `T`, which is what makes the window wrap. With `twrap` the window is
@@ -1773,7 +1781,6 @@ function main(;
     # in `load!`/`store!` is otherwise never exercised with a nonzero offset,
     # and it is what turns an out-of-range write into silent corruption rather
     # than a crash.
-    T̄ring = idiv(T, U)
     chunk = idiv(T, 4)
     # `Tmin` is aligned to `Touter` because the kernel reads one `Touter` block
     # per loop iteration, and the kernel itself requires `(Tmax - Tmin)` to be a
@@ -1781,7 +1788,10 @@ function main(;
     tmin = twrap ? T - Touter * idiv(idiv(chunk, 2), Touter) : 0
     @show Tmin = Int32(tmin)
     @show Tmax = Int32(Tmin + chunk)
-    @show T̄min = Int32(idiv(Tmin, U))
+    # With a longer output ring, the wrapped window also wraps the output ring: shift the output
+    # times by `T̄shift` against the input times.
+    T̄shift = twrap ? T̄ring - idiv(T, U) : 0
+    @show T̄min = Int32(idiv(Tmin, U) + T̄shift)
     @show T̄max = Int32(T̄min + idiv(chunk, U) - (M - 1))
     # These are the kernel's own preconditions; see the parameter check in
     # `make_upchan_kernel`.
@@ -1933,7 +1943,7 @@ function main(;
         Ēidx = dish + D * polr + D * P * fbar + D * P * (F̄) * mod(tbar, T̄ring)
         freq, u = divrem(fbar, U)
         if freq < Fmax
-            Ē1 = gain(fbar) * Ēvalue(dish, polr, freq, u, tbar)
+            Ē1 = gain(fbar) * Ēvalue(dish, polr, freq, u, tbar - T̄shift)
         else
             Ē1 = 0.0f0 + 0im
         end
@@ -1951,7 +1961,7 @@ function main(;
     # Fill with the "no data" value: -8 for K=4 (offset-encoded), -128 for K=8
     Ē_poison =
         K == 4 ? swap_offset(Int4x8(ntuple(i -> Ēnovalue, 8)...)) : Int8x4(ntuple(i -> Ēnovalue, 4)...)
-    Ē_cuda = CUDA.fill(Ē_poison, idiv(C, 2) * Ēwords_per_row * P * (F̄) * idiv(T, U))
+    Ē_cuda = CUDA.fill(Ē_poison, idiv(C, 2) * Ēwords_per_row * P * (F̄) * T̄ring)
     info_cuda = CUDA.fill(-1i32, length(info_wanted))
 
     @assert sizeof(G_cuda) < 2^32
@@ -2117,9 +2127,9 @@ function main(;
 end
 
 function fix_ptx_kernel()
-    ptx = read("output/upchan_$(setup)_U$(U)_K$(K).ptx", String)
+    ptx = read("output/upchan_$(upchan_name).ptx", String)
     ptx = replace(ptx, r".extern .func gpu_([^;]*);"s => s".func gpu_\1.noreturn\n{\n\ttrap;\n}")
-    open("output/upchan_$(setup)_U$(U)_K$(K).ptx", "w") do fh
+    open("output/upchan_$(upchan_name).ptx", "w") do fh
         println(fh, "// PTX kernel code for the CUDA upchannelizer")
         println(fh, "// This file has been generated automatically by `upchan.jl`.")
         println(fh, "// Do not modify this file, your changes will be lost.")
@@ -2127,7 +2137,7 @@ function fix_ptx_kernel()
         write(fh, ptx)
         return nothing
     end
-    open("output/upchan_$(setup)_U$(U)_K$(K).sass", "w") do fh
+    open("output/upchan_$(upchan_name).sass", "w") do fh
         println(fh, "// SASS kernel code for the CUDA upchannelizer")
         println(fh, "// This file has been generated automatically by `upchan.jl`.")
         println(fh, "// Do not modify this file, your changes will be lost.")
@@ -2143,7 +2153,7 @@ function fix_ptx_kernel()
         return nothing
     end
     kernel_symbol = match(r"\s\.globl\s+(\S+)"m, ptx).captures[1]
-    open("output/upchan_$(setup)_U$(U)_K$(K).yaml", "w") do fh
+    open("output/upchan_$(upchan_name).yaml", "w") do fh
         println(fh, "# Metadata for the CUDA upchannelizer")
         println(fh, "# This file has been generated automatically by `upchan.jl`.")
         println(fh, "# Do not modify this file, your changes will be lost.")
@@ -2208,7 +2218,7 @@ function fix_ptx_kernel()
           intent: out
           type: Int$K
           indices: [C, D, P, F̄, T̄]
-          shape: [$C, $D, $P, $(F*U), $(idiv(T, U))]
+          shape: [$C, $D, $P, $(F*U), $(T̄ring)]
           strides: [1, $C, $(C*D), $(C*D*P), $(C*D*P*F*U)]
         - name: "info"
           intent: out
@@ -2225,7 +2235,7 @@ function fix_ptx_kernel()
     cxx = Mustache.render(
         cxx,
         Dict(
-            "kernel_name" => "Upchannelizer_$(setup)_U$(U)_K$(K)",
+            "kernel_name" => "Upchannelizer_$(upchan_name)",
             "cuda_arch" => cuda_arch,
             "upchannelization_factor" => "$U",
             "kernel_design_parameters" => [
@@ -2335,7 +2345,7 @@ function fix_ptx_kernel()
                         Dict("label" => "D", "length" => D, "dimscaling" => 1),
                         Dict("label" => "P", "length" => P, "dimscaling" => 1),
                         Dict("label" => "Fbar", "length" => F̄, "dimscaling" => 1),
-                        Dict("label" => "Tbar", "length" => idiv(T, U), "dimscaling" => U),
+                        Dict("label" => "Tbar", "length" => T̄ring, "dimscaling" => U),
                     ],
                     "isoutput" => true,
                     "hasbuffer" => true,
@@ -2358,14 +2368,14 @@ function fix_ptx_kernel()
             ],
         ),
     )
-    write("output/upchan_$(setup)_U$(U)_K$(K).cxx", cxx)
+    write("output/upchan_$(upchan_name).cxx", cxx)
     return nothing
 end
 
 if CUDA.functional()
     # Output kernel
     println("Writing PTX code...")
-    open("output/upchan_$(setup)_U$(U)_K$(K).ptx", "w") do fh
+    open("output/upchan_$(upchan_name).ptx", "w") do fh
         redirect_stdout(fh) do
             println("R\"===(")
             @device_code_ptx main(; compile_only=true, silent=true)

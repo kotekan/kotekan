@@ -45,18 +45,20 @@ cudaCorrelator::cudaCorrelator(Config& config, const std::string& unique_name,
     _sub_integration_ntime(config.get<int>(unique_name, "sub_integration_ntime")),
     _upchannelization_factor(
         config.get_default<int>(unique_name, "input_upchannelization_factor", 1)),
+    _input_ring_num_times(
+        config.get_default<int>(unique_name, "input_ring_num_times", _buffer_depth * _num_times)),
     _voltage_name(config.get<std::string>(unique_name, "voltage_name")),
     _rfi_RFImask_name(config.get<std::string>(unique_name, "rfi_RFImask_name")),
     _n2k_correlation_name(config.get<std::string>(unique_name, "n2k_correlation_name")),
     _poison_buffers(config.get_default<bool>(unique_name, "poison_buffers", false)),
-    voltage(_voltage_name, _upchannelization_factor == 1 ? "E" : "Ebar",
-            std::array<std::ptrdiff_t, 4>{_buffer_depth * _num_times, _num_local_freq, 2,
-                                          _num_elements / 2},
-            _upchannelization_factor == 1 ? std::array<std::string, 4>{"T", "F", "P", "D"}
-                                          : std::array<std::string, 4>{"Tbar", "Fbar", "P", "D"},
-            std::array<std::ptrdiff_t, 4>{_upchannelization_factor, 1, 1, 1}, *this),
+    voltage(
+        _voltage_name, _upchannelization_factor == 1 ? "E" : "Ebar",
+        std::array<std::ptrdiff_t, 4>{_input_ring_num_times, _num_local_freq, 2, _num_elements / 2},
+        _upchannelization_factor == 1 ? std::array<std::string, 4>{"T", "F", "P", "D"}
+                                      : std::array<std::string, 4>{"Tbar", "Fbar", "P", "D"},
+        std::array<std::ptrdiff_t, 4>{_upchannelization_factor, 1, 1, 1}, *this),
     rfi_RFImask(_rfi_RFImask_name, "RFImask",
-                std::array<std::ptrdiff_t, 3>{_buffer_depth * div_noremainder(_num_times, 8 * 128),
+                std::array<std::ptrdiff_t, 3>{div_noremainder(_input_ring_num_times, 8 * 128),
                                               _num_local_freq, 128},
                 std::array<std::string, 3>{"T8hi128", "F", "T8lo128"},
                 std::array<std::ptrdiff_t, 3>{1024 * _upchannelization_factor, 1,

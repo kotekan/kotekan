@@ -2,23 +2,31 @@
 
 # CHORD pathfinder n2k setup for upchannelized frequencies
 
-# A second N2 correlator for the coarse channels at and above 1300 MHz, upchannelized by U = 8.
+# A second N2 correlator for the coarse channels at and above 1300 MHz, upchannelized by U = 32.
 # On every GPU these are the local channels 368 to 463 (global channels 6656 to 8191). Each fine
-# channel is a frequency of its own in the correlations and in the N2 output. The upchannelizer
-# output, and with it the correlations, begins one frame after the voltages, so that the
-# correlations start on a frame boundary as N2Accumulate requires.
+# channel is a frequency of its own in the correlations and in the N2 output.
+#
+# A correlation covers S = 4 frames: the correlator and the RFI mask work on blocks of 1024
+# upchannelized samples, and a frame has only 8192 / U = 256 of them. The upchannelized ring
+# buffers hold two correlations, so that the upchannelizers can write while a correlation is
+# read. The upchannelizer output, and with it the correlations, begins on a multiple of S frames,
+# so that every correlation lies within one N2Accumulate bin.
 
-{% set U = 8 %}
+{% set U = 32 %}
+{% set S = 4 %}
 
 ################################################################################
 
 n2k_U{{ U }}_min_channel: 368
 n2k_U{{ U }}_max_channel: 464
-# 768 fine channels
+# 3072 fine channels
 n2k_U{{ U }}_num_frequencies: (n2k_U{{ U }}_max_channel - n2k_U{{ U }}_min_channel) * {{ U }}
-# 1024 upchannelized time samples per frame. (The correlators set their `num_times` to this,
-# so it must not refer to `num_times`.)
-n2k_U{{ U }}_num_times: n2k_samples_per_data_set / {{ U }}
+# 1024 upchannelized time samples per correlation (S frames). (The correlators set their
+# `num_times` to this, so it must not refer to `num_times`.)
+n2k_U{{ U }}_num_times: n2k_samples_per_data_set * {{ S }} / {{ U }}
+# Upchannelized time samples held by the GPU ring buffers: two correlations (see the R2
+# upchannelizer kernel)
+n2k_U{{ U }}_ring_times: 2 * n2k_U{{ U }}_num_times
 
 # The schedule for setUpchanGain, in global channels
 n2k_U{{ U }}_schedule:
@@ -42,17 +50,17 @@ host_upchan_n2_U{{ U }}_gain_buffer:
 
 host_upchan_n2_U{{ U }}_voltage_ringbuffer:
     kotekan_buffer: ring
-    ring_buffer_size: buffer_depth * num_dishes * num_polarizations * n2k_U{{ U }}_num_frequencies * n2k_U{{ U }}_num_times
+    ring_buffer_size: num_dishes * num_polarizations * n2k_U{{ U }}_num_frequencies * n2k_U{{ U }}_ring_times
     metadata_pool: main_pool
 
 host_upchan_n2_U{{ U }}_expanded_pl_mask_ringbuffer:
     kotekan_buffer: ring
-    ring_buffer_size: buffer_depth * (64 / 8) * (num_dishes / 8) * num_polarizations * n2k_U{{ U }}_num_frequencies * (n2k_U{{ U }}_num_times / 64)
+    ring_buffer_size: (64 / 8) * (num_dishes / 8) * num_polarizations * n2k_U{{ U }}_num_frequencies * (n2k_U{{ U }}_ring_times / 64)
     metadata_pool: main_pool
 
 host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer:
     kotekan_buffer: ring
-    ring_buffer_size: buffer_depth * n2k_U{{ U }}_num_frequencies * n2k_U{{ U }}_num_times / 8
+    ring_buffer_size: n2k_U{{ U }}_num_frequencies * n2k_U{{ U }}_ring_times / 8
     metadata_pool: main_pool
 
 # Host copies of the masks for the CPU counting stages
@@ -76,15 +84,15 @@ host_upchan_n2_U{{ U }}_rfi_RFImask_buffer:
     dimscalings: [1024 * {{ U }}, 1, 8 * {{ U }}]
     metadata_pool: main_pool
 
-# One correlation per frame
+# One correlation per S frames
 host_n2k_U{{ U }}_correlation_buffer:
     kotekan_buffer: ndarray
-    num_frames: 4 * buffer_depth # 4 times larger as buffer for a slow N2Accumulate
+    num_frames: 4 * buffer_depth / {{ S }} # 4 times larger as buffer for a slow N2Accumulate
     value_type: int32
     extents: [1, n2k_U{{ U }}_num_frequencies, n2k_correlation_triangle_num_blocks, n2k_correlation_blocksize, n2k_correlation_blocksize, 2]
     quantity_name: "n2k_correlation"
     dimnames: ["Tc", "F", "DPhi", "DPlo1", "DPlo2", "C"]
-    dimscalings: [num_times, 1, 16, 1, 1, 1]
+    dimscalings: [{{ S }} * num_times, 1, 16, 1, 1, 1]
     metadata_pool: main_pool
 
 host_n2k_U{{ U }}_counts_buffer:
@@ -94,7 +102,7 @@ host_n2k_U{{ U }}_counts_buffer:
     extents: [1, n2k_U{{ U }}_num_frequencies, n2k_counts_triangle_num_blocks, n2k_counts_blocksize, n2k_counts_blocksize]
     quantity_name: "n2k_counts"
     dimnames: ["Tc", "F", "D8Phi", "D8Plo1", "D8Plo2"]
-    dimscalings: [num_times, 1, 64, 8, 8]
+    dimscalings: [{{ S }} * num_times, 1, 64, 8, 8]
     metadata_pool: main_pool
 
 host_n2k_U{{ U }}_plcounts_buffer:
@@ -104,7 +112,7 @@ host_n2k_U{{ U }}_plcounts_buffer:
     extents: [1, n2k_U{{ U }}_num_frequencies]
     quantity_name: "pl_lost_counts_scalar"
     dimnames: ["Tc", "F"]
-    dimscalings: [num_times, 1]
+    dimscalings: [{{ S }} * num_times, 1]
     metadata_pool: main_pool
 
 host_n2k_U{{ U }}_rficounts_buffer:
@@ -114,7 +122,7 @@ host_n2k_U{{ U }}_rficounts_buffer:
     extents: [1, n2k_U{{ U }}_num_frequencies]
     quantity_name: "RFImask_counts"
     dimnames: ["Tc", "F"]
-    dimscalings: [num_times, 1]
+    dimscalings: [{{ S }} * num_times, 1]
     metadata_pool: main_pool
 
 host_n2_U{{ U }}_vis_buffer:
@@ -154,13 +162,13 @@ run_upchan_n2_U{{ U }}:
           in_buf: host_upchan_n2_U{{ U }}_gain_buffer
           gpu_mem: upchan_n2_U{{ U }}_gain_buffer
         - name: cudaSyncInput
-        - name: cudaUpchannelizer_pathfinder_U{{ U }}_K4
+        - name: cudaUpchannelizer_pathfinder_U{{ U }}_K4_R2
           voltage_name: voltage
           upchan_U{{ U }}_gain_name: upchan_n2_U{{ U }}_gain
           upchan_U{{ U }}_voltage_name: upchan_n2_U{{ U }}_voltage
           Fmin: n2k_U{{ U }}_min_channel
           Fmax: n2k_U{{ U }}_max_channel
-          upchan_output_alignment: num_times
+          upchan_output_alignment: {{ S }} * num_times
 
 run_upchan_n2_U{{ U }}_pl:
     gpu_0:
@@ -178,8 +186,9 @@ run_upchan_n2_U{{ U }}_pl:
           num_frequencies_out: n2k_U{{ U }}_num_frequencies
           Fmin: n2k_U{{ U }}_min_channel
           Fmax: n2k_U{{ U }}_max_channel
-          upchan_output_alignment: num_times
+          upchan_output_alignment: {{ S }} * num_times
           output_fine_frequencies: true
+          output_ring_num_times: n2k_U{{ U }}_ring_times
 
 run_upchan_n2_U{{ U }}_rfi:
     gpu_0:
@@ -197,12 +206,16 @@ run_upchan_n2_U{{ U }}_rfi:
           num_frequencies_out: n2k_U{{ U }}_num_frequencies
           Fmin: n2k_U{{ U }}_min_channel
           Fmax: n2k_U{{ U }}_max_channel
-          upchan_output_alignment: num_times
+          upchan_output_alignment: {{ S }} * num_times
+          output_ring_num_times: n2k_U{{ U }}_ring_times
 
+# One correlation per S frames is enough; `buffer_depth: 1` keeps one copy of the correlations
+# in GPU memory
 run_n2k_U{{ U }}_correlation:
     gpu_0:
         kotekan_stage: cudaProcess
         gpu_id: 0
+        buffer_depth: 1
         in_buffers:
             host_upchan_n2_U{{ U }}_voltage_ringbuffer: host_upchan_n2_U{{ U }}_voltage_ringbuffer
             host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer: host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer
@@ -215,6 +228,7 @@ run_n2k_U{{ U }}_correlation:
           num_times: n2k_U{{ U }}_num_times
           sub_integration_ntime: n2k_U{{ U }}_num_times
           input_upchannelization_factor: {{ U }}
+          input_ring_num_times: n2k_U{{ U }}_ring_times
           voltage_name: upchan_n2_U{{ U }}_voltage
           rfi_RFImask_name: upchan_n2_U{{ U }}_rfi_RFImask
           n2k_correlation_name: n2k_U{{ U }}_correlation
@@ -227,6 +241,7 @@ run_n2k_U{{ U }}_counts:
     gpu_0:
         kotekan_stage: cudaProcess
         gpu_id: 0
+        buffer_depth: 1
         in_buffers:
             host_upchan_n2_U{{ U }}_expanded_pl_mask_ringbuffer: host_upchan_n2_U{{ U }}_expanded_pl_mask_ringbuffer
             host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer: host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer
@@ -238,6 +253,7 @@ run_n2k_U{{ U }}_counts:
           num_times: n2k_U{{ U }}_num_times
           sub_integration_ntime: n2k_U{{ U }}_num_times
           input_upchannelization_factor: {{ U }}
+          input_ring_num_times: n2k_U{{ U }}_ring_times
           pl_expanded_mask_name: upchan_n2_U{{ U }}_expanded_pl_mask
           rfi_RFImask_name: upchan_n2_U{{ U }}_rfi_RFImask
           n2k_counts_name: n2k_U{{ U }}_counts
@@ -250,6 +266,7 @@ run_recv_upchan_n2_U{{ U }}_pl_mask:
     gpu_0:
         kotekan_stage: cudaProcess
         gpu_id: 0
+        buffer_depth: 1
         in_buffers:
             host_upchan_n2_U{{ U }}_expanded_pl_mask_ringbuffer: host_upchan_n2_U{{ U }}_expanded_pl_mask_ringbuffer
         out_buffers:
@@ -259,13 +276,14 @@ run_recv_upchan_n2_U{{ U }}_pl_mask:
           host_signal: host_upchan_n2_U{{ U }}_expanded_pl_mask_ringbuffer
           gpu_mem_input: upchan_n2_U{{ U }}_expanded_pl_mask_buffer
           output_size: (64 / 8) * (num_dishes / 8) * num_polarizations * n2k_U{{ U }}_num_frequencies * (n2k_U{{ U }}_num_times / 64)
-          ring_buffer_size: buffer_depth * output_size
+          ring_buffer_size: (64 / 8) * (num_dishes / 8) * num_polarizations * n2k_U{{ U }}_num_frequencies * (n2k_U{{ U }}_ring_times / 64)
           out_buf: host_upchan_n2_U{{ U }}_expanded_pl_mask_buffer
 
 run_recv_upchan_n2_U{{ U }}_rfi_RFImask:
     gpu_0:
         kotekan_stage: cudaProcess
         gpu_id: 0
+        buffer_depth: 1
         in_buffers:
             host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer: host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer
         out_buffers:
@@ -275,7 +293,7 @@ run_recv_upchan_n2_U{{ U }}_rfi_RFImask:
           host_signal: host_upchan_n2_U{{ U }}_rfi_RFImask_ringbuffer
           gpu_mem_input: upchan_n2_U{{ U }}_rfi_RFImask_buffer
           output_size: n2k_U{{ U }}_num_frequencies * n2k_U{{ U }}_num_times / 8
-          ring_buffer_size: buffer_depth * output_size
+          ring_buffer_size: n2k_U{{ U }}_num_frequencies * n2k_U{{ U }}_ring_times / 8
           out_buf: host_upchan_n2_U{{ U }}_rfi_RFImask_buffer
 
 # The counts are in upchannelized time samples
@@ -306,7 +324,7 @@ run_N2_U{{ U }}_accumulate:
     samples_per_data_set: n2k_U{{ U }}_num_times
     sub_integration_ntime: n2k_U{{ U }}_num_times
     input_upchannelization_factor: {{ U }}
-    num_subintegrations_per_bin: 24   # 1 second
+    num_subintegrations_per_bin: {{ 24 // S }}   # 1 second
     num_elements: n2k_correlation_num_elements
     num_freq_per_n2k_frame: n2k_U{{ U }}_num_frequencies
     packet_loss_is_scalar: true

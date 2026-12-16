@@ -60,7 +60,7 @@ using kotekan::round_down;
  *   @gpu_mem_type         @c uint1x8
  *   @gpu_mem_dim_name     [@c Thi64][@c F][@c P][@c D8][@c Tlo64]
  *   @gpu_mem_dim_scaling  [@c Thi64][@c F][@c P][@c D8][@c Tlo64]
- *   @gpu_mem_shape        [@c buffer_depth * num_times / (64 * upchannelization_factor)]
+ *   @gpu_mem_shape        [@c output_ring_num_times / 64]
  *                         [@c num_frequencies_out][@c num_polarizations][@c num_dishes / 8][@c 64 / 8]
  *   @gpu_mem_metadata     @c chordMetadata
  * @conf  buffer_depth                         Int.  The number of GPU frames used for pipelining.
@@ -72,6 +72,9 @@ using kotekan::round_down;
  * @conf  num_polarizations                    Int.  Number of polarizations (2).
  * @conf  num_dishes                           Int.  Number of dishes.
  * @conf  upchannelization_factor              Int.  Time downsampling factor U (power of two).
+ * @conf  output_ring_num_times                Int.  Optional. Size of the output ring buffer in
+ *                                                   output samples. Default:
+ *                                                   buffer_depth * num_times / U.
  * @conf  max_upchannelization_factor          Int.  The largest upchannelization factor used in
  *                                                   this run. As for the voltage upchannelizers,
  *                                                   the output begins at input sample
@@ -181,7 +184,10 @@ cudaPLMaskUpchannelizer::cudaPLMaskUpchannelizer(kotekan::Config& config,
     pl_upchannelized_expanded_mask(
         upchannelized_expanded_pl_mask_name, "pl_mask_exp",
         std::array<std::ptrdiff_t, 5>{
-            buffer_depth * div_noremainder(num_times, 64 * upchannelization_factor),
+            div_noremainder(config.get_default<int>(
+                                unique_name, "output_ring_num_times",
+                                div_noremainder(buffer_depth * num_times, upchannelization_factor)),
+                            64),
             num_frequencies_out, num_polarizations, div_noremainder(num_dishes, 8), 64 / 8},
         std::array<std::string, 5>{"Thi64", "F", "P", "D8", "Tlo64"},
         std::array<std::ptrdiff_t, 5>{64 * upchannelization_factor, 1, 1, 8,

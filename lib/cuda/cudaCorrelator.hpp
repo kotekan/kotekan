@@ -31,14 +31,14 @@
  *   @gpu_mem_quantity  @c E
  *   @gpu_mem_type      @c int4x2_swapped_withoffset
  *   @gpu_mem_dim_name  [@c T][@c F][@c P][@c D]
- *   @gpu_mem_shape     [@c buffer_depth * num_times][@c num_local_freq][@c 2][@c num_elements / 2]
+ *   @gpu_mem_shape     [@c input_ring_num_times][@c num_local_freq][@c 2][@c num_elements / 2]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Input RFI mask ringbuffer
  *   @gpu_mem_buffer    @c ring
  *   @gpu_mem_quantity  @c RFImask
  *   @gpu_mem_type      @c uint1x8
  *   @gpu_mem_dim_name  [@c T8hi128][@c F][@c T8lo128]
- *   @gpu_mem_shape     [@c buffer_depth * num_times / 8 / 128][@c num_local_freq][@c 2][@c 128]
+ *   @gpu_mem_shape     [@c input_ring_num_times / 8 / 128][@c num_local_freq][@c 2][@c 128]
  *   @gpu_mem_metadata  @c chordMetadata
  * @gpu_mem Output complex correlation values
  *   num_subintegrations := samples_per_data_set / sub_integration_ntime
@@ -62,6 +62,8 @@
  *                                        of a U-fold upchannelizer (quantity @c Ebar, dimensions
  *                                        [@c Tbar][@c Fbar][@c P][@c D]); the times above count
  *                                        upchannelized samples, U FPGA samples each.
+ * @conf  input_ring_num_times   Int.     Optional. Size of the input ring buffers in time
+ *                                        samples. Default: buffer_depth * num_times.
  * @conf  voltage_name           String.  Base name for the voltage buffers.
  * @conf  rfi_RFImask_name       String.  Base name for the RFI mask buffers.
  * @conf  n2k_correlation_name   String.  Base name for the N2 correlation buffers.
@@ -98,6 +100,8 @@ private:
     const std::int32_t _sub_integration_ntime;
     // FPGA samples per input time sample
     const std::int32_t _upchannelization_factor;
+    // Size of the input ring buffers in time samples
+    const std::int32_t _input_ring_num_times;
 
     /// Name for the voltage input
     const std::string _voltage_name;
