@@ -415,6 +415,16 @@ chains:
         dll-combiners: http://localhost:12048/qzss_combine
         dr-clock-adopt: true
         dr-clock-publish: 0
+        # The tracker-fed joint clock is the level, as on sbas_l5 and gw_1202 (12-16). This
+        # chain's own clock is a search median over the two or three QZSS satellites up, too few
+        # for dr_update_min_sats 4, so it holds; overnight its noise solves (195/196, below the
+        # search's noise ceiling) walked it 312 chips off the joint clock, which J194 and J201
+        # matched to 0.3 chips. The 5-chip bound against that clock then refused the joint
+        # clock all day, integrity read BAD for every QZSS satellite, the search-anchored holds
+        # could not escape (integrity veto) and free-ran ~1 chip in 2-5 min, and J194/J201's L5
+        # prompts dropped 3-20 s every ~2 min, each time stopping the L6 stage.
+        joint-source: trk
+        joint-clk-primary: true
         joint-consume: clk,rate
         seed-phase-transport: true
     # QZSS L2C CL (bladerf_gnss.yaml qzss_l2c_track, on L2C's channels), as CHORD's qzss_l2c: GPS
@@ -434,6 +444,9 @@ chains:
         dll-combiners: http://localhost:12048/qzss_l2c_combine
         dr-clock-adopt: true
         dr-clock-publish: 0
+        # As qzss_l5 (12-16): the tracker-fed joint clock is the level.
+        joint-source: trk
+        joint-clk-primary: true
         joint-consume: clk,rate
         seed-phase-transport: true
     # GLONASS L2OF (FDMA, bladerf_gnss.yaml glo_track): every satellite's C/A on its own carrier,
