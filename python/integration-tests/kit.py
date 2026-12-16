@@ -102,11 +102,12 @@ def read_frame(filename, name):
         return Output(name, dset[()], attrs, [attrs])
 
 
-def read_n2(out_dir):
-    """The N2 integrations (`n2_vis.<k>.h5`) by `fpga_start_tick`: lists of (freq_id, attrs, vis,
-    weight, flags), sorted by freq_id; vis is [product, 2] (real, imaginary)."""
+def read_n2(out_dir, name="n2_vis"):
+    """The N2 integrations (`<name>.<k>.h5`, `name` n2_vis or n2_U8_vis) by `fpga_start_tick`:
+    lists of (freq_id, attrs, vis, weight, flags), sorted by freq_id; vis is [product, 2] (real,
+    imaginary)."""
     integrations = {}
-    for filename in sorted(glob.glob(os.path.join(out_dir, "n2_vis.*.h5"))):
+    for filename in sorted(glob.glob(os.path.join(out_dir, name + ".*.h5"))):
         with h5py.File(filename, "r") as f:
             attrs = dict(f.attrs)
             entry = (
@@ -117,7 +118,7 @@ def read_n2(out_dir):
                 f["flags"][()],
             )
         integrations.setdefault(int(attrs["fpga_start_tick"]), []).append(entry)
-    require(integrations, "n2_vis: no output files")
+    require(integrations, f"{name}: no output files")
     return {k: sorted(v, key=lambda e: e[0]) for k, v in sorted(integrations.items())}
 
 
