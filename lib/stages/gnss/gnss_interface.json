@@ -609,7 +609,7 @@
     "slot": 22
    },
    "REC_SIGNS": {
-    "meaning": "flag;1=every hop the prompt correlates carries its data sign",
+    "meaning": "flag;1=every data sign in the replica",
     "slot": 20
    },
    "REC_SKY_IM": {
