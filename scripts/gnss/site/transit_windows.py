@@ -36,9 +36,7 @@ SITE = dict(lat=49.3199845, lon=-119.62262691, h=528.4)
 GNSS_TLE = os.path.expanduser("~/.cache/kotekan_gps")
 GROUPS = [("gps-ops", "G"), ("galileo", "E"), ("beidou", "C"), ("glo-ops", "R")]
 GW_CACHE = os.path.expanduser("~/.cache/guowang")
-# The query guowang_passes.OMM_URL makes: the GuoWang tools read the newest gp_hulianwang_*.csv
-# whoever fetched it, and GROUP=hulianwang lacks the JISHU-SHIYAN objects (JISHU-SHIYAN-8A sends at 1202).
-GW_URL = "https://celestrak.org/NORAD/elements/gp.php?NAME=HULIANWANG&FORMAT=CSV"
+# GuoWang elements: guowang_passes.fetch_omm's cache (gp_hulianwang_*.csv), read whoever fetched it.
 SOURCES = {
     "Tau A": (83.633, 22.014),
     "Cyg A": (299.868, 40.734),
@@ -122,24 +120,16 @@ def newest(pattern):
 
 
 def fetch_guowang():
-    p = newest(os.path.join(GW_CACHE, "gp_hulianwang_*.csv"))
-    if p and time.time() - os.path.getmtime(p) < 7200.0:
-        return p
-    os.makedirs(GW_CACHE, exist_ok=True)
-    with urllib.request.urlopen(GW_URL, timeout=30) as r:
-        data = r.read().decode()
-    if not data.startswith("OBJECT_NAME") or data.count("\n") < 10:
-        raise SystemExit(
-            "CelesTrak answered without elements (once per 2 h per client): %r"
-            % data[:200]
-        )
-    out = os.path.join(
-        GW_CACHE,
-        "gp_hulianwang_%s.csv" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()),
+    """The newest GuoWang OMM cache, fetched (guowang_passes.fetch_omm: NAME=HULIANWANG plus the
+    batches CelesTrak names otherwise) when it is 2 h old."""
+    sys.path.insert(
+        0,
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
+                     "python", "scripts", "gnss", "guowang"),
     )
-    with open(out, "w") as fh:
-        fh.write(data)
-    return out
+    import guowang_passes as gp
+
+    return gp.fetch_omm(GW_CACHE, 7200.0)
 
 
 def unit(az_deg, el_deg):

@@ -44,6 +44,10 @@ SITE = dict(lat=49.3199845, lon=-119.62262691, h=528.4)
 BORESIGHT = dict(az=180.0, el=62.70)
 # Every HULIANWANG object, DIGUI and JISHU SHIYAN, as OMM (GP) records in CSV.
 OMM_URL = "https://celestrak.org/NORAD/elements/gp.php?NAME=HULIANWANG&FORMAT=CSV"
+# GuoWang batches CelesTrak names otherwise, merged into the same cache with "HULIANWANG " put in
+# front of their names, so every tool that strips it reads them: 2026-284A-J came as
+# "GUOWANG 31 OBJECT A-J" (-> "GUOWANG-31-OBJECT-A"), in no NAME=HULIANWANG answer (12-16).
+EXTRA_OMM_URLS = ["https://celestrak.org/NORAD/elements/gp.php?NAME=GUOWANG&FORMAT=CSV"]
 CACHE_DIR = os.path.expanduser("~/.cache/guowang")
 # Satellites seen NOT to transmit while inside the dish beam (10-26 subset archive + rail recorder;
 # burstspec1028 / tier2_1028): both from the first polar launch, 2024-240 (DIGUI-01..10). Later polar
@@ -91,6 +95,11 @@ def fetch_omm(cache_dir, min_age_s=7200.0):
             raise
         print("# fetch failed (%s); using %s" % (e, last), file=sys.stderr)
         return last
+    for url in EXTRA_OMM_URLS:
+        try:
+            txt = merge_omm(txt, url)
+        except Exception as e:  # the HULIANWANG objects alone still make a cache
+            print("# %s failed (%s): not merged" % (url, e), file=sys.stderr)
     path = os.path.join(
         cache_dir, time.strftime("gp_hulianwang_%Y%m%dT%H%M%SZ.csv", time.gmtime())
     )
@@ -99,6 +108,38 @@ def fetch_omm(cache_dir, min_age_s=7200.0):
     os.replace(path + ".tmp", path)
     print("# fetched %s" % path, file=sys.stderr)
     return path
+
+
+def merge_omm(txt, url):
+    """txt (an OMM CSV) with the objects url answers appended, their names given the HULIANWANG
+    prefix; objects already in txt (by NORAD_CAT_ID) are not repeated. An answer with no objects
+    (CelesTrak's "No GP data found") adds none."""
+    import csv
+    import io
+
+    with urllib.request.urlopen(url, timeout=60) as r:
+        extra = r.read().decode("utf-8", "replace")
+    if not extra.startswith("OBJECT_NAME,"):
+        if "no gp data" in extra.lower():
+            return txt
+        raise RuntimeError("no OMM CSV: %r" % extra[:200])
+    base = list(csv.reader(io.StringIO(txt)))
+    rows = list(csv.reader(io.StringIO(extra)))
+    if rows[0] != base[0]:
+        raise RuntimeError("columns differ from NAME=HULIANWANG's")
+    k = base[0].index("NORAD_CAT_ID")
+    have = set(r[k] for r in base[1:] if r)
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerows(r for r in base if r)
+    n = 0
+    for r in rows[1:]:
+        if r and r[k] not in have:
+            r[0] = "HULIANWANG " + r[0].strip()
+            w.writerow(r)
+            n += 1
+    print("# %s: %d objects merged" % (url, n), file=sys.stderr)
+    return out.getvalue()
 
 
 def omm_name(name):
