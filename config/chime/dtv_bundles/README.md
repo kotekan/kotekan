@@ -6,4 +6,4 @@ A CHIME bundle takes `fine_decision_v3` fixed words (`pilot-proxy bind-fixed-wor
 
 | Bundle | Channels | Use |
 |---|---|---|
-| `chime-fixed-word-5a180a8b` | 14, 21, 23, 25, 29, control 37 | Fixed words of the five channels within the observing budget. Detect-only: no channel is qualified for masking |
+| `chime-fixed-word-e54db645` | 14, 16, 21, 23, 25, 29, control 37 | Fixed words of the six channels within the observing budget. Detect-only: no channel is qualified for masking |
