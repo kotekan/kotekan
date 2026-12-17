@@ -32,7 +32,7 @@ date the flip differently (11-21 or 12-02 21:40Z).
 - `[offline]` analysis on data already archived: #269, #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
 - `[cycle]` ships only with a node binary cycle: #268, #225, #217, #187, #158, #156.
-- `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #192, #228, #217, #215, #191, #184, #158, #151.
+- `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
 - `[external]` waits on someone outside: Jim, hardware, upstream: #255, #236, #165, #120.
 - `[parked]` set aside by KV: #265, #250.
 
@@ -985,7 +985,7 @@ quiet bins 10-20 min apart, 6-9 dB over 10-29, x3-10 in a boresight transit). Wh
 Analysis and products: builds/beam_taua_1029/out/{envelope,night2night,early_oct}/ and RESULTS.md; scripts
 scratch_kv/cubefix/pedestal_variability.py, pedestal_lowenv.py.
 
-### #192 residual [KV] — refine_peak_cuda ignores the NH overlay: ~30% of GPS L5 and B3I search detections refine on
+### #192 residual [quick] — refine_peak_cuda ignores the NH overlay: ~30% of GPS L5 and B3I search detections refine on
 noise, ~9% land more than 1 chip off (2026-11-21; measured 12-17)
 **What [tree a37cf16ae; archive, cx40 aggregator.log 5.1 h; bench]:** refine_peak passes nh_phase to
 hoprate_stream_into; refine_peak_cuda's GnssCudaDespread::Spec has no overlay. Both scan 14 phases (±1.64 chips) over
@@ -1002,7 +1002,13 @@ Scripts and data: `~/gnss/builds/refine_nh_192_1217/`.
 **Fix (~20 lines, untested):** an nh_phase argument to refine_peak_cuda that sets `sp.nav[k] = bank.overlay_sign(P0 + k,
 nh_phase)` (P0 as hoprate_stream_into computes it); pass `(_n_nh > 1) ? best_nh : -1` at GnssChannelizedSearch.cpp:806;
 e2e `--cuda-refine` gates against the NH-aware CPU refine. It ships with an aggregator rebuild and restart (cx40), not a
-node cycle. **KV decides:** build it.
+node cycle.
+**12-17 fixed, to ship (KV: both commits, to coord now) [tree, bench]:** kotekan kv/refine-nh-192 2795c9a0d (the GPU
+refine signs each period; the fused despread kernel, reached only through despread_batch, now applies nav/csk) and
+042dd4608 (both refines at gnss::period_label(), not best_nh: the acquire trades nh against whole-period lag, and at
+best_nh the overlay sat d periods off). e2e at production settings, all 20 alignments (cf05's idle L40S): GPU = CPU
+40/40 clean, 59/60 and 57/60 at SNR ~1900/~500, none more than 0.5 chip off. Close after the aggregator restart and
+the on-sky check.
 **Check:** e2e `--cuda-refine --noise` on a GPU node; on sky the near-null class's beyond-1-chip share falls to the
 no-edge windows' level (`resid.py`).
 
