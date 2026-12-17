@@ -81,17 +81,18 @@ struct CudaRefineGroup {
 /// @c coarse_cp (the kernel forms C(n) = comb_mult*cp_seed + n*cps), so trial phases pass
 /// through unchanged.
 ///
-/// The GPU despread takes no nh_phase. A signal with its overlay tiled into the code table
-/// (GPS_L5_Q_NH) carries it through the code lookup; a bank with a per-period overlay
-/// (secondary_length > 0) is scanned with an overlay-blind replica, unlike @ref refine_peak.
+/// A bank with a per-period overlay (secondary_length > 0) takes it at @c nh_phase as one sign
+/// per code period (Spec::nav), so a hop across a period edge takes one sign where
+/// @ref refine_peak signs each chip. Periods past the Spec's NAV_N are masked.
 ///
 /// @param groups  one entry per <=64-channel group; `stage` is scratch and may be resized
 /// @param window  the snapshot, [hop][window_stride] interleaved, as the stage holds it
 /// @param window_stride  channels per hop in @c window (the stage's full row, not the group's)
+/// @param nh_phase  the overlay alignment the peak was found at, or < 0 for none
 double refine_peak_cuda(std::vector<CudaRefineGroup>& groups, const ChannelizedReplicaBank& bank,
                         int prn_index, const std::complex<float>* window, int window_stride,
-                        long long anchor, double coarse_cp, double dop, double sample_rate,
-                        int refine_span, int refine_step);
+                        long long anchor, double coarse_cp, int nh_phase, double dop,
+                        double sample_rate, int refine_span, int refine_step);
 #endif
 
 /// Result of @ref sync_overlay.

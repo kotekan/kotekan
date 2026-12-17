@@ -308,6 +308,75 @@ int main(int argc, char** argv) {
     printf("%s (max relative error %.3e; %d jobs x 4 rows x %d channels x %d hops)\n",
            pass ? "PASS" : "FAIL", max_rel, n_spec, n_chan, n_hops);
 
+    // --- Data symbols in the fused kernel: job 0 carries three, -1, +1 under a 7-chip code
+    // shift, and 0 (masked). The CPU reference despreads each hop against its symbol's replica
+    // times the sign and leaves the masked hops out. Job 1 must not change.
+    {
+        const int e1 = n_hops / 3, e2 = 2 * n_hops / 3;
+        const int8_t sym[3] = {-1, 1, 0};
+        const int16_t shift[3] = {0, 7, 0};
+        std::vector<gnss_cuda::DespreadJob> nj = jobs;
+        nj[0].nav_n = 3;
+        nj[0].nav_edge[0] = e1;
+        nj[0].nav_edge[1] = e2;
+        for (int k = 0; k < 3; ++k) {
+            nj[0].nav[k] = sym[k];
+            nj[0].csk[k] = shift[k];
+        }
+        gnss_cuda::DespreadJob* d_nj = nullptr;
+        CK(cudaMalloc(&d_nj, nj.size() * sizeof(gnss_cuda::DespreadJob)));
+        CK(cudaMemcpy(d_nj, nj.data(), nj.size() * sizeof(gnss_cuda::DespreadJob),
+                      cudaMemcpyHostToDevice));
+        CK(gnss_cuda::launch_despread(d_data, d_code, d_nj, n_spec, n_chan, p, d_corr, d_energy,
+                                      0));
+        CK(cudaDeviceSynchronize());
+        std::vector<double2> n_corr((size_t)n_out * n_chan);
+        std::vector<double> n_energy((size_t)n_out * n_chan);
+        CK(cudaMemcpy(n_corr.data(), d_corr, n_corr.size() * sizeof(double2),
+                      cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(n_energy.data(), d_energy, n_energy.size() * sizeof(double),
+                      cudaMemcpyDeviceToHost));
+        cudaFree(d_nj);
+        bool nav_ok = true;
+        for (int t = 0; t < 3; ++t) {
+            const double cp = row_cp(ftrials[0], t);
+            const auto r0 = bank.hoprate_stream(filt, 0, window_start, cp, dop, n_hops);
+            const auto r1 =
+                bank.hoprate_stream(filt, 0, window_start, cp + 7.0 / comb, dop, n_hops);
+            double d2 = 0.0, c2 = 0.0, ce = 0.0, ge = 0.0;
+            for (int c = 0; c < n_chan; ++c) {
+                std::complex<double> g(0.0, 0.0);
+                for (int m = 0; m < n_hops; ++m) {
+                    const int k = (m < e1) ? 0 : (m < e2) ? 1 : 2;
+                    if (sym[k] == 0)
+                        continue;
+                    const std::complex<double> r =
+                        (double)sym[k] * std::complex<double>(shift[k] ? r1[c][m] : r0[c][m]);
+                    g += std::complex<double>(data_ch[c][m]) * std::conj(r);
+                    ce += std::norm(r);
+                }
+                const size_t row = (size_t)t * n_chan + c; // job 0's E/P/L rows
+                d2 += std::norm(std::complex<double>(n_corr[row].x, n_corr[row].y) - g);
+                c2 += std::norm(g);
+                ge += n_energy[row];
+            }
+            const double rc = std::sqrt(d2 / std::max(1e-60, c2));
+            const double re = std::fabs(ge - ce) / std::max(1e-30, ce);
+            const bool ok = rc < TOL && re < TOL;
+            nav_ok = nav_ok && ok;
+            printf("fused data signs %s: rel %.2e/%.2e %s\n", row_name[t], rc, re,
+                   ok ? "OK" : "FAIL");
+        }
+        size_t ndiff = 0;
+        for (size_t i = (size_t)4 * n_chan; i < (size_t)8 * n_chan; ++i) // job 1's rows
+            ndiff += n_corr[i].x != g_corr[i].x || n_corr[i].y != g_corr[i].y
+                     || n_energy[i] != g_energy[i];
+        printf("fused data signs: job 1 rows differ in %zu values %s\n", ndiff,
+               ndiff == 0 ? "OK" : "FAIL");
+        nav_ok = nav_ok && ndiff == 0;
+        pass = pass && nav_ok;
+    }
+
     // --- CHORD 4+4b data ---
     // The voltage quantized to 4+4b bytes (gnss44.hpp), each channel scaled to ~3 lsb rms per
     // component. The fused kernel despreads the same voltages dequantized to float, and that is

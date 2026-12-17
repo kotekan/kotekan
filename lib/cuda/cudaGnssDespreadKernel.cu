@@ -85,7 +85,25 @@ __global__ void gnss_despread_kernel(const float2* __restrict__ data, // [nchan]
         // (DespreadJob::cp_ref and ang0).
         int chip0[3];
         float phi[3];
-        const float2 pa = gnss_cuda::hop_phase<3>(hp, mh, chip0, phi);
+        float2 pa = gnss_cuda::hop_phase<3>(hp, mh, chip0, phi);
+        // The job's data symbols, as the waveform kernel applies them (cudaGnssChordDespread.cu):
+        // a masked symbol's hops add nothing to any trial.
+        if (job.nav_n > 0) {
+            int k = 0;
+            while (k < job.nav_n - 1 && mh >= job.nav_edge[k])
+                ++k;
+            if (job.nav[k] == 0)
+                continue;
+            if (job.nav[k] < 0)
+                pa = make_float2(-pa.x, -pa.y);
+            if (job.csk[k] != 0) {
+#pragma unroll
+                for (int u = 0; u < 3; ++u) {
+                    chip0[u] += job.csk[k];
+                    chip0[u] -= chip0[u] >= job.code_len ? job.code_len : 0;
+                }
+            }
+        }
         const float2 pb = make_float2(pa.x, -pa.y);
 
         // One load for the three trials.

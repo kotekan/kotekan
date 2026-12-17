@@ -85,7 +85,7 @@ struct DespreadJob {
     /// cudaGnssDespreadTest.cpp), and a field inserted earlier would shift every later
     /// initializer.
     int d_first = 0;
-    /// Streamed data signs on the waveform path (launch_waveform): nav[k] is the sign of the
+    /// Streamed data signs (launch_waveform, launch_despread): nav[k] is the sign of the
     /// k-th data symbol from the window's first, applied to the hop's carrier phasor, and symbol
     /// k + 1 starts at hop nav_edge[k]. nav[k] = 0 masks the symbol: its hops' replica is zero
     /// in every trial, so they add nothing to the correlations or the energy rows. nav_n = 0

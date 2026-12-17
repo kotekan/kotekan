@@ -801,11 +801,11 @@ void GnssChannelizedSearch::search_snapshot() {
             double best_cp;
 #ifdef GNSS_CUDA
             if (!_cuda_ref_groups.empty()) {
-                // Reads the snapshot in its [hop][n_chan] layout. Unlike refine_peak it takes no
-                // nh_phase (see refine_peak_cuda).
+                // Reads the snapshot in its [hop][n_chan] layout.
                 best_cp = gnss::refine_peak_cuda(_cuda_ref_groups, *_replica, p, _snapshot.data(),
-                                                 _n_chan, anchor, a.code_phase_chips, dop,
-                                                 _sample_rate, _refine_span, _refine_step);
+                                                 _n_chan, anchor, a.code_phase_chips,
+                                                 (_n_nh > 1) ? best_nh : -1, dop, _sample_rate,
+                                                 _refine_span, _refine_step);
             } else
 #endif
             {

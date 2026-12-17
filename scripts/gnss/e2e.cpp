@@ -637,11 +637,9 @@ int main(int argc, char** argv) {
             printf("    [stages] acquire %.2fs | refine %.2fs\n", T_acq, T_ref);
 #ifdef GNSS_CUDA
             // The GPU refine (refine_peak_cuda) runs the same scan as refine_peak on the same
-            // data, so the two should agree to float precision, except that it takes no nh_phase:
-            // a search bank with a per-period overlay (GPS_L5_Q) is scanned overlay-blind there.
-            // On such a bank it is judged against refine_peak run overlay-blind too (nh_phase
-            // -1), so OK/MISMATCH is about the GPU path alone, and the nh-aware CPU answer is
-            // printed on the next line.
+            // data and overlay alignment, so the two should pick the same trial. It signs the
+            // overlay per hop where refine_peak signs each chip, so hops across a period edge
+            // differ slightly.
             if (o.cuda_refine) {
                 const int rh = (o.refine_hops > 0 && o.refine_hops < rhops) ? o.refine_hops : rhops;
                 const size_t nc = d.size();
@@ -673,23 +671,13 @@ int main(int argc, char** argv) {
                 }
                 const double t_g0 = tnow();
                 const double gcp = gnss::refine_peak_cuda(
-                    rgroups, sbank, 0, win.data(), (int)nc, anchor, a.code_phase_chips, det_dop,
-                    o.sample_rate, o.refine_span, o.refine_step);
+                    rgroups, sbank, 0, win.data(), (int)nc, anchor, a.code_phase_chips, best_nh,
+                    det_dop, o.sample_rate, o.refine_span, o.refine_step);
                 const double t_g = tnow() - t_g0;
-                const bool blind = sbank.secondary_length() > 0;
-                const double cpu_cp =
-                    blind ? gnss::refine_peak(sbank, 0, d, s_chans, a.code_phase_chips, -1, det_dop,
-                                              anchor, rh, o.sample_rate, o.refine_span,
-                                              o.refine_step, o.threads)
-                          : best_cp;
                 printf("    CUDA refine: cp %.6f  CPU %.6f  delta %+.3e chips  |  %.3f s vs %.3f s "
                        "= %.1fx  %s\n",
-                       gcp, cpu_cp, gcp - cpu_cp, t_g, T_ref, T_ref / t_g,
-                       std::fabs(gcp - cpu_cp) < 1e-6 ? "OK" : "MISMATCH");
-                if (blind)
-                    printf("    (both overlay-blind; the nh-aware CPU refine, nh %d, has cp %.6f, "
-                           "delta %+.3e chips)\n",
-                           best_nh, best_cp, gcp - best_cp);
+                       gcp, best_cp, gcp - best_cp, t_g, T_ref, T_ref / t_g,
+                       std::fabs(gcp - best_cp) < 1e-6 ? "OK" : "MISMATCH");
             }
 #endif
             // ---- the stage's reporting arithmetic ----

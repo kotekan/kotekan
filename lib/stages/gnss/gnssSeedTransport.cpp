@@ -157,8 +157,8 @@ OverlaySync sync_overlay(const ChannelizedReplicaBank& bank, int prn_index,
 #ifdef GNSS_CUDA
 double refine_peak_cuda(std::vector<CudaRefineGroup>& groups, const ChannelizedReplicaBank& bank,
                         int prn_index, const std::complex<float>* window, int window_stride,
-                        long long anchor, double coarse_cp, double dop, double sample_rate,
-                        int refine_span, int refine_step) {
+                        long long anchor, double coarse_cp, int nh_phase, double dop,
+                        double sample_rate, int refine_span, int refine_step) {
     // Same scan as refine_peak (cps, step/span clamping, n_eval, ascending first-strict-max
     // tie-break), so the two paths differ only in the despread.
     const double cps = bank.chip_rate_hz() / sample_rate;
@@ -167,6 +167,16 @@ double refine_peak_cuda(std::vector<CudaRefineGroup>& groups, const ChannelizedR
     const int n_eval = 2 * span / step + 1;
     if (groups.empty())
         return coarse_cp;
+
+    // The overlay's absolute period index at hops 0 and n_hops - 1, as hoprate_stream_into
+    // indexes each chip: floor((comb_mult*cp + n*cps_d) / L) at the hop's reference sample.
+    constexpr int NAV_N = ::GnssCudaDespread::Spec::NAV_N;
+    const bool overlay = nh_phase >= 0 && bank.secondary_length() > 0;
+    const double cps_d = bank.eff_chip_rate() / sample_rate
+                         * (1.0 + bank.code_doppler_sign * dop / bank.carrier_hz());
+    const long double L = (long double)bank.eff_code_length();
+    const long long n0 = anchor + bank.fft_len() - 1;
+    const long long n1 = n0 + (long long)(groups[0].n_hops - 1) * bank.fft_len();
 
     // One engine per group of <= 64 channels (DespreadJob::chan_mask is a uint64_t).
     // correlation and replica_energy (sum_c sum_m |R|^2) both add over channels, so the group
@@ -207,6 +217,19 @@ double refine_peak_cuda(std::vector<CudaRefineGroup>& groups, const ChannelizedR
                 sp.spacing_chips = (double)step * cps;
                 sp.doppler_hz = dop;
                 sp.covering = all;
+                if (overlay) {
+                    const double cp0 = (double)bank.comb_mult() * sp.cp_seed;
+                    const long long p0 =
+                        (long long)std::floor(((long double)cp0 + (long double)n0 * cps_d) / L);
+                    const long long p1 =
+                        (long long)std::floor(((long double)cp0 + (long double)n1 * cps_d) / L);
+                    for (int k = 0; k < NAV_N; ++k)
+                        sp.nav[(size_t)k] = (int8_t)bank.overlay_sign(p0 + k, nh_phase);
+                    // The kernels repeat the last entry for later periods: mask them instead.
+                    if (p1 - p0 >= NAV_N)
+                        sp.nav[NAV_N - 1] = 0;
+                    sp.nav_on = true;
+                }
                 specs.push_back(sp);
             }
             const std::vector<std::array<DespreadResult, 3>> res = grp.gpu->despread_batch(specs);
