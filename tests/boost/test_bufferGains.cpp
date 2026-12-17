@@ -160,25 +160,31 @@ static json base_config() {
     return cfg;
 }
 
-// One bufferGains stage with its clock and output buffer.
+// One bufferGains stage with its clock buffers and output buffer.
 struct numaHalf {
-    std::unique_ptr<Buffer> clock;
+    std::vector<std::unique_ptr<Buffer>> clocks;
     std::unique_ptr<gainStream> out;
     std::unique_ptr<bufferGains> stage;
 
-    // Start the stage and give it its frequencies and first seq.
+    // Start the stage and give it its frequencies, split evenly over the clocks, and first seq.
     void start() {
         stage->start();
-        BOOST_REQUIRE(clock->wait_for_empty_frame("test", 0) != nullptr);
-        clock->allocate_new_metadata_object(0);
-        get_chord_metadata(clock.get(), 0)->set_fpga_seq_num(seq0);
-        get_chord_metadata(clock.get(), 0)->set_coarse_freq(out->freq);
-        clock->mark_frame_full("test", 0);
+        const size_t num_freq = out->freq.size() / clocks.size();
+        for (size_t c = 0; c < clocks.size(); ++c) {
+            Buffer* const clock = clocks[c].get();
+            BOOST_REQUIRE(clock->wait_for_empty_frame("test", 0) != nullptr);
+            clock->allocate_new_metadata_object(0);
+            get_chord_metadata(clock, 0)->set_fpga_seq_num(seq0);
+            get_chord_metadata(clock, 0)->set_coarse_freq(std::vector<int>(
+                out->freq.begin() + c * num_freq, out->freq.begin() + (c + 1) * num_freq));
+            clock->mark_frame_full("test", 0);
+        }
     }
 };
 
 // Config and stages sharing the updatable block `/updatable_config/<name>`, one stage per entry
-// of `freqs`, named <name>_<i>. Each test uses its own name: metrics and endpoints are global.
+// of `freqs`, named <name>_<i>, each with `num_clocks` metadata sources. Each test uses its own
+// name: metrics and endpoints are global.
 struct harness {
     const std::string name;
     const std::string path;
@@ -188,7 +194,7 @@ struct harness {
     std::vector<numaHalf> halves;
 
     harness(const std::string& name, const json& initial_block,
-            const std::vector<std::vector<int>>& freqs = {local_freq}) :
+            const std::vector<std::vector<int>>& freqs = {local_freq}, size_t num_clocks = 1) :
         name(name), path("/updatable_config/" + name), halves(freqs.size()) {
         json cfg = base_config();
         cfg["updatable_config"][name] = initial_block;
@@ -197,7 +203,12 @@ struct harness {
             const std::string stage = stage_name(i);
             cfg[stage]["kotekan_stage"] = "bufferGains";
             cfg[stage]["updatable_config"]["gains"] = path;
-            cfg[stage]["metadata_source"] = stage + "_clock";
+            if (num_clocks == 1) {
+                cfg[stage]["metadata_source"] = clock_name(i, 0);
+            } else {
+                for (size_t c = 0; c < num_clocks; ++c)
+                    cfg[stage]["metadata_source"].push_back(clock_name(i, c));
+            }
             cfg[stage]["out_buf"] = stage + "_out";
         }
         config.update_config(cfg);
@@ -207,11 +218,14 @@ struct harness {
         pool = mfac.build_pools()["chord_pool"];
         for (size_t i = 0; i < freqs.size(); ++i) {
             const std::string stage = stage_name(i);
-            halves[i].clock = std::make_unique<Buffer>(1, 1, pool, stage + "_clock", "standard", 0,
-                                                       false, false, std::vector<int>{}, true);
-            halves[i].clock->register_producer("test");
+            for (size_t c = 0; c < num_clocks; ++c) {
+                halves[i].clocks.push_back(std::make_unique<Buffer>(1, 1, pool, clock_name(i, c),
+                                                                    "standard", 0, false, false,
+                                                                    std::vector<int>{}, true));
+                halves[i].clocks.back()->register_producer("test");
+                bc.add_buffer(clock_name(i, c), halves[i].clocks.back().get());
+            }
             halves[i].out = std::make_unique<gainStream>(pool, stage + "_out", freqs[i]);
-            bc.add_buffer(stage + "_clock", halves[i].clock.get());
             bc.add_buffer(stage + "_out", halves[i].out->buf.get());
         }
         for (size_t i = 0; i < freqs.size(); ++i)
@@ -220,6 +234,10 @@ struct harness {
 
     std::string stage_name(size_t i) const {
         return name + "_" + std::to_string(i);
+    }
+
+    std::string clock_name(size_t i, size_t c) const {
+        return stage_name(i) + "_clock" + (c == 0 ? "" : std::to_string(c));
     }
 
     gainStream& out(size_t i = 0) {
@@ -246,7 +264,8 @@ struct harness {
     ~harness() {
         for (auto& h : halves) {
             h.out->buf->send_shutdown_signal();
-            h.clock->send_shutdown_signal();
+            for (auto& clock : h.clocks)
+                clock->send_shutdown_signal();
             h.stage->stop();
         }
         for (auto& h : halves)
@@ -259,6 +278,18 @@ static const json default_block = {{"update_id", "initial"},
                                    {"start_time", 0.},
                                    {"freq_id", json::array()},
                                    {"gain", json::object()}};
+
+BOOST_AUTO_TEST_CASE(test_metadata_source_list) {
+    // One metadata source per frequency, as CHIME's voltage buffers: the frequencies are theirs,
+    // in list order
+    harness h("listed", default_block, {local_freq}, local_freq.size());
+    h.halves[0].start();
+    h.out().consume(unit_gains(), "initial");
+    h.out().wait_until_full();
+    BOOST_CHECK(h.post(update("u1", local_freq, labelled(local_freq))));
+    h.out().consume_until(1 + num_frames, unit_gains(), "initial");
+    h.out().consume(labelled(local_freq), "u1");
+}
 
 BOOST_AUTO_TEST_CASE(test_untimed_updates) {
     harness h("untimed", default_block);

@@ -65,8 +65,11 @@ bufferGains::bufferGains(Config& config, const std::string& unique_name,
     out_buf->require_frame_desc(
         gains_frame_desc(gains_lifetime_in_samples, num_local_freq, num_polarizations, num_dishes));
 
-    metadata_source = get_buffer("metadata_source");
-    metadata_source->register_consumer(unique_name);
+    metadata_sources = get_buffer_or_array("metadata_source");
+    if (metadata_sources.empty())
+        FATAL_ERROR("metadata_source must name at least one buffer");
+    for (Buffer* const metadata_source : metadata_sources)
+        metadata_source->register_consumer(unique_name);
 
     updates = std::make_unique<updateQueue<gainUpdate>>(
         config.get_default<uint32_t>(unique_name, "num_kept_updates", 5));
@@ -210,23 +213,38 @@ void bufferGains::main_thread() {
     const std::shared_ptr<const kotekan::GenericNDArray> frame_desc =
         out_buf->get_frame_desc<kotekan::GenericNDArray>();
 
-    // The first frame of metadata_source gives the frequencies and the FPGA sequence number of
-    // the first gains frame.
-    if (metadata_source->wait_for_full_frame(unique_name, 0) == nullptr)
-        return;
-    int64_t first_fpga_seq_num;
-    {
+    // The first frames of the metadata sources give the frequencies and the FPGA sequence number
+    // of the first gains frame.
+    std::vector<int> source_freq;
+    int64_t first_fpga_seq_num = 0;
+    for (Buffer* const metadata_source : metadata_sources) {
+        if (metadata_source->wait_for_full_frame(unique_name, 0) == nullptr)
+            return;
         const std::shared_ptr<const chordMetadata> clock_meta =
             get_chord_metadata(metadata_source, 0);
         if (!clock_meta->has_coarse_freq() || !clock_meta->has_fpga_seq_num())
             FATAL_ERROR("metadata_source {:s} needs coarse_freq and fpga_seq_num",
                         metadata_source->buffer_name);
-        first_fpga_seq_num = clock_meta->get_fpga_seq_num();
+        if (metadata_source == metadata_sources.front())
+            first_fpga_seq_num = clock_meta->get_fpga_seq_num();
+        else if (clock_meta->get_fpga_seq_num() != first_fpga_seq_num)
+            FATAL_ERROR("The metadata sources disagree on the first FPGA sequence number: {:s} "
+                        "starts at {:d}, {:s} at {:d}",
+                        metadata_sources.front()->buffer_name, first_fpga_seq_num,
+                        metadata_source->buffer_name, clock_meta->get_fpga_seq_num());
+        const std::vector<int> freq = clock_meta->get_coarse_freq();
+        source_freq.insert(source_freq.end(), freq.begin(), freq.end());
+        metadata_source->mark_frame_empty(unique_name, 0);
+        // Only the first frame is needed; stop being a consumer so that the producer does not
+        // wait for us on the frames after it.
+        metadata_source->unregister_consumer(unique_name);
+    }
+    {
         std::lock_guard<std::mutex> lock(mtx);
-        coarse_freq = clock_meta->get_coarse_freq();
+        coarse_freq = source_freq;
         if (coarse_freq.size() != size_t(num_local_freq))
-            FATAL_ERROR("metadata_source {:s} has {:d} frequencies, but num_local_freq is {:d}",
-                        metadata_source->buffer_name, coarse_freq.size(), num_local_freq);
+            FATAL_ERROR("The metadata sources have {:d} frequencies, but num_local_freq is {:d}",
+                        coarse_freq.size(), num_local_freq);
         // Only the initial block can be queued without its frequencies checked.
         for (const auto& queued : updates->get_all_updates()) {
             const int f = missing_frequency(*queued.second);
@@ -235,12 +253,8 @@ void bufferGains::main_thread() {
                             queued.second->update_id, f);
         }
     }
-    metadata_source->mark_frame_empty(unique_name, 0);
-    // Only the first frame is needed; stop being a consumer so that the producer does not
-    // wait for us on the frames after it.
-    metadata_source->unregister_consumer(unique_name);
-    INFO("Gains frames start at seq {:d}, with the frequencies of {:s}", first_fpga_seq_num,
-         metadata_source->buffer_name);
+    INFO("Gains frames start at seq {:d}, with the frequencies of {:s}{:s}", first_fpga_seq_num,
+         metadata_sources.front()->buffer_name, metadata_sources.size() > 1 ? " and others" : "");
 
     const Telescope& tel = Telescope::instance();
     // The update used for the previous frame, and the time it was looked up at.

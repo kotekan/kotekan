@@ -74,10 +74,12 @@ class updateQueue;
  * initial block of the config arrives through the same path at startup; a bad one stops kotekan.
  *
  * The frequency ids of this stage are the `coarse_freq` of the first frame of
- * @c metadata_source; the frames of @c out_buf carry them as `coarse_freq`.
+ * @c metadata_source, or of each of its buffers in turn if it is a list, as for CHIME's
+ * per-frequency voltage buffers; the frames of @c out_buf carry them as `coarse_freq`.
  *
  * @par Buffers
- * @buffer metadata_source  Any buffer with chordMetadata; only its first frame is read.
+ * @buffer metadata_source  Any buffer with chordMetadata, or a list of them whose first frames
+ *     start at the same FPGA sequence number; only the first frame of each is read.
  *     @buffer_metadata chordMetadata
  * @buffer out_buf  The gains, one frame per lifetime, elements in [P][D] order.
  *     @buffer_format NDArray float32 [1, num_local_freq, num_polarizations, num_dishes, 2]
@@ -132,7 +134,7 @@ private:
     int missing_frequency(const gainUpdate& update) const;
 
     Buffer* out_buf;
-    Buffer* metadata_source;
+    std::vector<Buffer*> metadata_sources;
     int num_local_freq;
     int num_polarizations;
     int num_dishes;
@@ -147,7 +149,7 @@ private:
     std::unique_ptr<updateQueue<gainUpdate>> updates;
 
     /// The frequency ids of this stage; empty until main_thread() reads them from
-    /// metadata_source.
+    /// metadata_sources.
     std::vector<int> coarse_freq;
     /// Guards coarse_freq.
     mutable std::mutex mtx;
