@@ -25,7 +25,8 @@ upchan_n2_num_times: {{ samples_per_data_set // U }}
 upchan_n2_schedule:
     upchan_factors: [{{ U }}]
     upchan_channel_ranges:
-        {{ U }}: [{{ upchan_n2_first_freq_id }}, {{ upchan_n2_first_freq_id + 16 * (upchan_n2_max_channel - upchan_n2_min_channel) }}]
+        # A string key: choco compares its render with the JSON kotekan runs
+        "{{ U }}": [{{ upchan_n2_first_freq_id }}, {{ upchan_n2_first_freq_id + 16 * (upchan_n2_max_channel - upchan_n2_min_channel) }}]
 
 upchan_n2_pool:
     kotekan_metadata_pool: chordMetadata
