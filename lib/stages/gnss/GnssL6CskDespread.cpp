@@ -13,6 +13,7 @@
 #include <chrono>    // for milliseconds
 #include <cmath>     // for floor, ceil, llround, log10, pow
 #include <cstring>   // for memcpy
+#include <ctime>     // for clock_gettime
 #include <functional>
 
 using kotekan::bufferContainer;
@@ -46,6 +47,12 @@ constexpr double GPS_EPOCH_UNIX = 315964800.0; // 1980-01-06 in unix seconds
 constexpr long long OUT_LAG = 8;
 constexpr long long OUT_WAIT = 64;
 const int PREAMBLE[4] = {0x1A, 0xCF, 0xFC, 0x1D};
+
+long long thread_cpu_ns() {
+    timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
 
 // A symbol's confidence from its peak's power over the mean of the other rotations (db) and the
 // code's mean signal power over the same noise (s): correlate's power at each rotation is
@@ -245,6 +252,7 @@ void GnssL6CskDespread::main_thread() {
         _workers.emplace_back(&GnssL6CskDespread::worker, this, w);
 
     frameID rec_id(_rec_buf);
+    auto t_log = std::chrono::steady_clock::now();
     while (!stop_thread) {
         const uint8_t* rec = _rec_buf->wait_for_full_frame(unique_name, rec_id);
         if (rec == nullptr)
@@ -253,6 +261,18 @@ void GnssL6CskDespread::main_thread() {
         _rec_buf->mark_frame_empty(unique_name, rec_id++);
         if (_out_d_buf)
             send_symbols();
+        const auto now = std::chrono::steady_clock::now();
+        if (now - t_log >= std::chrono::seconds(60)) {
+            const double s = std::chrono::duration<double>(now - t_log).count();
+            t_log = now;
+            const long long n = _n_timed.exchange(0);
+            const double per = n > 0 ? 1e-6 / (double)n : 0.0;
+            INFO("GnssL6CskDespread[{:s}]: workers' CPU {:.2f} cores; per symbol ({:d} in {:.0f} s) "
+                 "gather {:.3f} ms, adjoint {:.3f} ms, correlations {:.3f} ms, rest {:.3f} ms",
+                 unique_name, 1e-9 * (double)_cpu_batch.exchange(0) / s, n, s,
+                 (double)_cpu_gather.exchange(0) * per, (double)_cpu_adjoint.exchange(0) * per,
+                 (double)_cpu_corr.exchange(0) * per, (double)_cpu_rest.exchange(0) * per);
+        }
     }
     {
         std::lock_guard<std::mutex> lk(_q_m);
@@ -410,6 +430,7 @@ void GnssL6CskDespread::worker(int w) {
             b = _queues[(size_t)w].front();
             _queues[(size_t)w].pop_front();
         }
+        const long long t_batch = thread_cpu_ns();
         // Every worker takes every slot, and of each slot the symbols S with S % n_workers == w,
         // so one bright satellite is spread over all of them.
         for (int p = 0; p < _n_prn; ++p) {
@@ -438,6 +459,7 @@ void GnssL6CskDespread::worker(int w) {
             if (b->active[(size_t)p] && s.d >= 0)
                 despread(s, *b, p, z, scratch, wk);
         }
+        _cpu_batch += thread_cpu_ns() - t_batch;
     }
     fftwf_free(wk.in);
     fftwf_free(wk.out);
@@ -531,6 +553,7 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
             continue;
         const long long h0 = (long long)std::floor(n_s / _fft_len) - 1;
         const int n_hops = (int)((long long)std::ceil((n_e + lf) / _fft_len) + 1 - h0);
+        const long long t0 = thread_cpu_ns();
         int got = gather(h0, n_hops, scratch);
         for (int tries = 0; got > 0 && tries < 10 && !stop_thread; ++tries) {
             std::unique_lock<std::mutex> lk(_new_m);
@@ -543,6 +566,7 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
         std::vector<const cf*> ptr;
         for (auto& row : scratch)
             ptr.push_back(row.data());
+        const long long t1 = thread_cpu_ns();
         std::fill(z.begin(), z.end(), std::complex<double>(0.0, 0.0));
         _bank->hoprate_adjoint(wk.filt[(size_t)p], h0 * _fft_len, (double)arg, dop, n_hops, ptr,
                                chip_lo, z);
@@ -554,6 +578,7 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
         // A kept interleave puts code D on its parity and code E on the other.
         int nd[2], ne[2], gd[2], ge[2];
         double dd[2], de[2];
+        const long long t2 = thread_cpu_ns();
         const bool one_par = lock >= 0 && id % PARITY_CHECK != 0;
         int pd, pe;
         if (one_par) {
@@ -573,6 +598,11 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
             pe = de[0] >= de[1] ? 0 : 1;
         }
         Symbol sym{id, nd[pd], ne[pe], (float)dd[pd], (float)de[pe], one_par};
+        const long long t3 = thread_cpu_ns();
+        _cpu_gather += t1 - t0;
+        _cpu_adjoint += t2 - t1;
+        _cpu_corr += t3 - t2;
+        _n_timed++;
 
         std::lock_guard<std::mutex> lk(_m);
         if (s.cap) {
@@ -672,6 +702,7 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
                     anchor(s, st);
             }
         }
+        _cpu_rest += thread_cpu_ns() - t3;
     }
 }
 

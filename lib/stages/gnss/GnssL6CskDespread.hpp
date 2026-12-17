@@ -17,6 +17,7 @@
 #include "json.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <complex>
 #include <condition_variable>
@@ -216,6 +217,10 @@ private:
     std::condition_variable _q_cv;
     std::thread _chan_th;
     std::vector<std::thread> _workers;
+    // Workers' thread CPU, ns: every batch, and per despread symbol its gather, adjoint,
+    // correlations and the rest; logged each minute by main_thread.
+    std::atomic<long long> _cpu_batch{0}, _cpu_gather{0}, _cpu_adjoint{0}, _cpu_corr{0},
+        _cpu_rest{0}, _n_timed{0};
 };
 
 #endif // GNSS_L6_CSK_DESPREAD_HPP
