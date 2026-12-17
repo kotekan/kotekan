@@ -28,11 +28,11 @@ re-sync that file, or label it as a mirror.
 date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
-- `[quick]` a few hours of our own work: no sky, no node cycle: #266, #257, #256, #253, #252, #238, #234, #230, #222, #216, #211, #198, #171, #169, #152, #144, #120, #119.
-- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #245, #243, #242, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97, #56.
+- `[quick]` a few hours of our own work: no sky, no node cycle: #266, #257, #256, #253, #252, #230, #222, #216, #211, #198, #171, #169, #152, #144, #120, #119.
+- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #245, #243, #242, #234, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97, #56.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
 - `[cycle]` ships only with a node binary cycle: #225, #217, #187, #158, #156.
-- `[KV]` waits on a KV decision (the entry's **KV decides** line): #262, #251, #246, #228, #217, #215, #191, #184, #158, #151.
+- `[KV]` waits on a KV decision (the entry's **KV decides** line): #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
 - `[external]` waits on someone outside: Jim, hardware, upstream: #255, #236, #165, #120.
 - `[parked]` set aside by KV: #265, #250.
 
@@ -117,6 +117,9 @@ FAILED (No module named 'skyfield') -> filter DISABLED" on gps_l5 and glo_l3oc. 
 loaded the registry. The 01:31Z restart was clean. Why the import failed is not known.
 **Next:** add "block lookup FAILED" to the post-restart grep, next to CHAIN DIED; then find why the import failed.
 **Check:** no "block lookup FAILED" line after a broker restart.
+**12-17 detection, to land [tree, gnss-broker kv/buglist-fixes-1217 `95bbacd3746`]:** fleet_health's broker_start check reads
+every start in the log's tail (the newest start's failed chains make it bad; an earlier failed start shows as
+"earlier"), and the runbook's post-restart grep names the line. Open: why the import failed.
 
 ### #264 [offline] — fadr_abs jumps on 4.5% of GuoWang 2-s steps against the polled gauge (2026-12-17, dtv)
 **What [archive, dtv's 16-instance poll 12-17 11:31Z; memory chord-beammaps-dtv-20261210]:** fadr_abs (kv/fadr-abs
@@ -194,6 +197,9 @@ bffs's current list (12-16: a preview picked up elements 6 and 27, which the liv
 **Fix:** under --preview-dir read the block from OUTDIR (the live file); refuse a bffs list that flags more than N
 inputs.
 **Check:** a preview into an empty dir with --keep-bad-inputs has the live configs' block, byte for byte.
+**12-17 fixed, to land [tree, gnss-broker kv/buglist-fixes-1217 `6b0a9d71c1f`]:** --keep-bad-inputs takes the live config's
+block, also under --preview-dir, and stops with no live config; test_gen_fleet.py covers both. The all-bad
+case was already refused (BAD_INPUTS_OUTAGE_FRACTION 0.5). Close when landed.
 
 ### #252 [quick] — the bring-up script misreads recv1 twice and re-pins with no DTV handshake (2026-12-17, coord)
 **What [tree, gnss-broker main 2c701c79200]:** (1) `fleet_bringup.sh` step 5 loops while recv1's `/status` answers
@@ -206,6 +212,9 @@ builds/cycle-<id>/DTV_SAVED; fleet_bringup does not.
 **Fix:** wait for `"running": true` to go away; sort acq dirs by the name's timestamp; gate the re-pin on DTV_SAVED.
 **Check:** a dry run against an idle recv1 passes step 5; fleet_health names the newest acq_YYYYMMDD_HHMMSS after an old
 dir is touched.
+**12-17 fixed, to land [tree, gnss-broker kv/buglist-fixes-1217 `8603a0e65a2`]:** the recv1 stop-wait waits while `"running": true`; a
+re-pin needs a fresh `--dtv-saved FILE` (required while --repin-max > 0, 30-min wait, stops without it);
+check_recv1 takes the newest acquisition by name. Close when coord has landed it on main.
 
 ### #251 [KV] — an F-engine start cannot be folded until someone measures its pol_step by hand: since 12-17 01:14Z the lane relay sends no instrumental phase and DTV restores are unfolded (2026-12-17, thinking + dtv)
 **What [live 13:20Z and 13:37Z, tree]:** `fixtures/obs/lane_relay/current.json` inst_phase knots 0, why_none "the
@@ -259,10 +268,13 @@ every trk chain (01:41, 02:03, 07:53, 09:15, 10:59Z; 3.5-20 min each, ~69 min in
 out of the cp-fit history, not out of the clock solve the search state reads.
 **Next:** per transit, the consumers' JOINT-CLK adoptions and their code_resid_m against the arc losses.
 
-### #238 residual [quick] — the broker's frame0 anchor is a float64: 75 ns early on every chain (2026-12-17)
+### #238 residual [KV] — the broker's frame0 anchor is a float64: 75 ns early on every chain (2026-12-17)
 **Open:** the broker's utc0_sample0 is a float64, so the frame0 anchor is 75 ns early on every chain (3814.7 ns against
 the true 3890 ns; memory chord-sample-grid-gpst-20261204). It affects absolute timing only.
 **Closed 12-17:** the track-beam loop the entry was about was retired 12-09 (CHORD_BUGLIST_CLOSED.md).
+**12-17 [tree, guowang]:** not quick: utc0_sample0 is one float in the broker's context, used across deadreckon
+and fleetadr; carrying frame0 as integer ns plus a fraction touches every user and the replay digests. The 75 ns
+is common to every chain, so the receiver clock absorbs it. **KV decides:** carry it exactly, or won't-fix.
 
 ### #231 residual [offline] — CHUANGXIN 1-03 / 1-04 at 369.05 MHz: null them (2026-12-17)
 **Open:** null CX-1-03/04 at 369 MHz by DTV-side steering or a separate stage. #190 cannot do it: GnssN2Project covers
@@ -313,6 +325,8 @@ before adopting gps_l5's clock (03:41Z) [carried, coord]; 12-17's restart after 
 **Check:** a unit test (an expired set at start plus a newer file gives predictions within one 30-s check), or the next
 long-outage cold start; close on either. **Workaround until then:** after an outage longer than ~4 h, restart the broker
 once the `BRDC hourly merge` line has appeared, or wait 15 min.
+**12-17 test, to land [tree, gnss-broker kv/buglist-fixes-1217 `1cff2838e35`]:** test_skyscope's expired-first-sky case: the
+merge is parsed within one 30-s check; it fails with that check disabled. Close when landed.
 
 ### #211 [quick] — restart ORDER: a broker restart on a cold search throws the model-primary chains onto grating lobes; the rule is scripted, one gate is unbuilt (2026-10-19, measured, self-healing)
 **What:** on 10-19 a broker restart within minutes of an aggregator restart bootstrapped on a cold search, and every
@@ -436,6 +450,9 @@ noticed, and cx47 went out and back this week.
 **Fix:** the three scripts and the DTV watcher read config/gnss_fleet.py; a cycle guard or CI runs
 `test_fleet_hosts.py`.
 **Check:** `test_fleet_hosts.py` passes on main, and something runs it.
+**12-17 fixed, to land [tree, gnss-broker kv/buglist-fixes-1217 `8603a0e65a2`]:** fleet_bringup.sh, fleet_health.py and
+gw_frame0_sync.py read config/gnss_fleet.py; test_fleet_hosts.py passes (0 found). Left: cx40's fleet_health cron
+line passes its own --nodes, and dtv's watcher unit its own list; nothing runs the test in a cycle guard yet.
 
 ### #215 [KV] — a mask change still costs a regen and a node restart: a live REST element mask is the one direction left (2026-10-25, KV: "a weirdly large amount of processing")
 **What [tree, 12-17, review A]:** (a) inputs out for hardware reasons are a mask (config/gnss_bad_inputs.json,
@@ -620,6 +637,10 @@ so it has read none of their lines since. B's stand-in (TRK_STATE clock minus gp
 the search was healthy) found 0 latch minutes in 1507: 12-16 03:27-22:05Z p1/p50/p99 -0.296/-0.085/+0.041 chip, 12-17
 01:31-12:38Z -0.291/-0.091/+0.013. #260 (12-17 02:52Z) is a known non-latch. **Next:** retarget the detector at the
 `JOINT-CLK[trk]` lines against the search clock, run a week (two days done, 0 alarms), close.
+**12-17 [tree, archive]:** fixtures/obs/joint_latch_detect.py matches `JOINT-CLK[trk]` again, and its integrity
+pattern takes the `a-0` ages (it scored 27 of ~295 minutes without that); backup `.bak_20261217_trkregex`.
+02:18-15:18Z 12-17: 0 latches over 378 scored minutes, healthy d p50 -0.09/-0.10 chips. **Next:** rerun over the
+week's logs on ~12-24 and close; nothing runs it on a schedule.
 
 ### #155 [offline] — dTEC arcs die in transits of 1176-MHz emitters: the fleet ADR holds the arc while the victim band's residual is dark (2026-09-29)
 **What:** the tracking lock holds through transits since #142, but dTEC product arcs did not: on 09-29 only 39% of
@@ -674,6 +695,9 @@ dir; gnss-sky's unit is in no repo. The obs writers show NRestarts 3 each from t
 **KV decides:** a cx40 reboot test at a quiet hour, with Jim.
 **Check:** after the reboot: `loginctl show-user kvand -p Linger` = yes; every `gnss-*` unit active with NRestarts 0
 (the obs writers wait for their anchor and must not loop); no CHAIN DIED in broker.log at T+60 s.
+**12-17 [tree, gnss-broker kv/buglist-fixes-1217 `0d41e9bec73`]:** scripts/gnss/site/systemd/gnss-oddsat-pointing.service, the
+transient's command, WantedBy=gnss-stack.target; not installed (swapping the transient restarts the pointing
+writer). gnss-mirror-relay's [Install] waits on KV's MIRR decision.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
@@ -733,12 +757,15 @@ F-engine start (inst_phase_knots 0 on cx43, 13:00Z): #251. 1.35 ns rms per input
 **Closed 12-17:** the mechanism, one process-wide phase per element and channel (68b387067, 8fa418881, 670a4fa16,
 603125712) (CHORD_BUGLIST_CLOSED.md).
 
-### #234 residual [quick] — a chain with more live PRNs than telem rows drops rows (2026-12-17)
+### #234 residual [offline] — a chain with more live PRNs than telem rows drops rows (2026-12-17)
 **Open:** a chain whose live PRNs exceed its telem rows drops rows: gps_l5 (32 PRNs, 14 rows) did for ~20 min at the
 12-17 01:17Z boot (every node's gnss0/gnss1 gps_l5_telem_pack "more live PRNs than the 14 wire rows ... DROPPING PRN 29
 onwards" through window 1401+; none after the 01:40Z restart; cause not read). Fix: the generator refuses it (gps_l5
 32/14, glo_l2of/l2p 25/14, gps_l1ca and gal 32/20), or the boot despreads no more PRNs than rows.
 **Closed 12-17:** gw_1202, telem-rows 24 (26d4927c0fc) (CHORD_BUGLIST_CLOSED.md).
+**12-17 [tree, guowang]:** not a quick generator refusal: gps_l5 has 32 PRNs and 14 rows by design (about 10-14
+are up), and the pack drops only PRNs that were despread. Read why 32 were despread at the 01:17Z boot (no broker
+PRN map yet?) before choosing a fix.
 
 ### #228 [KV] — gw_1202 lanes are held for up to elem_dir_hold_s = 1500 s, a GNSS-sized hold on LEO satellites: held GuoWang lanes fill the lane budget (2026-11-06, KV: "hold off on the lane hold fix, please file as a todo")
 **What:** a slot whose row falls below elem_dir_coh_min keeps publishing its last coherent direction, steered with
