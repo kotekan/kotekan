@@ -3,7 +3,9 @@
 the written output. See docs/sphinx/dev/dev_integration_tests.rst.
 
 A test module defines `VARIANTS` or `variants(config)` for independent runs.
-For a comparison it defines `RUNS`, which all run before one check compares them.
+For a comparison it defines `RUNS`, which all run before one check compares them. A variant
+can also compare several runs: `compared_runs(variant)` returns their names, or None for a
+single run.
 A variant can also POST to kotekan's REST server while it runs: `posts(tel, config, variant)`
 returns a list of (delay, endpoint, payload), each posted `delay` seconds after the server
 answers. If the module defines `MEMORY_INTERVAL`, kotekan's
@@ -296,6 +298,9 @@ def report(args, label, check, check_args, out_dirs):
 def run_variant(args, test, variant):
     """Run and check one variant of a test; return whether it passed."""
     label = f"{args.tel} {args.test} {variant}"
+    names = test.compared_runs(variant) if hasattr(test, "compared_runs") else None
+    if names:
+        return run_compared(args, test, names, label)
     out_dir, var, config = prepare(args, test, variant)
     posts = (
         test.posts(args.tel, config, variant)
@@ -309,11 +314,12 @@ def run_variant(args, test, variant):
     return report(args, label, test.check, (out_dir, var, config), [out_dir])
 
 
-def run_compared(args, test):
-    """Run every run in `test.RUNS`, then check them together with `test.check(runs)`, where
-    `runs` maps each run name to its output directory, jinja variables and config."""
-    label = f"{args.tel} {args.test}"
-    runs = {name: prepare(args, test, name) for name in test.RUNS}
+def run_compared(args, test, names=None, label=None):
+    """Run every run in `names` (default `test.RUNS`), then check them together with
+    `test.check(runs)`, where `runs` maps each run name to its output directory, jinja
+    variables and config."""
+    label = label or f"{args.tel} {args.test}"
+    runs = {name: prepare(args, test, name) for name in names or test.RUNS}
     for name, (out_dir, var, config) in runs.items():
         if not run(args, f"{label} {name}", out_dir, var):
             return False
