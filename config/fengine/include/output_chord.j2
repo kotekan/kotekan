@@ -562,6 +562,16 @@ write_data:
         in_buf: host_bb_beam_ids_buffer
         file_name: bb_beam_ids
         create_single_file: false  # not time-major
+    write_bb_gains_record:
+        kotekan_stage: hdf5FileWrite
+        in_buf: host_bb_gains_record_buffer
+        file_name: bb_gains_record
+        create_single_file: false  # one frame per change of the gains
+    write_frb1_gains_record:
+        kotekan_stage: hdf5FileWrite
+        in_buf: host_frb1_gains_record_buffer
+        file_name: frb1_gains_record
+        create_single_file: false  # one frame per change of the gains
     write_bb_phase:
         kotekan_stage: hdf5FileWrite
         in_buf: host_bb_phase_buffer
