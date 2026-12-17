@@ -14,7 +14,7 @@ the live fleet). Added since: #54, #65, #93/GAP 3, #111, #116, #117, #118, #128.
 **2026-12-17 pass** (kv/chord-gnss `a5481bd3a`, gnss-broker `2c701c79200`; `~/gnss/builds/buglist_review_20261217/SUMMARY.md`):
 #158, #195, #198, #201, #205, #219, #225, #231, #232, #234, #245, #246, #248; parts of #119, #120, #144 residual, #155,
 #190, #191, #211, #215, #216, #223, #241; moot #226 residual, #227 residual, #233, #238, #239, #240, the R09 probe line;
-#218's identification under "Answered by measurement". After the pass (KV 12-17): #241; won't fix #181, #182, #232 residual; moot #169 residual; #245 residual (its check passes; the leak beside it is #268); #56 residual (on its spectra).
+#218's identification under "Answered by measurement". After the pass (KV 12-17): #241; won't fix #181, #182, #232 residual; moot #169 residual; #245 residual (its check passes; the leak beside it is #268); #56 residual (on its spectra); fixed and landed #252, #253, #222 (gnss-broker main 9a0a33b7c8f).
 
 ⚠️ **Three of those closed on a MEASUREMENT rather than a fix**, and their write-ups below carry
 the sensitivity as well as the result — #93 in particular is a *null*, and a null is only worth
@@ -27,6 +27,9 @@ that goes with it.
 
 | # | what it was | closed by | check |
 |---|---|---|---|
+| #252 | fleet_bringup's recv1 stop-wait stopped on an idle recv1 (12-17 01:29Z), fleet_health picked recv1's acq dir by mtime (a false ALERT), and the re-pin restarted every node with no DTV handshake | `8603a0e65a2` (gnss-broker main 9a0a33b7c8f, 12-17): wait while `"running": true`; newest acq by name; `--dtv-saved FILE` required while --repin-max > 0, 30-min wait, no re-pin without it | the next bring-up |
+| #253 | gen_fleet --keep-bad-inputs read the bad-input block from the preview dir, so a preview into an empty dir took bffs's list | `6b0a9d71c1f` (main 9a0a33b7c8f): the live config's block, also under --preview-dir; stops with no live config | test_gen_fleet.py (both cases) |
+| #222 | a cold start after a long outage parsed only expired BRDC and the sky never re-parsed for 15 min | `313f3774094` (12-12, a newer-file check every 30 s), covered by `1cff2838e35` (main 9a0a33b7c8f) | test_skyscope's expired-first-sky case; it fails with the newer-file check disabled |
 | #245 residual | J09's L6 check was never run | run 12-17 on the 12-16 and 12-17 nights (cx43 n2 + projmean, cal_1216/cal_1217; guowang's l6_track copy) | the covered projected L6 channels hold J09 at the second mode's level (median top 0.0003 per input vs 0.010-0.024 in November; coherence 0.02-0.52); the channels outside the generator's cover still leak J09: #268 |
 | #241 | the site's GuoWang beam-dump capture (scheduler, arm cron, catch-up) outlived the standalone system that replaced it | scheduler stopped 11-23; catch-up finished 11-24 (1438 GB, 107/108 windows, node raw deleted); KV 12-17: keep the gated cudaGnssBeamDump stage as a diagnostic | /tmp/gnss/beamdump empty on cx19 and cx43 (12-17); the stage's phase-origin caveat is under "Smaller, still true" |
 | #244 | our node configs rendered the stock template without production's vars (dtv.j2's detect-only bundle), so choco's /dtv_mask_enabled push stopped every node (crash loop 2026-11-25 02:09-02:13Z) | `cb4bc90a8` (choco_vars.py: render with choco's vars.yaml; bundle pathfinder-run1-day1-ef14658c), nodes restarted 03:27-03:35Z | all 8 in choco development; a POST of /dtv_mask_enabled true on each logs "DTV mask on", NRestarts 0. Never `choco maint off` our nodes (it returns them to nodes.yaml's normal and choco kills our kotekan): use `choco mode development` |

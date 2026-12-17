@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; opened #267 and #268. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222; opened #267 and #268. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -20,7 +20,7 @@ cycle-20261217c. The stack runs on cx40 since 12-15 17:34Z (broker 12160, gather
 (12-17 01:14:22Z), C01 -> RFIA1 (inputs 16/80 masked).
 
 **This copy is canonical;** gnss-broker's docs/CHORD_BUGLIST.md and _CLOSED stop at #244 (`3dde2ac7a5a`, 11-25) and
-are being replaced by a pointer (gnss-broker `6ff3d2878e9`, branch kv/buglist-pointer). **Check node-config claims against gnss-broker main:** kotekan's
+are a pointer since gnss-broker main `9a0a33b7c8f`. **Check node-config claims against gnss-broker main:** kotekan's
 config/gnss_fleet_chord.yaml is a 12-08 mirror (a review against it would keep #232 and #234 open). **KV decides:**
 re-sync that file, or label it as a mirror.
 
@@ -28,7 +28,7 @@ re-sync that file, or label it as a mirror.
 date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
-- `[quick]` a few hours of our own work: no sky, no node cycle: #267, #266, #257, #256, #253, #252, #230, #222, #216, #211, #198, #171, #152, #144, #120, #119.
+- `[quick]` a few hours of our own work: no sky, no node cycle: #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
 - `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
 - `[cycle]` ships only with a node binary cycle: #268, #225, #217, #187, #158, #156.
@@ -131,6 +131,7 @@ loaded the registry. The 01:31Z restart was clean. Why the import failed is not 
 **12-17 detection, to land [tree, gnss-broker kv/buglist-fixes-1217 `95bbacd3746`]:** fleet_health's broker_start check reads
 every start in the log's tail (the newest start's failed chains make it bad; an earlier failed start shows as
 "earlier"), and the runbook's post-restart grep names the line. Open: why the import failed.
+**12-17 landed:** gnss-broker main 9a0a33b7c8f; a manual run reads broker_start {"bad": false, "carried": true}.
 
 ### #264 [offline] — fadr_abs jumps on 4.5% of GuoWang 2-s steps against the polled gauge (2026-12-17, dtv)
 **What [archive, dtv's 16-instance poll 12-17 11:31Z; memory chord-beammaps-dtv-20261210]:** fadr_abs (kv/fadr-abs
@@ -198,34 +199,6 @@ recovers; the watcher restores only a GPU it sees 600..30000 frames after its st
 **Next:** the watcher runs setup + identify itself after a stale or unfolded restore (the fold itself is #251); retry the
 second trip; never save a tripped channel's state.
 **Check:** an F-engine start with no hand setup ends at 317/317 with 0 trips.
-
-### #253 [quick] — gen_fleet's bad-input block: a preview reads the preview dir, and a regen during an F-engine outage takes bffs's all-bad list (2026-12-16, coord)
-**What [tree, gen_fleet.py:781-791; carried, coord handoff 12-16]:** with `--check`/`--keep-bad-inputs` the block is
-read from the file at `out`, which is the preview dir under `--preview-dir`. An empty preview dir silently falls back to
-bffs's current list (12-16: a preview picked up elements 6 and 27, which the live configs do not carry). Without
-`--keep-bad-inputs` a regen takes bffs's list as it stands: it flagged every input during the 12-16/17 outage, and the
-12-16 20:05Z regen added input 71 (16 -> 17).
-**Fix:** under --preview-dir read the block from OUTDIR (the live file); refuse a bffs list that flags more than N
-inputs.
-**Check:** a preview into an empty dir with --keep-bad-inputs has the live configs' block, byte for byte.
-**12-17 fixed, to land [tree, gnss-broker kv/buglist-fixes-1217 `6b0a9d71c1f`]:** --keep-bad-inputs takes the live config's
-block, also under --preview-dir, and stops with no live config; test_gen_fleet.py covers both. The all-bad
-case was already refused (BAD_INPUTS_OUTAGE_FRACTION 0.5). Close when landed.
-
-### #252 [quick] — the bring-up script misreads recv1 twice and re-pins with no DTV handshake (2026-12-17, coord)
-**What [tree, gnss-broker main 2c701c79200]:** (1) `fleet_bringup.sh` step 5 loops while recv1's `/status` answers
-after `choco stop`, but an idle recv1 (maintenance, `{"running": false}`) always answers: the 12-17 bring-up died there
-at 01:29:20Z and the rest ran by hand (builds/cycle-20261217b/rest.sh). (2) `fleet_health.py:181` picks the newest
-acquisition by mtime; old dirs get touched (acq_20261101 at 02:01Z, acq_20261109 at 02:05Z), which raised a false recv1
-ALERT. (3) step 7's re-pin restarts all eight nodes with no wait for dtv's saves; on 12-17 the 3-min warning reached dtv
-after the restart began (01:40Z; roll saves covered it). The cycle go.sh scripts now wait for
-builds/cycle-<id>/DTV_SAVED; fleet_bringup does not.
-**Fix:** wait for `"running": true` to go away; sort acq dirs by the name's timestamp; gate the re-pin on DTV_SAVED.
-**Check:** a dry run against an idle recv1 passes step 5; fleet_health names the newest acq_YYYYMMDD_HHMMSS after an old
-dir is touched.
-**12-17 fixed, to land [tree, gnss-broker kv/buglist-fixes-1217 `8603a0e65a2`]:** the recv1 stop-wait waits while `"running": true`; a
-re-pin needs a fresh `--dtv-saved FILE` (required while --repin-max > 0, 30-min wait, stops without it);
-check_recv1 takes the newest acquisition by name. Close when coord has landed it on main.
 
 ### #251 [KV] — an F-engine start cannot be folded until someone measures its pol_step by hand: since 12-17 01:14Z the lane relay sends no instrumental phase and DTV restores are unfolded (2026-12-17, thinking + dtv)
 **What [live 13:20Z and 13:37Z, tree]:** `fixtures/obs/lane_relay/current.json` inst_phase knots 0, why_none "the
@@ -316,28 +289,6 @@ last-30-days set (e3302aabbdf, 12-16). The input is live: gnss-rail on cx40 writ
 Fold this into the oddsat alarm plan, which is planned but not built.
 **Status:** filed 11-07, not started. Orbits, numbers and channels: the GuoWang Full Build page
 (https://claude.ai/artifact/FKaSJgsCPb3HYuxg6DVEMR; sources in builds/gw1202/future/).
-
-### #222 [quick] — a broker cold start after a long outage predicts from an expired BRDC set and hints nothing for up to 15 min: the collapse guard cannot see a sky that was empty from the first parse (2026-10-30, live)
-**What:** the stack had been down 19 h. The broker started at 16:44:45Z and every chain parsed the cached
-BRDC files at 16:44:47, whose records were all more than 4 h from toe, so `brdc_predict` kept none: `ctx.pred`
-empty, no `narrowed search` line, `n_prn 0` on every chain in `/get_status`, and the aggregator logged "0/N
-PRNs hinted ... scanning NOTHING" on all three searches. The hourly merge landed at 16:45:12 ("BRDC hourly
-merge ... Store 0 -> 566 record(s)"), but the sky re-parses only every `_SKY_REFRESH_S` (900 s), and the
-early re-parse in `sky.py` fires only on a collapse below half of `peak_n` with `peak_n >= 4`. A sky that was
-empty from the first parse has `peak_n` 0, so it is never a collapse. A broker restart at 16:49:49Z after
-the merge gave 9-15 PRNs per chain and hints within 2 s.
-**Fixed in code, unconfirmed [tree, review A]:** 313f3774094 (12-12): brdc_predict re-parses when a cached file is newer
-than the parsed set (checked every 30 s) or when a BKG publication lands, so the 16:45:12 merge would now reach the sky
-within ~30 s; 482755ab638 (11-27) adds decoded-orbit and almanac hints where the BRDC is stale. Both are in 2c701c79200.
-No test covers an expired first sky, and there has been no cold start after a > 4 h stack outage since. 12-16 03:26Z (a
-broker start after a new F-engine start, so no clock-mod record to restore): sbas_l5, qzss_l5 and qzss_l6d/e waited 901 s
-before adopting gps_l5's clock (03:41Z) [carried, coord]; 12-17's restart after the 01:14Z start did not repeat it (SBAS
-131/133/135 fleet_present from 01:22Z) [archive, obs rows].
-**Check:** a unit test (an expired set at start plus a newer file gives predictions within one 30-s check), or the next
-long-outage cold start; close on either. **Workaround until then:** after an outage longer than ~4 h, restart the broker
-once the `BRDC hourly merge` line has appeared, or wait 15 min.
-**12-17 test, to land [tree, gnss-broker kv/buglist-fixes-1217 `1cff2838e35`]:** test_skyscope's expired-first-sky case: the
-merge is parsed within one 30-s check; it fails with that check disabled. Close when landed.
 
 ### #211 [quick] — restart ORDER: a broker restart on a cold search throws the model-primary chains onto grating lobes; the rule is scripted, one gate is unbuilt (2026-10-19, measured, self-healing)
 **What:** on 10-19 a broker restart within minutes of an aggregator restart bootstrapped on a cold search, and every
@@ -464,6 +415,9 @@ noticed, and cx47 went out and back this week.
 **12-17 fixed, to land [tree, gnss-broker kv/buglist-fixes-1217 `8603a0e65a2`]:** fleet_bringup.sh, fleet_health.py and
 gw_frame0_sync.py read config/gnss_fleet.py; test_fleet_hosts.py passes (0 found). Left: cx40's fleet_health cron
 line passes its own --nodes, and dtv's watcher unit its own list; nothing runs the test in a cycle guard yet.
+**12-17 landed:** gnss-broker main 9a0a33b7c8f (`8603a0e65a2`); cx40's fleet_health cron line no longer passes
+--nodes (coord). Left: dtv's watcher unit types its own --nodes, chord_gnss_node.yaml's bringup_order, and no
+cycle guard runs test_fleet_hosts.py.
 
 ### #215 [KV] — a mask change still costs a regen and a node restart: a live REST element mask is the one direction left (2026-10-25, KV: "a weirdly large amount of processing")
 **What [tree, 12-17, review A]:** (a) inputs out for hardware reasons are a mask (config/gnss_bad_inputs.json,
@@ -709,6 +663,7 @@ dir; gnss-sky's unit is in no repo. The obs writers show NRestarts 3 each from t
 **12-17 [tree, gnss-broker kv/buglist-fixes-1217 `0d41e9bec73`]:** scripts/gnss/site/systemd/gnss-oddsat-pointing.service, the
 transient's command, WantedBy=gnss-stack.target; not installed (swapping the transient restarts the pointing
 writer). gnss-mirror-relay's [Install] waits on KV's MIRR decision.
+**12-17 landed (not installed):** the unit file is on gnss-broker main 9a0a33b7c8f; installing it waits on KV.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
