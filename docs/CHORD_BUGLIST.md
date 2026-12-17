@@ -695,7 +695,10 @@ dir; gnss-sky's unit is in no repo. The obs writers show NRestarts 3 each from t
 **12-17 [tree, gnss-broker kv/buglist-fixes-1217 `0d41e9bec73`]:** scripts/gnss/site/systemd/gnss-oddsat-pointing.service, the
 transient's command, WantedBy=gnss-stack.target; not installed (swapping the transient restarts the pointing
 writer). gnss-mirror-relay's [Install] waits on KV's MIRR decision.
-**12-17 landed (not installed):** the unit file is on gnss-broker main 9a0a33b7c8f; installing it waits on KV.
+**12-17 installed (KV):** gnss-oddsat-pointing.service from gnss-broker main replaced the transient unit on cx40 at
+21:51Z, enabled under gnss-stack.target; it wrote chord_pointing.rnx (C58, R25) at 21:51:24Z. Left: the mirror relay's
+[Install] (KV's MIRR decision), cf06's crontab on pre-split script copies, gnss-sky's unit in no repo, and the reboot
+test with Jim.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
