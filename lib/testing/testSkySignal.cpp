@@ -9,7 +9,7 @@
 
 #include <algorithm> // for clamp, fill, find, max, min
 #include <array>     // for array
-#include <cmath>     // for abs, ceil, cos, exp, llround, log, rint, sin, sqrt, M_PI
+#include <cmath>     // for abs, ceil, cos, exp, llround, log, pow, rint, sin, sqrt, M_PI
 #include <complex>   // for complex, polar, operator*, operator+
 #include <cstddef>   // for ptrdiff_t, size_t
 #include <cstdint>   // for int64_t, uint64_t, int8_t
@@ -115,6 +115,29 @@ constexpr int wola_hop = wola_size / 2;
 // Pulses: the samples kept beyond the residual dispersion delays, for the tails of the band edges
 constexpr int pulse_margin = 2048;
 
+// A track: a non-empty list of [seq, n_x, n_y] with increasing seq on the unit sphere
+std::vector<std::array<double, 3>> parse_track(const nlohmann::json& list) {
+    std::vector<std::array<double, 3>> track;
+    for (const auto& point : list) {
+        track.push_back(
+            {point.at(0).get<double>(), point.at(1).get<double>(), point.at(2).get<double>()});
+        const auto& [seq, n_x, n_y] = track.back();
+        if (n_x * n_x + n_y * n_y > 1)
+            FATAL_ERROR_NON_OO("testSkySignal: track direction is not on the unit sphere");
+        if (track.size() > 1 && !(seq > track[track.size() - 2][0]))
+            FATAL_ERROR_NON_OO("testSkySignal: track samples must increase");
+    }
+    if (track.empty())
+        FATAL_ERROR_NON_OO("testSkySignal: empty track");
+    return track;
+}
+
+// Whether a line of `channel` emits, for the coarse channels `channels` (empty: all)
+bool emits(const std::vector<int>& channels, const int channel) {
+    return channels.empty()
+           || std::find(channels.begin(), channels.end(), channel) != channels.end();
+}
+
 // The frequency δ_k of bin k of `size` bins, in channel widths, in [-1/2, 1/2)
 double bin_frequency(const int k, const int size) {
     return double(k < size / 2 ? k : k - size) / size;
@@ -149,17 +172,22 @@ std::unique_ptr<std::complex<float>, decltype(&fftwf_free)> fft_buffer(const std
 }
 #endif
 
-// exp(-2πi δ_k Δν τ) for the bins k of `phases`, Δν = `channel_width`
+// exp(-2πi δ_k Δν τ) for the bins k of `phases`, Δν = `channel_width`: 16 interleaved
+// recurrences in each half, which vectorize
 void bin_delays(const double channel_width, const double delay,
                 std::vector<std::complex<float>>& phases) {
-    const int size = int(phases.size());
-    const std::complex<double> step = std::polar(1.0, -2 * M_PI * delay * channel_width / size);
-    std::complex<double> phase = 1;
-    for (int k = 0; k < size / 2; ++k, phase *= step)
-        phases[k] = std::complex<float>(phase);
-    phase = std::polar(1.0, M_PI * delay * channel_width);
-    for (int k = size / 2; k < size; ++k, phase *= step)
-        phases[k] = std::complex<float>(phase);
+    constexpr int stride = 16;
+    const int size = int(phases.size()), half = size / 2;
+    const double x = -2 * M_PI * delay * channel_width / size;
+    for (int k = 0; k < stride; ++k) {
+        phases[k] = std::polar(1.0, x * k);
+        phases[half + k] = std::polar(1.0, x * (k - half));
+    }
+    const std::complex<float> step(std::polar(1.0, x * stride));
+    for (int k = stride; k < half; ++k) {
+        phases[k] = phases[k - stride] * step;
+        phases[half + k] = phases[half + k - stride] * step;
+    }
 }
 
 } // namespace
@@ -169,9 +197,12 @@ struct testSkySignal::WolaScratch {
 #ifdef WITH_FFTW
     std::unique_ptr<std::complex<float>, decltype(&fftwf_free)> fft{nullptr, &fftwf_free};
 #endif
-    std::ptrdiff_t spectrum_freq = -1;         // the channel of `spectrum`
-    std::vector<std::complex<float>> spectrum; // [source][block][j][k]: H(δ_k + j) a
+    std::ptrdiff_t scale_freq = -1;            // the channel of `scale`
+    std::vector<float> scale;                  // [source][j][k]: sqrt(S)
+    std::vector<std::complex<float>> spectrum; // [field][j][k]: H(δ_k + j) sqrt(S) a
     std::vector<std::complex<float>> delay;    // [k]: exp(-2πi δ_k Δν τ_d)
+    std::vector<std::complex<float>> value;    // [k]: one field in one input
+    std::vector<bool> used;                    // [dish][P]: a source added to the sum
     std::vector<std::complex<float>> rows;     // [P][dish][row]
 #ifdef WITH_FFTW
     std::unique_ptr<std::complex<float>, decltype(&fftwf_free)> pulse_fft{nullptr, &fftwf_free};
@@ -207,17 +238,7 @@ testSkySignal::testSkySignal(const kotekan::Config& config, const std::string& u
         if (s.contains("track") == s.contains("direction"))
             FATAL_ERROR_NON_OO("testSkySignal: a source needs either `direction` or `track`");
         if (s.contains("track")) {
-            for (const auto& point : s.at("track")) {
-                src.track.push_back({point.at(0).get<double>(), point.at(1).get<double>(),
-                                     point.at(2).get<double>()});
-                const auto& [seq, n_x, n_y] = src.track.back();
-                if (n_x * n_x + n_y * n_y > 1)
-                    FATAL_ERROR_NON_OO("testSkySignal: track direction is not on the unit sphere");
-                if (src.track.size() > 1 && !(seq > src.track[src.track.size() - 2][0]))
-                    FATAL_ERROR_NON_OO("testSkySignal: track samples must increase");
-            }
-            if (src.track.empty())
-                FATAL_ERROR_NON_OO("testSkySignal: empty track");
+            src.track = parse_track(s.at("track"));
             if (noise_period != 0)
                 FATAL_ERROR_NON_OO("testSkySignal: a source with a track needs "
                                    "noise_period_frames: 0");
@@ -246,17 +267,71 @@ testSkySignal::testSkySignal(const kotekan::Config& config, const std::string& u
                                                             nlohmann::json::array())) {
         NoiseSource src;
         src.amplitude = s.at("snr").get<float>(); // scaled below
-        src.n_x = s.at("direction").at(0).get<double>();
-        src.n_y = s.at("direction").at(1).get<double>();
+        if (s.contains("track") == s.contains("direction"))
+            FATAL_ERROR_NON_OO("testSkySignal: a noise source needs either `direction` or "
+                               "`track`");
+        if (s.contains("track")) {
+            src.track = parse_track(s.at("track"));
+            src.n_x = src.track[0][1];
+            src.n_y = src.track[0][2];
+        } else {
+            src.n_x = s.at("direction").at(0).get<double>();
+            src.n_y = s.at("direction").at(1).get<double>();
+        }
         src.pol[0] = s.contains("pol") ? s.at("pol").at(0).get<float>() : 1.0f;
         src.pol[1] = s.contains("pol") ? s.at("pol").at(1).get<float>() : 1.0f;
+        src.pol_phase = s.contains("pol_phase") ? s.at("pol_phase").get<double>() : 0.0;
+        src.unpolarized = s.contains("unpolarized") && s.at("unpolarized").get<bool>();
         if (s.contains("active_inputs"))
             src.active = input_set(s.at("active_inputs"), num_polarizations, num_dishes);
+        if (s.contains("channels"))
+            src.channels = s.at("channels").get<std::vector<int>>();
+        src.flat = !s.contains("spectrum");
+        src.continuum[0] = 0;
+        src.continuum[1] = 1;
+        src.continuum[2] = 0;
+        if (!src.flat) {
+            const auto& spectrum = s.at("spectrum");
+            if (spectrum.contains("continuum"))
+                for (int i = 0; i < 3; ++i)
+                    src.continuum[i] = spectrum.at("continuum").at(i).get<double>();
+            if (spectrum.contains("lines"))
+                for (const auto& line : spectrum.at("lines"))
+                    src.lines.push_back({line.at(0).get<double>(), line.at(1).get<double>(),
+                                         line.at(2).get<double>()});
+            bool valid = src.continuum[0] >= 0 && src.continuum[1] > 0;
+            for (const auto& [power, centre, sigma] : src.lines)
+                valid = valid && power >= 0 && centre > 0 && sigma > 0;
+            if (!valid)
+                FATAL_ERROR_NON_OO("testSkySignal: a noise source spectrum needs non-negative "
+                                   "powers and positive frequencies and widths");
+        }
         if (!(src.amplitude >= 0))
             FATAL_ERROR_NON_OO("testSkySignal: noise source snr must not be negative");
         if (src.n_x * src.n_x + src.n_y * src.n_y > 1)
             FATAL_ERROR_NON_OO("testSkySignal: noise source direction is not on the unit sphere");
+        if (src.unpolarized && src.pol_phase != 0)
+            FATAL_ERROR_NON_OO("testSkySignal: an unpolarized noise source has no pol_phase");
         noise_sources.push_back(src);
+    }
+    if (noise_sources.size() >= (std::size_t(1) << 15))
+        FATAL_ERROR_NON_OO("testSkySignal: at most 32767 noise sources");
+    // Sources with the same direction and polarization share the delays of each input
+    for (std::size_t s = 0; s < noise_sources.size(); ++s) {
+        const NoiseSource& src = noise_sources[s];
+        auto group = noise_groups.begin();
+        for (; group != noise_groups.end(); ++group) {
+            const NoiseSource& other = noise_sources[group->front()];
+            if (src.n_x == other.n_x && src.n_y == other.n_y && src.track == other.track
+                && src.pol[0] == other.pol[0] && src.pol[1] == other.pol[1]
+                && src.pol_phase == other.pol_phase && src.unpolarized == other.unpolarized
+                && src.active == other.active)
+                break;
+        }
+        if (group == noise_groups.end())
+            noise_groups.push_back({s});
+        else
+            group->push_back(s);
     }
     if (!noise_sources.empty() && noise_period != 0)
         FATAL_ERROR_NON_OO("testSkySignal: noise sources need noise_period_frames: 0");
@@ -542,9 +617,8 @@ std::complex<float> testSkySignal::tone_coefficient(const Source& src, const std
     return std::complex<float>(value);
 }
 
-std::array<double, 2> testSkySignal::track_direction(const Source& src,
-                                                     const std::int64_t seq) const {
-    const auto& track = src.track;
+std::array<double, 2>
+testSkySignal::track_direction(const std::vector<std::array<double, 3>>& track, const double seq) {
     if (seq <= track.front()[0])
         return {track.front()[1], track.front()[2]};
     for (std::size_t i = 1; i < track.size(); ++i)
@@ -556,6 +630,17 @@ std::array<double, 2> testSkySignal::track_direction(const Source& src,
     return {track.back()[1], track.back()[2]};
 }
 
+double testSkySignal::noise_spectrum(const NoiseSource& src, const double nu) {
+    if (src.flat)
+        return 1;
+    double power = src.continuum[0] * std::pow(nu / src.continuum[1], src.continuum[2]);
+    for (const auto& [line_power, centre, sigma] : src.lines) {
+        const double u = (nu - centre) / sigma;
+        power += line_power * std::exp(-u * u / 2);
+    }
+    return power;
+}
+
 void testSkySignal::noise_source_rows(const std::ptrdiff_t f, const int d0, const int d1,
                                       const std::int64_t rel0, const int num_rows,
                                       WolaScratch& scratch) const {
@@ -563,78 +648,163 @@ void testSkySignal::noise_source_rows(const std::ptrdiff_t f, const int d0, cons
     const int num_lines = 2 * max_alias + 1;
     const std::int64_t first_block = floor_div(rel0 - wola_size, wola_hop) + 1;
     const int num_blocks = int(floor_div(rel0 + num_rows - 1, wola_hop) - first_block + 1);
+    const std::size_t num_sources = noise_sources.size();
+    bool any_emits = false;
+    for (const NoiseSource& src : noise_sources)
+        for (int j = -max_alias; j <= max_alias; ++j)
+            any_emits = any_emits || emits(src.channels, frequency_channels[f] + j);
+    if (!any_emits)
+        return;
 
-    // The amplitudes H(δ_k + j) a(f + j, k, b) of channel f, shared by all inputs
-    if (scratch.spectrum_freq != f) {
-        scratch.spectrum.resize(noise_sources.size() * num_blocks * num_lines * wola_size);
-        for (std::size_t s = 0; s < noise_sources.size(); ++s)
-            for (int b = 0; b < num_blocks; ++b)
-                for (int j = -max_alias; j <= max_alias; ++j) {
-                    // A hash of (source, block, line)
-                    const std::uint64_t key = (std::uint64_t(s) << 56)
-                                              ^ (std::uint64_t(first_block + b) << 20)
-                                              ^ std::uint64_t(frequency_channels[f] + j + 2);
-                    const std::uint64_t line_hash =
-                        splitmix64(key ^ splitmix64(seed * 0x9e3779b97f4a7c15ULL + 1));
-                    std::complex<float>* const spectrum =
-                        &scratch.spectrum[((s * num_blocks + b) * num_lines + j + max_alias)
-                                          * wola_size];
-                    const float* const response = &wola_response[(j + max_alias) * wola_size];
-                    for (int k = 0; k < wola_size; ++k) {
-                        const std::uint64_t hash = splitmix64(line_hash + k);
-                        spectrum[k] =
-                            (noise_sources[s].amplitude * response[k] * rayleigh[hash >> 48])
-                            * phasor[(hash >> 32) & 0xffff];
-                    }
+    // sqrt(S) of each source with a spectrum, per line and bin of channel f
+    if (scratch.scale_freq != f) {
+        scratch.scale.resize(num_sources * num_lines * wola_size);
+        for (std::size_t s = 0; s < num_sources; ++s) {
+            if (noise_sources[s].flat)
+                continue;
+            for (int j = -max_alias; j <= max_alias; ++j)
+                for (int k = 0; k < wola_size; ++k) {
+                    const double nu =
+                        freq0
+                        + (frequency_channels[f] + j + bin_frequency(k, wola_size)) * channel_width;
+                    scratch.scale[(s * num_lines + j + max_alias) * wola_size + k] =
+                        float(std::sqrt(noise_spectrum(noise_sources[s], nu)));
                 }
-        scratch.spectrum_freq = f;
+        }
+        scratch.scale_freq = f;
     }
 
-    std::complex<float>* const fft = scratch.fft.get();
-    for (std::size_t s = 0; s < noise_sources.size(); ++s) {
-        const NoiseSource& src = noise_sources[s];
-        const double n_z = std::sqrt(1 - src.n_x * src.n_x - src.n_y * src.n_y);
-        for (int d = d0; d < d1; ++d) {
-            float weight[2] = {0, 0};
-            for (int p = 0; p < num_polarizations; ++p)
-                weight[p] = input_on(src.active, p, d) ? src.pol[p] : 0.0f;
-            if (weight[0] == 0 && weight[1] == 0)
-                continue;
-            const double delay =
-                -zone_sign * (src.n_x * pos_x[d] + src.n_y * pos_y[d] + n_z * pos_z[d]) / c0;
-            // exp(-2πi ν_{f+j}(δ_k) τ) = line[j] delay[k]
-            std::complex<float> line[5];
-            for (int j = -max_alias; j <= max_alias; ++j)
-                line[j + max_alias] = std::polar(
-                    1.0, -2 * M_PI * delay * (freq0 + (frequency_channels[f] + j) * channel_width));
-            bin_delays(channel_width, delay, scratch.delay);
+    // Per block, the sum over sources of the spectra of each input [dish - d0][P][k], then its
+    // inverse FFT
+    std::complex<float>* const sums = scratch.fft.get();
+    for (int b = 0; b < num_blocks; ++b) {
+        const std::int64_t block = first_block + b;
+        std::fill(sums, sums + std::ptrdiff_t(d1 - d0) * 2 * wola_size, 0.0f);
+        scratch.used.assign(2 * (d1 - d0), false);
+        for (const std::vector<std::size_t>& group : noise_groups) {
+            const NoiseSource& first = noise_sources[group.front()];
+            const int num_fields = first.unpolarized ? 2 : 1;
 
-            for (int b = 0; b < num_blocks; ++b) {
-                const std::complex<float>* const spectrum =
-                    &scratch.spectrum[(s * num_blocks + b) * num_lines * wola_size];
-                for (int k = 0; k < wola_size; ++k) {
-                    std::complex<float> value = 0;
-                    for (int j = 0; j < num_lines; ++j)
-                        value += line[j] * spectrum[j * wola_size + k];
-                    fft[k] = scratch.delay[k] * value;
-                }
-                fftwf_execute_dft(wola_plan, reinterpret_cast<fftwf_complex*>(fft),
-                                  reinterpret_cast<fftwf_complex*>(fft));
-                // Window and add the samples of [rel0, rel0 + num_rows)
-                const std::int64_t start = (first_block + b) * wola_hop;
-                const int n0 = int(std::max<std::int64_t>(start, rel0) - start);
-                const int n1 =
-                    int(std::min<std::int64_t>(start + wola_size, rel0 + num_rows) - start);
-                for (int p = 0; p < num_polarizations; ++p) {
-                    if (weight[p] == 0)
+            // The amplitudes Σ_s H(δ_k + j) sqrt(S_s) a_s(f + j, k, b) of the sources of the
+            // group, per field and line, shared by all inputs
+            bool line_on[5] = {false, false, false, false, false};
+            for (const std::size_t s : group) {
+                const NoiseSource& src = noise_sources[s];
+                for (int j = -max_alias; j <= max_alias; ++j) {
+                    const int channel = frequency_channels[f] + j;
+                    if (!emits(src.channels, channel))
                         continue;
-                    std::complex<float>* const rows =
-                        &scratch.rows[(std::ptrdiff_t(p) * (d1 - d0) + d - d0) * num_rows];
-                    for (int n = n0; n < n1; ++n)
-                        rows[start - rel0 + n] += (weight[p] * wola_window[n]) * fft[n];
+                    const float* const response = &wola_response[(j + max_alias) * wola_size];
+                    const float* const scale =
+                        src.flat ? nullptr
+                                 : &scratch.scale[(s * num_lines + j + max_alias) * wola_size];
+                    for (int field = 0; field < num_fields; ++field) {
+                        std::complex<float>* const spectrum =
+                            &scratch.spectrum[(field * num_lines + j + max_alias) * wola_size];
+                        if (!line_on[j + max_alias])
+                            std::fill(spectrum, spectrum + wola_size, 0.0f);
+                        // A hash of (source, field, block, line)
+                        const std::uint64_t key =
+                            (std::uint64_t(s & 0xff) << 56) ^ (std::uint64_t(s >> 8) << 48)
+                            ^ (std::uint64_t(field) << 55) ^ (std::uint64_t(block) << 20)
+                            ^ std::uint64_t(channel + 2);
+                        const std::uint64_t line_hash =
+                            splitmix64(key ^ splitmix64(seed * 0x9e3779b97f4a7c15ULL + 1));
+                        for (int k = 0; k < wola_size; ++k) {
+                            const std::uint64_t hash = splitmix64(line_hash + k);
+                            float amplitude = src.amplitude * response[k];
+                            if (scale)
+                                amplitude *= scale[k];
+                            spectrum[k] +=
+                                (amplitude * rayleigh[hash >> 48]) * phasor[(hash >> 32) & 0xffff];
+                        }
+                    }
+                    line_on[j + max_alias] = true;
+                }
+            }
+            int lines[5], num_on = 0;
+            for (int j = 0; j < num_lines; ++j)
+                if (line_on[j])
+                    lines[num_on++] = j;
+            if (num_on == 0)
+                continue;
+
+            // The direction at the block centre
+            std::array<double, 2> direction = {first.n_x, first.n_y};
+            if (!first.track.empty())
+                direction = track_direction(first.track, first_fpga_seq_num + block * wola_hop
+                                                             + 0.5 * wola_size);
+            const auto [n_x, n_y] = direction;
+            const double n_z = std::sqrt(1 - n_x * n_x - n_y * n_y);
+            // z_s makes pol_phase the phase on the sky
+            const std::complex<float> weight1(
+                std::polar(double(first.pol[1]), zone_sign * first.pol_phase));
+
+            for (int d = d0; d < d1; ++d) {
+                std::complex<float> weight[2] = {0, 0};
+                for (int p = 0; p < num_polarizations; ++p)
+                    if (input_on(first.active, p, d))
+                        weight[p] = p == 0 ? std::complex<float>(first.pol[0]) : weight1;
+                if (weight[0] == 0.0f && weight[1] == 0.0f)
+                    continue;
+                const double delay =
+                    -zone_sign * (n_x * pos_x[d] + n_y * pos_y[d] + n_z * pos_z[d]) / c0;
+                // exp(-2πi ν_{f+j}(δ_k) τ) = line[j] delay[k]
+                std::complex<float> line[5];
+                for (int j = -max_alias; j <= max_alias; ++j)
+                    line[j + max_alias] = std::polar(
+                        1.0,
+                        -2 * M_PI * delay * (freq0 + (frequency_channels[f] + j) * channel_width));
+                bin_delays(channel_width, delay, scratch.delay);
+
+                // One field in both polarizations, or one per polarization
+                for (int field = 0; field < num_fields; ++field) {
+                    const std::complex<float>* const spectrum =
+                        &scratch.spectrum[field * num_lines * wola_size];
+                    std::complex<float>* const value = scratch.value.data();
+                    for (int i = 0; i < num_on; ++i) {
+                        const std::complex<float> phase = line[lines[i]];
+                        const std::complex<float>* const amplitude =
+                            &spectrum[lines[i] * wola_size];
+                        if (i == 0)
+                            for (int k = 0; k < wola_size; ++k)
+                                value[k] = phase * amplitude[k];
+                        else
+                            for (int k = 0; k < wola_size; ++k)
+                                value[k] += phase * amplitude[k];
+                    }
+                    for (int k = 0; k < wola_size; ++k)
+                        value[k] *= scratch.delay[k];
+                    for (int p = 0; p < num_polarizations; ++p) {
+                        if (weight[p] == 0.0f || (first.unpolarized && p != field))
+                            continue;
+                        std::complex<float>* const sum =
+                            &sums[(std::ptrdiff_t(d - d0) * 2 + p) * wola_size];
+                        for (int k = 0; k < wola_size; ++k)
+                            sum[k] += weight[p] * scratch.value[k];
+                        scratch.used[2 * (d - d0) + p] = true;
+                    }
                 }
             }
         }
+
+        // Inverse FFT, window and add the samples of [rel0, rel0 + num_rows)
+        const std::int64_t start = block * wola_hop;
+        const int n0 = int(std::max<std::int64_t>(start, rel0) - start);
+        const int n1 = int(std::min<std::int64_t>(start + wola_size, rel0 + num_rows) - start);
+        for (int d = d0; d < d1; ++d)
+            for (int p = 0; p < num_polarizations; ++p) {
+                if (!scratch.used[2 * (d - d0) + p])
+                    continue;
+                std::complex<float>* const fft =
+                    &sums[(std::ptrdiff_t(d - d0) * 2 + p) * wola_size];
+                fftwf_execute_dft(wola_plan, reinterpret_cast<fftwf_complex*>(fft),
+                                  reinterpret_cast<fftwf_complex*>(fft));
+                std::complex<float>* const rows =
+                    &scratch.rows[(std::ptrdiff_t(p) * (d1 - d0) + d - d0) * num_rows];
+                for (int n = n0; n < n1; ++n)
+                    rows[start - rel0 + n] += wola_window[n] * fft[n];
+            }
     }
 #else
     (void)f, (void)d0, (void)d1, (void)rel0, (void)num_rows, (void)scratch;
@@ -667,9 +837,7 @@ void testSkySignal::pulse_rows(const std::ptrdiff_t f, const int d0, const int d
             const std::int64_t reach = std::int64_t(std::ceil(4 * pulse.fwhm));
             for (int j = -max_alias; j <= max_alias; ++j) {
                 const int channel = frequency_channels[f] + j;
-                if (!pulse.channels.empty()
-                    && std::find(pulse.channels.begin(), pulse.channels.end(), channel)
-                           == pulse.channels.end())
+                if (!emits(pulse.channels, channel))
                     continue;
                 const double nu_c = freq0 + channel * channel_width;
                 const double delay = dispersion_delay(pulse, nu_c);
@@ -801,8 +969,8 @@ void testSkySignal::fill(kotekan::int4x2_swapped_withoffset_t* const frame,
     std::vector<std::array<double, 2>> track_begin(num_sources), track_end(num_sources);
     for (std::ptrdiff_t s = 0; s < num_sources; ++s)
         if (!sources[s].track.empty()) {
-            track_begin[s] = track_direction(sources[s], frame_seq);
-            track_end[s] = track_direction(sources[s], frame_seq + num_times);
+            track_begin[s] = track_direction(sources[s].track, frame_seq);
+            track_end[s] = track_direction(sources[s].track, frame_seq + num_times);
         }
 
     // The noise filter's history: the white noise of the samples before t_begin
@@ -826,9 +994,11 @@ void testSkySignal::fill(kotekan::int4x2_swapped_withoffset_t* const frame,
             scratch.rows.resize(std::size_t(num_polarizations) * block_size * num_rows);
         if (!noise_sources.empty()) {
 #ifdef WITH_FFTW
-            scratch.fft = fft_buffer(wola_size);
+            scratch.fft = fft_buffer(std::size_t(block_size) * 2 * wola_size);
 #endif
+            scratch.spectrum.resize(2 * (2 * max_alias + 1) * wola_size);
             scratch.delay.resize(wola_size);
+            scratch.value.resize(wola_size);
         }
         if (!pulses.empty()) {
 #ifdef WITH_FFTW

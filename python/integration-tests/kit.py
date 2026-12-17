@@ -6,6 +6,7 @@ samples with their FPGA sequence numbers.
 """
 
 import ast
+import functools
 import glob
 import math
 import operator
@@ -1362,53 +1363,133 @@ def cirs_position(config, direction, seq, site=None):
 WOLA_SIZE = 4096  # the block size of testSkySignal's noise sources
 
 
-def wola_frequencies():
-    """The frequencies δ_k of the bins of a noise source block, in channel widths, in
-    [-1/2, 1/2)."""
-    k = np.arange(WOLA_SIZE)
-    return np.where(k < WOLA_SIZE // 2, k, k - WOLA_SIZE) / WOLA_SIZE
+def wola_frequencies(size=WOLA_SIZE):
+    """The frequencies δ_k of the `size` bins of a noise source block (default: as generated),
+    in channel widths, in [-1/2, 1/2)."""
+    k = np.arange(size)
+    return np.where(k < size // 2, k, k - size) / size
 
 
-def source_visibility(config, source, dishes=None, lag=0):
+def noise_spectrum(source, nu):
+    """The relative power S(ν) of noise source `source` at the sky frequencies `nu` (Hz), as
+    lib/testing/testSkySignal.hpp computes it: S_0 (ν/ν_0)^α + Σ_l S_l exp(-(ν - ν_l)²/(2σ_l²))
+    from its `spectrum`, or 1 without one."""
+    nu = np.asarray(nu, dtype=float)
+    spectrum = source.get("spectrum")
+    if spectrum is None:
+        return np.ones_like(nu)
+    s0, nu0, alpha = spectrum.get("continuum", [0.0, 1.0, 0.0])
+    power = s0 * (nu / nu0) ** alpha
+    for s, centre, sigma in spectrum.get("lines", []):
+        power = power + s * np.exp(-((nu - centre) ** 2) / (2 * sigma**2))
+    return power
+
+
+def source_direction(source, seq=None):
+    """The direction [n_x, n_y] of a source: its `direction`, or along its `track` at FPGA
+    sample `seq`."""
+    if "track" in source:
+        require(seq is not None, "a tracked source needs the sample of its direction")
+        return track_direction(source["track"], seq)
+    return source["direction"]
+
+
+@functools.lru_cache(maxsize=None)
+def line_responses(num_chan, num_taps, window, bins):
+    """H(δ_k + j) [5, bins] of the F-engine channel shape for the lines |j| <= 2 on the bins
+    of `wola_frequencies(bins)`."""
+    shape = fengine_prototype(num_chan, num_taps, window), num_chan
+    delta = wola_frequencies(bins)
+    return np.array([fengine_response(shape, delta + j) for j in range(-2, 3)])
+
+
+def source_visibility(config, source, dishes=None, lag=0, seq=None, bins=WOLA_SIZE):
     """The covariance E[x_a[t] x_b[t + lag]*] [F, P, D', P, D'] of noise source `source` (an
     entry of `noise_sources`) between all inputs of the dishes `dishes` (default: all), as
     lib/testing/testSkySignal.hpp generates it:
 
-        2 snr σ² w_pa w_pb Σ_k Σ_j H(δ_k + j)² exp(-2πi ν_{f+j}(δ_k) (τ_a - τ_b) - 2πi δ_k lag)
-            / Σ_k Σ_j H(δ_k + j)²
+        2 snr σ² w_pa conj(w_pb) Σ_k Σ_j H(δ_k + j)² S(ν_{f+j}(δ_k))
+            exp(-2πi ν_{f+j}(δ_k) (τ_a - τ_b) - 2πi δ_k lag) / Σ_k Σ_j H(δ_k + j)²
 
     over the bins δ_k of a block and the lines |j| <= 2 (only j = 0 and H = 1 without the
-    channel shape), with σ = `noise_rms` and τ_d from `geometric_delay`. The overlap-add window changes
-    this by less than 3e-6 for lags up to 3. Missing dishes and inputs that are not active get
-    0. The receiver noise is not included."""
+    channel shape) that emit (`channels`), with σ = `noise_rms`, S from `noise_spectrum`, τ_d
+    from `geometric_delay` for the direction at `seq` (`source_direction`), w_0 = pol[0] and
+    w_1 = pol[1] exp(i z pol_phase) (z = `zone_sign`). `unpolarized` sources have no
+    cross-polarization. The overlap-add window changes this by less than 3e-6 for lags up to
+    3. `bins` < WOLA_SIZE sums groups of WOLA_SIZE / `bins` bins at their power-weighted
+    frequency (exact to second order in the phase across a group). Missing dishes and inputs
+    that are not active get 0. The receiver noise is not included."""
     gen = config["generate_voltage"]
     shape = fengine_shape(config)
     channels = np.array(value(config, "frequency_channels"))
     pos, exists = dish_positions(config)
     dishes = np.arange(len(exists)) if dishes is None else np.asarray(dishes)
     delay = geometric_delay(
-        config, direction_vector(source["direction"]), pos[dishes]
+        config, direction_vector(source_direction(source, seq)), pos[dishes]
     )  # [D']
     delta = wola_frequencies()
     lines = range(-2, 3) if shape else [0]
     if shape is None:
         response = np.ones((1, WOLA_SIZE))
     else:
-        response = np.array([fengine_response(shape, delta + j) for j in lines])
+        response = line_responses(
+            value(config, "num_samples_per_frame"),
+            gen["fengine_num_taps"],
+            gen.get("fengine_window", "hamming"),
+            WOLA_SIZE,
+        )
     weight = response.astype(np.float32).astype(float) ** 2  # [J, K]
     power = (response**2).sum()
-    weight = weight * np.exp(-2j * np.pi * delta * lag)
+    group = WOLA_SIZE // bins
     vis = np.zeros((len(channels), len(dishes), len(dishes)), complex)
     for f, chan in enumerate(channels):
+        line_channels = chan + np.array(list(lines))
+        listed = np.isin(line_channels, source.get("channels", line_channels))
+        if not listed.any():
+            continue
         nu = np.array([sky_frequency(config, chan + j, delta) for j in lines])  # [J, K]
-        phase = np.exp(-2j * np.pi * nu[:, :, None] * delay).reshape(-1, len(dishes))
-        vis[f] = (phase * weight.reshape(-1, 1)).T @ phase.conj()
-    pol = np.array(source.get("pol", [1, 1]), dtype=float)
+        w = weight * noise_spectrum(source, np.abs(nu)) * listed[:, None]
+        # Groups of bins at their power-weighted frequency
+        w_g = w.reshape(len(w), bins, group).sum(axis=2)
+        d_g = (w * delta).reshape(len(w), bins, group).sum(axis=2)
+        d_mean = delta.reshape(bins, group).mean(axis=1)
+        d_g = np.where(w_g > 0, d_g / np.where(w_g > 0, w_g, 1), d_mean)
+        nu_g = np.array(
+            [sky_frequency(config, chan + j, d_g[i]) for i, j in enumerate(lines)]
+        )
+        w_g = w_g * np.exp(-2j * np.pi * d_g * lag)
+        phase = np.exp(-2j * np.pi * nu_g[:, :, None] * delay).reshape(-1, len(dishes))
+        vis[f] = (phase * w_g.reshape(-1, 1)).T @ phase.conj()
+    pol = np.array(source.get("pol", [1, 1]), dtype=complex)
+    pol[1] *= np.exp(1j * zone_sign(config) * source.get("pol_phase", 0))
     on = exists[dishes] & active_inputs(config, gen.get("active_inputs"))[:, dishes]
     on &= active_inputs(config, source.get("active_inputs"))[:, dishes]
     w = pol[:, None] * on  # [P, D']
     vis *= 2 * source["snr"] * gen["noise_rms"] ** 2 / power
-    return vis[:, None, :, None, :] * w[None, :, :, None, None] * w[None, None, None]
+    vis = (
+        vis[:, None, :, None, :]
+        * w[None, :, :, None, None]
+        * w.conj()[None, None, None]
+    )
+    if source.get("unpolarized", False):
+        P = len(pol)
+        vis *= np.eye(P)[None, :, None, :, None]
+    return vis
+
+
+def sky_visibility(config, sources, dishes=None, seq=None, bins=WOLA_SIZE):
+    """The zero-lag covariance [F, P, D', P, D'] of the noise sources `sources`
+    (`source_visibility`) plus the receiver noise 2 σ² of every input that has it."""
+    gen = config["generate_voltage"]
+    channels = value(config, "frequency_channels")
+    pos, exists = dish_positions(config)
+    dishes = np.arange(len(exists)) if dishes is None else np.asarray(dishes)
+    vis = sum(source_visibility(config, s, dishes, seq=seq, bins=bins) for s in sources)
+    on = exists[dishes] & active_inputs(config, gen.get("active_inputs"))[:, dishes]
+    noise = np.diag(2 * gen["noise_rms"] ** 2 * on.ravel().astype(float))
+    P = on.shape[0]
+    D = len(dishes)
+    return vis + np.broadcast_to(noise.reshape(P, D, P, D), (len(channels), P, D, P, D))
 
 
 # The dispersion constant of basebandApiManager (lib/core/basebandApiManager.hpp), in

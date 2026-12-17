@@ -607,4 +607,110 @@ BOOST_AUTO_TEST_CASE(sky_pulse_blocks) {
         BOOST_CHECK(std::abs(sum_t[f] / sum[f] - expected) < 100);
     }
 }
+
+namespace {
+constexpr int sky_num_times = 4096, sky_num_frames = 8;
+const std::vector<int> sky_channels = {100, 300};
+
+// The voltages [frame][T][F][P][D=1] of one dish at the origin with `noise_sources`, receiver
+// noise of 1 LSB and no channel shape (the channel width is 195312.5 Hz)
+std::vector<std::complex<double>> sky_voltages(const json& noise_sources, const int zone) {
+    json data = json::parse(default_tel_config_str);
+    data["adc_frequency"] = 1024 * 195312.5;
+    data["num_samples_per_frame"] = 1024;
+    data["noise_rms"] = 1.0;
+    data["noise_period_frames"] = 0;
+    data["noise_sources"] = noise_sources;
+    auto& tel = data["telescope"];
+    tel["nyquist_zone"] = zone;
+    tel["dish_separation_x_m"] = 6.3;
+    tel["dish_separation_y_m"] = 8.5;
+    tel["dish_inputs"].push_back({{"dish_idx", 0},
+                                  {"grid_x_idx", 0},
+                                  {"grid_y_idx", 0},
+                                  {"type", "ArrayDish"},
+                                  {"feed_pos_disp_m", {0., 0., 0.}}});
+    Config config;
+    config.update_config(data);
+    testSkySignal sky(config, "/", sky_num_times, sky_channels, 2, 1);
+    const std::size_t frame_size = sky_num_times * sky_channels.size() * 2;
+    std::vector<kotekan::int4x2_swapped_withoffset_t> frame(frame_size);
+    std::vector<std::complex<double>> voltage;
+    for (int n = 0; n < sky_num_frames; ++n) {
+        sky.fill(frame.data(), n * sky_num_times, 0, sky_num_times, false);
+        for (const auto v : frame)
+            voltage.push_back(voltage_value(v));
+    }
+    return voltage;
+}
+
+// E[x_a[t + lag] conj(x_b[t])] of channel slot f, polarizations a and b
+std::complex<double> sky_correlation(const std::vector<std::complex<double>>& voltage, const int f,
+                                     const int a, const int b, const int lag) {
+    const std::size_t row = sky_channels.size() * 2, num_rows = voltage.size() / row;
+    std::complex<double> sum = 0;
+    for (std::size_t t = 0; t + lag < num_rows; ++t)
+        sum += voltage[(t + lag) * row + 2 * f + a] * std::conj(voltage[t * row + 2 * f + b]);
+    return sum / double(num_rows - lag);
+}
+} // namespace
+
+// Noise sources follow their spectrum, unpolarized ones have no cross-polarization, `pol_phase`
+// is the phase on the sky in either zone, and a constant track is the fixed direction.
+BOOST_AUTO_TEST_CASE(sky_noise_spectrum) {
+    // Rounding to integers adds 1/12 per component
+    const double floor = 2 * (1.0 + 1.0 / 12);
+
+    // A power law S_0 (ν / ν_0)^-2 with ν_0 at channel 300, and in channel 300 an unpolarized
+    // line at δ = 0.2 of width 0.05 channel widths (correlation exp(2πi δ m - 2π² σ² m²) at lag m)
+    const double width = 195312.5;
+    const json spectral =
+        json::array({{{"snr", 0.25},
+                      {"direction", {0.0, 0.0}},
+                      {"spectrum", {{"continuum", {1.0, 300 * width, -2.0}}}},
+                      {"channels", {100, 300}}},
+                     {{"snr", 4.0},
+                      {"direction", {0.0, 0.0}},
+                      {"spectrum", {{"lines", {{1.0, 300.2 * width, 0.05 * width}}}}},
+                      {"channels", {300}},
+                      {"unpolarized", true}}});
+    const auto voltage = sky_voltages(spectral, 1);
+    const double p100 = sky_correlation(voltage, 0, 0, 0, 0).real() - floor;
+    const double p300 = sky_correlation(voltage, 1, 0, 0, 0).real() - floor;
+    // Channel 100 holds 9 times the continuum; channel 300 also the line, whose mean over the
+    // channel is sqrt(2π) σ
+    const double continuum = 2 * 0.25, line = 2 * 4.0 * std::sqrt(2 * M_PI) * 0.05;
+    BOOST_TEST_MESSAGE(fmt::format("channel 100 {:.4f}, channel 300 {:.4f}", p100, p300));
+    BOOST_CHECK_CLOSE(p100, 9 * continuum, 5);
+    BOOST_CHECK_CLOSE(p300, continuum + line, 5);
+    // The line in the lag-1 correlation of channel 300 (the continuum is nearly white there)
+    const std::complex<double> r1 = sky_correlation(voltage, 1, 1, 1, 1);
+    const std::complex<double> expected =
+        line * std::polar(std::exp(-2 * M_PI * M_PI * 0.05 * 0.05), 2 * M_PI * 0.2);
+    BOOST_TEST_MESSAGE(fmt::format("lag 1: ({:.4f}, {:.4f}), expected ({:.4f}, {:.4f})", r1.real(),
+                                   r1.imag(), expected.real(), expected.imag()));
+    BOOST_CHECK(std::abs(r1 - expected) < 0.05 * std::abs(expected));
+    // The unpolarized line adds nothing to the cross-polarization, the continuum all of it
+    const std::complex<double> cross = sky_correlation(voltage, 1, 0, 1, 0);
+    BOOST_TEST_MESSAGE(fmt::format("channel 300 X conj(Y) ({:.4f}, {:.4f}), expected {:.4f}",
+                                   cross.real(), cross.imag(), continuum));
+    BOOST_CHECK(std::abs(cross - continuum) < 0.1 * line);
+
+    for (const int zone : {1, 2}) {
+        const json polarized = json::array(
+            {{{"snr", 2.0}, {"direction", {0.0, 0.0}}, {"pol", {1.0, 0.5}}, {"pol_phase", 0.7}}});
+        const auto pol = sky_voltages(polarized, zone);
+        // E[x_0 conj(x_1)] = 2 snr w_0 w_1 exp(-i z_s pol_phase)
+        const std::complex<double> c01 = sky_correlation(pol, 0, 0, 1, 0);
+        BOOST_TEST_MESSAGE(
+            fmt::format("zone {:d}: X conj(Y) ({:.4f}, {:.4f})", zone, c01.real(), c01.imag()));
+        BOOST_CHECK(std::abs(c01 - std::polar(2.0, (zone == 1 ? -0.7 : 0.7))) < 0.05 * 2);
+    }
+
+    // A constant track is the fixed direction
+    const json fixed = json::array({{{"snr", 1.0}, {"direction", {0.3, -0.2}}}});
+    const json tracked =
+        json::array({{{"snr", 1.0}, {"track", {{0, 0.3, -0.2}, {1e9, 0.3, -0.2}}}}});
+    BOOST_CHECK(sky_voltages(fixed, 1) == sky_voltages(tracked, 1));
+}
 #endif

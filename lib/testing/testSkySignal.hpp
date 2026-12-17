@@ -220,6 +220,18 @@ private:
  * gives the covariance between inputs. Noise sources and tracks need `noise_period_frames: 0`;
  * noise sources need FFTW.
  *
+ * A noise source's `spectrum` multiplies `E|a|^2` in each bin by the relative power
+ *
+ *     S(ν) = S_0 (ν / ν_0)^α + Σ_l S_l exp(-(ν - ν_l)^2 / (2 σ_l^2))
+ *
+ * at its sky frequency (default `S = 1`). With `unpolarized` the two polarizations carry
+ * independent fields of equal power (times `w_p^2`); otherwise one field, times `w_0` and `w_1
+ * exp(i z_s pol_phase)`, so that `pol_phase` is the phase of polarization 1 on the sky. A
+ * source with `track` moves as a drifting tone does; its direction is taken at the centre of
+ * each block. `channels` restricts the lines that emit, as for tones. The sources are summed per
+ * input before the inverse FFT of each block, and the spectra of sources with the same
+ * direction and polarization before their delays are applied.
+ *
  * **Pulses.** A pulse is complex Gaussian sky noise like a noise source, modulated in time and
  * dispersed. Each line `c = f + j` emits white noise `x_c(s)`, a hash of (pulse, line, FPGA
  * sample), times `sqrt(I(s - s_p))` with the Gaussian intensity `I(u) = exp(-4 ln 2 (u /
@@ -254,8 +266,12 @@ private:
  *                            on), optional `active_inputs` (as below; default: all inputs) and
  *                            optional `channels` (coarse channels; default: all)
  * @conf noise_sources        List of objects, each with `snr` (power relative to the receiver
- *                            noise), `direction` ([n_x, n_y]), optional `pol` ([w_0, w_1],
- *                            default [1, 1]) and optional `active_inputs`. Default: none.
+ *                            noise), `direction` ([n_x, n_y]) or `track` (as for `sources`),
+ *                            optional `pol` ([w_0, w_1], default [1, 1]), optional `pol_phase`
+ *                            (radians, default 0), optional `unpolarized` (bool, default
+ *                            false), optional `spectrum` ({`continuum`: [S_0, ν_0 (Hz), α],
+ *                            `lines`: list of [S_l, ν_l (Hz), σ_l (Hz)]}, each optional),
+ *                            optional `active_inputs` and optional `channels`. Default: none.
  * @conf pulses               List of objects, each with `snr` (peak power relative to the
  *                            receiver noise), `direction` ([n_x, n_y]), `peak_seq` (FPGA
  *                            sample of the peak at `reference_frequency`), `fwhm_samples`
@@ -294,8 +310,15 @@ public:
     struct NoiseSource {
         float amplitude; // of the line amplitudes a per component
         double n_x, n_y;
+        std::vector<std::array<double, 3>> track; // [seq, n_x, n_y]; empty: fixed direction
         float pol[2];
-        std::vector<bool> active; // [P][D]; empty: all inputs
+        double pol_phase;
+        bool unpolarized;
+        std::vector<bool> active;                 // [P][D]; empty: all inputs
+        std::vector<int> channels;                // the lines that emit; empty: all
+        bool flat;                                // no spectrum: S = 1
+        double continuum[3];                      // S_0, ν_0, α
+        std::vector<std::array<double, 3>> lines; // S_l, ν_l, σ_l
     };
 
     struct Pulse {
@@ -354,8 +377,12 @@ private:
     std::complex<float> tone_coefficient(const Source& src, std::ptrdiff_t f, int p, int d,
                                          double n_x, double n_y) const;
 
-    // The direction of a tracked source at FPGA sample `seq`
-    std::array<double, 2> track_direction(const Source& src, std::int64_t seq) const;
+    // The direction along `track` at FPGA sample `seq`
+    static std::array<double, 2> track_direction(const std::vector<std::array<double, 3>>& track,
+                                                 double seq);
+
+    // The relative power S(ν) of noise source `src` at sky frequency `nu`
+    static double noise_spectrum(const NoiseSource& src, double nu);
 
     // The noise sources in channel f and dishes [d0, d1) for `num_rows` samples from `rel0`
     // (relative to first_fpga_seq_num), into `scratch.rows` [P][d - d0][row]
@@ -390,6 +417,8 @@ private:
     std::vector<Source> sources;
     std::vector<std::complex<float>> geometry; // [source][F][P][D]; 0 for tracked sources
     std::vector<NoiseSource> noise_sources;
+    // The noise sources with the same direction and polarization
+    std::vector<std::vector<std::size_t>> noise_groups;
     // For noise sources: H(δ_k + j) [j][k] and the window w[n]
     std::vector<float> wola_response;
     std::vector<float> wola_window;
