@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222; opened #267, #268 and #269. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222, #192 residual; opened #267, #268 and #269. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -997,33 +997,6 @@ quiet bins 10-20 min apart, 6-9 dB over 10-29, x3-10 in a boresight transit). Wh
   fill those cells at their own levels (same suspect).
 Analysis and products: builds/beam_taua_1029/out/{envelope,night2night,early_oct}/ and RESULTS.md; scripts
 scratch_kv/cubefix/pedestal_variability.py, pedestal_lowenv.py.
-
-### #192 residual [quick] — refine_peak_cuda ignores the NH overlay: ~30% of GPS L5 and B3I search detections refine on
-noise, ~9% land more than 1 chip off (2026-11-21; measured 12-17)
-**What [tree a37cf16ae; archive, cx40 aggregator.log 5.1 h; bench]:** refine_peak passes nh_phase to
-hoprate_stream_into; refine_peak_cuda's GnssCudaDespread::Spec has no overlay. Both scan 14 phases (±1.64 chips) over
-391 hops (2.0 ms), which spans two NH20 chip edges: in 5 of 20 alignments the signs alternate and the overlay-blind
-amplitude is ~-60 dB, in 10 of 20 one flip costs a random share. Affected: GPS_L5_Q (gps_search, gps_l5_search) and
-BDS_B3I (bds_b3i_search). Not E5a/B2a: their CS100 is not in the bank, so both refines are blind there alike (a
-separate gap). On sky (569k gps_search, 18k bds_b3i detections): 30% fall in the near-null class; at snr >= 400 that
-class has rms 0.85 chip and 26% beyond 1 chip, against 0.073 rms and 0% for windows with no NH edge; over all
-gps_search detections 14.9% beyond 0.5 chip and 9.4% beyond 1 chip (no-edge windows 0.1% / 0%); bds_b3i (C58) 24.6%
-beyond 0.5 chip. No bias (mean and median within ±0.04 chip). Bench (numpy re-implementation, 2500 trials): rms 0.61
-blind against 0.078 aware at snr 1000. The refined phase feeds cp0/cp_at_ref: the clock solve's median absorbs most of
-it, but the nh_lift capture seeds and C58's B3I tracker take single detections, outside the DLL's ±0.5-chip pull-in.
-Scripts and data: `~/gnss/builds/refine_nh_192_1217/`.
-**Fix (~20 lines, untested):** an nh_phase argument to refine_peak_cuda that sets `sp.nav[k] = bank.overlay_sign(P0 + k,
-nh_phase)` (P0 as hoprate_stream_into computes it); pass `(_n_nh > 1) ? best_nh : -1` at GnssChannelizedSearch.cpp:806;
-e2e `--cuda-refine` gates against the NH-aware CPU refine. It ships with an aggregator rebuild and restart (cx40), not a
-node cycle.
-**12-17 fixed, to ship (KV: both commits, to coord now) [tree, bench]:** kotekan kv/refine-nh-192 2795c9a0d (the GPU
-refine signs each period; the fused despread kernel, reached only through despread_batch, now applies nav/csk) and
-042dd4608 (both refines at gnss::period_label(), not best_nh: the acquire trades nh against whole-period lag, and at
-best_nh the overlay sat d periods off). e2e at production settings, all 20 alignments (cf05's idle L40S): GPU = CPU
-40/40 clean, 59/60 and 57/60 at SNR ~1900/~500, none more than 0.5 chip off. Close after the aggregator restart and
-the on-sky check.
-**Check:** e2e `--cuda-refine --noise` on a GPU node; on sky the near-null class's beyond-1-chip share falls to the
-no-edge windows' level (`resid.py`).
 
 ### #157 [offline] — `test_buffer_peek` fails its `peeks_won > 0` check under ThreadSanitizer (flaky under slowdown; found 2026-09-30)
 - **What:** under TSan's slowdown the worker thread wins every iteration, so `BOOST_CHECK(peeks_won > 0)`
