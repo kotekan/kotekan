@@ -857,7 +857,7 @@ not run yet.
 then match it against that week's cycles and site work.
 **Check:** the step dated to one change.
 
-### #259 — since the 12-16 F-engine start: the E6 projected residual is up 33% on every node and cx19's control 4x, neither explained (2026-12-17, thinking)
+### #259 — the E6 projected residual is up 33% on every node since the 12-17 F-engine start, and cx19's control 4x since the 12-16 start, neither explained (2026-12-17, thinking)
 **What [archive, matched sidereal pairs; cf06 /var/tmp/kvand-deproj/figs_1217n; memory chord-l5-wide-blips-20261216]:**
 projected, 12-16 -> 12-17: E6 1276-1295 MHz 0.77 -> 1.02 Jy, all 7 nodes alike; L5, skirt, GW 1199-1206, E5b, L2, B3I
 within ±13%. cx19's control has read ~4x higher across the whole band since 12-16 (reference floor 1.25x), the same on
