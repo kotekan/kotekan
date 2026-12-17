@@ -291,6 +291,22 @@ BOOST_AUTO_TEST_CASE(eigen_masked_subspace_fills_masked_diagonal) {
     BOOST_CHECK_LT(r.stats.rms, 1e-3);
 }
 
+BOOST_AUTO_TEST_CASE(eigen_masked_subspace_requires_nonzero_weight) {
+    std::mt19937 rng(eigen_subspace_seed);
+    EigenMaskedSubspaceSolver<cfloat> solver;
+    const auto A = test_matrix();
+    auto W = test_mask();
+    W *= 0.0f;
+    BOOST_CHECK_THROW(decompose(solver, A, W, rng), std::invalid_argument);
+
+    // Fractional weights can leave no entry equal to one.
+    W = test_mask();
+    W *= 0.75f;
+    const auto r = decompose(solver, A, W, rng);
+    BOOST_CHECK(r.stats.converged);
+    BOOST_CHECK_CLOSE(r.evals[num_ev - 1], 4.0f * num_elements, 1e-2);
+}
+
 // Inputs whose rows and columns are masked out drop out of the decomposition: the
 // eigenvectors are zero there and the eigenvalues are those of the remaining inputs.
 // Inputs 3 and 7 are four apart, so the two sources stay exactly orthogonal over the
@@ -832,6 +848,53 @@ BOOST_AUTO_TEST_CASE(sky_masked_fill_is_self_consistent) {
             scale += std::norm(VL(i, l));
         }
     BOOST_CHECK_LT(std::sqrt(residual_norm / scale), 1e-3);
+}
+
+// The data in the masked entries never reaches the decomposition: replacing it, here
+// with loud noise on the excluded inputs and the diagonal bands, leaves the result the
+// same to the last bit. This is what masks out a loud excluded input or the
+// autocorrelation excess.
+BOOST_AUTO_TEST_CASE(sky_masked_data_is_ignored) {
+    std::mt19937 rng(7);
+    const auto A = sky_matrix({{100, 30, 10, 3}, 0.1f, sky_excluded}, rng);
+    const auto W = sky_mask();
+    DynamicHermitian<cfloat> B = A;
+    std::normal_distribution<float> gauss(0.0f, 10.0f);
+    for (size_t j = 0; j < sky_elements; j++)
+        for (size_t i = 0; i <= j; i++)
+            if (W(i, j) == 0.0f)
+                B(i, j) = cfloat(gauss(rng), i == j ? 0.0f : gauss(rng));
+    check_identical(sky_solve(A, W), sky_solve(B, W));
+}
+
+// Each eigenvector's phase is fixed by the first input the mask keeps. With the first
+// inputs excluded, their elements are rounding noise and cannot fix it, and the
+// eigenvectors from two different starting subspaces still agree.
+BOOST_AUTO_TEST_CASE(sky_phase_reference_skips_excluded_inputs) {
+    const std::vector<size_t> excluded = {0, 1};
+    const size_t reference = 2;
+    std::mt19937 rng(8);
+    const auto A = sky_matrix({{100, 30, 10, 3}, 0.1f, excluded}, rng);
+    DynamicHermitian<float> W;
+    fill_mask(W, sky_elements, excluded, {}, sky_bands, 0);
+
+    const auto a = sky_solve(A, W);
+    std::mt19937 other_rng(eigen_subspace_seed + 1);
+    EigenMaskedSubspaceSolver<cfloat> solver;
+    solver.solve(A, W, sky_num_ev, sky_tol_eval, sky_tol_evec, sky_max_iterations, sky_num_ev_conv,
+                 sky_krylov, sky_subspace, other_rng);
+    const auto& b = solver.evecs();
+
+    for (size_t l = 0; l < sky_num_ev; l++) {
+        for (const auto& V : {a.evecs, b}) {
+            BOOST_CHECK_GT(V(reference, l).real(), 0.0f);
+            BOOST_CHECK_SMALL(V(reference, l).imag(), 1e-6f);
+        }
+        float diff = 0.0f;
+        for (size_t i = 0; i < sky_elements; i++)
+            diff += std::norm(a.evecs(i, l) - b(i, l));
+        BOOST_CHECK_LT(std::sqrt(diff), 1e-2f);
+    }
 }
 
 // The products, the refill and the residual are split over blaze's threads, and the

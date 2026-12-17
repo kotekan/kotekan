@@ -1,7 +1,7 @@
 #ifndef KOTEKAN_LOGGING_H
 #define KOTEKAN_LOGGING_H
 
-#include "errors.h" // for _global_log_level  // IWYU pragma: keep
+#include "errors.h" // for get_global_log_level()  // IWYU pragma: keep
 
 #include "fmt.hpp" // for fmt, basic_string_view, FMT_STRING, format_args, make_format_args
 
@@ -121,12 +121,12 @@ inline void report_log_event(const logLevel level, const char* const file, const
     } while (0)
 #define DEBUG_NON_OO(m, ...)                                                                       \
     do {                                                                                           \
-        if (_global_log_level > 3)                                                                 \
+        if (get_global_log_level() > 3)                                                            \
             kotekan::kotekanLogging::internal_logging(LOG_DEBUG, "", fmt(m), ##__VA_ARGS__);       \
     } while (0)
 #define DEBUG2_NON_OO(m, ...)                                                                      \
     do {                                                                                           \
-        if (_global_log_level > 4)                                                                 \
+        if (get_global_log_level() > 4)                                                            \
             kotekan::kotekanLogging::internal_logging(LOG_DEBUG, "", fmt(m), ##__VA_ARGS__);       \
     } while (0)
 #else // !DEBUGGING
@@ -191,7 +191,7 @@ inline void report_log_event(const logLevel level, const char* const file, const
     } while (0)
 #define ERROR_NON_OO(m, ...)                                                                       \
     do {                                                                                           \
-        if (_global_log_level > 0)                                                                 \
+        if (get_global_log_level() > 0)                                                            \
             kotekan::kotekanLogging::internal_logging(LOG_ERR, "", fmt(m), ##__VA_ARGS__);         \
         KTK_REPORT_ERROR(m, ##__VA_ARGS__);                                                        \
     } while (0)
@@ -206,7 +206,7 @@ inline void report_log_event(const logLevel level, const char* const file, const
     } while (0)
 #define WARN_NON_OO(m, ...)                                                                        \
     do {                                                                                           \
-        if (_global_log_level > 1)                                                                 \
+        if (get_global_log_level() > 1)                                                            \
             kotekan::kotekanLogging::internal_logging(LOG_WARNING, "", fmt(m), ##__VA_ARGS__);     \
         KTK_REPORT_WARNING(m, ##__VA_ARGS__);                                                      \
     } while (0)
@@ -220,7 +220,7 @@ inline void report_log_event(const logLevel level, const char* const file, const
     } while (0)
 #define INFO_NON_OO(m, ...)                                                                        \
     do {                                                                                           \
-        if (_global_log_level > 2)                                                                 \
+        if (get_global_log_level() > 2)                                                            \
             kotekan::kotekanLogging::internal_logging(LOG_INFO, "", fmt(m), ##__VA_ARGS__);        \
     } while (0)
 

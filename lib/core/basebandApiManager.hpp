@@ -13,10 +13,12 @@
 
 #include "json.hpp" // for json
 
-#include <map>      // for map, map<>::iterator
-#include <math.h>   // for M_PI
-#include <mutex>    // for mutex
-#include <stdint.h> // for uint32_t, int64_t, uint64_t
+#include <functional> // for function
+#include <map>        // for map, map<>::iterator
+#include <math.h>     // for M_PI
+#include <mutex>      // for mutex
+#include <stdint.h>   // for uint32_t, int64_t, uint64_t
+#include <vector>     // for vector
 
 
 namespace kotekan {
@@ -53,11 +55,12 @@ public:
     static basebandApiManager& instance();
 
     /**
-     * @brief Registers this class with the REST server, creating the
-     *        ``/baseband`` end point
+     * @brief Register the GET and POST handlers for ``/baseband``.
      * @param rest_server The server to register with.
+     * @param is_running Refuse triggers with 503 while this returns false.
+     *                   Omit only if the telescope is always available.
      */
-    void register_with_server(restServer* rest_server);
+    void register_with_server(restServer* rest_server, std::function<bool()> is_running = {});
 
     /**
      * @brief The call back function for GET requests to `/baseband[?event_id=<event_id>]`
@@ -125,7 +128,8 @@ public:
      *
      * The request MUST be a JSON dictionary, with the following elements:
      *   - event_id : int
-     *     Unique identifier of the event
+     *     Unique identifier of the event. `BasebandWriter` names an event's files by it
+     *     alone and appends to a file that exists, so a repeated identifier mixes two dumps.
      *   - start_unix_seconds : integer
      *     Whole part of the start time of the dump (seconds since Unix
      *     epoch) at the reference frequency channel
@@ -152,8 +156,7 @@ public:
      *   - length_fpga : int
      *     Length of the dump in FPGA time
      *
-     * @note This function is never called directly, but as a callback
-     * registered with the `restServer`.
+     * @pre The pipeline is running and its telescope is available.
      *
      * @param conn The connection instance to send results to
      * @param request JSON dictionary with the request data
@@ -161,12 +164,16 @@ public:
     void handle_request_callback(connectionInstance& conn, nlohmann::json& request);
 
     /**
-     * @brief Register a readout stage for specified frequency
+     * @brief Register the frequencies of a readout stage
      *
-     * @return a shared_ptr to the mutex used to guard access to the baseband
-     * dump currently in progress.
+     * The frequencies are registered together, so a request queues a dump for
+     * all of them or for none.
+     *
+     * @param freq_ids the frequencies the stage reads out
+     * @return the readout manager of each of `freq_ids`, in the same order
      */
-    basebandReadoutManager& register_readout_stage(const uint32_t freq_id);
+    std::vector<basebandReadoutManager*>
+    register_readout_stage(const std::vector<uint32_t>& freq_ids);
 
 private:
     /// Constructor, not used directly
@@ -200,7 +207,8 @@ private:
     };
 
     /// Utility function that adjusts the trigger times given for the reference
-    /// frequency to those for the frequency `freq_id`
+    /// frequency to those for the frequency `freq_id`, which can be above or
+    /// below the reference
     static basebandSlice translate_trigger(int64_t fpga_time0, int64_t fpga_width, const double dm,
                                            const double dm_error, const uint32_t freq_id,
                                            const double ref_freq_hz = L1_REFERERENCE_FREQ);
@@ -214,7 +222,7 @@ private:
     class basebandReadoutRegistry {
     public:
         using iterator = std::map<uint32_t, basebandReadoutManager>::iterator;
-        /// Hold the returned lock while iterating with `begin`/`end`, so that
+        /// Hold the returned lock while using `begin`/`end` or `operator[]`, so that
         /// stages registering concurrently cannot modify the map mid-traversal.
         std::unique_lock<std::mutex> lock();
         iterator begin() noexcept;

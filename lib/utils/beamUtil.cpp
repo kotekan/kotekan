@@ -18,8 +18,9 @@ std::string format_as(const FixedBBBeam& b) {
 }
 
 std::string format_as(const TrackingBBBeam& b) {
-    return fmt::format("TrackingBBBeam(id: {:d}, ra_cirs_deg: {:f}, dec_cirs_deg: {:f})", b.id,
-                       b.ra_cirs_deg, b.dec_cirs_deg);
+    return fmt::format(
+        "TrackingBBBeam(id: {:d}, ra_cirs_deg: {:f}, dec_cirs_deg: {:f}, active: {})", b.id,
+        b.ra_cirs_deg, b.dec_cirs_deg, b.active);
 }
 
 
@@ -57,6 +58,7 @@ void to_json(nlohmann::json& j, const TrackingBBBeam& b) {
     j.emplace("id", b.id);
     j.emplace("ra_cirs_deg", b.ra_cirs_deg);
     j.emplace("dec_cirs_deg", b.dec_cirs_deg);
+    j.emplace("active", b.active);
 }
 
 void from_json(const nlohmann::json& j, FRBBeam& b) {
@@ -75,5 +77,6 @@ void from_json(const nlohmann::json& j, TrackingBBBeam& b) {
     b.id = j.at("id");
     b.ra_cirs_deg = j.at("ra_cirs_deg");
     b.dec_cirs_deg = j.at("dec_cirs_deg");
+    b.active = j.value("active", true);
 }
 }

@@ -12,7 +12,6 @@ add_library(
     FakeHFB.cpp
     FakeVisPattern.cpp
     gpuSimulate.cpp
-    gpuSimulateCudaBasebandBeamformer.cpp
     gpuSimulateCudaFRBBeamformer.cpp
     gpuSimulateCudaUpchannelize.cpp
     gpuSimulateN2kCorr.cpp
@@ -34,6 +33,7 @@ add_library(
     testDataCheckExpected.cpp
     testDataGenQuad.cpp
     testDataGenFloat.cpp
+    testFRB3Tone.cpp
     testLostCountsGen.cpp
     testLostSamplesToPLMask.cpp
     testN2kGen.cpp

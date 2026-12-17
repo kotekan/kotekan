@@ -64,6 +64,15 @@ enum class AccumState {
 };
 
 
+static std::vector<int> element_reorder(const Telescope& tel, int64_t num_elements,
+                                        ElementOrder from, ElementOrder to) {
+    std::vector<int> reorder(num_elements);
+    for (int64_t el = 0; el < num_elements; ++el)
+        reorder[el] =
+            tel.station_id_to_element_index(tel.element_index_to_station_id(el, from), to);
+    return reorder;
+}
+
 N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                            bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&N2Accumulate::main_thread, this)),
@@ -99,14 +108,9 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
                                                   _tel.fiducial_element_order())),
     _output_order(config.get_default<ElementOrder>(unique_name, "output_order",
                                                    _tel.fiducial_element_order())),
-    _reorder([&]() {
-        std::vector<int> reorder(_num_elements);
-        for (int idx_in = 0; idx_in < _num_elements; ++idx_in)
-            reorder.at(idx_in) = _tel.station_id_to_element_index(
-                _tel.element_index_to_station_id(idx_in, _input_order), _output_order);
-        return reorder;
-    }()),
+    _reorder(element_reorder(_tel, _num_elements, _input_order, _output_order)),
     _feed_positions_m(_tel.get_feed_positions_m(_num_elements, _input_order)),
+    _fringestop_mask(_tel.get_fringestop_mask(_num_elements, _input_order)),
     n_valid_gauge(Metrics::instance().add_gauge("kotekan_N2accumulate_frac_valid_fpga_ticks",
                                                 unique_name, {"freq_id"})),
     n_pl_gauge(Metrics::instance().add_gauge("kotekan_N2accumulate_frac_flagged_fpga_ticks_pl",
@@ -144,6 +148,8 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
         kotekan::configUpdater::instance().subscribe(
             _fringestop_config_path,
             std::bind(&N2Accumulate::receive_fringestop_enabled, this, _1));
+        // Only a setting valid from startup overrides do_fringestop for the first bins.
+        update_fringestop(0);
     }
 
     // Optional bad feed mask (1 == good), folded into the output frames'
@@ -154,8 +160,18 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
     if (in_bad_feed_mask_buf != nullptr)
         in_bad_feed_mask_buf->register_consumer(unique_name);
 
+    // Optional gains, recorded in the output frames. Polled, not consumed 1:1.
+    in_gains_buf =
+        config.exists(unique_name, "in_gains_buf") ? get_buffer("in_gains_buf") : nullptr;
+    if (in_gains_buf != nullptr)
+        _gains_reader.emplace(in_gains_buf, unique_name);
+
     // Sanity checks on initialization
     {
+        if (_do_fringestop && !_tel.phase_center_is_set())
+            FATAL_ERROR("do_fringestop is set but the telescope phase center (dish_coelev_deg) is "
+                        "not.");
+
         // number of frequencies in incoming frames from n2k
         if (_num_freq_per_n2k_frame <= 0)
             FATAL_ERROR("num_freq_per_n2k_frame is not positive: {:d}", _num_freq_per_n2k_frame);
@@ -306,6 +322,14 @@ N2Accumulate::N2Accumulate(Config& config, const std::string& unique_name,
             FATAL_ERROR("each bad feed mask frame must cover exactly one correlation frame: "
                         "{:d} samples != {:d}",
                         mask_desc->get_dimscaling(0), _n_fpga_samples_per_n2k_frame);
+    }
+
+    if (in_gains_buf != nullptr) {
+        in_gains_buf->require_frame_desc(
+            gains_frame_desc(_num_freq_per_n2k_frame, _num_polarizations, _num_dishes));
+        _gain_reorder =
+            element_reorder(_tel, _num_elements, _tel.fiducial_element_order(), _output_order);
+        _gains.assign(_num_freq_per_n2k_frame * _num_elements, N2::cfloat{-1.0f, 0.0f});
     }
 
 
@@ -551,6 +575,13 @@ void N2Accumulate::main_thread() {
             FATAL_ERROR("N2Accumulate coarse-frequency order changed between correlation frames");
         }
 
+        // The newest gains. The first frame is waited for, so that the record never starts on
+        // the sentinel: bufferGains produces it at startup. At shutdown the next buffer wait
+        // returns.
+        if (_gains_reader && _gains_reader->update(frame_coarse_freq, _gains) > 0)
+            INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
+                 _gains_reader->frame_id(), frame_metadata->get_fpga_seq_num());
+
         // The even frame may be saved for the next iteration, so frames must be consecutive.
         const int64_t frame_seq = frame_metadata->get_fpga_seq_num();
         // Even/odd pairing requires frames to start on the global frame grid.
@@ -785,8 +816,13 @@ void N2Accumulate::main_thread() {
                 samples_in_out_frame.set(_vis_samples_in_out_frame);
                 // set skipped frame metrics and reset counter
                 for (int64_t f = 0; f < _num_freq_per_n2k_frame; ++f) {
+                    // _vis_samples_in_out_frame counts both samples of a pair; the skip
+                    // counter counts a flagged pair once.
+                    float frac_skipped = 2.0
+                                         * static_cast<float>(_vis_input_frames_skipped_rfi.at(f))
+                                         / _vis_samples_in_out_frame;
                     skipped_input_frames.labels({std::to_string(coarse_freq.at(f)), "rfi"})
-                        .set(_vis_input_frames_skipped_rfi.at(f));
+                        .set(frac_skipped);
                 }
                 output_and_reset(in_frame_id, in_rfiframemask_frame_id, out_frame_id);
 
@@ -929,6 +965,11 @@ bool N2Accumulate::receive_fringestop_enabled(nlohmann::json& json) {
         time_ns = json.at("valid_at_time_ns").get<int64_t>();
     } catch (std::exception& e) {
         WARN("N2Accumulate failed to read update to {:s}: {:s}", _fringestop_config_path, e.what());
+        return false;
+    }
+    if (enabled && !_tel.phase_center_is_set()) {
+        ERROR("Cannot enable fringestopping: the telescope phase center (dish_coelev_deg) is not "
+              "set; stopping kotekan.");
         return false;
     }
     // Times before the telescope's time zero would underflow to_seq. A past time applies at
@@ -1083,9 +1124,9 @@ void N2Accumulate::accum_corr_and_var(int32_t* vis_f, float* var_f, const int32_
         // Physical frequency for this f
         // Compute the fringestopping phases for this frequency
         _tel.fill_fringestop_phases_1d(freq_MHz, eop_t1, target_eop, _feed_positions_m,
-                                       fringe_phase_t1);
+                                       _fringestop_mask, fringe_phase_t1);
         _tel.fill_fringestop_phases_1d(freq_MHz, eop_t0, target_eop, _feed_positions_m,
-                                       fringe_phase_t0);
+                                       _fringestop_mask, fringe_phase_t0);
         for (int64_t e = 0; e < _num_elements; e++) {
             if (fringe_phase_t1[e] == _sentinel_phase)
                 FATAL_ERROR("fringe_phase_t1[%d] was never_set", e);
@@ -1465,9 +1506,15 @@ bool N2Accumulate::output_and_reset(frameID& in_frame_id, frameID& in_rfiframema
                 if (!_accum_bad_feed_mask[el])
                     out_vis.flags[_reorder.at(el)] = 0.0f;
 
+        // The gains in force now, when wired; they are recorded, not applied.
+        if (in_gains_buf != nullptr)
+            for (int64_t el = 0; el < _num_elements; ++el)
+                out_vis.gain[_gain_reorder.at(el)] = _gains[f * _num_elements + el];
+        else
+            std::fill(out_vis.gain.begin(), out_vis.gain.end(), N2::cfloat{-1.0f, 0.0f});
+
         // Fill with sentinel values to be filled by another stage.
         std::fill(out_vis.radiometer_chi2.begin(), out_vis.radiometer_chi2.end(), -1.0f);
-        std::fill(out_vis.gain.begin(), out_vis.gain.end(), N2::cfloat{-1.0f, 0.0f});
         std::fill(out_vis.mask.begin(), out_vis.mask.end(), static_cast<uint8_t>(255u));
     } // f
 
