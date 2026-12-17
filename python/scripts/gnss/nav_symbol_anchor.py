@@ -5,17 +5,20 @@ sign, from the decoded messages.
     python3 nav_symbol_anchor.py [--rest-url http://localhost:12048] [--every-s 2]
 
 GnssNavSymbols decides each symbol up to one sign per stream and counts it in its stream, on a
-receive-time grid (symbol k starts at t0 + k * sym_dt). The decoders' time marks
-(nav_decode --timemarks-file) give the receive time of a message's first symbol and the time
-count it carries, so a mark falls on one symbol of a stream and gives that symbol's satellite
-time. There the stream holds the message's sync pattern (F/NAV), its preamble (B-CNAV2), its
+receive-time grid (symbol k starts at t0 + k * sym_dt). With exact_edges a symbol is a code
+period, so over a long stream the grid drifts off t0 with the code Doppler (16 ms in 3 h on
+B2b-I): a mark is placed on the grid through the stream's newest symbol (t_last). The decoders'
+time marks (nav_decode --timemarks-file) give the receive time of a message's first symbol and
+the time count it carries, so a mark falls on one symbol of a stream and gives that symbol's
+satellite time. There the stream holds the message's sync pattern (F/NAV), its preamble (B-CNAV2), its
 preamble and PRN (B-CNAV3), the time mark that ends the string (GLONASS L2OF's 10 ms symbols, read
 against the tracker code's meander) or, for CNAV, which has none, the message re-encoded; the
 correlation gives the stream's sign and confirms the alignment. B-CNAV3's marks come from the combiner's
 emits rather than the stream's own grid, so its frame start is looked for within SLACK symbols. Every --every-s this posts each stream's anchor {sig, prn, stream_id,
 k, sv, sign} to the feed's set_anchors, where it turns the stream's symbols into satellite-time
 indices with their true signs; every later mark is checked against it, and one that disagrees
-replaces it (logged).
+replaces it (logged). A mark that moves the index waits until a mark of another frame agrees:
+a pattern can match off its message start (B-CNAV3's preamble and PRN, inverted, 8 symbols on).
 
 GLONASS P's 4 ms symbols (l2p_symbols) carry data no decoder reads, so those streams are
 anchored from geometry instead: GnssNavSymbols puts each symbol's start on a symbol edge (its
@@ -243,16 +246,35 @@ def anchor_of(row, marks, signal, sysc, t_sym):
     k_first = int(row["n_sym"]) - len(buf)
     t0 = float(row["t0"])
     sym_dt = float(obs["br"]) * float(obs["rec_dt"])
+    t_grid = t0
+    if "t_last" in row:  # the grid through the newest symbol (see the module doc)
+        t_grid = float(row["t_last"]) - (int(row["n_sym"]) - 1) * sym_dt
     for m in sorted(marks, key=lambda m: -m["t_host"]):
         if m["t_host"] < t0:
             break
-        got = mark_sign(m, signal, buf, k_first, t0, sym_dt)
+        got = mark_sign(m, signal, buf, k_first, t_grid, sym_dt)
         if got is None:
             continue
         sv = sv_index(m, sysc, t_sym)
         if sv is not None:
             return got[0], sv + got[2], got[1]
     return None
+
+
+def held_move(pending, key, got, old):
+    """Whether a mark's anchor got = (k, sv, sign) waits before it replaces a stream's anchor old:
+    one that moves the index does until a mark of another frame agrees. pending: key -> (sv - k,
+    sv) of the mark that first moved it; a mark at the anchored index drops it."""
+    if old is None or got[1] - got[0] == old[1] - old[0]:
+        pending.pop(key, None)
+        return False
+    p = pending.get(key)
+    if p is not None and p[0] == got[1] - got[0] and p[1] != got[1]:
+        del pending[key]
+        return False
+    if p is None or p[0] != got[1] - got[0]:
+        pending[key] = (got[1] - got[0], got[1])
+    return True
 
 
 def decode_anchor(row, t_sym):
@@ -451,6 +473,7 @@ def run(a):
     err_t = {}  # symbol stage -> when its read last failed and was logged
     flips = {}  # (sig, prn, stream_id) -> times its marks changed its sign
     unstable = set()  # streams posted unresolved for their sign flips
+    pending = {}  # (sig, prn, stream_id) -> held_move's mark that moved its index
     t_post = 0.0
     marks_cache = {}
     sys_of_sig = {
@@ -579,6 +602,16 @@ def run(a):
                         sign_log(a.sign_log, event, key, anchors[key][1] - anchors[key][0], got[2])
                     continue
                 old = anchors.get(key)
+                was = pending.get(key)
+                if path is not None and held_move(pending, key, got, old):
+                    if pending[key] != was:
+                        moved = got[1] - got[0] - old[1] + old[0]
+                        log(
+                            "%s %s%02d stream %d: a mark puts symbol %d at %d, %+d from the "
+                            "anchor: held until a mark of another frame agrees"
+                            % (ep, sysc, prn, sid, got[0], got[1], moved)
+                        )
+                    continue
                 if (
                     old is not None
                     and got[1] - old[1] == got[0] - old[0]
@@ -753,6 +786,7 @@ def run(a):
             del anchors[key]
             flips.pop(key, None)
             unstable.discard(key)
+            pending.pop(key, None)
             verified.discard(key)
             carried.pop(key, None)
             kept.pop(key, None)

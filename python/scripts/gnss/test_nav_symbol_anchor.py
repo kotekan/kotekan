@@ -190,6 +190,65 @@ class TestSign(unittest.TestCase):
             na.sv_index = old
         self.assertEqual(got, (k, round((t_sym_start - 14.0) / 0.005), -1))
 
+    def test_marks_on_a_drifted_stream(self):
+        # An exact-edge B2b-I stream hours long: its newest symbol is 10 symbols before the grid
+        # from t0. Placed from t0 the mark's window misses the frame start and catches the
+        # preamble's inverted alias 8 symbols before it; placed from t_last it finds the start.
+        pat = 1 - 2 * na.beidou_bcnav3.preamble_for(27).astype(int)
+        buf = self.stream(3000, 1200, pat, 1)
+        buf[1192:1200] = -pat[:8]
+        n_sym = 2880400
+        k = n_sym - 3000 + 1200
+        t_last = T0 + (n_sym - 1 - 10) * 0.001
+        mark = {"signal": "BDS_B2B_BCNAV3", "prn": 27, "t_host": t_last - (n_sym - 1 - k) * 0.001}
+        row = {
+            "prn": 27,
+            "n_sym": n_sym,
+            "t0": T0,
+            "stream_id": int(T0 * 1000),
+            "nav_obs": {"br": 1, "rec_dt": 0.001, "bits": [[i, int(s)] for i, s in enumerate(buf)]},
+        }
+        old = na.sv_index
+        na.sv_index = lambda m, s, t: 1481492125000
+        try:
+            self.assertEqual(
+                na.anchor_of(row, [mark], "BDS_B2B_BCNAV3", "C", 0.001), (k - 8, 1481492125000, -1)
+            )
+            row["t_last"] = t_last
+            self.assertEqual(
+                na.anchor_of(row, [mark], "BDS_B2B_BCNAV3", "C", 0.001), (k, 1481492125000, 1)
+            )
+        finally:
+            na.sv_index = old
+
+
+class TestHeldMove(unittest.TestCase):
+    """held_move: a mark that moves a stream's index waits for a mark of another frame."""
+
+    KEY = (2, 40, 1797450346818)
+    OLD = (100, 5100, -1, True)  # index - symbol = 5000
+
+    def test_agreeing_and_first_marks_pass(self):
+        pending = {}
+        self.assertFalse(na.held_move(pending, self.KEY, (1100, 6100, 1), self.OLD))
+        self.assertFalse(na.held_move(pending, self.KEY, (1100, 6113, 1), None))
+        self.assertEqual(pending, {})
+
+    def test_move_needs_another_frame(self):
+        pending = {}
+        self.assertTrue(na.held_move(pending, self.KEY, (1087, 6100, 1), self.OLD))
+        self.assertTrue(na.held_move(pending, self.KEY, (1087, 6100, 1), self.OLD))  # same frame
+        self.assertTrue(na.held_move(pending, self.KEY, (2090, 7100, 1), self.OLD))  # another move
+        self.assertEqual(pending[self.KEY], (5010, 7100))
+        self.assertFalse(na.held_move(pending, self.KEY, (3090, 8100, 1), self.OLD))  # agrees
+        self.assertEqual(pending, {})
+
+    def test_mark_at_the_anchor_drops_a_move(self):
+        pending = {}
+        self.assertTrue(na.held_move(pending, self.KEY, (1087, 6100, 1), self.OLD))
+        self.assertFalse(na.held_move(pending, self.KEY, (2100, 7100, -1), self.OLD))
+        self.assertTrue(na.held_move(pending, self.KEY, (3087, 8100, 1), self.OLD))
+
 
 class TestLabel(unittest.TestCase):
     """label_offset on marks whose error gnss_skytime.measure would give is their "err" field."""
