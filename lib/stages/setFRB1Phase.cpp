@@ -8,6 +8,7 @@
 #include "UpchannelizationSchedule.hpp" // for upchan_output_offset
 #include "buffer.hpp"                   // for Buffer
 #include "bufferContainer.hpp"          // for bufferContainer
+#include "bufferGains.hpp"              // for gainsReader, gainsRecord, gains_frame_desc
 #include "chordMetadata.hpp"            // for chordMetadata, get_chord_metadata
 #include "frb1IntensityBound.hpp"       // for frb1_intensity_bound, frb1_intensity_limit
 #include "frbDishLayout.hpp"            // for frb_dish_index_at_location
@@ -15,9 +16,9 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format
 
-#include <algorithm>  // for copy
+#include <algorithm>  // for fill
 #include <cassert>    // for assert
-#include <cmath>      // for sqrt
+#include <cmath>      // for abs, isfinite, sqrt, NAN
 #include <complex>    // for complex
 #include <cstddef>    // for ptrdiff_t
 #include <cstdint>    // for int64_t
@@ -43,24 +44,49 @@
  * The frame has a leading length-1 time axis `TW` whose `dimscaling` is the lifetime; that is how
  * the GPU ring buffer learns how many FPGA samples one set of weights covers.
  *
- * The weights are constant except for the bad feed mask, which must have the same lifetime and
- * begin at `seq0`. Weight frame `k` is made from the mask frame valid at its first sample, frame
- * `k + offset / lifetime`, so that the weights follow the mask; they lag it by
- * `offset % lifetime`. The weight of a dish grid cell is zero if the
+ * The weights change with the bad feed mask and the gains. The mask and the gains must have the
+ * same lifetime and begin at `seq0`. Weight frame `k` is made from the mask and gains frames
+ * valid at its first sample, frame `k + offset / lifetime`, so that the weights follow them; they
+ * lag them by `offset % lifetime`. The weight of a dish grid cell is zero if the
  * feed the FRB1 kernel places there (see `frb_dish_index_at_location`) is bad. On CHORD this
  * includes feeds outside the main array, which the kernel places on otherwise empty cells.
+ *
+ * With the optional `gains` buffer, written by bufferGains, the weight of an input is
+ * c / conj(g), from the complex gain g of its coarse frequency, polarization and dish. The gains
+ * are in the convention of the N2 files: the calibrated voltage of an input is g E. The weight
+ * removes the phase of the input and weights the inputs by 1/|g|; with inputs of equal noise, as
+ * the F-engine's digital gains make them, that maximizes the signal-to-noise ratio of the beam,
+ * as for the baseband beams (see calcBBPhase). An input whose gain is 0 or not finite has weight
+ * 0, as does a bad feed. Without gains, all gains are 1.
+ *
+ * The real factor c keeps the noise of each beam the same, whatever the gains and bad feeds: in
+ * each frequency and polarization, Σ |W|^2 over the cells holding a feed is that of
+ * `frb1_input_scale` on every such cell. Without gains and bad feeds, every weight is
+ * `frb1_input_scale`. Cells without a feed (padding) have the weight `frb1_input_scale`. By
+ * the Cauchy-Schwarz inequality, Σ |W| over the cells can then not exceed its value for equal
+ * weights, so the overflow check of the equal weights covers all gains and bad feeds.
+ *
+ * A log line reports each change of the gains' `update_id`. The optional `gains_record` buffer
+ * records which gains the weights use from which FPGA sample (see gainsRecord).
  *
  * @par Buffers
  * @buffer frb1_phase      The weights, [TW=1][Fbar][P][dishN][dishM][C], float16
  * @buffer bf_mask         The bad feed mask, [Tbf=1][P][D], int8, 1 = good
  * @buffer metadata_source A voltage buffer, or a list of them. Only the first frame of each is
  *                         read, for its `fpga_seq_num`; then this stage stops consuming it.
+ * @buffer gains           Optional. The gains of the `frequency_channels`, [Tg=1][F][P][D][C],
+ *                         float32
+ * @buffer gains_record    Optional, with `gains`. The `update_id` of the gains in force from the
+ *                         record's `fpga_seq_num` on, [gains_update_id_length], uint8, NUL-padded
  *
  * @conf frb1_phase_lifetime_in_samples Int. How many FPGA samples one set of weights covers.
  * @conf max_upchannelization_factor    Int. The largest upchannelization factor of the run; it
  *                                      determines the upchannelizers' output offset.
  * @conf upchan_output_alignment        Int. Optional. Rounds the output offset up to a multiple
  *                                      of this.
+ * @conf gains_record_period            Int, default 0. If not 0, `gains_record` also gets a frame
+ *                                      every this many weight frames, so that a consumer that
+ *                                      missed a record gets it again.
  */
 class setFRB1Phase : public kotekan::Stage {
     // Telescope layout
@@ -92,9 +118,16 @@ class setFRB1Phase : public kotekan::Stage {
     // The FRB1 output begins this many FPGA samples after the voltages
     const std::int64_t output_offset = upchan_output_offset(config, unique_name);
 
+    const std::int64_t gains_record_period =
+        config.get_default<std::int64_t>(unique_name, "gains_record_period", 0);
+
     Buffer* const frb1_phase_buffer;
     Buffer* const bf_mask_buffer;
     const std::vector<Buffer*> metadata_sources;
+    Buffer* const gains_buffer;        // optional
+    Buffer* const gains_record_buffer; // optional
+    std::optional<gainsReader> gains_reader;
+    std::optional<gainsRecord> gains_record;
 
 public:
     setFRB1Phase(kotekan::Config& config, const std::string& unique_name,
@@ -104,7 +137,10 @@ public:
                   return const_cast<kotekan::Stage&>(stage).main_thread();
               }),
         frb1_phase_buffer(get_buffer("frb1_phase")), bf_mask_buffer(get_buffer("bf_mask")),
-        metadata_sources(get_buffer_or_array("metadata_source"))
+        metadata_sources(get_buffer_or_array("metadata_source")),
+        gains_buffer(config.exists(unique_name, "gains") ? get_buffer("gains") : nullptr),
+        gains_record_buffer(config.exists(unique_name, "gains_record") ? get_buffer("gains_record")
+                                                                       : nullptr)
     //
     {
         assert(upchan_min_channel >= 0);
@@ -122,6 +158,18 @@ public:
         bf_mask_buffer->register_consumer(unique_name);
         for (Buffer* const metadata_source : metadata_sources)
             metadata_source->register_consumer(unique_name);
+
+        if (gains_record_buffer && !gains_buffer)
+            FATAL_ERROR("gains_record needs gains");
+        if (gains_buffer) {
+            // Gains frame `k` goes with mask frame `k`, so the gains must have our lifetime
+            gains_buffer->require_frame_desc(gains_frame_desc(frb1_phase_lifetime_in_samples,
+                                                              int(frequency_channels.size()),
+                                                              num_polarizations, num_dishes));
+            gains_reader.emplace(gains_buffer, unique_name);
+        }
+        if (gains_record_buffer)
+            gains_record.emplace(gains_record_buffer, unique_name, gains_record_period);
 
         // The leading axis has length 1 and carries the lifetime as its `dimscaling`. Same shape
         // as the bad feed mask's "Tbf" axis and the baseband phase's "Tbb" axis.
@@ -171,39 +219,25 @@ public:
             }
         }
 
-        // The weights. They do not vary (yet), so calculate them once.
         const std::ptrdiff_t str_dish_M = 1;
         const std::ptrdiff_t str_dish_N = str_dish_M * num_dishes_M;
         const std::ptrdiff_t str_polr = str_dish_N * num_dishes_N;
         const std::ptrdiff_t str_freq = str_polr * num_polarizations;
-        std::vector<std::complex<float16_t>> weights(frame_num_values);
-        for (int freq = 0; freq < upchan_max_num_channels * upchan_factor; ++freq) {
-            for (int polr = 0; polr < num_polarizations; ++polr) {
-                for (int dish_N = 0; dish_N < num_dishes_N; ++dish_N) {
-                    for (int dish_M = 0; dish_M < num_dishes_M; ++dish_M) {
-                        const std::ptrdiff_t idx = str_dish_M * dish_M + str_dish_N * dish_N
-                                                   + str_polr * polr + str_freq * freq;
-                        weights.at(idx) =
-                            float16_t(freq < upchan_num_channels * upchan_factor ? frb1_input_scale
-                                                                                 : 0.0 / 0.0);
-                    }
-                }
-            }
-        }
 
-        // Ensure that the FRB1 kernel cannot overflow for these weights. (The unused
-        // frequencies have NaN weights and are skipped.)
-        for (int freq = 0; freq < upchan_num_channels * upchan_factor; ++freq) {
+        // Ensure that the FRB1 kernel cannot overflow for equal weights `frb1_input_scale`, and
+        // so for any gains and bad feeds (see the class comment)
+        {
+            const std::vector<std::complex<float16_t>> equal_weights(
+                str_freq, std::complex<float16_t>(float16_t(frb1_input_scale), float16_t(0)));
             const double bound = kotekan::frb1_intensity_bound(
-                reinterpret_cast<const float16_t*>(&weights.at(str_freq * freq)), num_polarizations,
+                reinterpret_cast<const float16_t*>(equal_weights.data()), num_polarizations,
                 num_dishes_M, num_dishes_N);
             if (bound > kotekan::frb1_intensity_limit)
-                FATAL_ERROR(
-                    "The FRB1 weights can overflow Float16: frequency {:d} has a worst-case "
-                    "intensity of {:g}, above the limit {:g}. Reduce frb1_input_scale by at "
-                    "least a factor {:.3g}.",
-                    freq, bound, kotekan::frb1_intensity_limit,
-                    std::sqrt(bound / kotekan::frb1_intensity_limit));
+                FATAL_ERROR("The FRB1 weights can overflow Float16: they have a worst-case "
+                            "intensity of {:g}, above the limit {:g}. Reduce frb1_input_scale by "
+                            "at least a factor {:.3g}.",
+                            bound, kotekan::frb1_intensity_limit,
+                            std::sqrt(bound / kotekan::frb1_intensity_limit));
         }
 
         // The feed at each dish grid cell, placed as the FRB1 kernels place them. Padding dishes
@@ -225,18 +259,32 @@ public:
             // The CHIME FRB1 kernels have no dish layout: cell `i` holds dish `i`
             std::iota(dish_index_at_loc.begin(), dish_index_at_loc.end(), 0);
         }
+        int num_feed_cells = 0;
+        for (const int dish : dish_index_at_loc)
+            if (dish < num_dishes)
+                ++num_feed_cells;
+
+        // The gains of the `frequency_channels`, [F][P][D]; all 1 without the gains buffer
+        std::vector<std::complex<float>> gains(
+            frequency_channels.size() * num_polarizations * num_dishes, std::complex<float>(1, 0));
+        // 1/conj(g) of each input of one frequency, [P][D], 0 for bad feeds
+        std::vector<std::complex<float>> inverse_gains(num_polarizations * num_dishes);
 
         const std::shared_ptr<const kotekan::GenericNDArray> frame_desc =
             frb1_phase_buffer->get_frame_desc<kotekan::GenericNDArray>();
 
         // Weight frame `k` begins `output_offset + k * lifetime` after the first mask frame, so
-        // it is made from mask frame `k + num_skipped_masks`. Skip the mask frames before.
+        // it is made from mask and gains frame `k + num_skipped_masks`. Skip the frames before.
         const std::int64_t num_skipped_masks = output_offset / frb1_phase_lifetime_in_samples;
         for (std::int64_t mask_index = 0; mask_index < num_skipped_masks; ++mask_index) {
             const int bf_mask_frame_id = mask_index % bf_mask_buffer->num_frames;
             if (!bf_mask_buffer->wait_for_full_frame(unique_name, bf_mask_frame_id))
                 return;
             bf_mask_buffer->mark_frame_empty(unique_name, bf_mask_frame_id);
+            if (gains_reader
+                && !gains_reader->read(frequency_channels,
+                                       *seq0 + mask_index * frb1_phase_lifetime_in_samples, gains))
+                return;
         }
 
         // `frame_index` counts all frames produced, not just the current slot: it must keep
@@ -253,6 +301,23 @@ public:
             if (!bf_mask_frame)
                 return;
 
+            const std::int64_t seq_num =
+                *seq0 + output_offset + frame_index * frb1_phase_lifetime_in_samples;
+
+            // The gains of the mask frame
+            if (gains_reader) {
+                const std::string previous_id = gains_reader->update_id();
+                if (!gains_reader->read(
+                        frequency_channels,
+                        *seq0 + (frame_index + num_skipped_masks) * frb1_phase_lifetime_in_samples,
+                        gains))
+                    return;
+                if (frame_index == 0 || gains_reader->update_id() != previous_id)
+                    INFO("Gains '{:s}' from {:s}[{:d}] apply from FPGA sample {:d}",
+                         gains_reader->update_id(), gains_buffer->buffer_name,
+                         gains_reader->frame_id(), seq_num);
+            }
+
             // Wait for buffer. Blocking here paces production to the consumers.
             DEBUG("[{:s}/{:d}] Waiting for buffer...", frb1_phase_buffer->buffer_name, frame_index);
             std::complex<float16_t>* const frb1_phase_frame = static_cast<std::complex<float16_t>*>(
@@ -265,31 +330,56 @@ public:
             const auto& frb1_phase_meta =
                 get_chord_metadata(frb1_phase_buffer->get_metadata(frame_id));
             frb1_phase_meta->set_from_frame_desc(frame_desc);
-            frb1_phase_meta->set_fpga_seq_num(*seq0 + output_offset
-                                              + frame_index * frb1_phase_lifetime_in_samples);
+            frb1_phase_meta->set_fpga_seq_num(seq_num);
             frb1_phase_meta->set_time_downsampling_fpga(frb1_phase_lifetime_in_samples);
             frb1_phase_meta->set_coarse_freq(coarse_freq);
             frb1_phase_meta->set_freq_upchan_factor(freq_upchan_factor);
             frb1_phase_meta->set_freq_upchan_index(freq_upchan_index);
             frb1_phase_meta->check_frame_desc(frame_desc);
 
-            // Set buffer
-            std::copy(weights.begin(), weights.end(), frb1_phase_frame);
-            // Bad feeds do not contribute
-            for (int polr = 0; polr < num_polarizations; ++polr) {
-                for (int dish_N = 0; dish_N < num_dishes_N; ++dish_N) {
-                    for (int dish_M = 0; dish_M < num_dishes_M; ++dish_M) {
-                        const int dish = dish_index_at_loc.at(dish_M + num_dishes_M * dish_N);
-                        if (dish >= num_dishes || bf_mask_frame[dish + num_dishes * polr])
-                            continue;
-                        for (int freq = 0; freq < upchan_num_channels * upchan_factor; ++freq) {
-                            const std::ptrdiff_t idx = str_dish_M * dish_M + str_dish_N * dish_N
-                                                       + str_polr * polr + str_freq * freq;
-                            frb1_phase_frame[idx] = float16_t(0);
+            // Set the weights; see the class comment. The unused frequencies are NaN.
+            std::fill(frb1_phase_frame + str_freq * upchan_num_channels * upchan_factor,
+                      frb1_phase_frame + frame_num_values,
+                      std::complex<float16_t>(float16_t(NAN), float16_t(0)));
+            for (int freq = 0; freq < upchan_num_channels; ++freq) {
+                const std::size_t gains_offset =
+                    std::size_t(upchan_min_channel + freq) * num_polarizations * num_dishes;
+                for (int elem = 0; elem < num_polarizations * num_dishes; ++elem)
+                    inverse_gains[elem] = bf_mask_frame[elem]
+                                              ? inverse_conj(gains.at(gains_offset + elem))
+                                              : std::complex<float>(0);
+                for (int polr = 0; polr < num_polarizations; ++polr) {
+                    const std::complex<float>* const polr_inverse_gains =
+                        &inverse_gains[std::size_t(polr) * num_dishes];
+                    double sum_abs2 = 0;
+                    for (const int dish : dish_index_at_loc)
+                        if (dish < num_dishes)
+                            sum_abs2 += std::norm(polr_inverse_gains[dish]);
+                    const float factor =
+                        sum_abs2 > 0 ? frb1_input_scale * std::sqrt(num_feed_cells / sum_abs2) : 0;
+                    for (int dish_N = 0; dish_N < num_dishes_N; ++dish_N) {
+                        for (int dish_M = 0; dish_M < num_dishes_M; ++dish_M) {
+                            const int dish = dish_index_at_loc.at(dish_M + num_dishes_M * dish_N);
+                            const std::complex<float> W =
+                                dish < num_dishes ? factor * polr_inverse_gains[dish]
+                                                  : std::complex<float>(frb1_input_scale);
+                            const std::complex<float16_t> W16(float16_t(real(W)),
+                                                              float16_t(imag(W)));
+                            for (int upchan_index = 0; upchan_index < upchan_factor; ++upchan_index)
+                                frb1_phase_frame[str_dish_M * dish_M + str_dish_N * dish_N
+                                                 + str_polr * polr
+                                                 + str_freq
+                                                       * (upchan_index + upchan_factor * freq)] =
+                                    W16;
                         }
                     }
                 }
             }
+
+            // Record the gains from the first weight frame they apply to
+            if (gains_record
+                && !gains_record->update(frame_index, gains_reader->update_id(), *frb1_phase_meta))
+                return;
 
             DEBUG("[{:s}/{:d}] Marking buffer as empty...", bf_mask_buffer->buffer_name,
                   frame_index);
@@ -303,6 +393,14 @@ public:
     }
 
 private:
+    /// 1/conj(g), or 0 if |g| is 0 or not finite
+    static std::complex<float> inverse_conj(const std::complex<float> g) {
+        const float abs_g = std::abs(g);
+        if (!(std::isfinite(abs_g) && abs_g > 0))
+            return 0;
+        return 1.0f / std::conj(g);
+    }
+
     // Read the FPGA sequence number of the first frame of each metadata source, then stop being
     // a consumer so that the producers do not wait for us on the frames after it. The sources
     // must agree. Returns nothing if we are shutting down.

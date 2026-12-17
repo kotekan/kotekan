@@ -295,6 +295,8 @@ BOOST_AUTO_TEST_CASE(test_untimed_updates) {
     nan_gains[1] = {std::nanf(""), 0.0f};
     bad.push_back(update("nan", local_freq, nan_gains));
     bad.push_back(update("", local_freq, labelled(local_freq)));
+    bad.push_back(
+        update(std::string(gains_update_id_length + 1, 'x'), local_freq, labelled(local_freq)));
     for (const auto& id : json::array({5.75, 4294967301ULL, -4294967291LL})) {
         bad.push_back(update("bad_id", local_freq, labelled(local_freq)));
         bad.back()["freq_id"][0] = id;
