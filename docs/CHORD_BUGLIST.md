@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241 and #169 residual; opened #267. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual and #245 residual; opened #267 and #268. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -29,10 +29,10 @@ date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
 - `[quick]` a few hours of our own work: no sky, no node cycle: #267, #266, #257, #256, #253, #252, #230, #222, #216, #211, #198, #171, #152, #144, #120, #119.
-- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #245, #243, #242, #234, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97, #56.
+- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97, #56.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
-- `[cycle]` ships only with a node binary cycle: #225, #217, #187, #158, #156.
-- `[KV]` waits on a KV decision (the entry's **KV decides** line): #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
+- `[cycle]` ships only with a node binary cycle: #268, #225, #217, #187, #158, #156.
+- `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
 - `[external]` waits on someone outside: Jim, hardware, upstream: #255, #236, #165, #120.
 - `[parked]` set aside by KV: #265, #250.
 
@@ -712,6 +712,24 @@ writer). gnss-mirror-relay's [Install] waits on KV's MIRR decision.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
+### #268 [KV, cycle] — the generator gives time-multiplexed chains half their band: L2C and L6 lanes miss the outer
+half of the main lobe, and J09's L6 leaks there at coherence 0.98 (2026-12-17, #245's check)
+**What [tree; archive, cf06 n2_1217n43/n2_1216n43]:** `chord_band_plan.chain_covering_channels` takes the descriptor's
+per-code `chip_rate_hz` (L2C CM/CL 511.5 kcps, QZSS L6D/E 2.5575 Mcps), but these codes are time-multiplexed on a stream
+at twice the rate. The node's own band plan doubles it (gnssBandPlan.cpp:19), and the interface golden says
+half_bandwidth_hz 1.023 MHz (L2C) and 5.115 MHz (L6D); the generator does not. So qzss_l6d/e cover 1276.19-1281.31 MHz
+instead of 1273.6-1283.9, and gps_l2c/qzss_l2c ±0.51 instead of ±1.02 MHz. #245's check, 12-17 night (cx43, pol 0, per
+input): the covered L6 channels hold J09 at the second mode's level (top 0.0002-0.0019, median 0.0003; J09 coherence
+0.02-0.52), but the projected channels outside the cover (1274.61, 1275.20, 1281.45, 1283.98, 1284.57 MHz) keep J09 at
+0.0009-0.0096, coherence 0.98-0.99, with the projector only 0.29-0.56 deep toward it; 12-16 repeats it. Every leaking
+channel lies outside the cover and every clean one inside it.
+**Fix:** take the half bandwidth from the golden (or double the rate for `time_multiplexed`) in chain_covering_channels,
+with a test that the generator's cover equals gnssBandPlan's for every descriptor. More channels per L2C and L6 chain
+(load, lane budget); it ships with a regen and a node cycle. Bears on #247 (G31's L2 remnant: L2C's outer main lobe).
+**KV decides:** fix at the next cycle.
+**Check:** after the cycle, the outer L6 channels' top eigenvalue at the second mode's level, and J09's coherence there
+below ~0.5 (rerun `~/gnss/builds/qzss_l6_check_1217/l6_track_dec.py`; the 12-16/17 runs are beside it).
+
 ### #263 [offline] — SVN 49 is not lit through the mirror: the mirror lane follows the brightest satellite, and the model lane cannot be re-learned while it is projected (2026-12-16, thinking)
 **What [archive + cx51 canary 12-16; memory chord-svn49-mirror-pickup-20261216]:** the mirror path works end to end on
 G31 (overlap^2 0.94-0.99 with its native L2 lanes; 12.1 sigma at 14:26Z) after two fixes: the node packed
@@ -908,13 +926,8 @@ and cx19 stops being the control at cycle-20261217c; after it no live channel is
 (arming needs KV's go).
 **KV decides:** re-measure G31 while cx19 is still unprojected (before cycle-20261217c), or accept a method with no
 control (sat_fit projected against model).
-
-### #245 residual [offline] — the J09 check was never run (2026-12-17)
-**Open:** run `fixtures/qzss_l6/l6_track.py` on one night's projected 1277.9/1279.3 MHz channels (cx43): the static J09
-mode should fall to the second mode's level (0.0016 per input offline). L6 feed holes: #262.
-**Closed 12-17:** the qzss_l6d/qzss_l6e chains on the site's CSK symbols; J09 = PRN 201/211, native lane 201 at coh 0.86
-on cx43 (CHORD_BUGLIST_CLOSED.md).
-
+**12-17 candidate [tree]:** #268: gps_l2c covers only ±0.51 MHz of L2C's ±1.02 MHz main lobe, so G31's L2C
+outer lobe has no covering lane.
 
 ### #243 [offline] — the node's lane projection leaves ~8x the imprint of an ideal MEO projector in the fully laned stretch (2026-11-24, KV: "I would like to dig into the 8x expectations, but let's file that a buglist item and we'll come back to it")
 **What [archive, 11-20 N2]:** in 1212.3-1218 MHz the beam statistic's negative eigen-part (the unrecorded projector's

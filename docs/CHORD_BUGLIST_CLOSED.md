@@ -14,7 +14,7 @@ the live fleet). Added since: #54, #65, #93/GAP 3, #111, #116, #117, #118, #128.
 **2026-12-17 pass** (kv/chord-gnss `a5481bd3a`, gnss-broker `2c701c79200`; `~/gnss/builds/buglist_review_20261217/SUMMARY.md`):
 #158, #195, #198, #201, #205, #219, #225, #231, #232, #234, #245, #246, #248; parts of #119, #120, #144 residual, #155,
 #190, #191, #211, #215, #216, #223, #241; moot #226 residual, #227 residual, #233, #238, #239, #240, the R09 probe line;
-#218's identification under "Answered by measurement". After the pass (KV 12-17): #241; won't fix #181, #182, #232 residual; moot #169 residual.
+#218's identification under "Answered by measurement". After the pass (KV 12-17): #241; won't fix #181, #182, #232 residual; moot #169 residual; #245 residual (its check passes; the leak beside it is #268).
 
 ⚠️ **Three of those closed on a MEASUREMENT rather than a fix**, and their write-ups below carry
 the sensitivity as well as the result — #93 in particular is a *null*, and a null is only worth
@@ -27,6 +27,7 @@ that goes with it.
 
 | # | what it was | closed by | check |
 |---|---|---|---|
+| #245 residual | J09's L6 check was never run | run 12-17 on the 12-16 and 12-17 nights (cx43 n2 + projmean, cal_1216/cal_1217; guowang's l6_track copy) | the covered projected L6 channels hold J09 at the second mode's level (median top 0.0003 per input vs 0.010-0.024 in November; coherence 0.02-0.52); the channels outside the generator's cover still leak J09: #268 |
 | #241 | the site's GuoWang beam-dump capture (scheduler, arm cron, catch-up) outlived the standalone system that replaced it | scheduler stopped 11-23; catch-up finished 11-24 (1438 GB, 107/108 windows, node raw deleted); KV 12-17: keep the gated cudaGnssBeamDump stage as a diagnostic | /tmp/gnss/beamdump empty on cx19 and cx43 (12-17); the stage's phase-origin caveat is under "Smaller, still true" |
 | #244 | our node configs rendered the stock template without production's vars (dtv.j2's detect-only bundle), so choco's /dtv_mask_enabled push stopped every node (crash loop 2026-11-25 02:09-02:13Z) | `cb4bc90a8` (choco_vars.py: render with choco's vars.yaml; bundle pathfinder-run1-day1-ef14658c), nodes restarted 03:27-03:35Z | all 8 in choco development; a POST of /dtv_mask_enabled true on each logs "DTV mask on", NRestarts 0. Never `choco maint off` our nodes (it returns them to nodes.yaml's normal and choco kills our kotekan): use `choco mode development` |
 | #122 | the readback carried a chain-common offset on the non-primary bands | `50fd24b46` (#191 0b, frame-0 GPST modulo the exact code period) | 11-21 median readback trims b2b -0.04, b3i -0.005, e6 +0.003, e5a -0.017, e5b -0.009, inside #191's +-0.05 |
