@@ -56,7 +56,8 @@ class updateQueue;
  *
  * An update is a JSON object with these keys (every key of the config block must be present in
  * every POST; keys this stage does not read, such as `weight`, are accepted and ignored):
- * - `update_id`: Non-empty string. It identifies the gains in the frames and in log messages.
+ * - `update_id`: Non-empty string of at most @c gains_update_id_length bytes. It identifies the
+ *   gains in the frames, in log messages and in gains records (see gainsRecord).
  * - `start_time`: Unix seconds, posted as a float. See above.
  * - `freq_id`: One non-negative integer per row of `gain`. Include every local frequency once,
  *   in any order. Extra frequencies are allowed.
@@ -165,6 +166,13 @@ private:
 std::shared_ptr<const kotekan::FrameDesc> gains_frame_desc(int64_t lifetime, int num_freq,
                                                            int num_polarizations, int num_dishes);
 
+/// The longest `update_id`, in bytes, that bufferGains accepts and a gains record holds
+constexpr int gains_update_id_length = 64;
+
+/// The frame layout of a gains record: uint8 "gains_update_id" [gains_update_id_length], the
+/// `update_id` padded with NUL bytes.
+std::shared_ptr<const kotekan::FrameDesc> gains_update_id_frame_desc();
+
 /**
  * @class gainsReader
  * @brief Reads a bufferGains output stream in step with the consumer's own frames.
@@ -203,6 +211,51 @@ private:
     int next_frame_id = 0;
     int last_frame_id = -1;
     std::string id;
+};
+
+class chordMetadata;
+
+/**
+ * @class gainsRecord
+ * @brief Record which gains a stage applies from which FPGA sample.
+ *
+ * A stage that applies gains read with gainsReader writes, like setBBBeams' pointing record, a
+ * frame with the `update_id` in force for its first output frame and for each output frame from
+ * which another `update_id` applies. The record frame has that output frame's `fpga_seq_num` and
+ * frequency metadata. With a period, the record in force is also repeated every that many output
+ * frames. If the buffer has no empty frame, the record waits for one, so that the stage is not
+ * delayed; a record that still waits when the gains change again is not written, and a warning
+ * names it.
+ */
+class gainsRecord {
+public:
+    /// Registers @p producer (the stage's unique name) as the producer of @p buf, whose frames
+    /// have gains_update_id_frame_desc().
+    gainsRecord(Buffer* buf, const std::string& producer, int64_t period);
+
+    /**
+     * @brief Call once for each output frame, in order.
+     *
+     * @param frame_index The index of the output frame, counting from 0
+     * @param update_id   The `update_id` of the gains the output frame uses
+     * @param meta        The metadata of the output frame
+     * @return false at shutdown
+     */
+    bool update(int64_t frame_index, const std::string& update_id, const chordMetadata& meta);
+
+private:
+    Buffer* buf;
+    std::string producer;
+    int64_t period;
+
+    // The record in force, the output frame it applies from, and whether it waits to be written.
+    // The frequency metadata are empty if the output frame has none.
+    std::string update_id;
+    int64_t seq_num = 0;
+    std::vector<int> coarse_freq, freq_upchan_factor, freq_upchan_index;
+    int64_t frame_index = -1;
+    bool pending = false;
+    int frame_id = 0;
 };
 
 #endif // BUFFER_GAINS_HPP

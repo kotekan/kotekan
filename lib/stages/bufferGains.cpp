@@ -13,8 +13,9 @@
 #include "fmt.hpp"      // for format, fmt
 #include "jsonUtil.hpp" // for json_base64_to_array
 
-#include <algorithm>  // for copy_n, fill
+#include <algorithm>  // for copy_n, fill, fill_n, min
 #include <cmath>      // for isfinite
+#include <cstdint>    // for uint8_t
 #include <exception>  // for exception
 #include <functional> // for bind, placeholders
 #include <limits>     // for numeric_limits
@@ -87,9 +88,11 @@ bufferGains::gainUpdate bufferGains::parse_update(const nlohmann::json& json,
                                                   timespec& start_ts) const {
     gainUpdate update;
 
-    if (!json.at("update_id").is_string() || json.at("update_id").get<std::string>().empty())
-        throw std::invalid_argument("'update_id' must be a non-empty string, not "
-                                    + json.at("update_id").dump());
+    if (!json.at("update_id").is_string() || json.at("update_id").get<std::string>().empty()
+        || json.at("update_id").get<std::string>().size() > std::size_t(gains_update_id_length))
+        throw std::invalid_argument(fmt::format(
+            fmt("'update_id' must be a non-empty string of at most {:d} bytes, not {:s}"),
+            gains_update_id_length, json.at("update_id").dump()));
     update.update_id = json.at("update_id").get<std::string>();
 
     // Without a usable start time, key the update to just after the last produced frame, so
@@ -330,5 +333,64 @@ bool gainsReader::read(const std::vector<int>& coarse_freq, int64_t seq,
     buf->mark_frame_empty(consumer, next_frame_id);
     last_frame_id = next_frame_id;
     next_frame_id = (next_frame_id + 1) % buf->num_frames;
+    return true;
+}
+
+std::shared_ptr<const kotekan::FrameDesc> gains_update_id_frame_desc() {
+    return kotekan::NDArray<std::uint8_t, 1>::describe("gains_update_id", {gains_update_id_length},
+                                                       {"char"}, {1});
+}
+
+gainsRecord::gainsRecord(Buffer* buf, const std::string& producer, int64_t period) :
+    buf(buf), producer(producer), period(period) {
+    if (period < 0)
+        FATAL_ERROR_NON_OO("{:s}: the gains record period {:d} must not be negative", producer,
+                           period);
+    buf->register_producer(producer);
+    buf->require_frame_desc(gains_update_id_frame_desc());
+}
+
+bool gainsRecord::update(int64_t out_frame_index, const std::string& out_update_id,
+                         const chordMetadata& out_meta) {
+    const bool changed = frame_index < 0 || out_update_id != update_id;
+    const bool repeat = !pending && period != 0 && out_frame_index - frame_index >= period;
+    if (changed || repeat) {
+        if (pending)
+            WARN_NON_OO("{:s} was full: the gains record '{:s}' from FPGA sample {:d} is not "
+                        "written",
+                        buf->buffer_name, update_id, seq_num);
+        update_id = out_update_id;
+        seq_num = out_meta.get_fpga_seq_num();
+        coarse_freq = out_meta.has_coarse_freq() ? out_meta.get_coarse_freq() : std::vector<int>();
+        freq_upchan_factor = out_meta.has_freq_upchan_factor() ? out_meta.get_freq_upchan_factor()
+                                                               : std::vector<int>();
+        freq_upchan_index = out_meta.has_freq_upchan_index() ? out_meta.get_freq_upchan_index()
+                                                             : std::vector<int>();
+        frame_index = out_frame_index;
+        pending = true;
+    }
+    // A full buffer must not hold up the stage: the record waits for a later frame
+    if (!pending || !buf->is_frame_empty(frame_id))
+        return true;
+    std::uint8_t* const frame = buf->wait_for_empty_frame(producer, frame_id);
+    if (frame == nullptr)
+        return false;
+    std::fill_n(frame, gains_update_id_length, 0);
+    std::copy_n(update_id.data(), std::min(update_id.size(), std::size_t(gains_update_id_length)),
+                frame);
+    buf->allocate_new_metadata_object(frame_id);
+    const std::shared_ptr<chordMetadata> record_meta = get_chord_metadata(buf, frame_id);
+    record_meta->set_from_frame_desc(buf->get_frame_desc<kotekan::GenericNDArray>());
+    record_meta->set_fpga_seq_num(seq_num);
+    record_meta->set_update_id(update_id);
+    if (!coarse_freq.empty())
+        record_meta->set_coarse_freq(coarse_freq);
+    if (!freq_upchan_factor.empty())
+        record_meta->set_freq_upchan_factor(freq_upchan_factor);
+    if (!freq_upchan_index.empty())
+        record_meta->set_freq_upchan_index(freq_upchan_index);
+    buf->mark_frame_full(producer, frame_id);
+    frame_id = (frame_id + 1) % buf->num_frames;
+    pending = false;
     return true;
 }
