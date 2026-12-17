@@ -16,6 +16,11 @@ upchannelization_factor: 16
 # not share an output buffer with the FRB chain and sets its own value, see
 # `upchan_hfb_chime.j2` and `hfb_chime.j2`.
 max_upchannelization_factor: 16
+# As in production: the L1 receiver requires the FRB output to begin at a multiple of 49152 FPGA
+# samples (3 * num_times). The upchannelizers round their output delay up to a multiple of this,
+# so the input must begin at a multiple of it as well. The HFB chain's delay (U = 128) rounds to
+# the same.
+upchan_output_alignment: 3 * num_times
 
 upchan_factors: [16]
 # ranges are [min, max)
@@ -66,15 +71,19 @@ host_upchan_U16_voltage_ringbuffer:
 
 # Stages
 
-# upchan.jl scales its window by 1/U, so that a tone at a fine-channel centre keeps its
-# amplitude, while noise shrinks by 0.892/sqrt(U). A gain of 0.8 sqrt(U) takes F-engine noise
-# of 2.8 LSB to 2 LSB at the int4 output, leaving headroom for RFI. Such a tone is then
-# multiplied by 0.81 sqrt(U).
+# The PFB bandpass correction of production: the coefficients of commit 00a332717 "correction
+# upchan bandpass (#395)" describe intensities, so take their square root for voltages, in
+# reversed order. The factor 4, as in production, puts the 4-bit output at about 1.5 LSB rms;
+# run_process_frb1_U16_phase (include/frb_chime.j2) scales the FRB intensities back down.
 run_set_upchan_U16_gain:
     kotekan_stage: setUpchanGain
     upchan_factor: 16
     upchan_max_num_channels: upchan_U16_max_num_channels
-    upchan_gain: [{{ ([(0.8 * 16 ** 0.5) | round(4)] * 16) | join(', ') }}]
+{% set upchan_bandpass = [0.52225748, 0.58330915, 0.6868705, 0.80121821,
+                          0.89386546, 0.95477358, 0.98662733, 0.99942558,
+                          0.99988676, 0.98905127, 0.95874124, 0.90094667,
+                          0.81113021, 0.6999944, 0.59367968, 0.52614263] %}
+    upchan_gain: [{% for i in range(16) %}{{ 4.0 / (upchan_bandpass[15 - i] ** 0.5) }}{{ ", " if not loop.last }}{% endfor %}]
     upchan_gain_buffer: host_upchan_U16_gain_buffer
     metadata_source:
 {% for id in range(16) %}   # num_frequencies = 16
