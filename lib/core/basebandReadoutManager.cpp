@@ -111,4 +111,10 @@ std::unique_ptr<basebandDumpStatus> basebandReadoutManager::find(uint64_t event_
     return nullptr;
 }
 
+void basebandReadoutManager::update(basebandDumpStatus& status,
+                                    const std::function<void(basebandDumpStatus&)>& change) {
+    std::lock_guard<std::mutex> lock(requests_mtx);
+    change(status);
+}
+
 } // namespace kotekan

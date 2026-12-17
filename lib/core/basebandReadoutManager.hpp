@@ -13,7 +13,7 @@
 
 #include <chrono>       // for system_clock
 #include <forward_list> // for forward_list
-#include <functional>   // for reference_wrapper
+#include <functional>   // for function, reference_wrapper
 #include <memory>       // for allocator, shared_ptr, unique_ptr
 #include <mutex>        // for mutex
 #include <stdint.h>     // for int64_t, uint32_t, uint64_t
@@ -39,6 +39,10 @@ struct basebandRequest {
     std::string file_path;
     /// destination file (relative to ``file_path``)
     std::string file_name;
+    /// Dump baseband beams, not the inputs
+    bool beamformed = false;
+    /// The beams to dump, all of them if empty
+    std::vector<int> beams = {};
     /// Time when the request was received
     std::chrono::system_clock::time_point received = std::chrono::system_clock::now();
 };
@@ -200,6 +204,18 @@ public:
 
     /// Returns a copy of all event statuses known to this readout manager
     std::vector<basebandDumpStatus> all();
+
+    /**
+     * @brief Change the status of a request.
+     *
+     * For a stage that works on several requests at a time, which the mutex of
+     * `get_next_waiting_request` does not cover: `find` and `all` do not read
+     * the status while `change` runs.
+     *
+     * @param status the status, as `get_next_waiting_request` returned it
+     * @param change makes the change
+     */
+    void update(basebandDumpStatus& status, const std::function<void(basebandDumpStatus&)>& change);
 
 private:
     /**

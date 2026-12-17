@@ -23,7 +23,7 @@ struct BasebandMetadataFormat {
     int64_t valid_to;
     uint64_t fpga0_ns;
     int32_t num_elements;
-    int32_t reserved;
+    int32_t beam_plus_one;
 };
 
 void BasebandMetadata::deepCopy(std::shared_ptr<const metadataObject> other) {
@@ -52,6 +52,7 @@ size_t BasebandMetadata::set_from_bytes(const char* bytes, [[maybe_unused]] size
     valid_to = fmt->valid_to;
     fpga0_ns = fmt->fpga0_ns;
     num_elements = fmt->num_elements;
+    beam = fmt->beam_plus_one - 1;
     return sz;
 }
 
@@ -72,6 +73,7 @@ size_t BasebandMetadata::serialize(char* bytes) {
     fmt->valid_to = valid_to;
     fmt->fpga0_ns = fpga0_ns;
     fmt->num_elements = num_elements;
+    fmt->beam_plus_one = beam + 1;
     return sz;
 }
 
@@ -96,6 +98,7 @@ void to_json(nlohmann::json& j, const BasebandMetadata& m) {
     j.emplace("valid_to", m.valid_to);
     j.emplace("fpga0_ns", m.fpga0_ns);
     j.emplace("num_elements", m.num_elements);
+    j.emplace("beam", m.beam);
 }
 
 void from_json(const nlohmann::json& j, BasebandMetadata& m) {
@@ -111,4 +114,5 @@ void from_json(const nlohmann::json& j, BasebandMetadata& m) {
     m.valid_to = j.at("valid_to");
     m.fpga0_ns = j.at("fpga0_ns");
     m.num_elements = j.at("num_elements");
+    m.beam = j.value("beam", -1);
 }

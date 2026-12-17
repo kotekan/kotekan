@@ -88,7 +88,10 @@ public:
      *   - transferred : int
      *     The number of bytes that has been saved so far
      *   - reason : str
-     *     Description of the error (only present if it occurred).
+     *     Description of the error, or of what a beamformed dump that is done does not
+     *     have (only present then).
+     *   - beamformed : bool
+     *     True for a dump of baseband beams (only present then).
      *
      * @note This function is never called directly.
      *
@@ -114,7 +117,10 @@ public:
      *   - transferred : int
      *     The number of bytes that has been saved so far
      *   - reason : str
-     *     Description of the error (only present if it occurred).
+     *     Description of the error, or of what a beamformed dump that is done does not
+     *     have (only present then).
+     *   - beamformed : bool
+     *     True for a dump of baseband beams (only present then).
      *
      * @note This function is never called directly.
      *
@@ -145,6 +151,14 @@ public:
      *     Uncertainty on dispersion measure, in pc cm-3.
      *   - file_path : string
      *     the path relative to the archiver root where the baseband files should be saved
+     *   - beamformed : boolean, optional, default false
+     *     Dump the baseband beams that `basebandBeamReadout` keeps, not the inputs. A second
+     *     beamformed request with an `event_id` is refused, for as long as kotekan runs. An
+     *     event can have a beamformed dump and one of the inputs: their files have the same
+     *     names, so the receiver must write the two kinds to different directories.
+     *   - beams : array of int, optional
+     *     With `beamformed`, the beams to dump. Default all. Beams that the stage does not
+     *     have are left out. A request with beams and without `beamformed` is refused.
      *
      * On successful completion, sends over `conn` a JSON dictionary with keys
      * frequency indexes handled on the node, with the values another dictionary
@@ -174,6 +188,17 @@ public:
      */
     std::vector<basebandReadoutManager*>
     register_readout_stage(const std::vector<uint32_t>& freq_ids);
+
+    /**
+     * @brief Register the frequencies of a stage that reads out baseband beams
+     *
+     * As `register_readout_stage`, for the requests with `beamformed`.
+     *
+     * @param freq_ids the frequencies the stage reads out
+     * @return the readout manager of each of `freq_ids`, in the same order
+     */
+    std::vector<basebandReadoutManager*>
+    register_beam_readout_stage(const std::vector<uint32_t>& freq_ids);
 
 private:
     /// Constructor, not used directly
@@ -236,6 +261,9 @@ private:
 
     /// Map of registered readout stages, indexed by `freq_id`
     basebandReadoutRegistry readout_registry;
+
+    /// Map of registered beam readout stages, indexed by `freq_id`
+    basebandReadoutRegistry beam_readout_registry;
 
     prometheus::Counter& request_counter;
 };

@@ -519,7 +519,7 @@ basebandDumpData::Status basebandReadout::extract_data(basebandDumpData data) {
                 out_metadata->frame_fpga_seq = frame_fpga_seq + in_start;
                 out_metadata->valid_to = 0; // gets adjusted as we copy the data
                 out_metadata->num_elements = _num_elements;
-                out_metadata->reserved = -1;
+                out_metadata->beam = -1;
             }
 
             // copy the data

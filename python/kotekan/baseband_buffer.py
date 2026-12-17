@@ -39,7 +39,7 @@ class BasebandMetadata(ctypes.Structure):
         #
         # Number of inputs per sample
         ("num_elements", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
+        ("beam_plus_one", ctypes.c_uint32),
     ]
 
 
