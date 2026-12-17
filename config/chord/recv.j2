@@ -33,6 +33,7 @@
 # 8192-sample blocks per half. telescope.j2 holds the shapes and ports for both sides, and
 # dtv_enabled false leaves the DTV buffers and stages out.
 {% from "telescope.j2" import num_local_freq, dtv_enabled, dtv_blocks_per_frame, dtv_sent with context %}
+{% from "telescope.j2" import upchan_n2_enabled, upchan_n2_min_channel, upchan_n2_max_channel, upchan_n2_first_freq_id, upchan_n2_port with context %}
 {% from "telescope.j2" import bb_enabled, bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port with context %}
 
 ---
@@ -168,6 +169,49 @@ auto_spectrum:
 
 
 ## Write out the visibilities using HDF5
+
+{% if upchan_n2_enabled %}
+{% set upchan_n2_num_coarse = 16 * (upchan_n2_max_channel - upchan_n2_min_channel) %}
+# Upchannelized N2 (upchan_n2.j2): FPGA bins {{ upchan_n2_first_freq_id }} to {{ upchan_n2_first_freq_id + upchan_n2_num_coarse - 1 }} in 8 fine channels each,
+# all 128 elements, in the coarse N2's bins. 16 bins of every fine channel cover a file's
+# finalize.
+n2_recv_upchan_buffer:
+    kotekan_buffer: N2
+    peek_hold: true
+    num_ev: 0
+    n2_layout: "FullUpperTri"
+    num_frames: {{ 16 * 8 * upchan_n2_num_coarse }}
+    metadata_pool: n2_pool
+
+buffer_recv_upchan:
+    kotekan_stage: bufferRecv
+    use_frame_desc: true
+    buf: n2_recv_upchan_buffer
+    listen_port: {{ upchan_n2_port }}
+
+# 20 bins (7 min) per file, 16 GB before truncation: half the subset files' bins, to shorten
+# the finalize, which also holds the other HDF5 writers.
+hdf5_N2_write_upchan:
+    kotekan_stage: hdf5N2Write
+    cpu_affinity: [13]
+    in_buf: n2_recv_upchan_buffer
+    input_order: CHORDBeamformer
+    base_dir: /mnt/cs00/data/kotekan_vis_files/upchan/
+    baseband_gain_host_info: /fpga_controller
+    input_upchannelization_factor: 8
+    min_freq_id: {{ upchan_n2_first_freq_id }}
+    max_freq_id: {{ upchan_n2_first_freq_id + upchan_n2_num_coarse - 1 }}
+    use_bitshuffle: true
+    compression: "lz4"
+    compression_level: 3
+    err_sq_lim: 0.003
+    weight_fixed_precision: 0.001
+    blocksize_f: 16
+    blocksize_p: 0
+    num_file_t: 20
+    late_frame_grace_seconds: 30
+    join_timeout: 300
+{% endif %}
 
 # Subset visibilities
 hdf5_N2_write_subset:

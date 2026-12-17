@@ -70,6 +70,18 @@
     padded: about 6 % for a 112 ms span. bb.j2 sends these frames and recv_baseband.j2
     receives them. -#}
 {% set bb_dump_samples_per_frame = 1024 -%}
+{#- Upchannelized N2 (upchan_n2.j2 on the X-engines, its writer in recv.j2); import with
+    context. upchan_n2_enabled (default false): every half also correlates its local channels
+    upchan_n2_min_channel to upchan_n2_max_channel - 1, upchannelized by 8, and recv1 writes
+    them under kotekan_vis_files/upchan. Channels 368 to 431 are FPGA bins 6656 to 7679, 1300
+    to 1500 MHz; 64 channels are the most the U = 8 upchannelizer kernel holds. -#}
+{% set upchan_n2_enabled = upchan_n2_enabled|default(false) -%}
+{% set upchan_n2_min_channel = 368 -%}
+{% set upchan_n2_max_channel = 432 -%}
+{#- FPGA bin of local channel upchan_n2_min_channel on the half with the lowest frequencies:
+    the band starts at bin 768 and the 16 halves interleave. -#}
+{% set upchan_n2_first_freq_id = 768 + 16 * upchan_n2_min_channel -%}
+{% set upchan_n2_port = 11053 -%}
 {#- Where the X-engines send: the recv node and the baseband receiver, at their addresses on
     the 25 GbE data network (10.225.0.0/16; the X-engines are 10.225.1.<node>), so that the
     frames leave a node by its 25 GbE port. Their addresses on the site network, 10.222.0.51

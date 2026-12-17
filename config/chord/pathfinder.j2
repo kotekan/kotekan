@@ -60,6 +60,7 @@
 {% from "telescope.j2" import dtv_enabled with context %}
 {% from "telescope.j2" import bb_enabled, bb_num_beams, bb_targets with context %}
 {% from "telescope.j2" import recv_ip, baseband_recv_ip with context %}
+{% from "telescope.j2" import upchan_n2_enabled, upchan_n2_min_channel, upchan_n2_max_channel, upchan_n2_first_freq_id, upchan_n2_port with context %}
 # The ring of the baseband beams (host_bb_beams_buffer_<n> in bb.j2): 480 frames hold 20 s,
 # the band's sweep at a DM of 100 (18.3 s) and the time to trigger. Its hugepages come out of
 # the baseband ring, which is then 1410 frames, 59 s: a frame of the 16 beams is half a frame
@@ -1256,6 +1257,11 @@ n2_accumulate:
         out_buf: n2_buffer{{ n.sfx }}
 {% endfor %}
 
+
+{#- Upchannelized N2 of 1300 to 1500 MHz, sent to the recv node (upchan_n2.j2). #}
+{% if upchan_n2_enabled %}
+{% include "upchan_n2.j2" %}
+{% endif %}
 
 # Subset to the connected (non-Missing) feeds: DishInputs frames are compact over products and
 # per-element fields alike.
