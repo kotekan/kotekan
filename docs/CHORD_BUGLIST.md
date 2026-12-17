@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222; opened #267 and #268. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222; opened #267, #268 and #269. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -29,7 +29,7 @@ date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
 - `[quick]` a few hours of our own work: no sky, no node cycle: #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
-- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
+- `[offline]` analysis on data already archived: #269, #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
 - `[cycle]` ships only with a node binary cycle: #268, #225, #217, #187, #158, #156.
 - `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #192, #228, #217, #215, #191, #184, #158, #151.
@@ -110,6 +110,17 @@ the aggregator and gather. #184–#187 below are what the removal left for later
 ---
 
 ## Open — the fix is in the BROKER or a script (ships today, no node cycle)
+
+### #269 [offline] — a joint clock rate that goes NaN kills the chains that read it: gx10's broker lost 13 of 15 chains
+for 43 h (2026-12-17, gx10)
+**What [carried, gx10 session 12-17]:** at 12-16 00:47:43Z gx10's broker took a ~5077-chip joint clock step, its joint
+clock rate went NaN, and 13 of its 15 chains died on ValueError from the NaN (deadreckon gw_nav_fields and others).
+gw_1202 was among them, so gx10 decoded no GuoWang pages from then until its restart at 12-17 19:33Z. CHORD's broker
+and the DRAO site broker run the same deadreckon code; neither has a CHAIN DIED in today's log.
+**Next:** find where a NaN rate can enter the joint clock (the step's rate estimate), refuse a non-finite rate there,
+and make the consumers skip a non-finite value rather than raise. A chain death should also restart the chain or the
+broker (gx10 sat dead for 43 h).
+**Check:** a replay or unit test with a 5000-chip step keeps every chain alive and the rate finite.
 
 ### #267 [quick] — silent GuoWang codes pass the presence gate for minutes at a time: the broker arms and releases them,
 and every release ends in a trim WARN (2026-12-17, review of #169)
