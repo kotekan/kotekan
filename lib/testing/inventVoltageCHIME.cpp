@@ -43,8 +43,9 @@
 /**
  * @brief Invent CHIME voltages, in place of the DPDK input.
  *
- * Fills the buffers `voltage_<f>`, one per frequency. `input_kind` selects the data: `random`,
- * `pattern`, `memset`, or `tone`. A tone sits on the first element only; all other elements are
+ * Fills the buffers `voltage_<b>`, each with `num_frequencies_per_frame` frequencies (default 1).
+ * `input_kind` selects the data: `random`, `pattern`, `memset`, or `tone`. `tone` needs one
+ * frequency per frame. A tone sits on the first element only; all other elements are
  * zero. `tone_offsets` gives, per frequency, its offset from the coarse channel centre in MHz in
  * units of the channel width (positive is higher in MHz); an even Nyquist zone conjugates the
  * signal, so the tone's baseband frequency is the offset times the zone sign.
@@ -116,6 +117,9 @@ public:
                         {"T", "F", "E"}, {1, 1, 1}));
         }
 
+        if (input_kind == "tone" && num_frequencies_per_frame != 1)
+            FATAL_ERROR("input_kind `tone` needs num_frequencies_per_frame=1, got {:d}",
+                        num_frequencies_per_frame);
         if (input_kind == "tone" && int(tone_offsets.size()) != num_frequencies)
             FATAL_ERROR("tone_offsets has {:d} entries, but there are {:d} frequencies",
                         tone_offsets.size(), num_frequencies);
@@ -244,7 +248,7 @@ public:
                     } else if (input_kind == "tone") {
                         const Telescope& tel = Telescope::instance();
                         const int zone_sign = tel.nyquist_zone() % 2 ? +1 : -1;
-                        const double nu = zone_sign * tone_offsets.at(frequency);
+                        const double nu = zone_sign * tone_offsets.at(buffer_index);
                         const std::ptrdiff_t num_elements = num_polarizations * num_dishes;
                         const kotekan::int4x2_swapped_withoffset_t zero(0, 0);
                         std::fill(frame, frame + num_times * num_elements, zero);
