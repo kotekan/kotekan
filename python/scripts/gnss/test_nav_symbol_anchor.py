@@ -222,6 +222,51 @@ class TestSign(unittest.TestCase):
             na.sv_index = old
 
 
+class TestConfirmsBirth(unittest.TestCase):
+    """confirms_birth: a new stream's anchor stands once a mark of another message agrees."""
+
+    KEY = (8, 4, 1797450530368)
+    OLD = (1171, 148148576000, 1, False)  # index - symbol = 148148574829
+
+    def test_another_string_agreeing_confirms(self):
+        young = {self.KEY: 148148576000}
+        self.assertFalse(na.confirms_birth(young, self.KEY, (1171, 148148576000, 1), self.OLD))
+        self.assertTrue(na.confirms_birth(young, self.KEY, (1371, 148148576200, 1), self.OLD))
+        self.assertEqual(young, {})
+        # once confirmed, later marks are ordinary
+        self.assertFalse(na.confirms_birth(young, self.KEY, (1571, 148148576400, 1), self.OLD))
+
+    def test_disagreeing_marks_do_not_confirm(self):
+        young = {self.KEY: 148148576000}
+        self.assertFalse(na.confirms_birth(young, self.KEY, (1371, 148148576200, -1), self.OLD))
+        self.assertFalse(na.confirms_birth(young, self.KEY, (1372, 148148576200, 1), self.OLD))
+        self.assertFalse(na.confirms_birth(young, self.KEY, (1371, 148148576200, 1), None))
+        self.assertIn(self.KEY, young)
+
+
+class TestGlonassMarks(unittest.TestCase):
+    """nav_decode.timemarks: every dated GLONASS string is a mark, each ending in the time mark."""
+
+    def test_every_string(self):
+        import types
+
+        import nav_decode
+
+        f0 = 1797450000.0  # a frame start on the host clock, 2 s grid
+        st = types.SimpleNamespace(
+            utc_off=0.0,
+            strings={f0 + 2.0 * (m - 1): (m, None, 0.0) for m in range(1, 16)},
+            edges={f0 + 2.0 * (m - 1): f0 + 2.0 * (m - 1) + 0.07 for m in range(1, 16)},
+        )
+        src = {"signal": "GLO_L2OF", "dec": types.SimpleNamespace(_p={4: st})}
+        marks = nav_decode.timemarks([src])
+        self.assertEqual(sorted(m["type"] for m in marks), list(range(1, 16)))
+        tows = sorted(m["tow"] for m in marks)
+        self.assertEqual([b - a for a, b in zip(tows, tows[1:])], [2] * 14)
+        st.utc_off = None  # not dated yet: none
+        self.assertEqual(nav_decode.timemarks([src]), [])
+
+
 class TestHeldMove(unittest.TestCase):
     """held_move: a mark that moves a stream's index waits for a mark of another frame."""
 

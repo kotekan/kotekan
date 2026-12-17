@@ -19,6 +19,8 @@ k, sv, sign} to the feed's set_anchors, where it turns the stream's symbols into
 indices with their true signs; every later mark is checked against it, and one that disagrees
 replaces it (logged). A mark that moves the index waits until a mark of another frame agrees:
 a pattern can match off its message start (B-CNAV3's preamble and PRN, inverted, 8 symbols on).
+A new GLONASS stream (CONFIRM_BIRTH) is posted unresolved until a mark of another string agrees
+with its anchor: a stream just started can slip half a cycle before its second string.
 
 GLONASS P's 4 ms symbols (l2p_symbols) carry data no decoder reads, so those streams are
 anchored from geometry instead: GnssNavSymbols puts each symbol's start on a symbol edge (its
@@ -164,6 +166,8 @@ SIGN_FLIPS = 2
 FLIP_WINDOW_S = 300.0
 FLIP_HOLD_S = 600.0
 FORGET_S = 600.0  # an anchor whose stream has not been seen this long is forgotten
+# Mark signals whose new streams stay unresolved until a second mark agrees (confirms_birth).
+CONFIRM_BIRTH = {"GLO_L2OF"}
 
 
 def log(msg):
@@ -274,6 +278,18 @@ def held_move(pending, key, got, old):
         return False
     if p is None or p[0] != got[1] - got[0]:
         pending[key] = (got[1] - got[0], got[1])
+    return True
+
+
+def confirms_birth(young, key, got, old):
+    """Whether a mark's anchor got = (k, sv, sign) confirms a new stream's anchor old: it agrees
+    (index and sign) and is another message's than the one that anchored it. young: key -> that
+    mark's satellite-time index, the key dropped once confirmed."""
+    if key not in young or old is None:
+        return False
+    if got[1] - got[0] != old[1] - old[0] or got[2] != old[2] or got[1] == young[key]:
+        return False
+    del young[key]
     return True
 
 
@@ -474,6 +490,7 @@ def run(a):
     flips = {}  # (sig, prn, stream_id) -> times its marks changed its sign
     unstable = set()  # streams posted unresolved for their sign flips
     pending = {}  # (sig, prn, stream_id) -> held_move's mark that moved its index
+    young = {}  # (sig, prn, stream_id) -> confirms_birth's anchoring mark, until confirmed
     t_post = 0.0
     marks_cache = {}
     sys_of_sig = {
@@ -612,6 +629,14 @@ def run(a):
                             % (ep, sysc, prn, sid, got[0], got[1], moved)
                         )
                     continue
+                if confirms_birth(young, key, got, old):
+                    anchors[key] = old[:3] + (key not in unstable,)
+                    post.append(key)
+                    log(
+                        "%s %s%02d stream %d: a second mark agrees, sign %+d resolved"
+                        % (ep, sysc, prn, sid, old[2])
+                    )
+                    continue
                 if (
                     old is not None
                     and got[1] - old[1] == got[0] - old[0]
@@ -665,10 +690,15 @@ def run(a):
                             % (ep, sysc, prn, sid, len(ft), FLIP_WINDOW_S, FLIP_HOLD_S)
                         )
                 anchors[key] = got + (key not in unstable,)
+                if signal in CONFIRM_BIRTH and (old is None or key in young):
+                    young[key] = got[1]
+                    anchors[key] = got + (False,)
                 if path is None:
                     verified.add(key)
                 post.append(key)
-        for key in [k for k in unstable if k in anchors and t - flips[k][-1] > FLIP_HOLD_S]:
+        for key in [
+            k for k in unstable if k in anchors and k not in young and t - flips[k][-1] > FLIP_HOLD_S
+        ]:
             unstable.discard(key)
             anchors[key] = anchors[key][:3] + (True,)
             post.append(key)
@@ -787,6 +817,7 @@ def run(a):
             flips.pop(key, None)
             unstable.discard(key)
             pending.pop(key, None)
+            young.pop(key, None)
             verified.discard(key)
             carried.pop(key, None)
             kept.pop(key, None)
