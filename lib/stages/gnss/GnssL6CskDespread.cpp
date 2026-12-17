@@ -392,6 +392,7 @@ void GnssL6CskDespread::worker(int w) {
     wk.last_n.assign((size_t)_n_prn, -1e30L);
     wk.in = fftwf_alloc_complex(L6_CODE);
     wk.out = fftwf_alloc_complex(L6_CODE);
+    wk.spec = fftwf_alloc_complex(L6_CODE);
     while (true) {
         std::shared_ptr<const RecordBatch> b;
         {
@@ -433,21 +434,26 @@ void GnssL6CskDespread::worker(int w) {
     }
     fftwf_free(wk.in);
     fftwf_free(wk.out);
+    fftwf_free(wk.spec);
 }
 
 // |sum_j c[(j + N) mod L] z_par[j]|^2 for N = 0..255, by one FFT pair: with y = conj(z_par),
-// the sum is conj(IFFT(C . conj(Y))[N]).
-void GnssL6CskDespread::correlate(int ci, const std::vector<std::complex<double>>& z, int parity,
-                                  Work& wk, int& n_best, double& db, int& n_global) const {
+// the sum is conj(IFFT(C . conj(Y))[N]). Y is the parity's, for both codes.
+void GnssL6CskDespread::spectrum(const std::vector<std::complex<double>>& z, int parity,
+                                 Work& wk) const {
     for (int j = 0; j < L6_CODE; ++j) {
         const std::complex<double>& v = z[(size_t)(2 * j + parity)];
         wk.in[j][0] = (float)v.real();
         wk.in[j][1] = (float)-v.imag();
     }
-    fftwf_execute_dft(_fwd, wk.in, wk.out);
+    fftwf_execute_dft(_fwd, wk.in, wk.spec);
+}
+
+void GnssL6CskDespread::correlate(int ci, Work& wk, int& n_best, double& db,
+                                  int& n_global) const {
     const std::vector<cf>& c = _code_fft[(size_t)ci];
     for (int k = 0; k < L6_CODE; ++k) {
-        const cf y(wk.out[k][0], -wk.out[k][1]); // conj(Y)
+        const cf y(wk.spec[k][0], -wk.spec[k][1]); // conj(Y)
         const cf p = c[(size_t)k] * y;
         wk.in[k][0] = p.real();
         wk.in[k][1] = p.imag();
@@ -540,8 +546,9 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
         int nd[2], ne[2], gd[2], ge[2];
         double dd[2], de[2];
         for (int par = 0; par < 2; ++par) {
-            correlate(s.d, z, par, wk, nd[par], dd[par], gd[par]);
-            correlate(s.e, z, par, wk, ne[par], de[par], ge[par]);
+            spectrum(z, par, wk);
+            correlate(s.d, wk, nd[par], dd[par], gd[par]);
+            correlate(s.e, wk, ne[par], de[par], ge[par]);
         }
         const int pd = dd[0] >= dd[1] ? 0 : 1;
         const int pe = de[0] >= de[1] ? 0 : 1;

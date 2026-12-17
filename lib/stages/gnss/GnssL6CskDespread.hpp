@@ -152,6 +152,7 @@ private:
         int w = 0;
         fftwf_complex* in = nullptr;
         fftwf_complex* out = nullptr;
+        fftwf_complex* spec = nullptr; // one parity's spectrum, shared by both codes
         // per slot, private to the worker: its hop-rate filter, and the last symbol it despread
         std::vector<gnss::ChannelizedReplicaBank::HopRateFilter> filt;
         std::vector<double> filt_dop;
@@ -165,9 +166,11 @@ private:
     int gather(long long h0, int n, std::vector<std::vector<std::complex<float>>>& out);
     void despread(Slot& s, const RecordBatch& b, int p, std::vector<std::complex<double>>& z,
                   std::vector<std::vector<std::complex<float>>>& scratch, Work& wk);
-    // Peak rotation (0..255) of code `ci` against one parity of z, and its power over the mean.
-    void correlate(int ci, const std::vector<std::complex<double>>& z, int parity, Work& wk,
-                   int& n_best, double& db, int& n_global) const;
+    // The spectrum of one parity of z (conjugated) into wk.spec, for correlate.
+    void spectrum(const std::vector<std::complex<double>>& z, int parity, Work& wk) const;
+    // Peak rotation (0..255) of code `ci` against the parity in wk.spec, and its power over the
+    // mean.
+    void correlate(int ci, Work& wk, int& n_best, double& db, int& n_global) const;
     void anchor(Slot& s, long long st);
     void send_symbols();
     void write_rows(Buffer* buf, int& frame, const std::vector<gnss::NavSymRow>& rows);
