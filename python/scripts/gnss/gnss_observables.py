@@ -202,6 +202,15 @@ def make_obs_writer(path_tmpl, label="", log=None):
     return _write
 
 
+def fdma_carrier_hz(carrier_hz, spacing_hz, recs):
+    """A satellite's carrier (Hz): carrier_hz, plus k * spacing_hz for an FDMA (GLONASS) satellite
+    whose newest broadcast record carries its frequency channel k. The band's own wavelength is
+    off by up to 0.25 % on L2, which a carrier phase in metres accumulates over the arc."""
+    if spacing_hz and recs and recs[-1].get("k") is not None:
+        return carrier_hz + int(recs[-1]["k"]) * spacing_hz
+    return carrier_hz
+
+
 def main():
     global SAMPLES_PER_HOP, SAMPLE_RATE_HZ
     ap = argparse.ArgumentParser(
@@ -232,6 +241,13 @@ def main():
         "--carrier-hz",
     )
     ap.add_argument("--carrier-hz", type=float, required=True)
+    ap.add_argument(
+        "--fdma-spacing-hz",
+        type=float,
+        default=0.0,
+        help="GLONASS FDMA: a satellite's carrier is --carrier-hz + k * this (437500 on L2, 562500 "
+        "on L1), k from its broadcast record; its wavelength turns the carrier phase into metres",
+    )
     ap.add_argument("--chip-rate-hz", type=float, required=True)
     ap.add_argument("--code-length", type=float, required=True)
     ap.add_argument("--lat", type=float, required=True)
@@ -302,7 +318,6 @@ def main():
         file=sys.stderr,
     )
     t_rec = args.code_length / args.chip_rate_hz
-    lam = C_LIGHT / args.carrier_hz  # carrier wavelength (m/cycle)
 
     eph, eph_t, eph_probe_t = None, 0.0, 0.0
     eph_mtime = 0.0  # newest mtime among the cache files the loaded eph was parsed from
@@ -508,6 +523,8 @@ def main():
                 # cost a full-sky solve per call, two calls per row.
                 _k1 = (args.sys, prn)
                 _eph1 = {_k1: eph[_k1]} if (eph and _k1 in eph) else {}
+                fc = fdma_carrier_hz(args.carrier_hz, args.fdma_spacing_hz, _eph1.get(_k1))
+                lam_p = C_LIGHT / fc
                 if eph and not epoch_suspect:
                     try:
                         v = predict_all(
@@ -554,7 +571,7 @@ def main():
                     code_resid_m, code_resid_src, _clk_in = code_resid(
                         r, args.chip_rate_hz
                     )
-                    carr_resid_m = -adr * lam - v["range_m"]
+                    carr_resid_m = -adr * lam_p - v["range_m"]
                     carr_resid_src = "adr"
                     # The fleet ADR at its own hop (gnss_broker/fleetadr). adr_cycles above is
                     # one instance's accumulator with its epoch hidden, and a carrier phase
@@ -579,7 +596,7 @@ def main():
                         except Exception:
                             _va = None
                         if _va is not None:
-                            carr_resid_m = -_fd * lam - _va["range_m"]
+                            carr_resid_m = -_fd * lam_p - _va["range_m"]
                             carr_resid_src = "fadr"
                 row = {
                     "t": round(t_epoch, 4),
@@ -587,7 +604,7 @@ def main():
                     "sys": args.sys,
                     "prn": prn,
                     "band": args.band,
-                    "carrier_hz": args.carrier_hz,
+                    "carrier_hz": fc,
                     # Code: commanded code phase and the DLL's unapplied sub-chip residual, kept
                     # separate: the trim is a loop state, the discriminator a measurement, and
                     # offline decides how much of it to believe.
@@ -602,7 +619,7 @@ def main():
                     # the arc id says when the ambiguity changed.
                     "adr_cycles": adr,
                     "trim_cycles": trim,
-                    "adr_m": (adr * lam) if adr is not None else None,
+                    "adr_m": (adr * lam_p) if adr is not None else None,
                     "adr_arc": arc,
                     "adr_records": nrec,
                     "code_resid_m": code_resid_m,  # measured minus model range (CMC input)
