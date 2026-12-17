@@ -74,7 +74,8 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     _pin_drop_s = config.get_default<double>(cfg_path, "elem_sum_shared_pin_drop_s", 120.0);
     _elem_shared_learn_coh_min =
         config.get_default<double>(cfg_path, "elem_sum_shared_learn_coh_min", 0.0);
-    _elem_pol_tau_s = config.get_default<double>(cfg_path, "elem_sum_pol_tau_s", 3.0);
+    _elem_pol_tau_cfg_s = config.get_default<double>(cfg_path, "elem_sum_pol_tau_s", 3.0);
+    _elem_pol_tau_s.store(_elem_pol_tau_cfg_s);
     _elem_shared_freeze_deg =
         config.get_default<double>(cfg_path, "elem_sum_shared_freeze_deg", 6.0);
     _chan_norm = config.get_default<bool>(cfg_path, "chan_noise_norm", false);
@@ -98,7 +99,7 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         INFO("GnssGpuRecordAssemble[{:s}]: SHARED element model ON (consensus tau {:.0f} s, "
              "inter-pol tau {:.1f} s); per-PRN weights held to it; own pin latched from {:d} "
              "agreeing shadows (sim {:.2f}), dropped below sim {:.2f} for {:.0f} s",
-             _name, _elem_shared_tau_s, _elem_pol_tau_s, _pin_min_agree, _pin_agree_sim,
+             _name, _elem_shared_tau_s, _elem_pol_tau_cfg_s, _pin_min_agree, _pin_agree_sim,
              _pin_drop_sim, _pin_drop_s);
     }
     // Fleet reference (see the header): flat [re0, im0, re1, im1, ...] over n_elements, the
@@ -580,6 +581,8 @@ std::vector<RestVerb> RecordChain::rest_verbs() {
         v.push_back({"set_elem_sum_shared_ref", "", nullptr,
                      std::bind(&RecordChain::set_elem_sum_shared_ref_callback, this, _1, _2)});
         v.push_back({"get_elem_cal", "", std::bind(&RecordChain::get_elem_cal, this), nullptr});
+        v.push_back({"set_elem_pol_tau", "", nullptr,
+                     std::bind(&RecordChain::set_elem_pol_tau_callback, this, _1, _2)});
         if (_proj_ready)
             v.push_back({"set_elem_proj", "", nullptr,
                          std::bind(&RecordChain::set_elem_proj_callback, this, _1, _2)});
@@ -2461,7 +2464,8 @@ void RecordChain::shared_pol_update(size_t p, const std::complex<double>* g_prom
         b0 += std::conj(_g_apply[(size_t)e]) * g_prompt[e];
     for (int e = h; e < n; ++e)
         b1 += std::conj(_g_apply[(size_t)e]) * g_prompt[e];
-    _pol[p].update(b0, b1, std::min(0.25, 1.0 - std::exp(-dt_s / _elem_pol_tau_s)));
+    const double pol_tau_s = _elem_pol_tau_s.load(std::memory_order_relaxed);
+    _pol[p].update(b0, b1, std::min(0.25, 1.0 - std::exp(-dt_s / pol_tau_s)));
 }
 
 nlohmann::json RecordChain::get_elem_cal() {
@@ -2475,6 +2479,8 @@ nlohmann::json RecordChain::get_elem_cal() {
     out["shared"] = _elem_shared.load();
     out["shared_warm"] = _g_shared_warm;
     out["shared_n"] = _g_shared_n;
+    out["pol_tau_s"] = _elem_pol_tau_s.load(); // the inter-pol weights' EMA in force
+    out["pol_tau_config_s"] = _elem_pol_tau_cfg_s;
     {
         const double now_s = _clock_s();
         out["shared_frozen"] = now_s < _freeze_until;
@@ -3168,6 +3174,30 @@ void RecordChain::set_elem_proj_callback(kotekan::connectionInstance& conn,
                                         {"probe_frac_min", _proj_probe_frac_min.load()},
                                         {"group", _proj_group},
                                         {"sys", std::string(1, _proj_sys)}});
+}
+
+void RecordChain::set_elem_pol_tau_callback(kotekan::connectionInstance& conn,
+                                            nlohmann::json& request) {
+    // Body: {"tau_s": T}, the inter-pol weights' EMA time constant (elem_sum_pol_tau_s), in
+    // force from the next record. The reply is the value in force and the config's.
+    double tau_s;
+    try {
+        tau_s = request.at("tau_s").get<double>();
+    } catch (const std::exception& e) {
+        conn.send_error(std::string("set_elem_pol_tau: bad payload: ") + e.what(),
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    if (!(tau_s >= 0.01 && tau_s <= 3600.0)) {
+        conn.send_error("set_elem_pol_tau: tau_s must be in [0.01, 3600]",
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    const double prev = _elem_pol_tau_s.exchange(tau_s);
+    if (prev != tau_s)
+        WARN("set_elem_pol_tau[{:s}]: inter-pol tau {:.3f} s -> {:.3f} s", _name, prev, tau_s);
+    conn.send_json_reply(
+        nlohmann::json{{"tau_s", _elem_pol_tau_s.load()}, {"config_tau_s", _elem_pol_tau_cfg_s}});
 }
 
 int RecordChain::proj_identify(const std::complex<double>* q, int ch, int n_e, const void* pctl_rec,

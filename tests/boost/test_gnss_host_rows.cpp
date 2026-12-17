@@ -2108,6 +2108,8 @@ const std::vector<Post> RECORD_POSTS = {
     {"gnss0_a", "set_elem_gain", {{"gain", {{1.0, 0.0}, {0.5, 0.5}}}}},
     {"gnss0_a", "set_elem_sum_shared_ref", {{"ref", {{1.0, 0.0}, {0.0, 1.0}}}, {"mode", "live"}}},
     {"gnss0_a", "set_elem_proj", {{"mode", "shadow"}}},
+    {"gnss0_a", "set_elem_pol_tau", {{"tau_s", 0.5}}},
+    {"gnss0_a", "set_elem_pol_tau", {{"tau_s", 0.0}}},
     {"gnss0_c", "set_sat_geometry", {{"1", {30.0, 40.0}}}},
     {"gnss0_a", "set_elem_sum_adapt", {{"adapt", "yes"}}},
     {"gnss0_c", "set_reference_element", {{"element", 99}}}};
@@ -2190,10 +2192,11 @@ BOOST_AUTO_TEST_CASE(record_posts_by_chain_are_the_rows_own) {
                                      << b["replies"][i]);
         refused += a["replies"][i][0].get<int>() == 400;
     }
-    // The two last posts are refused by the rows themselves.
-    BOOST_CHECK_EQUAL(refused, 2);
-    // Each own POST path: one hit per post there (a's set_elem_sum_adapt twice), none by chain.
-    const std::vector<double> want = {1, 1, 1, 2, 1, 1, 1, 1, 1, 2, 1};
+    // The tau_s 0 post and the two last posts are refused by the rows themselves.
+    BOOST_CHECK_EQUAL(refused, 3);
+    // Each own POST path: one hit per post there (a's set_elem_sum_adapt and set_elem_pol_tau
+    // twice), none by chain.
+    const std::vector<double> want = {1, 1, 1, 2, 1, 1, 1, 1, 2, 2, 1, 2, 1};
     BOOST_CHECK(a["hits"].get<std::vector<double>>() == want);
     BOOST_CHECK(b["hits"].get<std::vector<double>>() == std::vector<double>(want.size(), 0.0));
 }
@@ -2242,6 +2245,7 @@ BOOST_AUTO_TEST_CASE(record_gets_by_chain_are_the_rows_own) {
                                                   "GET /gnss0_records/get_lane_inst",
                                                   "GET /gnss0_records/get_spectrum",
                                                   "POST /gnss0_records/set_elem_gain",
+                                                  "POST /gnss0_records/set_elem_pol_tau",
                                                   "POST /gnss0_records/set_elem_proj",
                                                   "POST /gnss0_records/set_elem_sum_adapt",
                                                   "POST /gnss0_records/set_elem_sum_shared",
@@ -2268,7 +2272,7 @@ BOOST_AUTO_TEST_CASE(record_gets_by_chain_are_the_rows_own) {
             if (hits(row, path) != 0.0)
                 throw FatalError(path + " reads " + std::to_string(hits(row, path)));
         }
-        if (own != 16)
+        if (own != 17)
             throw FatalError(std::to_string(own) + " own paths");
         std::string bad;
         // Byte for byte, with and without a further argument, and a refused one.

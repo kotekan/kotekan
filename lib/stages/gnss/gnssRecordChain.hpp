@@ -142,7 +142,10 @@ private:
     /// While no shadow qualifies the model holds.
     double _elem_shared_learn_coh_min = 0.0;
     bool shadow_held(size_t q) const;
-    double _elem_pol_tau_s = 3.0;                ///< per-PRN inter-pol weights' EMA, s
+    /// per-PRN inter-pol weights' EMA, s: elem_sum_pol_tau_s, changed live by
+    /// /set_elem_pol_tau (read once per record in shared_pol_update)
+    std::atomic<double> _elem_pol_tau_s{3.0};
+    double _elem_pol_tau_cfg_s = 3.0;            ///< the config's value, for the replies
     std::vector<std::complex<double>> _g_shared; ///< [n_elem]: pol-0 half then pol-1 half
     bool _g_shared_warm = false;
     uint8_t _g_shared_collapsed = 0; ///< last consensus refused (one element > 50%)
@@ -531,6 +534,7 @@ private:
     std::vector<uint8_t> _proj_dropped; ///< [n_prn] a probe direction was this steered slot's own
                                         ///< signature and was dropped this record
     void set_elem_proj_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
+    void set_elem_pol_tau_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
 };
 
 } // namespace gnss

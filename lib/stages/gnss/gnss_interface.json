@@ -626,7 +626,7 @@
    }
   },
   "rest": {
-   "assembler": 1,
+   "assembler": 2,
    "combiner": 1,
    "fleet_trim": 1,
    "fleet_trim_batch": 1,
