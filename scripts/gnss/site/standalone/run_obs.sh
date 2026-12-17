@@ -36,6 +36,17 @@ for c in gps_l2c:G:1227600000:511500:10230 qzss_l2c:J:1227600000:511500:10230 \
         --frame0-url http://localhost:12048 --samples-per-hop 64 --sample-rate-hz 122.88e6 \
         --out "$O/${chain}_%Y%m%d.jsonl" >> $O/$chain.log 2>&1 &
 done
+# GLONASS: L2OF and L2P are FDMA (each satellite at the band + k * 437.5 kHz, k from its
+# broadcast record), L3OC and L2OC are CDMA.
+for c in glo_l2of:1246000000:511000:511:437500 glo_l2p:1246000000:5110000:5110:437500 \
+         glo_l3oc:1202025000:10230000:10230:0 glo_l2oc:1248060000:2046000:40920:0; do
+    IFS=: read chain fc chip len fdma <<< "$c"
+    nohup python3 -u gnss_observables.py --url http://127.0.0.1:12060 --combiner $chain \
+        --search $chain --sys R --band $chain --carrier-hz $fc --fdma-spacing-hz $fdma \
+        --chip-rate-hz $chip --code-length $len --lat $LAT --lon $LON --alt $ALT \
+        --frame0-url http://localhost:12048 --samples-per-hop 64 --sample-rate-hz 122.88e6 \
+        --out "$O/${chain}_%Y%m%d.jsonl" >> $O/$chain.log 2>&1 &
+done
 nohup python3 -u gnss_observables.py --url http://127.0.0.1:12060 --combiner gw_1202 \
     --search gw_1202 --sys W --band gw_1202 --carrier-hz 1202025000 --chip-rate-hz 2046000 \
     --code-length 2046 --lat $LAT --lon $LON --alt $ALT --frame0-url http://localhost:12048 \
