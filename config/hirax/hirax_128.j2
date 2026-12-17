@@ -204,9 +204,16 @@ shared_pool:
 
 # Input element e (ICEboard order) of every frequency goes to element
 # scatter_indices[e] = polarization * num_dishes + dish of the transposed
-# voltages.  This must be a permutation.
-# TODO: Replace the identity with the actual cabling.
-scatter_indices: {{ range(256) | list }}
+# voltages.  This must be a permutation.  The connected inputs
+# (hirax_128_cabling.j2) go to their dish, the other inputs fill the remaining
+# elements in order.
+{% from "hirax_128_cabling.j2" import connected_inputs %}
+{% set dest = {} %}
+{% for e, c in connected_inputs.items() %}{% set _ = dest.update({e: c.pol * 128 + c.dish}) %}{% endfor %}
+{% set free = range(256) | reject("in", dest.values()) | list %}
+{% set scatter = [] %}
+{% for e in range(256) %}{% set _ = scatter.append(dest[e] if e in dest else free.pop(0)) %}{% endfor %}
+scatter_indices: {{ scatter }}
 
 set_scatter_indices:
     kotekan_stage: setScatterIndices

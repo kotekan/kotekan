@@ -1,0 +1,19 @@
+{#-
+  hirax_128_cabling.j2
+  The connected F-engine inputs of the HIRAX-128 array, imported by the X-engine
+  (hirax_128.j2).
+
+  The array has 16 columns, A to P from west to east, and 8 rows, 1 to 8 from
+  north to south.  Dish index = 16 * (row - 1) + column with A = 0: A1 is 0,
+  P1 is 15, A2 is 16 and P8 is 127.
+
+  One entry per connected input (ICEboard order): its dish index and
+  polarization, 0 for X and 1 for Y.
+-#}
+{% set connected_inputs = {
+    112: {"dish": 51, "pol": 0},
+    116: {"dish": 51, "pol": 1},
+    120: {"dish": 50, "pol": 0},
+    124: {"dish": 50, "pol": 1},
+} -%}
+{#- 112 and 116 are dish D4, 120 and 124 are dish C4. -#}
