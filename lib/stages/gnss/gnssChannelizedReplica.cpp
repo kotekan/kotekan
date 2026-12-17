@@ -978,24 +978,36 @@ void ChannelizedReplicaBank::hoprate_adjoint(const HopRateFilter& f, long long w
         std::polar(1.0, std::fmod(wc * (double)_fft_len, 2.0 * M_PI));
     std::vector<int> k_lo((size_t)f.n_chips), k_hi((size_t)f.n_chips);
     const long long chip_hi = chip_lo + (long long)z.size();
+    std::vector<std::complex<double>> x((size_t)nw);
 
+    // The hop's data projected on both cumulative filters at tap t: sum_ci x_ci conj(Phi_ci[t]).
+    auto project = [&](size_t t, std::complex<double>& a, std::complex<double>& b) {
+        a = b = 0.0;
+        for (int ci = 0; ci < nw; ++ci) {
+            a += x[(size_t)ci] * std::conj(f.PhiA[ci][t]);
+            b += x[(size_t)ci] * std::conj(f.PhiB[ci][t]);
+        }
+    };
     for (int m = 0; m < n_hops; ++m) {
         const long long n_m = n0 + (long long)m * _fft_len;
         const long long chip0 = hop_chip_taps(f, cp0, cps, n_m, k_lo, k_hi);
-        const std::complex<double> pb = std::conj(pa);
+        for (int ci = 0; ci < nw; ++ci)
+            x[(size_t)ci] = std::complex<double>(data[(size_t)ci][m]);
+        // conj(G_{m,d}) = 1/2 (conj(pa) conj(dPhiA) + pa conj(dPhiB)): the phasors come out of
+        // the channel sum, which is the difference of the projections at chip d's tap bounds.
+        // Chip d+1's k_lo is chip d's k_hi + 1 (an empty chip keeps it), so each bound is
+        // projected once.
+        std::complex<double> a0, b0, a1, b1;
+        project((size_t)k_lo[(size_t)f.d_first], a0, b0);
         for (int d = f.d_first; d < f.n_chips; ++d) {
-            const long long c = chip0 - (long long)d;
-            if (c < chip_lo || c >= chip_hi || k_hi[(size_t)d] < k_lo[(size_t)d])
+            if (k_hi[(size_t)d] < k_lo[(size_t)d])
                 continue;
-            const size_t t1 = (size_t)k_hi[(size_t)d] + 1, t0 = (size_t)k_lo[(size_t)d];
-            std::complex<double> acc(0.0, 0.0);
-            for (int ci = 0; ci < nw; ++ci) {
-                const std::complex<double> g = 0.5
-                                               * (pa * (f.PhiA[ci][t1] - f.PhiA[ci][t0])
-                                                  + pb * (f.PhiB[ci][t1] - f.PhiB[ci][t0]));
-                acc += std::complex<double>(data[(size_t)ci][m]) * std::conj(g);
-            }
-            z[(size_t)(c - chip_lo)] += acc;
+            project((size_t)k_hi[(size_t)d] + 1, a1, b1);
+            const long long c = chip0 - (long long)d;
+            if (c >= chip_lo && c < chip_hi)
+                z[(size_t)(c - chip_lo)] += 0.5 * (std::conj(pa) * (a1 - a0) + pa * (b1 - b0));
+            a0 = a1;
+            b0 = b1;
         }
         pa *= pstep;
         pa /= std::abs(pa);
