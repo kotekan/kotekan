@@ -1266,7 +1266,7 @@ def _joint_coast(ctx, ds, jrate, jlen):
         ds.get("jclk_last_t"),
         ds.get("jclk_last_rate"),
     )
-    if last is None or t_last is None or rate is None:
+    if last is None or t_last is None or rate is None or not math.isfinite(rate):
         return None
     age = ctx.t0 - t_last
     if not (0.0 <= age <= ctx.args.joint_clk_coast_max_s):
@@ -1278,9 +1278,9 @@ def _joint_coast(ctx, ds, jrate, jlen):
     # real drift rather than being declined part way.
     primary = _jclk_primary(ctx)
     if primary:
-        if abs(rate) > _jclk_rate_cap(ctx, jrate):
+        if not (abs(rate) <= _jclk_rate_cap(ctx, jrate)):
             return None
-    elif abs(ext) > ctx.args.joint_clk_max_chips:
+    elif not (abs(ext) <= ctx.args.joint_clk_max_chips):
         return None
     delta, delta_j = ctx.rx.joint_clk_delta(
         (last + ext) % jlen,
@@ -1299,6 +1299,8 @@ def _joint_coast(ctx, ds, jrate, jlen):
         and getattr(ctx.args, "joint_clk_coast_bound", False)
         and abs(delta_j) > ctx.args.joint_clk_max_chips
     ):
+        return None
+    if not math.isfinite(delta):
         return None
     return delta, ext, age, rate
 
@@ -1328,7 +1330,9 @@ def dr_joint_rate(ctx):
     if unit is None or len(jr._idx) < ctx.args.joint_min_sats:
         return None
     la = jr.clk_rate / unit[0]
-    if abs(la) * 1e6 > ctx.args.joint_max_rate_ppm:
+    # Written so that NaN fails it ("abs(nan) > cap" is False): a NaN rate here reached every
+    # consumer of the joint clock on gx10 12-16 (#269).
+    if not (abs(la) * 1e6 <= ctx.args.joint_max_rate_ppm):
         return None
     _log_rl(
         "jointrate-dr",
@@ -1534,8 +1538,11 @@ def dr_joint_clk(ctx):
     _jdC, _jdJ = ctx.rx.joint_clk_delta(
         _jrC.clk, _jrate, _jlen, ctx.drp.clk_now, ctx.args.chip_rate_hz, ctx.code_len
     )
-    _jokC = _jsigC <= ctx.args.joint_clk_max_sigma and (
-        _prim or abs(_jdJ) <= ctx.args.joint_clk_max_chips
+    # A non-finite delta is never adopted (#269): under _prim no bound would test it.
+    _jokC = (
+        math.isfinite(_jdC)
+        and _jsigC <= ctx.args.joint_clk_max_sigma
+        and (_prim or abs(_jdJ) <= ctx.args.joint_clk_max_chips)
     )
     # The delta is wrapped in the joint's window, so a clock off by whole periods of it reads
     # as a tiny delta and would be adopted every cycle, keeping this clock fresh and the
@@ -1667,7 +1674,8 @@ def dr_joint_clk(ctx):
         _ds["jclk_t"] = ctx.t0
         _ds["jclk_last"] = _jlvl
         _ds["jclk_last_t"] = ctx.t0
-        _ds["jclk_last_rate"] = _jrC.clk_rate  # the rate a coast runs on (_joint_coast)
+        # the rate a coast runs on (_joint_coast); a non-finite one leaves nothing to coast on
+        _ds["jclk_last_rate"] = _jrC.clk_rate if math.isfinite(_jrC.clk_rate) else None
     elif _jcoast is not None:
         # No stamp moves on a coast: it must age out, so the bootstrap can re-arm.
         ctx.drp.clk_now = (ctx.drp.clk_now + _jcoast[0]) % ctx.code_len
@@ -1745,9 +1753,29 @@ def trk_unfit(js, rx, t_now, args):
             return "stale: nothing accepted"
         if t_now - t_acc > args.joint_trk_stale_s:
             return "stale %.0f s" % (t_now - t_acc)
-        return None
+        return trk_runaway(js, rx, args)
     except Exception as e:
         return "error: %s" % e
+
+
+def trk_runaway(js, rx, args):
+    """Why the tracker-fed state is running away, or None (#269). Its feeders consume its
+    clock, rate and slew, so a drift common to their trackers is read as clock rate and fed
+    back, and nothing inside the loop can see it: the rate (reference chips/s) beyond
+    joint_trk_runaway_rate, or the clock beyond joint_trk_runaway_chips from the search-fed
+    state, which no tracker feeds. Either is written so that NaN trips it."""
+    lim = getattr(args, "joint_trk_runaway_rate", 0.0)
+    rate = float(js.clk_rate)
+    if lim > 0.0 and not (abs(rate) <= lim):
+        return "runaway: rate %+.4f chips/s beyond %.3f" % (rate, lim)
+    lim = getattr(args, "joint_trk_runaway_chips", 0.0)
+    ref = rx._joint.get(JOINT_STATE)
+    if lim > 0.0 and ref is not None and float(ref.L) == float(js.L) and len(ref._idx) > 0:
+        L = float(js.L)
+        d = ((float(js.clk) - float(ref.clk) + L / 2.0) % L) - L / 2.0
+        if not (abs(d) <= lim):
+            return "runaway: %+.1f chips from the search-fed state, beyond %.0f" % (d, lim)
+    return None
 
 
 def jsrc_step(rx, to_search):

@@ -173,10 +173,17 @@ class JointReceiverState:
         escape_clock_min_sats=None,
         p_floor=0.04,
         birth_gate_after=30,
+        runaway_reset_s=60.0,
     ):
+        # The constructor's arguments, for _reset_runaway.
+        self._init_kw = {k: v for k, v in locals().items() if k != "self"}
         import numpy as np
 
         self._np = np
+        # Three rate clamps within runaway_reset_s are a runaway, not a measurement: start cold.
+        self.runaway_reset_s = float(runaway_reset_s)
+        self._clamp_t = []
+        self.n_runaway_resets = 0
         self._lk = (
             threading.RLock()
         )  # see _locked; re-entrant because locked methods call each other
@@ -468,13 +475,37 @@ class JointReceiverState:
         if key in self._rr_idx:
             self._drop_rr([key])
 
+    def _decorrelate_clk_rate(self):
+        """Remove the clk/clk_rate cross-covariance without breaking P.
+
+        Setting P[0,1] to zero alone is not a covariance operation: while clk and clk_rate
+        are both correlated with the bias rows (after a hold they are strongly), the matrix
+        it leaves can be indefinite. Then P[1,1] goes negative within a few updates, the
+        gains change sign, and the state diverges (12-10 09:59Z: P11 -0.0017, clk 151 ->
+        -3.7e18, NaN at 10:03Z). Adding the rank-one positive semidefinite
+            c * [[r, -s], [-s, 1/r]],  c = |P01|, s = sign(P01), r = sqrt(P00 / P11)
+        cancels P01 exactly and keeps P positive semidefinite. It costs a factor of at most
+        (1 + |rho|) on P00 and P11, rho the clk/rate correlation."""
+        c = float(self.P[0, 1])
+        if c == 0.0:
+            return
+        p00, p11 = float(self.P[0, 0]), float(self.P[1, 1])
+        if not (p00 > 0.0 and p11 > 0.0):
+            self.P[0, 1] = self.P[1, 0] = 0.0
+            return
+        r = math.sqrt(p00 / p11)
+        self.P[0, 0] += abs(c) * r
+        self.P[1, 1] += abs(c) / r
+        self.P[0, 1] = self.P[1, 0] = 0.0
+
     def _membership_changed(self):
         """Handle the gauge step a satellite joining or leaving can cause.
 
         Under the median gauge a membership change can step clk (~1 chip at 6 sats). That
         step is a change of convention, not clock motion, and must not be differentiated
-        into clk_rate, so each mode zeroes the clk/rate cross-covariance (the exact relabel
-        only when it shifts something). Beyond that:
+        into clk_rate, so each mode removes the clk/rate cross-covariance
+        (_decorrelate_clk_rate; the exact relabel only when it shifts something). Beyond
+        that:
 
         prior: nothing; no satellite's prior mentions another, so nothing steps.
 
@@ -497,10 +528,10 @@ class JointReceiverState:
         if self.gauge_mode == "prior":
             # Nothing to relabel; only the slow equilibrium moves (by ~b_gone/N, paced by
             # gauge_prior_sigma), and that relaxation is gauge motion, not clock motion.
-            self.P[0, 1] = self.P[1, 0] = 0.0
+            self._decorrelate_clk_rate()
             return
         if not self.rereference:
-            self.P[0, 1] = self.P[1, 0] = 0.0
+            self._decorrelate_clk_rate()
             self.P[0, 0] += 4.0
             return
         np = self._np
@@ -531,7 +562,7 @@ class JointReceiverState:
         self.x = A @ self.x
         self.P = A @ self.P @ A.T
         # A relabelling is not clock motion, so it must not be differentiated into clk_rate.
-        self.P[0, 1] = self.P[1, 0] = 0.0
+        self._decorrelate_clk_rate()
 
     # -- filter ------------------------------------------------------------------
     @_locked
@@ -545,15 +576,20 @@ class JointReceiverState:
                 "unlocked mutation path corrupted the filter"
                 % (self.x.size, self.P.shape[0])
             )
+        # A non-finite epoch is refused, not propagated: dt would be NaN, and F[0, 1] = dt would
+        # put NaN in every row of x and P (#269).
+        if not math.isfinite(t_now):
+            return
         if self._t is None:
             self._t = t_now
             return
         dt = t_now - self._t
-        if dt <= 0.0:
+        if not (dt > 0.0):
             return
         self._t = t_now
         np = self._np
         n = self.x.size
+        self._check_cov()
         F = np.eye(n)
         F[0, 1] = dt
         self.x = F @ self.x
@@ -597,13 +633,34 @@ class JointReceiverState:
                     if i not in other and self.P[i, i] < f2:
                         self.P[i, i] = f2
 
+        self._check_cov()
+
+    def _check_cov(self):
+        """Reset P to the priors if it holds a non-finite entry. An inf in P turns into NaN at
+        the next propagation (inf * 0 in F P F^T), and from there into every row of the state
+        (#269); the priors cost a reconvergence, a NaN costs every chain."""
+        np = self._np
+        if np.all(np.isfinite(self.P)):
+            return
+        d = np.full(self.x.size, self.sigma_b0 ** 2)
+        d[0] = self.sigma_clk0 ** 2
+        d[1] = self.sigma_rate0 ** 2
+        if self._fcar_idx is not None:
+            d[self._fcar_idx] = self.sigma_fcar0 ** 2
+        for i in self._rr_idx.values():
+            d[i] = self.sigma_rr0 ** 2
+        self.P = np.diag(d)
+        self._note("NON-FINITE COVARIANCE: P reset to the priors (#269)")
+
     def _scalar_update(self, H, y, R):
         """One scalar measurement; y is the innovation, wrapped by the caller where it is a
         code phase. Returns the normalized innovation y/sqrt(S), or 0.0 if S <= 0."""
         np = self._np
         PH = self.P @ H
         S = float(H @ PH + R)
-        if S <= 0.0:
+        # Written so that NaN fails it: "S <= 0" is False for NaN, and one non-finite S puts NaN
+        # in every row of x and P (#269).
+        if not (0.0 < S < math.inf) or not math.isfinite(y):
             return 0.0
         K = PH / S
         # RATE-TEACH: note every update that moves clk_rate by more than 0.01 chips/s (~25x
@@ -627,13 +684,24 @@ class JointReceiverState:
                     S,
                 )
             )
-        self.x = self.x + K * y
+        x_new = self.x + K * y
         # Joseph form: this filter runs for days at a 2 s cadence with sats entering and
         # leaving, and the simple (I-KH)P loses symmetry and positivity over that many updates.
         n = self.x.size
         A = np.eye(n) - np.outer(K, H)
-        self.P = A @ self.P @ A.T + np.outer(K, K) * R
-        self.P = 0.5 * (self.P + self.P.T)
+        P_new = A @ self.P @ A.T + np.outer(K, K) * R
+        P_new = 0.5 * (P_new + P_new.T)
+        # Never keep a non-finite state: an overflow anywhere (an inf in P, a huge innovation)
+        # would otherwise spread NaN to every consumer of the clock and rate, which killed 13
+        # of gx10's 15 chains on 12-16 (#269). Refuse the update and say so.
+        if not (np.all(np.isfinite(x_new)) and np.all(np.isfinite(P_new))):
+            _hn = [i for i in range(len(H)) if H[i] != 0.0]
+            self._note(
+                "NON-FINITE UPDATE REFUSED: innov %+.3g, S %.3g, H rows %s -- the state is kept"
+                % (y, S, _hn[:6])
+            )
+            return 0.0
+        self.x, self.P = x_new, P_new
         return y / math.sqrt(S)
 
     def wrap(self, v):
@@ -671,7 +739,7 @@ class JointReceiverState:
         while the clock is unknown and in its own bias once the clock is determined; it is
         never walked in from zero at loop gain, which would drag the clock for minutes."""
         np = self._np
-        if not (math.isfinite(y_chips) and sigma_chips > 0.0):
+        if not (math.isfinite(y_chips) and 0.0 < sigma_chips < math.inf and math.isfinite(t_now)):
             return None
         self.predict(t_now)
         born = key not in self._idx
@@ -817,7 +885,7 @@ class JointReceiverState:
                         % (self._key_str(key), self._rej_run[key], spread, innov)
                     )
                     self.P[0, 0] += 25.0
-                    self.P[0, 1] = self.P[1, 0] = 0.0
+                    self._decorrelate_clk_rate()
                 else:
                     self._note(
                         "ESCAPE %s (bias only): %d consecutive rejections agreeing to %.2f "
@@ -966,11 +1034,16 @@ class JointReceiverState:
         # carry an impossible rate, not merely refuse to publish it: the rate multiplies dt
         # in every predict, so a wild value corrupts clk within seconds. Clamp and widen
         # P[1,1] so the rate re-learns from measurements.
-        if abs(float(self.x[1])) > self.rate_max:
+        if not (abs(float(self.x[1])) <= self.rate_max):
             _was = float(self.x[1])
+            self._clamp_t = [t for t in self._clamp_t if t_now - t < self.runaway_reset_s]
+            self._clamp_t.append(t_now)
+            if len(self._clamp_t) >= 3:
+                self._reset_runaway(t_now, _was)
+                return n_ok
             self.x[1] = self.rate_max if _was > 0 else -self.rate_max
             self.P[1, 1] += _was ** 2
-            self.P[0, 1] = self.P[1, 0] = 0.0
+            self._decorrelate_clk_rate()
             self._note(
                 "RATE CLAMPED %+.3f -> %+.1f chips/s (bound %.1f, 0.1 ppm at 10.23 Mcps, "
                 "2500x the GPSDO drift): a common-mode step is an offset, never a "
@@ -982,6 +1055,23 @@ class JointReceiverState:
             [k for k, t in self._rr_t_seen.items() if (t_now - t) > self.max_age_s]
         )
         return n_ok
+
+    def _reset_runaway(self, t_now, rate):
+        """Start the state cold: every row dropped, clk and its rate at the priors. Called once
+        the rate has hit the +-rate_max clamp three times within runaway_reset_s, which no
+        receiver does:
+        on gx10 12-16 the tracker-fed state's rate grew to the clamp in 4 min and stayed
+        there, P degenerate and clk at 5e6 chips, until it went NaN (#269). The lock, the
+        notes and a shortened modulus are kept."""
+        lk, notes, L, n = self._lk, self.notes, self.L, self.n_runaway_resets + 1
+        clk, nsat = float(self.x[0]), len(self._idx)
+        self.__init__(**self._init_kw)
+        self._lk, self.notes, self.L, self.n_runaway_resets = lk, notes, L, n
+        self._note(
+            "RUNAWAY RESET #%d: the rate hit the %.1f chips/s clamp 3 times within %.0f s (last "
+            "%+.3g, clk %+.4g, %d sats): every row dropped, the state starts cold"
+            % (n, self.rate_max, self.runaway_reset_s, rate, clk, nsat)
+        )
 
     # -- carrier rows and readout ------------------------------------------------
     def _add_fcar(self):

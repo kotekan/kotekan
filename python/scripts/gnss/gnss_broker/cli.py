@@ -1446,6 +1446,25 @@ def build_parser(description):
         "trims). Default %(default)s.",
     )
     ap.add_argument(
+        "--joint-trk-runaway-rate",
+        type=float,
+        default=0.1,
+        help="--joint-source trk: the tracker-fed state is unfit while |its clock rate| exceeds "
+        "this many reference chips/s (0.1 = 0.01 ppm, 25x the receivers' real drift). The "
+        "feeders also consume its clock, rate and slew, so a drift common to their trackers "
+        "is read as clock rate and fed back: on gx10 12-16 it grew from 0.0002 to 0.5 chips/s "
+        "in 4 min and ended in NaN (#269). 0 disables. Default %(default)s.",
+    )
+    ap.add_argument(
+        "--joint-trk-runaway-chips",
+        type=float,
+        default=100.0,
+        help="--joint-source trk: the tracker-fed state is also unfit while its clock is more "
+        "than this many reference chips (wrapped) from the search-fed joint state's, which "
+        "no tracker feeds and which stayed put through gx10's runaway (#269). 0 disables. "
+        "Default %(default)s.",
+    )
+    ap.add_argument(
         "--joint-trk-return-s",
         type=float,
         default=30.0,
