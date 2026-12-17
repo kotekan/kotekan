@@ -6,7 +6,9 @@ FRB2, and `n2` for the baseline phases at the start of the pathfinder's U=8 N2 c
 HFB are not checked yet. On CHIME, with one FRB band, the boundaries are the adjacent pairs
 217/218, 512/513 and 955/956. `tones` compares a boundary with the slot-to-slot variation of
 its upchannelizer: it scales the errors by the scatter of all slots' factors (Birge ratio)
-when that exceeds 1, and reports the ratio.
+when that exceeds 1, and reports the ratio. Every tone has an odd number of cycles per frame,
+so that it visits at least 128 phases per upchannelizer output: near the int4 clamp the
+rounding gain of a tone at 0 or ±1/4 cycle per output sample depends on its phase.
 
 The pulse variants use eight pulses (independent noise) at the FRB2 beam nearest zenith, 2/D
 S/SEFD per input. Per coarse channel they compare the noise mean between the pulses, over Σ W2,

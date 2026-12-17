@@ -231,6 +231,16 @@ def boundary_channels(config):
     return channels, boundaries
 
 
+def odd_cycles(delta, num_times):
+    """The odd number of tone cycles per frame nearest δ (cycles per sample) in [-T/2, T/2). In
+    every upchannelizer the tone then turns by an odd multiple of U / T per output sample, so
+    its phases repeat only after T / U >= 128 samples: the int4 tone gain (kit.tone_gain)
+    averages over all phases, which a tone at 0 or ±1/4 cycle per output sample does not
+    visit. Near the int4 clamp the gain of such a tone depends on its phase."""
+    cycles = 2 * math.floor(delta * num_times / 2) + 1
+    return cycles if cycles < num_times // 2 else cycles - 2
+
+
 def variables(tel, config, variant):
     num_times = value(config, "num_times")
     channels, _ = boundary_channels(config)
@@ -276,7 +286,7 @@ def variables(tel, config, variant):
         {
             "amplitude": AMPLITUDE,
             "direction": DIRECTION,
-            "tone_cycles_per_frame": round(offset("offsets", k) * num_times),
+            "tone_cycles_per_frame": odd_cycles(offset("offsets", k), num_times),
             "active_inputs": group_inputs(config, k, num),
         }
         for k in range(num)

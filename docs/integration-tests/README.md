@@ -133,10 +133,16 @@ within 0.22 output samples; all deliberate errors fail.
 - T16 `tones` first failed on CHORD at 3660/3661 (−3.8σ): the output tone gain of the U=64
   chain, whose tones come near the int4 clamp, was interpolated between five amplitudes. With
   65 the per-slot factors are 1 within 0.08 %.
-- On CHIME the tone factors of the 16 slots scatter 3.15 times their errors: slot 738 is
-  0.22 % low, 217/218 and 955/956 carry a common phase of 0.0016 and 0.001 rad. The pathfinder
-  and CHORD scatter as expected (at most 1.12). The cause is open; T16 scales the CHIME errors
-  by this ratio.
+- On CHIME the tone factors of the 16 slots first scattered 3.15 times their errors (slot 738
+  0.22 % low, 217/218 with a common phase of 0.0016 rad), the same with another noise seed,
+  and absent in the input voltages. The tones of 17 groups turned by 0 or ±1/4 cycle per
+  U=128 sample. A tone of amplitude 1 reaches about 9 LSB there, beyond the int4 clamp, and the
+  rounding gain of a tone that visits only one to four phases depends on its phase, which
+  kit.tone_gain averages over. With an odd number of cycles per frame every tone visits at
+  least 128 phases in every upchannelizer. The scatter ratios are now 1.00 (CHIME), at most
+  1.02 (pathfinder) and 1.34 (CHORD U=64, whose tones reach 6.4 LSB). The pipeline is not
+  involved. Gain ratios across the boundaries are 1 within 0.26 % (pathfinder, errors 0.14 %),
+  0.10 % (CHORD, 0.05–0.07 %) and 0.03 % (CHIME, 0.03 %).
 
 ### Coverage
 
