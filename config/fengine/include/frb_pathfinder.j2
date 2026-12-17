@@ -38,6 +38,19 @@ frb1_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
 
 # Buffers
 
+# The gains record of the FRB1 weights: the update_id of the gains they use, from the FPGA sample of
+# each record frame on. All FRB1 weight streams share max_upchannelization_factor, and so the
+# weight frame from which new gains apply; one of them records it.
+host_frb1_gains_record_buffer:
+    kotekan_buffer: ndarray
+    num_frames: gains_record_buffer_depth
+    value_type: uint8
+    extents: [64]
+    quantity_name: "gains_update_id"
+    dimnames: ["char"]
+    dimscalings: [1]
+    metadata_pool: gains_pool
+
 # Phases
 
 # One frame is one set of weights, covering frb1_phase_lifetime_in_samples input samples.
@@ -139,6 +152,10 @@ run_set_frb1_U{{ U }}_phase:
     upchan_max_num_channels: upchan_U{{ U }}_max_num_channels
     frb1_phase: host_frb1_U{{ U }}_phase_buffer
     bf_mask: host_bf_mask_buffer
+    gains: host_gains_buffer
+{% if loop.first %}
+    gains_record: host_frb1_gains_record_buffer
+{% endif %}
     # The weight stream starts at the sequence number of the first voltage frame
     metadata_source: host_voltage_buffer
 

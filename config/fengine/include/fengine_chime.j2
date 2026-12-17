@@ -90,6 +90,25 @@ num_times: 16384                # frame length is 16384 * 2.56 us = 41.94304 ms
 
 bf_mask_lifetime_in_samples: 24 * num_times # about 1 second
 
+# Calibration gains, POSTed to /updatable_config/gains; see bufferGains for the format. Every
+# update must carry all six keys. gain {} means unit gains, so the beams use unit gains until
+# gains are posted.
+updatable_config:
+    gains:
+        kotekan_update_endpoint: json
+        update_id: "initial_gains"
+        start_time: 0.
+        transition_interval: 0.
+        freq_id: []
+        gain: {}
+        weight: {}
+
+# The gains frames and the gains records, whose frames stay full while the stages run ahead
+gains_record_buffer_depth: 4
+gains_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: buffer_depth + 3 * gains_record_buffer_depth
+
 ################################################################################
 
 # Buffers
@@ -107,6 +126,18 @@ host_bf_mask_ringbuffer:
     kotekan_buffer: ring
     ring_buffer_size: buffer_depth * num_dishes * num_polarizations * 1
     metadata_pool: main_pool
+
+# Calibration gains from bufferGains, float32 "gain" [Tg=1, F, P, D, C] in [P][D] order, one frame
+# per bad feed mask frame. calcBBPhase and setFRB1Phase read gains frame k with mask frame k.
+host_gains_buffer:
+    kotekan_buffer: ndarray
+    num_frames: buffer_depth
+    value_type: float32
+    extents: [1, num_frequencies, num_polarizations, num_dishes, 2]
+    quantity_name: "gain"
+    dimnames: ["Tg", "F", "P", "D", "C"]
+    dimscalings: [bf_mask_lifetime_in_samples, 1, 1, 1, 1]
+    metadata_pool: gains_pool
 
 host_pl_mask_buffer:
     kotekan_buffer: ndarray
@@ -153,6 +184,20 @@ host_voltage_ringbuffer:
 run_invent_bf_mask:
     kotekan_stage: inventBFMask
     bf_mask: host_bf_mask_buffer
+
+# Calibration gains for calcBBPhase and setFRB1Phase, clocked like the bad feed mask. The
+# frequencies are those of the voltage buffers, one each, in this order.
+run_set_gains:
+    kotekan_stage: bufferGains
+    num_local_freq: num_frequencies
+    gains_lifetime_in_samples: bf_mask_lifetime_in_samples
+    updatable_config:
+        gains: /updatable_config/gains
+    metadata_source:
+{% for id in range(16) %}   # num_frequencies = 16
+        - host_voltage_buffer_{{ id }}
+{% endfor %}
+    out_buf: host_gains_buffer
 
 run_invent_pl_mask:
     kotekan_stage: inventPLMask

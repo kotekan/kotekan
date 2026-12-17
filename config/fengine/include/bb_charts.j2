@@ -43,6 +43,18 @@ host_bb_beam_ids_buffer:
     dimscalings: [1]
     metadata_pool: main_pool
 
+# The gains record of calcBBPhase: the update_id of the gains the phases use, from the FPGA sample
+# of each record frame on
+host_bb_gains_record_buffer:
+    kotekan_buffer: ndarray
+    num_frames: gains_record_buffer_depth
+    value_type: uint8
+    extents: [64]
+    quantity_name: "gains_update_id"
+    dimnames: ["char"]
+    dimscalings: [1]
+    metadata_pool: gains_pool
+
 # One frame is one phase matrix, covering bb_phase_lifetime_in_samples input samples.
 host_bb_phase_buffer:
     kotekan_buffer: ndarray
@@ -113,6 +125,8 @@ run_calc_bb_phase:
     kotekan_stage: calcBBPhase
     bb_beam_positions: host_bb_beam_positions_buffer
     bf_mask: host_bf_mask_buffer
+    gains: host_gains_buffer
+    gains_record: host_bb_gains_record_buffer
     bb_phase: host_bb_phase_buffer
     bb_scale: host_bb_scale_buffer
 
