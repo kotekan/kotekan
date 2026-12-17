@@ -138,8 +138,10 @@ consume the clock, rate and slew they feed. Then every "abs(x) > bound" gate let
 **Fixed:** DRAO site kv/standalone-site c742a574f, live 21:01Z (state_filter = broker main + the two below; deadreckon
 and cli ported). gnss-broker kv/nan-guard-269 2b965c252eb (NaN refused in the filter and every joint consumer) and
 b51ef3b2c03 (trk_unfit runaway gate --joint-trk-runaway-rate 0.1 chips/s / --joint-trk-runaway-chips 100 against the
-search-fed state; the filter starts cold after three rate clamps in 60 s), handed to coord for CHORD. gx10: sent to
-its session to port on KV's word. Left: a dead chain still does not restart the broker (only all-dead exits).
+search-fed state; the filter starts cold after three rate clamps in 60 s): gnss-broker main b51ef3b2c03, live with
+the 12-17 21:15Z cut-over. gx10: kv/bladerf-gnss 6d9f38a5c, live 21:03Z (KV's OK). All three healthy after restart
+(DRAO site trk n=25 sigma 0.037, gx10 n=13 sigma 0.039; no NaN, no runaway, no chain deaths). Left: a dead chain still
+does not restart the broker (only all-dead exits); close #269 after a quiet week.
 
 ### #267 [quick] — silent GuoWang codes pass the presence gate for minutes at a time: the broker arms and releases them,
 and every release ends in a trim WARN (2026-12-17, review of #169)
