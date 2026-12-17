@@ -244,6 +244,48 @@ class TestConfirmsBirth(unittest.TestCase):
         self.assertIn(self.KEY, young)
 
 
+class TestFlipHold(unittest.TestCase):
+    """flip_hold: a re-anchored satellite stays held until its marks agree for need symbols with
+    no gap over gap symbols (GLONASS strings: a mark every 200 symbols)."""
+
+    SP = (8, 5)
+    SV = 148151110600
+    GAP, NEED = 600, 3000
+
+    def hold(self, holds, sv, event):
+        return na.flip_hold(holds, self.SP, sv, event, self.GAP, self.NEED)
+
+    def test_agreeing_marks_release(self):
+        holds = {}
+        self.assertFalse(self.hold(holds, self.SV, "agree"))  # never held
+        self.assertFalse(self.hold(holds, self.SV, "move"))
+        for n in range(1, 15):
+            self.assertFalse(self.hold(holds, self.SV + 200 * n, "agree"))
+        self.assertFalse(self.hold(holds, self.SV + 2800, "agree"))  # the same mark again
+        self.assertTrue(self.hold(holds, self.SV + 3000, "agree"))
+        self.assertEqual(holds, {})
+
+    def test_gap_birth_and_move_start_again(self):
+        holds = {}
+        self.hold(holds, self.SV, "move")
+        self.hold(holds, self.SV + 2000, "agree")  # 20 s without a mark
+        self.assertEqual(holds[self.SP], [self.SV + 2000, self.SV + 2000])
+        self.hold(holds, self.SV + 2600, "agree")  # 6 s: no gap
+        self.hold(holds, self.SV + 2800, "birth")  # a re-acquired stream
+        self.assertEqual(holds[self.SP], [self.SV + 2800, self.SV + 2800])
+        self.hold(holds, self.SV + 4000, "agree")
+        self.hold(holds, self.SV + 4200, "move")
+        for sv in range(4800, 7200, 600):  # 6 s apart: no gap
+            self.assertFalse(self.hold(holds, self.SV + sv, "agree"))
+        self.assertEqual(holds[self.SP], [self.SV + 4200, self.SV + 6600])
+        self.assertTrue(self.hold(holds, self.SV + 7200, "agree"))
+
+    def test_birth_unheld_starts_nothing(self):
+        holds = {}
+        self.assertFalse(self.hold(holds, self.SV, "birth"))
+        self.assertEqual(holds, {})
+
+
 class TestGlonassMarks(unittest.TestCase):
     """nav_decode.timemarks: every dated GLONASS string is a mark, each ending in the time mark."""
 

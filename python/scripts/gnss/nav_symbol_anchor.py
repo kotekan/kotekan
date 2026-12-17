@@ -168,6 +168,13 @@ FLIP_HOLD_S = 600.0
 FORGET_S = 600.0  # an anchor whose stream has not been seen this long is forgotten
 # Mark signals whose new streams stay unresolved until a second mark agrees (confirms_birth).
 CONFIRM_BIRTH = {"GLO_L2OF"}
+# Mark signals whose satellite, after any re-anchor of one of its streams, is posted unresolved
+# on every stream until its marks have agreed for REANCHOR_HOLD_S with no gap over REANCHOR_GAP_S
+# (flip_hold): on weak GLONASS streams (rising or setting) one sign slip was mostly followed by
+# more within a minute, some on the re-acquired stream (12-17: 26 of 32 re-anchors).
+REANCHOR_HOLD = {"GLO_L2OF"}
+REANCHOR_HOLD_S = 30.0
+REANCHOR_GAP_S = 6.0
 
 
 def log(msg):
@@ -290,6 +297,30 @@ def confirms_birth(young, key, got, old):
     if got[1] - got[0] != old[1] - old[0] or got[2] != old[2] or got[1] == young[key]:
         return False
     del young[key]
+    return True
+
+
+def flip_hold(holds, sp, sv, event, gap, need):
+    """Whether a mark at satellite-time index sv releases satellite sp's hold. event: "move" (the
+    mark re-anchored one of its streams: the hold starts again), "birth" (it anchored a new
+    stream: a held satellite's window starts again) or "agree". holds: sp -> [first, newest]
+    satellite-time index of the agreeing marks; released once they span need symbols with no gap
+    over gap symbols."""
+    h = holds.get(sp)
+    if event == "move":
+        holds[sp] = [sv, sv]
+        return False
+    if h is None:
+        return False
+    if event == "birth" or sv - h[1] > gap:
+        holds[sp] = [sv, sv]
+        return False
+    if sv <= h[1]:
+        return False
+    h[1] = sv
+    if sv - h[0] < need:
+        return False
+    del holds[sp]
     return True
 
 
@@ -491,6 +522,7 @@ def run(a):
     unstable = set()  # streams posted unresolved for their sign flips
     pending = {}  # (sig, prn, stream_id) -> held_move's mark that moved its index
     young = {}  # (sig, prn, stream_id) -> confirms_birth's anchoring mark, until confirmed
+    holds = {}  # (sig, prn) -> flip_hold's agreeing marks since a re-anchor, posted unresolved
     t_post = 0.0
     marks_cache = {}
     sys_of_sig = {
@@ -629,12 +661,35 @@ def run(a):
                             % (ep, sysc, prn, sid, got[0], got[1], moved)
                         )
                     continue
+                if path is not None and signal in REANCHOR_HOLD:
+                    same = (
+                        old is not None and got[1] - got[0] == old[1] - old[0] and got[2] == old[2]
+                    )
+                    event = "birth" if old is None else "agree" if same else "move"
+                    sp = (sig, prn)
+                    was_held = sp in holds
+                    gap, need = round(REANCHOR_GAP_S / t_sym), round(REANCHOR_HOLD_S / t_sym)
+                    if flip_hold(holds, sp, got[1], event, gap, need):
+                        post.extend(k for k in anchors if k[:2] == sp)
+                        log(
+                            "%s %s%02d: marks agreed %.0f s since its re-anchor, hold released"
+                            % (ep, sysc, prn, REANCHOR_HOLD_S)
+                        )
+                    elif event == "move" and not was_held:
+                        post.extend(k for k in anchors if k[:2] == sp)
+                        log(
+                            "%s %s%02d: every stream posted unresolved until its marks agree "
+                            "%.0f s with no gap over %.0f s"
+                            % (ep, sysc, prn, REANCHOR_HOLD_S, REANCHOR_GAP_S)
+                        )
                 if confirms_birth(young, key, got, old):
                     anchors[key] = old[:3] + (key not in unstable,)
                     post.append(key)
                     log(
-                        "%s %s%02d stream %d: a second mark agrees, sign %+d resolved"
-                        % (ep, sysc, prn, sid, old[2])
+                        "%s %s%02d stream %d: a second mark agrees, sign %+d %s"
+                        % (ep, sysc, prn, sid, old[2],
+                           "UNSTABLE, still unresolved" if key in unstable
+                           else "held, still unresolved" if (sig, prn) in holds else "resolved")
                     )
                     continue
                 if (
@@ -823,6 +878,8 @@ def run(a):
             kept.pop(key, None)
         for sp in [sp for sp, (key, _) in ref.items() if key not in anchors]:
             del ref[sp]
+        for sp in [sp for sp in holds if not any(k[:2] == sp for k in anchors)]:
+            del holds[sp]
         if time.time() - t_post >= REPOST_S:
             t_post = time.time()
             post = list(anchors)
@@ -835,7 +892,7 @@ def run(a):
                     "k": k,
                     "sv": sv,
                     "sign": sg,
-                    "resolved": rs and (sys_of_sig.get(s), p) not in held,
+                    "resolved": rs and (sys_of_sig.get(s), p) not in held and (s, p) not in holds,
                 }
                 for (s, p, i) in post
                 if (s, p, i) in anchors
