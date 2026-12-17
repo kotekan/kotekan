@@ -7,7 +7,7 @@
 #include "Telescope.hpp"             // for Telescope
 #include "buffer.hpp"                // for Buffer
 #include "bufferContainer.hpp"       // for bufferContainer
-#include "bufferGains.hpp"           // for gains_frame_desc
+#include "bufferGains.hpp"           // for gains_frame_desc, gains_update_id_frame_desc
 #include "chordMetadata.hpp"         // for chordMetadata, get_chord_metadata
 #include "kotekanLogging.hpp"        // for FatalError
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
@@ -20,7 +20,8 @@
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK_EQUAL, BOOST_REQUIRE
 #include <cmath>                             // for cos, exp2, sin, lrint, sqrt, NAN, M_PI
 #include <complex>                           // for complex, norm, polar
-#include <cstdint>                           // for int8_t, int32_t
+#include <cstdint>                           // for int8_t, int32_t, uint8_t
+#include <cstring>                           // for strnlen
 #include <memory>                            // for unique_ptr
 #include <string>                            // for string
 #include <vector>                            // for vector
@@ -76,7 +77,7 @@ static std::complex<int> quantize(std::complex<double> value) {
 struct harness {
     Config config;
     std::shared_ptr<metadataPool> pool;
-    std::unique_ptr<Buffer> positions, mask, gains, phase, scale;
+    std::unique_ptr<Buffer> positions, mask, gains, record, phase, scale;
     bufferContainer bc;
     std::unique_ptr<kotekan::Stage> stage;
 
@@ -86,9 +87,10 @@ struct harness {
     const double voltage_scale;
 
     // `frequency_channels` is given to the stage if not empty. Without `start`, the test calls
-    // the stage's main_thread itself.
+    // the stage's main_thread itself. With `with_record`, the stage writes a gains record.
     explicit harness(bool with_gains, const std::vector<int>& frequency_channels = {},
-                     bool start = true, int nyquist_zone = 1, double voltage_scale = 0) :
+                     bool start = true, int nyquist_zone = 1, double voltage_scale = 0,
+                     bool with_record = false) :
         pool(metadataPool::create(32, sizeof(chordMetadata), "pool", "chordMetadata")),
         phase_sign(nyquist_zone == 1 ? -1 : +1), voltage_scale(voltage_scale) {
         chordMetadata metadata; // register the metadata type from the static library
@@ -128,6 +130,8 @@ struct harness {
                         {"bb_scale", "scale"}};
         if (with_gains)
             cfg["phase"]["gains"] = "gains";
+        if (with_record)
+            cfg["phase"]["gains_record"] = "record";
         if (!frequency_channels.empty())
             cfg["phase"]["frequency_channels"] = frequency_channels;
         config.update_config(cfg);
@@ -148,6 +152,7 @@ struct harness {
                     kotekan::NDArray<std::int8_t, 3>::describe(
                         "bf_mask", {1, num_polarizations, num_dishes}, {"Tbf", "P", "D"},
                         {lifetime, 1, 1}));
+        record = make("record", gains_update_id_length, gains_update_id_frame_desc());
         gains = make("gains", num_frequencies * num_elements * 2 * sizeof(float),
                      gains_frame_desc(lifetime, num_frequencies, num_polarizations, num_dishes));
         phase = make("phase", num_frequencies * num_beams * num_elements * 2,
@@ -162,6 +167,7 @@ struct harness {
         positions->register_producer("test");
         mask->register_producer("test");
         gains->register_producer("test");
+        record->register_consumer("test");
         phase->register_consumer("test");
         scale->register_consumer("test");
 
@@ -172,7 +178,8 @@ struct harness {
     }
 
     ~harness() {
-        for (Buffer* b : {positions.get(), mask.get(), gains.get(), phase.get(), scale.get()})
+        for (Buffer* b :
+             {positions.get(), mask.get(), gains.get(), record.get(), phase.get(), scale.get()})
             b->send_shutdown_signal();
         stage->stop();
         stage->join();
@@ -314,6 +321,19 @@ struct harness {
         phase->mark_frame_empty("test", id);
         scale->mark_frame_empty("test", id);
     }
+
+    // Consume the next gains record and check it
+    void check_record(int record_index, int frame, const std::string& update_id) {
+        const int id = record_index % 2;
+        const std::uint8_t* r = record->wait_for_full_frame("test", id);
+        BOOST_REQUIRE(r != nullptr);
+        const char* c = reinterpret_cast<const char*>(r);
+        BOOST_CHECK_EQUAL(std::string(c, strnlen(c, gains_update_id_length)), update_id);
+        const auto meta = get_chord_metadata(record.get(), id);
+        BOOST_CHECK_EQUAL(meta->get_fpga_seq_num(), frame * lifetime);
+        BOOST_CHECK(meta->get_coarse_freq() == coarse_freq);
+        record->mark_frame_empty("test", id);
+    }
 };
 
 BOOST_AUTO_TEST_CASE(test_without_gains) {
@@ -407,4 +427,29 @@ BOOST_AUTO_TEST_CASE(test_gains_seq_mismatch) {
     h.put_position(0);
     h.put_gains(0, 0, coarse_freq, lifetime);
     BOOST_CHECK_THROW(h.stage->main_thread(), FatalError);
+}
+
+BOOST_AUTO_TEST_CASE(test_gains_record) {
+    harness h(true, {}, true, 1, 0, true);
+    // The first phase matrix is recorded with its gains
+    h.put_position(0);
+    h.put_gains(0, 0);
+    h.put_mask(0, -1);
+    h.check_phase(0, 0, -1);
+    h.check_record(0, 0, "table0");
+    // The same gains and a bad feed are not recorded again
+    h.put_position(1);
+    h.put_gains(1, 0);
+    h.put_mask(1, 3);
+    h.check_phase(1, 1, 3);
+    // Other gains are recorded from the phase matrix they apply to
+    h.put_position(2);
+    h.put_gains(2, 1);
+    h.put_mask(2, -1);
+    h.check_phase(2, 2, -1);
+    h.check_record(1, 2, "table1");
+}
+
+BOOST_AUTO_TEST_CASE(test_record_needs_gains) {
+    BOOST_CHECK_THROW(harness(false, {}, false, 1, 0, true), FatalError);
 }

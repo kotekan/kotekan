@@ -4,7 +4,7 @@
 #include "Telescope.hpp"       // for Telescope
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "bufferGains.hpp"     // for gainsReader, gains_frame_desc
+#include "bufferGains.hpp"     // for gainsReader, gainsRecord, gains_frame_desc
 #include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata
 #include "kotekanLogging.hpp"  // for DEBUG, FATAL_ERROR, INFO
 
@@ -60,12 +60,17 @@
  * that frequency and polarization.
  *
  * Gains frame `k` applies to phase frame `k`, as for the bad feed mask, so the gains must have
- * the lifetime of the phases. A log line reports each change of the gains' update_id.
+ * the lifetime of the phases. A log line reports each change of the gains' update_id. The
+ * optional `gains_record` buffer records which gains the phases use from which FPGA sample (see
+ * gainsRecord).
  *
  * @par Buffers
  * @buffer bb_beam_positions The beam positions, [B][X/Y], float32
  * @buffer bf_mask           The bad feed mask, [Tbf=1][P][D], int8, 1 = good
  * @buffer gains             Optional. The gains, [Tg=1][F][P][D][C], float32
+ * @buffer gains_record      Optional, with `gains`. The `update_id` of the gains in force from
+ *                           the record's `fpga_seq_num` on, [gains_update_id_length], uint8,
+ *                           NUL-padded
  * @buffer bb_phase          The phases, [Tbb=1][F][P][B][D][C], int8
  * @buffer bb_scale          The scale, [Tbb=1][F][P][B], int32; one frame per phase matrix
  *
@@ -77,6 +82,9 @@
  * @conf frequency_channels  Array of Int, optional. The frequency IDs of the `F` axis. If not
  *                           given, they are the `coarse_freq` of the first beam position frame
  *                           (setBBBeams copies them from its metadata source).
+ * @conf gains_record_period Int, default 0. If not 0, `gains_record` also gets a frame every
+ *                           this many phase matrices, so that a consumer that missed a record
+ *                           gets it again.
  */
 class calcBBPhase : public kotekan::Stage {
     // Telescope setup
@@ -104,6 +112,9 @@ class calcBBPhase : public kotekan::Stage {
     const std::int64_t bb_phase_lifetime_in_samples =
         config.get<std::int64_t>(unique_name, "bb_phase_lifetime_in_samples");
 
+    const std::int64_t gains_record_period =
+        config.get_default<std::int64_t>(unique_name, "gains_record_period", 0);
+
     const std::ptrdiff_t bb_beam_positions_frame_size [[maybe_unused]] =
         sizeof(float) * 2 * bb_num_beams;
     const std::ptrdiff_t A_frame_size [[maybe_unused]] = sizeof(std::int8_t) * num_components
@@ -115,8 +126,10 @@ class calcBBPhase : public kotekan::Stage {
     // Buffers
     Buffer* const bb_beam_positions_buffer;
     Buffer* const bf_mask_buffer;
-    Buffer* const gains_buffer; // optional
+    Buffer* const gains_buffer;        // optional
+    Buffer* const gains_record_buffer; // optional
     std::optional<gainsReader> gains_reader;
+    std::optional<gainsRecord> gains_record;
     Buffer* const A_buffer;
     Buffer* const S_buffer;
 
@@ -149,6 +162,8 @@ public:
         bb_beam_positions_buffer(get_buffer("bb_beam_positions")),
         bf_mask_buffer(get_buffer("bf_mask")),
         gains_buffer(config.exists(unique_name, "gains") ? get_buffer("gains") : nullptr),
+        gains_record_buffer(config.exists(unique_name, "gains_record") ? get_buffer("gains_record")
+                                                                       : nullptr),
         A_buffer(get_buffer("bb_phase")), S_buffer(get_buffer("bb_scale")),
         gain_phasors(std::size_t(num_frequencies) * num_elements, std::complex<float>(1, 0)),
         gain_abs(std::size_t(num_frequencies) * num_elements, 1.0f)
@@ -166,6 +181,10 @@ public:
             gains_buffer->require_frame_desc(gains_frame_desc(
                 bb_phase_lifetime_in_samples, num_frequencies, num_polarizations, num_dishes));
         }
+        if (gains_record_buffer && !gains_buffer)
+            FATAL_ERROR("gains_record needs gains");
+        if (gains_record_buffer)
+            gains_record.emplace(gains_record_buffer, unique_name, gains_record_period);
         A_buffer->register_producer(unique_name);
         S_buffer->register_producer(unique_name);
 
@@ -457,6 +476,11 @@ public:
                          num_frequencies * num_polarizations * bb_num_beams);
                 num_S_out_of_range = out_of_range;
             }
+
+            // Record the gains from the first phase matrix they apply to
+            if (gains_record
+                && !gains_record->update(frame_index, gains_reader->update_id(), *A_meta))
+                return;
 
             // Mark buffers as full
             DEBUG("[{:s}/{:d}] Marking buffer as empty...", bb_beam_positions_buffer->buffer_name,
