@@ -978,21 +978,42 @@ void ChannelizedReplicaBank::hoprate_adjoint(const HopRateFilter& f, long long w
         std::polar(1.0, std::fmod(wc * (double)_fft_len, 2.0 * M_PI));
     std::vector<int> k_lo((size_t)f.n_chips), k_hi((size_t)f.n_chips);
     const long long chip_hi = chip_lo + (long long)z.size();
-    std::vector<std::complex<double>> x((size_t)nw);
+    // The filters in float, [tap][re A, im A, re B, im B][channel], the channels padded to 8:
+    // the data are float, and the projection below runs along one tap's channels.
+    const int nl = (nw + 7) / 8 * 8;
+    const size_t n_taps = f.PhiA[0].size();
+    std::vector<float> ph(n_taps * 4 * (size_t)nl, 0.0f);
+    for (size_t t = 0; t < n_taps; ++t) {
+        float* p = &ph[t * 4 * (size_t)nl];
+        for (int ci = 0; ci < nw; ++ci) {
+            p[ci] = (float)f.PhiA[ci][t].real();
+            p[nl + ci] = (float)f.PhiA[ci][t].imag();
+            p[2 * nl + ci] = (float)f.PhiB[ci][t].real();
+            p[3 * nl + ci] = (float)f.PhiB[ci][t].imag();
+        }
+    }
+    std::vector<float> xr((size_t)nl, 0.0f), xi((size_t)nl, 0.0f);
 
     // The hop's data projected on both cumulative filters at tap t: sum_ci x_ci conj(Phi_ci[t]).
     auto project = [&](size_t t, std::complex<double>& a, std::complex<double>& b) {
-        a = b = 0.0;
-        for (int ci = 0; ci < nw; ++ci) {
-            a += x[(size_t)ci] * std::conj(f.PhiA[ci][t]);
-            b += x[(size_t)ci] * std::conj(f.PhiB[ci][t]);
+        const float* p = &ph[t * 4 * (size_t)nl];
+        float ar = 0.0f, ai = 0.0f, br = 0.0f, bi = 0.0f;
+        for (int l = 0; l < nl; ++l) {
+            ar += xr[l] * p[l] + xi[l] * p[nl + l];
+            ai += xi[l] * p[l] - xr[l] * p[nl + l];
+            br += xr[l] * p[2 * nl + l] + xi[l] * p[3 * nl + l];
+            bi += xi[l] * p[2 * nl + l] - xr[l] * p[3 * nl + l];
         }
+        a = std::complex<double>(ar, ai);
+        b = std::complex<double>(br, bi);
     };
     for (int m = 0; m < n_hops; ++m) {
         const long long n_m = n0 + (long long)m * _fft_len;
         const long long chip0 = hop_chip_taps(f, cp0, cps, n_m, k_lo, k_hi);
-        for (int ci = 0; ci < nw; ++ci)
-            x[(size_t)ci] = std::complex<double>(data[(size_t)ci][m]);
+        for (int ci = 0; ci < nw; ++ci) {
+            xr[(size_t)ci] = data[(size_t)ci][m].real();
+            xi[(size_t)ci] = data[(size_t)ci][m].imag();
+        }
         // conj(G_{m,d}) = 1/2 (conj(pa) conj(dPhiA) + pa conj(dPhiB)): the phasors come out of
         // the channel sum, which is the difference of the projections at chip d's tap bounds.
         // Chip d+1's k_lo is chip d's k_hi + 1 (an empty chip keeps it), so each bound is
