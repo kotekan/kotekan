@@ -38,7 +38,10 @@ setup::Symbol
 F::Integer
 T::Integer
 U::Integer
+Fds::Integer                    # frequency downsampling factor: sum this many adjacent frequencies
 K::Integer                      # input bit depth; see `upchan.jl` sect. 5.1
+
+const setup_name = Fds == 1 ? "$(setup)_U$(U)_K$(K)" : "$(setup)_U$(U)_Fds$(Fds)_K$(K)"
 
 const F̄ = F_per_U[U] * U
 
@@ -59,13 +62,16 @@ const Ēwords_per_row = idiv(D, Ēdishes_per_word)
 const Ētype = K == 4 ? Int4x8 : Int8x4
 
 # We use U = 128 for HFB beams: downsample to the max, and have a larger output buffer to allow for more downsampling
-const is_hfb = U == 128
+const is_hfb = U == 128 && Fds == 1
 const Tds_hfb = idiv(T ÷ 4, U)
 const Tbar = T ÷ U
 const Tds = is_hfb ? Tds_hfb : idiv(Tds_U1, U)
 
-const Fbar_W = F̄
+# `Fbar` input frequencies are summed in groups of `Fds` into `Fbar_out` output frequencies. All
+# `Fds` input frequencies of a group use the same weights `W`.
 const Fbar = U == 1 ? F : F̄
+const Fbar_out = idiv(Fbar, Fds)
+const Fbar_W = Fbar_out
 
 # Compile-time constants (section 4.4)
 @static if setup ≡ :chime
@@ -95,7 +101,7 @@ const Ttilde = (is_hfb ? 4 * 1 : 4 * 256) * output_size_scale
 # weights covers is a run-time setting, `frb1_phase_lifetime_in_samples`.
 const TW = 4
 
-# I = 1/(2 · P · M·N · Tds) · Σ_t Σ_pol |Ẽ|²
+# I = 1/(2 · P · M·N · Tds · Fds) · Σ_t Σ_f Σ_pol |Ẽ|²
 # I is the mean beam power per polarisation per real component, in units of the
 # input LSB², i.e. ⟨I⟩ = σ² for noise-dominated input. Splitting the scale as
 # `input_gain` (applied to `W`, before the squaring) and `output_gain` (applied
@@ -108,14 +114,14 @@ const TW = 4
 # are then the same for every K: inputs of equal physical amplitude give equal
 # intensities. For K=4 the factor is exactly 1, so the gain is unchanged.
 const input_gain = 7 / (2 * Emax * sqrt(M * N))
-const output_gain = 2 / (P * Tds)
+const output_gain = 2 / (P * Tds * Fds)
 
 # Machine setup
 
 const num_simd_bits = 32
 const num_threads = 32
 const num_warps = W
-const num_blocks = Fbar
+const num_blocks = Fbar_out
 const num_blocks_per_sm = B
 
 # CHORD indices
@@ -140,6 +146,12 @@ const BeamQ = Index{Physics,BeamQTag}
 const Freq = Index{Physics,FreqTag}
 const Polr = Index{Physics,PolrTag}
 const Time = Index{Physics,TimeTag}
+
+# Each block handles one output frequency. With `Fds > 1` it loops over its `Fds` input
+# frequencies inside the `time_inner` loop.
+const freq_block = Freq(:freq, Fds, Fbar_out) => Block(:block, 1, Fbar_out)
+const freq_loop = Fds == 1 ? Pair{Index{Physics},Loop}[] : Pair{Index{Physics},Loop}[Freq(:freq, 1, Fds) => Loop(:freq_inner, 1, Fds)]
+const freq_loop_index = Index{Physics}[first(fl) for fl in freq_loop]
 
 # Layouts
 
@@ -178,7 +190,7 @@ const layout_W_memory = Layout([
     Cplx(:cplx, 1, C) => SIMD(:simd, 16, 2),
     Dish(:dish, 1, D) => Memory(:memory, 1, D),
     Polr(:polr, 1, P) => Memory(:memory, D, P),
-    Freq(:freq, 1, Fbar_W) => Memory(:memory, D * P, Fbar_W),
+    Freq(:freq, Fds, Fbar_W) => Memory(:memory, D * P, Fbar_W),
 ])
 
 # Y layout
@@ -191,7 +203,8 @@ const layout_Y_shared = Layout([
     BeamP(:beamP, 2, idiv(M, 32)) => Shared(:shared, 32 * C, idiv(M, 32)),
     Dish(:dish, 256, N) => Shared(:shared, C * M, N),
     Polr(:polr, 1, P) => Shared(:shared, C * M * N, P),
-    Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+    freq_block,
+    freq_loop...,
     Time(:time, 1, Treg) => Shared(:shared, C * M * N * P, Treg),
     Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
     Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -216,8 +229,8 @@ const layout_I_memory = Layout([
     # BeamP(:beamP, 2, 2) => Memory(:memory, 256, 2),
     # BeamP(:beamP, 4, 2) => Memory(:memory, 512, 2),
     # BeamP(:beamP, 8, 2) => Memory(:memory, 1024, 2),
-    Freq(:freq, 1, Fbar) => Memory(:memory, M * 2 * N, Fbar),
-    Time(:time, Tds, Ttilde) => Memory(:memory, M * 2 * N * Fbar, Ttilde),
+    Freq(:freq, Fds, Fbar_out) => Memory(:memory, M * 2 * N, Fbar_out),
+    Time(:time, Tds, Ttilde) => Memory(:memory, M * 2 * N * Fbar_out, Ttilde),
 ])
 
 # info layout
@@ -240,6 +253,20 @@ const shmem_size = Y_size
 const shmem_bytes = 4 * shmem_size
 
 const kernel_setup = KernelSetup(num_threads, num_warps, num_blocks, num_blocks_per_sm, shmem_bytes)
+
+# The loops over the input samples that are summed into one output sample: `time_inner`, and
+# inside it `freq_inner` if `Fds > 1`. Adjacent input frequencies are adjacent in memory.
+function loop_time_freq!(body!, emitter::Emitter)
+    loop!(emitter, Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg))) do emitter
+        if isempty(freq_loop)
+            body!(emitter)
+        else
+            loop!(body!, emitter, only(freq_loop))
+        end
+        return nothing
+    end
+    return nothing
+end
 
 function make_chimefrb_kernel()
     emitter = Emitter(kernel_setup)
@@ -748,7 +775,7 @@ function make_chimefrb_kernel()
         Dish(:dish, 128, 2) => Thread(:thread, 1, 2),
         Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
         Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-        Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+        freq_block,
     ])
     load!(emitter, :W => layout_W_registers, :W_memory => layout_W_memory)
     apply!(emitter, :W, [:W], (W,) -> :($(Float16x2(input_gain, input_gain)) * $W))
@@ -778,12 +805,12 @@ function make_chimefrb_kernel()
             BeamQ(:beamQ, 1, 2) => Register(:beamQ, 1, 2),
             BeamQ(:beamQ, 2, 2) => Register(:beamQ, 2, 2),
             BeamQ(:beamQ, 4, 2) => Register(:beamQ, 4, 2),
-            Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+            freq_block,
             Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
         ])
         apply!(emitter, :I => layout_I_registers, :(zero(Float16x2)))
 
-        loop!(emitter, Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg))) do emitter
+        loop_time_freq!(emitter) do emitter
 
             # Load E
 
@@ -816,7 +843,8 @@ function make_chimefrb_kernel()
                     Dish(:dish, 128, 2) => Thread(:thread, 1, 2),
                     Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                     Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                    Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                    freq_block,
+                    freq_loop...,
                     Time(:time, 1, Tds) => Loop(:time_inner, 1, Tds),
                     Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
                 ])
@@ -840,7 +868,8 @@ function make_chimefrb_kernel()
                     Dish(:dish, 128, 2) => Thread(:thread, 1, 2),
                     Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                     Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                    Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                    freq_block,
+                    freq_loop...,
                     Time(:time, 1, Tds) => Loop(:time_inner, 1, Tds),
                     Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
                 ])
@@ -865,7 +894,8 @@ function make_chimefrb_kernel()
                     Dish(:dish, 128, 2) => Thread(:thread, 1, 2),
                     Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                     Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                    Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                    freq_block,
+                    freq_loop...,
                     Time(:time, 1, Treg) => Thread(:thread, 16, 2),
                     Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                     Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -923,7 +953,8 @@ function make_chimefrb_kernel()
                 Dish(:dish, 128, 2) => Thread(:thread, 1, 2),
                 Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                 Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -947,7 +978,8 @@ function make_chimefrb_kernel()
                 BeamP(:beamP, 4, 2) => Thread(:thread, 16, 2),
                 Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                 Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -1006,7 +1038,8 @@ function make_chimefrb_kernel()
                 BeamP(:beamP, 32, 2) => Thread(:thread, 16, 2),
                 Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                 Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -1034,7 +1067,8 @@ function make_chimefrb_kernel()
                 BeamP(:beamP, 32, 2) => Thread(:thread, 16, 2),
                 Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                 Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -1106,7 +1140,8 @@ function make_chimefrb_kernel()
                 BeamP(:beamP, 256, 2) => Thread(:thread, 16, 2),
                 Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                 Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -1136,7 +1171,8 @@ function make_chimefrb_kernel()
                 BeamP(:beamP, 256, 2) => Thread(:thread, 16, 2),
                 Dish(:dish, 256, 4) => Warp(:warp, 1, 4),
                 Polr(:polr, 1, P) => Warp(:warp, 4, 2),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -1171,7 +1207,8 @@ function make_chimefrb_kernel()
                 BeamP(:beamP, 256, 2) => Thread(:thread, 16, 2),
                 Dish(:dish, 256, 4) => Register(:dish, 256, 4),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -1199,7 +1236,8 @@ function make_chimefrb_kernel()
                 # BeamQ(:beamQ, 2, 2) => Register(:beamQ, 2, 2),
                 # BeamQ(:beamQ, 4, 2) => Register(:beamQ, 4, 2),
                 Polr(:polr, 1, P) => Register(:polr, 1, P),
-                Freq(:freq, 1, Fbar) => Block(:block, 1, Fbar),
+                freq_block,
+                freq_loop...,
                 Time(:time, 1, Treg) => Register(:time, 1, Treg),
                 Time(:time, Treg, idiv(Tds, Treg)) => Loop(:time_inner, 1, idiv(Tds, Treg)),
                 Time(:time, Tds, Ttilde) => Loop(:time_outer, Tds, Ttilde),
@@ -1309,7 +1347,7 @@ function make_chimefrb_kernel()
                         ),
                         $I,
                     ));
-                    ignore=[Time(:time, Treg, idiv(Tds, Treg))],
+                    ignore=[Time(:time, Treg, idiv(Tds, Treg)); freq_loop_index],
                 )
 
             elseif Treg == 2
@@ -1371,7 +1409,7 @@ function make_chimefrb_kernel()
                         ),
                         $I,
                     ));
-                    ignore=[Time(:time, Treg, idiv(Tds, Treg))],
+                    ignore=[Time(:time, Treg, idiv(Tds, Treg)); freq_loop_index],
                 )
 
             else
@@ -1392,8 +1430,8 @@ function make_chimefrb_kernel()
             # align=16,
             postprocess=addr -> quote
                 let
-                    offset = $(Int32(M * 2 * N * Fbar)) * Ttildemin
-                    length = $(Int32(M * 2 * N * Fbar * Ttilde))
+                    offset = $(Int32(M * 2 * N * Fbar_out)) * Ttildemin
+                    length = $(Int32(M * 2 * N * Fbar_out * Ttilde))
                     mod($addr + offset, length)
                 end
             end,
@@ -1437,7 +1475,7 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     !silent && println("CHIME FRB beamformer")
 
     if output_kernel
-        open("output/chimefrb_$(setup)_U$(U)_K$(K).jl", "w") do fh
+        open("output/chimefrb_$(setup_name).jl", "w") do fh
             println(fh, "# Julia source code for CUDA chimefrb beamformer")
             println(fh, "# This file has been generated automatically by `chimefrb.jl`.")
             println(fh, "# Do not modify this file, your changes will be lost.")
@@ -1473,10 +1511,10 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     end
 
     println("Allocating input data...")
-    W_memory = Array{Float16x2}(undef, M * N * Fbar * P)
+    W_memory = Array{Float16x2}(undef, M * N * Fbar_W * P)
     E_memory = Array{Ētype}(undef, Ēwords_per_row * P * Fbar * Tbar)
-    I_memory = Array{Float16x2}(undef, M * 2 * N * Fbar * Ttilde)
-    I_wanted = Array{Float16x2}(undef, M * 2 * N * Fbar * Ttilde)
+    I_memory = Array{Float16x2}(undef, M * 2 * N * Fbar_out * Ttilde)
+    I_wanted = Array{Float16x2}(undef, M * 2 * N * Fbar_out * Ttilde)
     info_memory = Array{Int32}(undef, num_threads * num_warps * num_blocks)
 
     Ttildemin = Int32(0)
@@ -1486,7 +1524,8 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
     Tbarmax = Int32(Ttildemax * Tds)
 
     println("   Fixed kernel parameters:")
-    println("       Fbar:   $Fbar   (number of frequencies)")
+    println("       Fbar:   $Fbar   (number of input frequencies)")
+    println("       Fds:    $Fds   (frequency downsampling factor)")
     println("       Tbar:   $Tbar   (maximum number of input time samples)")
     println("       Ttilde: $Ttilde   (maximum number of output time samples)")
     println("       Tds:    $Tds   (downsampling factor)")
@@ -1520,22 +1559,25 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
         # p → -p or q → -q, nor under exchanging the polarizations, so it detects an FFT with
         # the wrong sign, a conjugated `W`, and `W` applied to the other polarization.
         # chimefrb's implicit dish layout is dishm = dish % M (N-S), dishn = dish ÷ M (E-W).
-        freq = rand(0:(Fbar - 1))
-        time = rand(0:(Int(Tbarmax) - 1))
-        @show freq time
+        #
+        # Each of the `Fds` input frequencies of one output frequency holds such a plane wave from
+        # its own direction, at a random time within the same output sample. This detects summing
+        # the wrong input frequencies.
+        freq_out = rand(0:(Fbar_out - 1))
+        dstime = rand(0:(Int(Tbarmax) ÷ Tds - 1))
+        events = [(Fds * freq_out + fds, Tds * dstime + rand(0:(Tds - 1))) for fds in 0:(Fds - 1)]
+        @show freq_out dstime events
 
         # Eqn. (4): the phase of dish (m, n) in beam (p, q)
         beam_phase = (m, n, p, q) -> cispi((2 * m * p / Float32(2 * M) + 2 * n * q / Float32(2 * N)) % 2.0f0)
 
         fill!(W_memory, zero(Float16x2))
         Wvalues = zeros(ComplexF32, D, P)
-        Evalues = zeros(Complex{Int}, D, P)
         for polr in 0:(P - 1)
-            p0, q0 = rand(0:(2 * M - 1)), rand(0:(2 * N - 1))
             Δp, Δq = rand(0:(2 * M - 1)), rand(0:(2 * N - 1))
             # The kernel's `input_gain` keeps intensities in range for |W| ≤ 1 at both bit depths
             Wgain = (0.5f0 + 0.5f0 * rand(Float32)) * cispi(2 * rand(Float32))
-            @show polr p0 q0 Δp Δq Wgain
+            @show polr Δp Δq Wgain
 
             for dish in 0:(D - 1)
                 dishm, dishn = dish % M, dish ÷ M
@@ -1545,10 +1587,18 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
                 for f in 0:(Fbar_W - 1)
                     W_memory[dish + D * polr + D * P * f + 1] = Float16x2(c2t(Wvalue)...)
                 end
+            end
+        end
 
+        Evalues = zeros(Complex{Int}, D, P, Fds)
+        for (event, (freq, time)) in enumerate(events), polr in 0:(P - 1)
+            p0, q0 = rand(0:(2 * M - 1)), rand(0:(2 * N - 1))
+            @show freq time polr p0 q0
+            for dish in 0:(D - 1)
+                dishm, dishn = dish % M, dish ÷ M
                 Fvalue = Emax * conj(beam_phase(dishm, dishn, p0, q0))
                 Evalue = round(Int, real(Fvalue)) + im * round(Int, imag(Fvalue))
-                Evalues[dish + 1, polr + 1] = Evalue
+                Evalues[dish + 1, polr + 1, event] = Evalue
 
                 # One 32-bit word holds `Ēdishes_per_word` complex samples, ReIm fastest
                 Eidx =
@@ -1569,15 +1619,14 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
         end
 
         # Reference intensities (Eqn. 4)
-        dstime = time ÷ Tds
         for beamq in 0:(2 * N - 1), beamp in 0:(2 * M - 1)
-            Iidx = beamp ÷ 2 + M * beamq + M * 2 * N * freq + M * 2 * N * Fbar * dstime
+            Iidx = beamp ÷ 2 + M * beamq + M * 2 * N * freq_out + M * 2 * N * Fbar_out * dstime
             Ivalue = 0.0f0
-            for polr in 0:(P - 1)
+            for event in 1:Fds, polr in 0:(P - 1)
                 Ẽvalue = zero(ComplexF32)
                 for dish in 0:(D - 1)
                     dishm, dishn = dish % M, dish ÷ M
-                    Ẽvalue += beam_phase(dishm, dishn, beamp, beamq) * Wvalues[dish + 1, polr + 1] * Evalues[dish + 1, polr + 1]
+                    Ẽvalue += beam_phase(dishm, dishn, beamp, beamq) * Wvalues[dish + 1, polr + 1] * Evalues[dish + 1, polr + 1, event]
                 end
                 Ivalue += output_gain * abs2(input_gain * Ẽvalue)
             end
@@ -1643,16 +1692,16 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
 
     println("Copying data back from GPU to CPU...")
     I_memory = Array(I_cuda)
-    # @show count(isnan, (@view I_memory[1:(M * 2 * N * Fbar * Ttildemax)]))
-    # @assert all(!isnan, (@view I_memory[1:(M * 2 * N * Fbar * Ttildemax)]))
+    # @show count(isnan, (@view I_memory[1:(M * 2 * N * Fbar_out * Ttildemax)]))
+    # @assert all(!isnan, (@view I_memory[1:(M * 2 * N * Fbar_out * Ttildemax)]))
     info_memory = Array(info_cuda)
     @assert all(==(0), info_memory)
 
     if run_selftest
         println("Checking results...")
         error_count = 0
-        for freq in 0:(Fbar - 1), dstime in Int(Ttildemin):(Int(Ttildemax) - 1), beamq in 0:(2 * N - 1), beamp in 0:(2 * M - 1)
-            Iidx = beamp ÷ 2 + M * beamq + M * 2 * N * freq + M * 2 * N * Fbar * dstime
+        for freq in 0:(Fbar_out - 1), dstime in Int(Ttildemin):(Int(Ttildemax) - 1), beamq in 0:(2 * N - 1), beamp in 0:(2 * M - 1)
+            Iidx = beamp ÷ 2 + M * beamq + M * 2 * N * freq + M * 2 * N * Fbar_out * dstime
             have_value = convert(NTuple{2,Float32}, I_memory[Iidx + 1])[beamp % 2 + 1]
             want_value = convert(NTuple{2,Float32}, I_wanted[Iidx + 1])[beamp % 2 + 1]
             # The kernel's rounding error at any beam is set by the largest
@@ -1679,9 +1728,9 @@ function main(; compile_only::Bool=false, output_kernel::Bool=false, run_selftes
 end
 
 function fix_ptx_kernel()
-    ptx = read("output/chimefrb_$(setup)_U$(U)_K$(K).ptx", String)
+    ptx = read("output/chimefrb_$(setup_name).ptx", String)
     ptx = replace(ptx, r".extern .func gpu_([^;]*);"s => s".func gpu_\1.noreturn\n{\n\ttrap;\n}")
-    open("output/chimefrb_$(setup)_U$(U)_K$(K).ptx", "w") do fh
+    open("output/chimefrb_$(setup_name).ptx", "w") do fh
         println(fh, "// PTX kernel code for CUDA chimefrb beamformer")
         println(fh, "// This file has been generated automatically by `chimefrb.jl`.")
         println(fh, "// Do not modify this file, your changes will be lost.")
@@ -1689,7 +1738,7 @@ function fix_ptx_kernel()
         write(fh, ptx)
         return nothing
     end
-    open("output/chimefrb_$(setup)_U$(U)_K$(K).sass", "w") do fh
+    open("output/chimefrb_$(setup_name).sass", "w") do fh
         println(fh, "// SASS kernel code for CUDA chimefrb beamformer")
         println(fh, "// This file has been generated automatically by `chimefrb.jl`.")
         println(fh, "// Do not modify this file, your changes will be lost.")
@@ -1705,7 +1754,7 @@ function fix_ptx_kernel()
         return nothing
     end
     kernel_symbol = match(r"\s\.globl\s+(\S+)"m, ptx).captures[1]
-    open("output/chimefrb_$(setup)_U$(U)_K$(K).yaml", "w") do fh
+    open("output/chimefrb_$(setup_name).yaml", "w") do fh
         println(fh, "# Metadata code for CUDA chimefrb beamformer")
         println(fh, "# This file has been generated automatically by `chimefrb.jl`.")
         println(fh, "# Do not modify this file, your changes will be lost.")
@@ -1721,6 +1770,7 @@ function fix_ptx_kernel()
         beam-layout: [$(2*M), $(2*N)]
         dish-layout: [$M, $N]
         downsampling-factor: $Tds
+        frequency-downsampling-factor: $Fds
         number-of-complex-components: $C
         number-of-dishes: $D
         number-of-frequencies: $Fbar
@@ -1768,8 +1818,8 @@ function fix_ptx_kernel()
           intent: out
           type: Float16
           indices: [beamP, beamQ, Fbar, Tbar]
-          shape: [$(2*M), $(2*N), $Fbar, $Ttilde]
-          strides: [1, $(2*M), $(2*M*2*N), $(2*M*2*N*Fbar)]
+          shape: [$(2*M), $(2*N), $Fbar_out, $Ttilde]
+          strides: [1, $(2*M), $(2*M*2*N), $(2*M*2*N*Fbar_out)]
         - name: "info"
           intent: out
           type: Int32
@@ -1785,7 +1835,7 @@ function fix_ptx_kernel()
     cxx = Mustache.render(
         cxx,
         Dict(
-            "kernel_name" => "CHIMEFRBBeamformer_$(setup)_U$(U)_K$(K)",
+            "kernel_name" => "CHIMEFRBBeamformer_$(setup_name)",
             "cuda_arch" => cuda_arch,
             "upchannelization_factor" => "$U",
             "downsampling_factor" => "$Tds",
@@ -1797,6 +1847,7 @@ function fix_ptx_kernel()
                 Dict("type" => "int", "name" => "cuda_upchannelization_factor", "value" => "$U"),
                 Dict("type" => "int", "name" => "cuda_input_bits", "value" => "$K"),
                 Dict("type" => "int", "name" => "cuda_downsampling_factor", "value" => "$Tds"),
+                Dict("type" => "int", "name" => "cuda_frequency_downsampling_factor", "value" => "$Fds"),
                 Dict("type" => "int", "name" => "cuda_number_of_complex_components", "value" => "$C"),
                 Dict("type" => "int", "name" => "cuda_number_of_dishes", "value" => "$D"),
                 Dict("type" => "int", "name" => "cuda_number_of_frequencies", "value" => "$Fbar"),
@@ -1897,7 +1948,7 @@ function fix_ptx_kernel()
                     "axes" => [
                         Dict("label" => "beamP", "length" => 2 * M, "dimscaling" => 1),
                         Dict("label" => "beamQ", "length" => 2 * N, "dimscaling" => 1),
-                        Dict("label" => "Fbar", "length" => Fbar, "dimscaling" => 1),
+                        Dict("label" => "Fbar", "length" => Fbar_out, "dimscaling" => 1),
                         Dict("label" => "Ttilde", "length" => Ttilde, "dimscaling" => Tds * U),
                     ],
                     "isoutput" => true,
@@ -1922,14 +1973,14 @@ function fix_ptx_kernel()
             ],
         ),
     )
-    write("output/chimefrb_$(setup)_U$(U)_K$(K).cxx", cxx)
+    write("output/chimefrb_$(setup_name).cxx", cxx)
     return nothing
 end
 
 if CUDA.functional()
     # Output kernel
     main(; output_kernel=true)
-    open("output/chimefrb_$(setup)_U$(U)_K$(K).ptx", "w") do fh
+    open("output/chimefrb_$(setup_name).ptx", "w") do fh
         redirect_stdout(fh) do
             println("R\"===(")
             @device_code_ptx main(; compile_only=true, silent=true)

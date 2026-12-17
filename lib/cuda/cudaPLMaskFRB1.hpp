@@ -38,8 +38,9 @@
 //   num_frequencies_out - output frequency dimension
 //   Fmin, Fmax          - input frequency range to process
 //   Fbar_out_min        - first output frequency to write
-//   U                   - upchannelization factor of the input; each input frequency is written
-//                         to U consecutive output frequencies
+//   U                   - number of output frequencies per input frequency: the upchannelization
+//                         factor of the input, divided by the FRB1 frequency downsampling factor;
+//                         each input frequency is written to U consecutive output frequencies
 //   Td                  - time downsampling factor (input samples per output sample)
 //   num_times_out       - number of output samples to produce
 //   ringbuf_size_in_64  - input ring buffer size in `time_64` rows

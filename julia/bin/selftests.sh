@@ -31,6 +31,8 @@ tests='
     xpose2048:xpose2048_chime
     chimefrb:chimefrb_chime_U16_K4
     chimefrb:chimefrb_chime_U16_K8
+    chimefrb:chimefrb_chime_U128_Fds8_K4
+    chimefrb:chimefrb_chime_U128_Fds8_K8
     frb:frb_selftest
     bb:bb_selftest
 '

@@ -57,9 +57,10 @@ public:
  * upchannelization factor) write disjoint frequency ranges of a shared output ring buffer.
  *
  * The output holds one byte per output sample and output frequency: 1 if the sample is valid and
- * 0 if it depends on a lost packet. Input frequency `f` is written to the `U` output frequencies
- * starting at `Fbar_out_min + U * (f - Fmin)`, matching the frequency order of the upchannelized
- * voltages.
+ * 0 if it depends on a lost packet. Input frequency `f` is written to the `U / Fds` output
+ * frequencies starting at `Fbar_out_min + U / Fds * (f - Fmin)`, matching the frequency order of
+ * the FRB1 output. An FRB1 beamformer that sums `Fds` upchannelized frequencies sums frequencies
+ * of the same coarse frequency, which share one PL mask.
  *
  * @par GPU Memory
  * @gpu_mem Input (upchannelized) expanded PL mask
@@ -85,6 +86,8 @@ public:
  * @conf  upchannelization_factor      Int.  Upchannelization factor U of the input.
  * @conf  downsampling_factor          Int.  Time downsampling factor Td of the FRB1 beamformer,
  *                                           counted in input samples.
+ * @conf  frequency_downsampling_factor Int. Optional, default 1. Frequency downsampling factor
+ *                                           Fds of the FRB1 beamformer. Must divide U.
  * @conf  max_upchannelization_factor  Int.  Only for U=1: the largest upchannelization factor
  *                                           used in this run, which determines the skipped input
  *                                           samples.
@@ -99,7 +102,7 @@ public:
  * @conf  Fmax                         Int.  One past the last input frequency to process.
  * @conf  Fbar_out_min                 Int.  First output frequency to write.
  * @conf  Fbar_out_max                 Int.  One past the last output frequency to write; must be
- *                                           `Fbar_out_min + U * (Fmax - Fmin)`.
+ *                                           `Fbar_out_min + U / Fds * (Fmax - Fmin)`.
  * @conf  num_output_frequencies       Int.  Number of output frequencies (of all producers).
  * @conf  num_output_times             Int.  Size of the output ring buffer, in output samples.
  * @conf  pl_mask_name                 String.  Base name for the input PL mask buffers.
@@ -127,6 +130,9 @@ private:
     const int num_dishes;
     const int upchannelization_factor;
     const int downsampling_factor;
+    const int frequency_downsampling_factor;
+    // Number of output frequencies per input frequency, `U / Fds`
+    const int num_output_frequencies_per_input;
     // Number of input samples we skip at startup (see the U=1 FRB1 beamformer)
     const std::ptrdiff_t T_skip;
     const int Fmin;
@@ -176,6 +182,11 @@ cudaPLMaskFRB1::cudaPLMaskFRB1(kotekan::Config& config, const std::string& uniqu
     num_dishes(config.get<int>(unique_name, "num_dishes")),
     upchannelization_factor(config.get<int>(unique_name, "upchannelization_factor")),
     downsampling_factor(config.get<int>(unique_name, "downsampling_factor")),
+    frequency_downsampling_factor(
+        config.get_default<int>(unique_name, "frequency_downsampling_factor", 1)),
+    num_output_frequencies_per_input(frequency_downsampling_factor >= 1
+                                         ? upchannelization_factor / frequency_downsampling_factor
+                                         : 0),
     T_skip(upchannelization_factor == 1 ? upchan_output_offset(config, unique_name) : 0),
     Fmin(config.get<int>(unique_name, "Fmin")), Fmax(config.get<int>(unique_name, "Fmax")),
     Fbar_out_min(config.get<int>(unique_name, "Fbar_out_min")),
@@ -212,6 +223,11 @@ cudaPLMaskFRB1::cudaPLMaskFRB1(kotekan::Config& config, const std::string& uniqu
         FATAL_ERROR("upchannelization_factor ({:d}) and downsampling_factor ({:d}) must be "
                     "positive",
                     upchannelization_factor, downsampling_factor);
+    if (!(frequency_downsampling_factor >= 1
+          && upchannelization_factor % frequency_downsampling_factor == 0))
+        FATAL_ERROR("frequency_downsampling_factor ({:d}) must be positive and divide "
+                    "upchannelization_factor ({:d})",
+                    frequency_downsampling_factor, upchannelization_factor);
     if (!(0 <= Fmin && Fmin <= Fmax && Fmax <= num_frequencies))
         FATAL_ERROR("Invalid channel range: require 0 <= Fmin ({:d}) <= Fmax ({:d}) <= "
                     "num_frequencies ({:d})",
@@ -221,10 +237,11 @@ cudaPLMaskFRB1::cudaPLMaskFRB1(kotekan::Config& config, const std::string& uniqu
         FATAL_ERROR("Invalid output channel range: require 0 <= Fbar_out_min ({:d}) <= "
                     "Fbar_out_max ({:d}) <= num_output_frequencies ({:d})",
                     Fbar_out_min, Fbar_out_max, num_output_frequencies);
-    if (Fbar_out_max - Fbar_out_min != upchannelization_factor * (Fmax - Fmin))
-        FATAL_ERROR("The output channel range [{:d},{:d}) must hold U={:d} times the {:d} input "
-                    "channels [{:d},{:d})",
-                    Fbar_out_min, Fbar_out_max, upchannelization_factor, Fmax - Fmin, Fmin, Fmax);
+    if (Fbar_out_max - Fbar_out_min != num_output_frequencies_per_input * (Fmax - Fmin))
+        FATAL_ERROR("The output channel range [{:d},{:d}) must hold U/Fds={:d} times the {:d} "
+                    "input channels [{:d},{:d})",
+                    Fbar_out_min, Fbar_out_max, num_output_frequencies_per_input, Fmax - Fmin, Fmin,
+                    Fmax);
 
     // We read up to a quarter of the input ring buffer at a time. That must suffice for one output
     // sample starting anywhere in an input row.
@@ -328,8 +345,8 @@ cudaEvent_t cudaPLMaskFRB1::execute(cudaPipelineState& /*pipestate*/,
                         pl_mask_name, Fmax, in_coarse_freq.size(), in_freq_upchan_factor.size(),
                         in_freq_upchan_index.size());
 
-        // Output frequency `Fbar_out_min + U * (f - Fmin) + u` is the `u`th upchannelized
-        // channel of input frequency `f`, as for the upchannelized voltages
+        // Output frequency `Fbar_out_min + U / Fds * (f - Fmin) + u` is the `u`th channel of
+        // input frequency `f`, as for the FRB1 output
         std::vector<int> out_coarse_freq, out_freq_upchan_factor, out_freq_upchan_index;
         if (out_has_metadata) {
             out_coarse_freq = out_meta->get_coarse_freq();
@@ -340,8 +357,8 @@ cudaEvent_t cudaPLMaskFRB1::execute(cudaPipelineState& /*pipestate*/,
         out_freq_upchan_factor.resize(num_output_frequencies, -1);
         out_freq_upchan_index.resize(num_output_frequencies, -1);
         for (int f = Fmin; f < Fmax; ++f) {
-            for (int u = 0; u < upchannelization_factor; ++u) {
-                const int fbar = Fbar_out_min + upchannelization_factor * (f - Fmin) + u;
+            for (int u = 0; u < num_output_frequencies_per_input; ++u) {
+                const int fbar = Fbar_out_min + num_output_frequencies_per_input * (f - Fmin) + u;
                 // Producers must write disjoint frequency ranges
                 if (!(out_coarse_freq.at(fbar) == -1 && out_freq_upchan_factor.at(fbar) == -1
                       && out_freq_upchan_index.at(fbar) == -1))
@@ -350,9 +367,9 @@ cudaEvent_t cudaPLMaskFRB1::execute(cudaPipelineState& /*pipestate*/,
                                 frb1_pl_mask_name, fbar, get_unique_name());
                 out_coarse_freq.at(fbar) = in_coarse_freq.at(f);
                 out_freq_upchan_factor.at(fbar) =
-                    in_freq_upchan_factor.at(f) * upchannelization_factor;
+                    in_freq_upchan_factor.at(f) * num_output_frequencies_per_input;
                 out_freq_upchan_index.at(fbar) =
-                    in_freq_upchan_index.at(f) * upchannelization_factor + u;
+                    in_freq_upchan_index.at(f) * num_output_frequencies_per_input + u;
             }
         }
         out_meta->set_coarse_freq(out_coarse_freq);
@@ -405,10 +422,10 @@ cudaEvent_t cudaPLMaskFRB1::execute(cudaPipelineState& /*pipestate*/,
     const std::ptrdiff_t num_elements =
         std::ptrdiff_t(num_polarizations) * div_noremainder(num_dishes, 8);
 
-    launch_frb1_pl_mask(out_memory, in_memory, num_elements, num_frequencies,
-                        num_output_frequencies, Fmin, Fmax, Fbar_out_min, upchannelization_factor,
-                        downsampling_factor, num_times_out, size_in, pos_in, bit_offset, size_out,
-                        pos_out, device.getStream(cuda_stream_id));
+    launch_frb1_pl_mask(
+        out_memory, in_memory, num_elements, num_frequencies, num_output_frequencies, Fmin, Fmax,
+        Fbar_out_min, num_output_frequencies_per_input, downsampling_factor, num_times_out, size_in,
+        pos_in, bit_offset, size_out, pos_out, device.getStream(cuda_stream_id));
 
     return record_end_event();
 }

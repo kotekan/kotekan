@@ -92,6 +92,7 @@ private:
     static constexpr int cuda_upchannelization_factor = 128;
     static constexpr int cuda_input_bits = 8;
     static constexpr int cuda_downsampling_factor = 128;
+    static constexpr int cuda_frequency_downsampling_factor = 1;
     static constexpr int cuda_number_of_complex_components = 2;
     static constexpr int cuda_number_of_dishes = 1024;
     static constexpr int cuda_number_of_frequencies = 2048;
@@ -657,28 +658,54 @@ cudaCHIMEFRBBeamformer_chime_U128_K8::execute(cudaPipelineState& /*pipestate*/,
             FATAL_ERROR("Output buffer I reports a negative number of frequencies ({:d})", I_nfreq);
 
         const auto Ebar_freq_upchan_factor = Ebar_meta->get_freq_upchan_factor();
-        if (Ebar_freq_upchan_factor.size() != static_cast<std::size_t>(Ebar_nfreq))
-            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `freq_upchan_factor` "
-                        "has {:d} entries",
-                        Ebar_nfreq, Ebar_freq_upchan_factor.size());
-        const auto& I_freq_upchan_factor = Ebar_freq_upchan_factor;
-        I_meta->set_freq_upchan_factor(I_freq_upchan_factor);
-
         const auto Ebar_freq_upchan_index = Ebar_meta->get_freq_upchan_index();
-        if (Ebar_freq_upchan_index.size() != static_cast<std::size_t>(Ebar_nfreq))
-            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `freq_upchan_index` "
-                        "has {:d} entries",
-                        Ebar_nfreq, Ebar_freq_upchan_index.size());
-        const auto& I_freq_upchan_index = Ebar_freq_upchan_index;
-        I_meta->set_freq_upchan_index(I_freq_upchan_index);
-
         const auto Ebar_coarse_freq = Ebar_meta->get_coarse_freq();
-        if (Ebar_coarse_freq.size() != static_cast<std::size_t>(Ebar_nfreq))
-            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `coarse_freq` "
-                        "has {:d} entries",
-                        Ebar_nfreq, Ebar_coarse_freq.size());
-        const auto& I_coarse_freq = Ebar_coarse_freq;
+        if (!(Ebar_freq_upchan_factor.size() == static_cast<std::size_t>(Ebar_nfreq)
+              && Ebar_freq_upchan_index.size() == static_cast<std::size_t>(Ebar_nfreq)
+              && Ebar_coarse_freq.size() == static_cast<std::size_t>(Ebar_nfreq)))
+            FATAL_ERROR("Input buffer Ebar reports {:d} frequencies but its `freq_upchan_factor`, "
+                        "`freq_upchan_index` and `coarse_freq` have {:d}, {:d} and {:d} entries",
+                        Ebar_nfreq, Ebar_freq_upchan_factor.size(), Ebar_freq_upchan_index.size(),
+                        Ebar_coarse_freq.size());
+        if (Ebar_nfreq != I_nfreq * cuda_frequency_downsampling_factor)
+            FATAL_ERROR("Input buffer Ebar has {:d} frequencies, but kernel "
+                        "CHIMEFRBBeamformer_chime_U128_K8 sums "
+                        "groups of {:d} of them into the {:d} frequencies of output buffer I",
+                        Ebar_nfreq, int(cuda_frequency_downsampling_factor), I_nfreq);
+
+        // Output frequency `f` sums the input frequencies [Fds * f, Fds * (f + 1)). They must be
+        // the consecutive upchannelized channels of one coarse frequency, so that the output is
+        // the same as that of a `Fds` times smaller upchannelization factor.
+        std::vector<int> I_freq_upchan_factor(I_nfreq), I_freq_upchan_index(I_nfreq),
+            I_coarse_freq(I_nfreq);
+        for (int freq = 0; freq < I_nfreq; ++freq) {
+            const int freq0 = cuda_frequency_downsampling_factor * freq;
+            for (int fds = 0; fds < cuda_frequency_downsampling_factor; ++fds)
+                if (!(Ebar_coarse_freq.at(freq0 + fds) == Ebar_coarse_freq.at(freq0)
+                      && Ebar_freq_upchan_factor.at(freq0 + fds)
+                             == Ebar_freq_upchan_factor.at(freq0)
+                      && Ebar_freq_upchan_index.at(freq0 + fds)
+                             == Ebar_freq_upchan_index.at(freq0) + fds
+                      && Ebar_freq_upchan_factor.at(freq0) % cuda_frequency_downsampling_factor == 0
+                      && Ebar_freq_upchan_index.at(freq0) % cuda_frequency_downsampling_factor
+                             == 0))
+                    FATAL_ERROR("Kernel CHIMEFRBBeamformer_chime_U128_K8 sums the input "
+                                "frequencies [{:d},{:d}), but "
+                                "input frequency {:d} (coarse frequency {:d}, upchannelization "
+                                "index {:d} of {:d}) is not channel {:d} of that group",
+                                freq0, freq0 + int(cuda_frequency_downsampling_factor), freq0 + fds,
+                                Ebar_coarse_freq.at(freq0 + fds),
+                                Ebar_freq_upchan_index.at(freq0 + fds),
+                                Ebar_freq_upchan_factor.at(freq0 + fds), fds);
+            I_coarse_freq.at(freq) = Ebar_coarse_freq.at(freq0);
+            I_freq_upchan_factor.at(freq) =
+                Ebar_freq_upchan_factor.at(freq0) / cuda_frequency_downsampling_factor;
+            I_freq_upchan_index.at(freq) =
+                Ebar_freq_upchan_index.at(freq0) / cuda_frequency_downsampling_factor;
+        }
         I_meta->set_coarse_freq(I_coarse_freq);
+        I_meta->set_freq_upchan_factor(I_freq_upchan_factor);
+        I_meta->set_freq_upchan_index(I_freq_upchan_index);
 
         const auto Ebar_time_downsampling_fpga = Ebar_meta->get_time_downsampling_fpga();
         const auto I_time_downsampling_fpga =
