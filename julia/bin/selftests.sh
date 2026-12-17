@@ -29,6 +29,7 @@ tests='
     xpose:xpose_hirax
     xpose:xpose_pathfinder
     xpose2048:xpose2048_chime
+    xpose2048:xpose256_hirax128
     chimefrb:chimefrb_chime_U16_K4
     chimefrb:chimefrb_chime_U16_K8
     frb:frb_selftest

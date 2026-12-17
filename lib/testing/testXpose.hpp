@@ -11,7 +11,7 @@
 #include <vector>   // for vector
 
 /**
- * @brief Produces test data for xpose2048.
+ * @brief Produces test data for the transpose kernels xpose2048 (CHIME) and xpose256 (HIRAX).
  *
  * @par Buffers
  * @buffer cpu_xposed_voltage_buf Kotekan buffer for xposed voltages

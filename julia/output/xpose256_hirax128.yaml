@@ -1,0 +1,56 @@
+--- !<tag:chord-observatory.ca/x-engine/kernel-description-1.0.0>
+kernel-description:
+  name: "xpose256"
+  description: "transpose kernel"
+  design-parameters:
+    number-of-complex-components: 2
+    number-of-dishes: 128
+    number-of-frequencies: 128
+    number-of-polarizations: 2
+    number-of-timesamples: 65536
+  compile-parameters:
+    minthreads: [32, 16]
+    blocks_per_sm: 1
+  call-parameters:
+    threads: [32, 16]
+    blocks: [128]
+    shmem_bytes: 65536
+  kernel-symbol: "_Z15xpose256_kernel5Int32S_S_S_13CuDeviceArrayI6Int4x8Li1ELi1EES2_S0_IS_Li1ELi1EES3_"
+  kernel-arguments:
+    - name: "Tinmin"
+      intent: in
+      type: Int32
+    - name: "Tinmax"
+      intent: in
+      type: Int32
+    - name: "Tmin"
+      intent: in
+      type: Int32
+    - name: "Tmax"
+      intent: in
+      type: Int32
+    - name: "Ein"
+      intent: in
+      type: Int4
+      indices: [C, E, Flo8, Tlo16384, Fhi8, Thi16384]
+      shape: [2, 256, 8, 16384, 16, 4]
+      strides: [1, 2, 512, 4096, 67108864, 1073741824]
+    - name: "E"
+      intent: out
+      type: Int4
+      indices: [C, D, P, F, T]
+      shape: [2, 128, 2, 128, 65536]
+      strides: [1, 2, 256, 512, 65536]
+    - name: "scatter_indices"
+      intent: in
+      type: Int32
+      indices: [D, P]
+      shape: [128, 2]
+      strides: [1, 128]
+    - name: "info"
+      intent: out
+      type: Int32
+      indices: [thread, warp, block]
+      shapes: [32, 16, 128]
+      strides: [1, 32, 512]
+...
