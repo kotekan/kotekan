@@ -58,6 +58,10 @@
  * @conf  num_local_freq         Int.     Number of frequencies handled by this X-Engine node.
  * @conf  sub_integration_ntime  Int.     Number of time samples that will be summed into the
  *                                        correlation matrix.
+ * @conf  input_upchannelization_factor Int. Optional, default 1. For U > 1 the input is the output
+ *                                        of a U-fold upchannelizer (quantity @c Ebar, dimensions
+ *                                        [@c Tbar][@c Fbar][@c P][@c D]); the times above count
+ *                                        upchannelized samples, U FPGA samples each.
  * @conf  voltage_name           String.  Base name for the voltage buffers.
  * @conf  rfi_RFImask_name       String.  Base name for the RFI mask buffers.
  * @conf  n2k_correlation_name   String.  Base name for the N2 correlation buffers.
@@ -92,6 +96,8 @@ private:
     // length of the input frame divided by this value.
     // Must be a multiple of 256.
     const std::int32_t _sub_integration_ntime;
+    // FPGA samples per input time sample
+    const std::int32_t _upchannelization_factor;
 
     /// Name for the voltage input
     const std::string _voltage_name;

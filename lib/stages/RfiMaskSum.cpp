@@ -54,6 +54,9 @@ using N2::frameID;
  * @conf    rfi_downsampling_factor     int64_t Number of time samples used to compute
  *                                          RFImask.  The values in the RFIMask buffer are
  *                                          repeated this many times.
+ * @conf    input_upchannelization_factor int64_t Optional, default 1. For U > 1 the mask is for
+ *                                          the output of a U-fold upchannelizer; the times above
+ *                                          count upchannelized samples, U FPGA samples each.
  *
  * @author  Geoff Ryan
  */
@@ -81,6 +84,7 @@ private:
     const int64_t _samples_per_data_set;
     const int64_t _sub_integration_ntime;
     const int64_t _rfi_downsampling_factor; ///< Downsampling factor for RFI mask
+    const int64_t _upchannelization_factor; ///< FPGA samples per time sample
     const int64_t _num_integrations;
 
     void accumulate_rfimask_in_sample(const uint8_t* rfimask, int64_t t_vis,
@@ -97,6 +101,8 @@ RfiMaskSum::RfiMaskSum(Config& config, const std::string& unique_name,
     _samples_per_data_set(config.get<int64_t>(unique_name, "samples_per_data_set")),
     _sub_integration_ntime(config.get<int64_t>(unique_name, "sub_integration_ntime")),
     _rfi_downsampling_factor(config.get<int64_t>(unique_name, "rfi_downsampling_factor")),
+    _upchannelization_factor(
+        config.get_default<int64_t>(unique_name, "input_upchannelization_factor", 1)),
     _num_integrations(div_noremainder(_samples_per_data_set, _sub_integration_ntime)) {
 
     in_buf = get_buffer("in_buf");
@@ -149,10 +155,11 @@ RfiMaskSum::RfiMaskSum(Config& config, const std::string& unique_name,
     in_buf->require_frame_desc(kotekan::GenericNDArray::describe(
         kotekan::uint1x8, "RFImask",
         {div_noremainder(_samples_per_data_set, 1024), _num_local_freq, 1024 / 8},
-        {"T8hi128", "F", "T8lo128"}, {1024, 1, 8}));
+        {"T8hi128", "F", "T8lo128"},
+        {1024 * _upchannelization_factor, 1, 8 * _upchannelization_factor}));
     out_buf->require_frame_desc(kotekan::GenericNDArray::describe(
         kotekan::int32, "RFImask_counts", {_num_integrations, _num_local_freq}, {"Tc", "F"},
-        {_sub_integration_ntime, 1}));
+        {_sub_integration_ntime * _upchannelization_factor, 1}));
 }
 
 void RfiMaskSum::main_thread() {

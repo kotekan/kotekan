@@ -33,6 +33,7 @@
 # 8192-sample blocks per half. telescope.j2 holds the shapes and ports for both sides, and
 # dtv_enabled false leaves the DTV buffers and stages out.
 {% from "telescope.j2" import num_local_freq, dtv_enabled, dtv_blocks_per_frame, dtv_sent with context %}
+{% from "telescope.j2" import upchan_n2_enabled, upchan_n2_min_channel, upchan_n2_max_channel, upchan_n2_first_freq_id, upchan_n2_port with context %}
 {% from "telescope.j2" import bb_enabled, bb_num_beams, bb_num_times_per_output, bb_power_port, bb_pointing_port, bb_fixed_power_port with context %}
 
 ---
@@ -169,6 +170,49 @@ auto_spectrum:
 
 ## Write out the visibilities using HDF5
 
+{% if upchan_n2_enabled %}
+{% set upchan_n2_num_coarse = 16 * (upchan_n2_max_channel - upchan_n2_min_channel) %}
+# Upchannelized N2 (upchan_n2.j2): FPGA bins {{ upchan_n2_first_freq_id }} to {{ upchan_n2_first_freq_id + upchan_n2_num_coarse - 1 }} in 8 fine channels each,
+# all 128 elements, in the coarse N2's bins. 16 bins of every fine channel cover a file's
+# finalize.
+n2_recv_upchan_buffer:
+    kotekan_buffer: N2
+    peek_hold: true
+    num_ev: 0
+    n2_layout: "FullUpperTri"
+    num_frames: {{ 16 * 8 * upchan_n2_num_coarse }}
+    metadata_pool: n2_pool
+
+buffer_recv_upchan:
+    kotekan_stage: bufferRecv
+    use_frame_desc: true
+    buf: n2_recv_upchan_buffer
+    listen_port: {{ upchan_n2_port }}
+
+# 20 bins (7 min) per file, 16 GB before truncation: half the subset files' bins, to shorten
+# the finalize, which also holds the other HDF5 writers.
+hdf5_N2_write_upchan:
+    kotekan_stage: hdf5N2Write
+    cpu_affinity: [13]
+    in_buf: n2_recv_upchan_buffer
+    input_order: CHORDBeamformer
+    base_dir: /mnt/cs00/data/kotekan_vis_files/upchan/
+    baseband_gain_host_info: /fpga_controller
+    input_upchannelization_factor: 8
+    min_freq_id: {{ upchan_n2_first_freq_id }}
+    max_freq_id: {{ upchan_n2_first_freq_id + upchan_n2_num_coarse - 1 }}
+    use_bitshuffle: true
+    compression: "lz4"
+    compression_level: 3
+    err_sq_lim: 0.003
+    weight_fixed_precision: 0.001
+    blocksize_f: 16
+    blocksize_p: 0
+    num_file_t: 20
+    late_frame_grace_seconds: 30
+    join_timeout: 300
+{% endif %}
+
 # Subset visibilities
 hdf5_N2_write_subset:
     kotekan_stage: hdf5N2Write
@@ -228,13 +272,14 @@ write_dtv:
 # second from each of 16 halves, 91 MB/s; one sample per 42 ms frame is 2.8 MB/s.
 bb_power_pool:
     kotekan_metadata_pool: chordMetadata
-    num_metadata_objects: 65744
+    num_metadata_objects: 295120
 
 bb_power_buffer:
     kotekan_buffer: ndarray
-    # 15.6 GB: 171 s of one beam at every bin, 11 s of all 16. hdf5N2Write stops the other HDF5
-    # writers for about 75 s every 14 minutes, and write_bb_power catches up only about 5 % after it
-    num_frames: 65536
+    # 70 GB: 768 s of one beam at every bin, 48 s of all 16. hdf5N2Write stops the other HDF5
+    # writers for about 80 s every 14 minutes, and write_bb_power catches up only about 5 % after
+    # it, so the backlog grows through windows that follow or overlap each other
+    num_frames: 294912
     value_type: int32
     extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ num_local_freq }}, 4]
     quantity_name: "bb_beam_power"
@@ -257,8 +302,8 @@ write_bb_power:
     acq_dir: true
     file_name: bb_power
     prefix_hostname: false
-    # 0.97 GB before compression: 10.7 s of one beam at every bin
-    frames_per_file: 4096
+    # About 7 GB: 5.7 min of one beam at every bin
+    frames_per_file: 131072
     record_per_frame_metadata: true
     # Level 9 takes five times as long as 3 on this noise for the same size
     compression_level: 3
@@ -298,14 +343,15 @@ write_bb_fixed_power:
     acq_dir: true
     file_name: bb_power
     prefix_hostname: false
-    frames_per_file: 4096
+    # About 3.3 GB: 3 h of 8 beams at one sample per 1.3 s
+    frames_per_file: 32768
     record_per_frame_metadata: true
 
 # Where the beams pointed: one record from each half at start, after each change and every
 # 10 min. A record is [16, 3]: CIRS RA and Dec in degrees, and 1 if the beam is on, 0 if it is
 # switched off or its target is below the horizon; for a beam with a fixed pointing, azimuth,
 # elevation and 2; it has the FPGA_SEQ_NUM it applies from.
-# One file per 16 records, i.e. per record of the array.
+# One file per 2304 records: 144 of the array, a day without changes.
 bb_pointing_buffer:
     kotekan_buffer: ndarray
     num_frames: 64
@@ -330,7 +376,7 @@ write_bb_pointing:
     acq_dir: true
     file_name: bb_pointing
     prefix_hostname: false
-    frames_per_file: 16
+    frames_per_file: 2304
     record_per_frame_metadata: true
 {% endif %}
 

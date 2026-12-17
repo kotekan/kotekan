@@ -132,6 +132,10 @@ void n2FrameToVisFrame::main_thread() {
         if (n2_buf->wait_for_full_frame(unique_name, n2_buf_frame_id) == nullptr)
             return;
         const N2FrameView n2_frame(n2_buf, n2_buf_frame_id);
+        if (n2_frame.freq_upchan_factor != 1)
+            FATAL_ERROR("N2FrameToVisFrame does not handle upchannelized frames (freq_id {:d}, "
+                        "freq_upchan_factor {:d})",
+                        n2_frame.freq_id, n2_frame.freq_upchan_factor);
 
         if (vis_buf->wait_for_empty_frame(unique_name, vis_buf_frame_id) == nullptr)
             return;

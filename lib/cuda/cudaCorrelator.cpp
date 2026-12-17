@@ -43,20 +43,25 @@ cudaCorrelator::cudaCorrelator(Config& config, const std::string& unique_name,
     _num_elements(config.get<int>(unique_name, "num_elements")),
     _num_local_freq(config.get<int>(unique_name, "num_local_freq")),
     _sub_integration_ntime(config.get<int>(unique_name, "sub_integration_ntime")),
+    _upchannelization_factor(
+        config.get_default<int>(unique_name, "input_upchannelization_factor", 1)),
     _voltage_name(config.get<std::string>(unique_name, "voltage_name")),
     _rfi_RFImask_name(config.get<std::string>(unique_name, "rfi_RFImask_name")),
     _n2k_correlation_name(config.get<std::string>(unique_name, "n2k_correlation_name")),
     _poison_buffers(config.get_default<bool>(unique_name, "poison_buffers", false)),
-    voltage(_voltage_name, "E",
+    voltage(_voltage_name, _upchannelization_factor == 1 ? "E" : "Ebar",
             std::array<std::ptrdiff_t, 4>{_buffer_depth * _num_times, _num_local_freq, 2,
                                           _num_elements / 2},
-            std::array<std::string, 4>{"T", "F", "P", "D"},
-            std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this),
+            _upchannelization_factor == 1 ? std::array<std::string, 4>{"T", "F", "P", "D"}
+                                          : std::array<std::string, 4>{"Tbar", "Fbar", "P", "D"},
+            std::array<std::ptrdiff_t, 4>{_upchannelization_factor, 1, 1, 1}, *this),
     rfi_RFImask(_rfi_RFImask_name, "RFImask",
                 std::array<std::ptrdiff_t, 3>{_buffer_depth * div_noremainder(_num_times, 8 * 128),
                                               _num_local_freq, 128},
                 std::array<std::string, 3>{"T8hi128", "F", "T8lo128"},
-                std::array<std::ptrdiff_t, 3>{1024, 1, 8}, *this),
+                std::array<std::ptrdiff_t, 3>{1024 * _upchannelization_factor, 1,
+                                              8 * _upchannelization_factor},
+                *this),
     n2k_correlation([&]() {
         // aka "nt_outer" in n2k.hpp
         const int num_subintegrations = div_noremainder(_num_times, _sub_integration_ntime);
@@ -65,7 +70,8 @@ cudaCorrelator::cudaCorrelator(Config& config, const std::string& unique_name,
         const std::array<std::ptrdiff_t, 6> n2k_lengths{
             num_subintegrations, _num_local_freq, triangle_num_blocks, blocksize, blocksize, 2};
         const std::array<std::string, 6> n2k_dimnames{"Tc", "F", "DPhi", "DPlo1", "DPlo2", "C"};
-        const std::array<std::ptrdiff_t, 6> n2k_dimscalings{_sub_integration_ntime, 1, 16, 1, 1, 1};
+        const std::array<std::ptrdiff_t, 6> n2k_dimscalings{
+            _sub_integration_ntime * _upchannelization_factor, 1, 16, 1, 1, 1};
         return NDArrayBuffer<std::int32_t, 6>(_n2k_correlation_name, "n2k_correlation", n2k_lengths,
                                               n2k_dimnames, n2k_dimscalings, *this);
     }()),

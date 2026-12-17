@@ -16,6 +16,8 @@ class N2Metadata(ctypes.Structure):
     _fields_ = [
         ("freq_id", ctypes.c_uint32),
         ("freq_MHz", ctypes.c_double),
+        ("freq_upchan_factor", ctypes.c_uint32),
+        ("freq_upchan_index", ctypes.c_uint32),
         # Time index
         ("abs_time_idx", ctypes.c_uint64),
         # Earth orientation parameters

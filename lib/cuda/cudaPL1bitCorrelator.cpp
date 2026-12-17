@@ -71,6 +71,9 @@ namespace {} // namespace
  * @conf  pl_expanded_mask_name  String.  Base name for the pl_expanded_mask buffers.
  * @conf  rfi_RFImask_name       String.  Base name for the RFI mask buffers.
  * @conf  n2k_counts_name        String.  Base name for the N2 counts buffers.
+ * @conf  input_upchannelization_factor Int. Optional, default 1. For U > 1 the inputs are masks for
+ *                                        the output of a U-fold upchannelizer; the times above
+ *                                        count upchannelized samples, U FPGA samples each.
  */
 class cudaPL1bitCorrelator : public cudaCommand {
 public:
@@ -92,6 +95,8 @@ private:
     const int num_polarizations;
     const int num_dishes;
     const int n2k_sub_integration_ntime;
+    // FPGA samples per input time sample
+    const int upchannelization_factor;
     const bool poison_buffers;
 
     // Kotekan buffer names
@@ -119,6 +124,8 @@ cudaPL1bitCorrelator::cudaPL1bitCorrelator(kotekan::Config& config, const std::s
     num_polarizations(config.get<int>(unique_name, "num_polarizations")),
     num_dishes(config.get<int>(unique_name, "num_dishes")),
     n2k_sub_integration_ntime(config.get<int>(unique_name, "sub_integration_ntime")),
+    upchannelization_factor(
+        config.get_default<int>(unique_name, "input_upchannelization_factor", 1)),
     poison_buffers(config.get_default<bool>(unique_name, "poison_buffers", false)),
     // Buffer names
     pl_expanded_mask_name(config.get<std::string>(unique_name, "pl_expanded_mask_name")),
@@ -129,12 +136,13 @@ cudaPL1bitCorrelator::cudaPL1bitCorrelator(kotekan::Config& config, const std::s
                      std::array<std::ptrdiff_t, 5>{buffer_depth * div_noremainder(num_times, 64),
                                                    num_frequencies, num_polarizations,
                                                    div_noremainder(num_dishes, 8), 64 / 8},
-                     std::array<std::string, 5>{"Thi64", "F", "P", "D8", "Tlo64"}, {64, 1, 1, 8, 8},
-                     *this),
+                     std::array<std::string, 5>{"Thi64", "F", "P", "D8", "Tlo64"},
+                     {64 * upchannelization_factor, 1, 1, 8, 8 * upchannelization_factor}, *this),
     rfi_RFImask(rfi_RFImask_name, "RFImask",
                 std::array<std::ptrdiff_t, 3>{buffer_depth * div_noremainder(num_times, 8 * 128),
                                               num_frequencies, 128},
-                std::array<std::string, 3>{"T8hi128", "F", "T8lo128"}, {8 * 128, 1, 8}, *this),
+                std::array<std::string, 3>{"T8hi128", "F", "T8lo128"},
+                {8 * 128 * upchannelization_factor, 1, 8 * upchannelization_factor}, *this),
     n2k_counts([&]() {
         const auto pl_mask_dimscaling_time = pl_expanded_mask.get_ndarray().dimscaling(0);
         const auto n2k_dimscaling_time =
