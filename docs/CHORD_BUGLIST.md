@@ -92,6 +92,21 @@ the aggregator and gather. #184–#187 below are what the removal left for later
 
 ## Open — the fix is in the BROKER or a script (ships today, no node cycle)
 
+### #250 — the site's GLONASS sign check catches a slip only after CHORD has wiped 1-3 rows with the wrong sign: hold a weak satellite before it slips (2026-12-17, KV: "We should park this work until after the holiday break -- can you add to the todo list to investigate this in the new year?")
+**What [live, 12-17]:** the standalone site's `nav_symbol_anchor.py` (kv/standalone-site) checks each GLONASS stream's
+sign on every string's time mark, every 2 s (6c976b087). Since 05:18Z it also holds a satellite unresolved after any
+re-anchor, re-acquired streams included, until its marks agree for 30 s with no gap over 6 s (9fc6c64d6). thinking's
+05:29-06:00Z read: CHORD's non-common L1OF/L2OF breaks fell from 28.5/h (02:45-03:25Z) to 13.5/h, none more than 2 s
+inside any of 7 holds, at 3.1% of L2OF satellite-time held. What is left is catch lag: each burst's first 1-3 breaks
+(1-6 s), before the next mark shows the slip.
+**Open:** a gate that holds a satellite before its first slip. The streams that slip are weak at the site: rising or
+setting, 13-25 of 30 marks a minute, Hamming corrections climbing, re-acquired several times (R14 at 46 dB thrashed for
+5 min). Candidates: a mark-rate gate, a C/N0 floor, a re-acquisition count. Each costs held time on healthy satellites,
+so weigh breaks prevented against seconds held.
+**Check:** `[archive]` the anchor log (`~/gnss/standalone/run/runs/live/sa-navsym-anchor.log`, HH:MM:SS only),
+`nav_decode_glo.log` (marks per minute per PRN), and thinking's split and hold reads with the replay script in
+`~/gnss/builds/glo_hold_1217/`. A candidate gate replays against those break lists before it goes live.
+
 ### #242 — in a boresight transit the trk chains fall back to the search-fed joint state, which runs up to 2.6 chips from the tracker state (2026-11-23, from the restart analysis)
 **What [archive, 11-21 log]:** the tracker-fed joint state (TRK_STATE) takes no updates while a satellite is in the transit
 cone (jtrk withholds its feed), goes stale, and every `joint-source trk` chain (gal_e5a, bds_b2a, gal_e5b, bds_b2b, bds_b3i,
