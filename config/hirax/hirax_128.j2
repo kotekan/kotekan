@@ -43,7 +43,7 @@
 # of its link from the packets, and ICETelescope maps it to frequencies.  The
 # frequencies reach the visibilities through the buffer metadata.
 #
-# The visibilities go to a receiver on this node, see hirax_128_recv.yaml.
+# The visibilities go to the receiver node, see hirax_128_recv.j2.
 #
 ##########################################
 ---
@@ -828,8 +828,8 @@ numa_{{ numa }}:
     # domains send to the same port.
     vis_send:
         kotekan_stage: bufferSend
-        # The receiver runs on this node until there is a receiver node
-        server_ip: 127.0.0.1
+        # The receiver node, hirax-sdp-dr
+        server_ip: 10.3.2.11
         server_port: 11024
         # The receiver checks the layout and element count of the frames
         use_frame_desc: true
