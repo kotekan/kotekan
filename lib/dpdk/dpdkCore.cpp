@@ -850,6 +850,8 @@ int dpdkCore::lcore_rx(void* args) {
                 record_poll(loop_stats[port], port, t0, t1, num_rx ? rte_rdtsc() : t1, num_rx,
                             burst_size);
 #endif
+                if (num_rx == 0 && local_handlers[i]->handle_idle() != 0)
+                    goto exit_lcore;
             }
         }
     } else {
@@ -873,6 +875,8 @@ int dpdkCore::lcore_rx(void* args) {
                 record_poll(loop_stats[port], port, t0, t1, num_rx ? rte_rdtsc() : t1, num_rx,
                             burst_size);
 #endif
+                if (num_rx == 0 && local_handlers[i]->handle_idle() != 0)
+                    goto exit_lcore;
             }
         }
     }

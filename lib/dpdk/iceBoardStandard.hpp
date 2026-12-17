@@ -20,6 +20,9 @@
 #include "restServer.hpp"
 #include "util.h"
 
+#include "json.hpp"
+
+#include <atomic> // for atomic
 #include <vector> // for vector
 
 /**
@@ -32,6 +35,12 @@
  *
  * Packets the F-engine flagged in the footer (an error in the within-crate data shuffle, see
  * iceBoardShuffle) are dropped, and their samples are marked lost.
+ *
+ * A port with an @c fpga_stream_id keeps producing frames when it gets no packets, e.g. with
+ * no link, so the stages that need every port's frames don't stall.  Once another port has
+ * started the frame after next, the rest of this port's frame is marked lost.  A port that
+ * has no packets two frames after the alignment edge starts there with its frames marked lost.
+ * Packets that arrive later for samples already marked lost are dropped.
  *
  * @note It is important that this handler is paired with a zeroSample stage to zero out
  *       memory which this handler did not fill because the packet was lost or invalid.
@@ -51,6 +60,10 @@
  *
  * @conf  fpga_dataset          String. The dataset ID for the data being received from
  *                              the F-engine.
+ * @conf  fpga_stream_id        Object. Optional, the stream the port is cabled to:
+ *                              {crate: <int>, slot: <int>, link: <int>}.  It sets the
+ *                              frequencies of a port without packets, and kotekan exits if
+ *                              the first packet on the port carries another stream.
  *
  * @author Andre Renard
  */
@@ -62,8 +75,20 @@ public:
 
     virtual int handle_packet(rte_mbuf* mbuf) override;
 
+    /// Marks the samples of a port without packets lost, see the class description
+    virtual int handle_idle() override;
+
 protected:
     bool advance_frame(uint64_t new_seq, bool first_time = false);
+
+    /**
+     * @brief Checks the stream of a packet against @c fpga_stream_id, if it is set.
+     *
+     * @param mbuf The packet to check
+     * @return true if the stream matches or no @c fpga_stream_id is set, false otherwise
+     *         (after a FATAL_ERROR).
+     */
+    bool check_stream_id(struct rte_mbuf* mbuf);
 
     bool handle_lost_samples(int64_t lost_samples);
 
@@ -85,6 +110,18 @@ protected:
 
     /// The ID of the current frame
     int32_t out_frame_id = 0;
+
+    /// The FPGA seq number of the first sample of the current frame
+    uint64_t out_frame_seq = 0;
+
+    /// The stream the port is cabled to (crate_id 255 = not set)
+    ice_stream_id_t fpga_stream_id = {255, 255, 255, 255};
+
+    /// True from handle_idle() marking samples lost until the next newer packet
+    bool filled_without_packets = false;
+
+    /// The newest frame start (FPGA seq number) of all ports, 0 until a port starts
+    inline static std::atomic<uint64_t> newest_frame_seq{0};
 
     /// The flag buffer tracking lost samples
     Buffer* lost_samples_buf;
@@ -148,6 +185,16 @@ iceBoardStandard::iceBoardStandard(kotekan::Config& config, const std::string& u
     // Number of frames to capture before stopping, 0 = unlimited
     capture_n_frames = config.get_default<uint64_t>(unique_name, "capture_n_frames", 0);
 
+    nlohmann::json stream_id =
+        config.get_default<nlohmann::json>(unique_name, "fpga_stream_id", nlohmann::json());
+    if (!stream_id.is_null()) {
+        fpga_stream_id.crate_id = stream_id.at("crate").get<uint8_t>();
+        fpga_stream_id.slot_id = stream_id.at("slot").get<uint8_t>();
+        fpga_stream_id.link_id = stream_id.at("link").get<uint8_t>();
+        fpga_stream_id.unused = 0;
+    }
+    newest_frame_seq = 0;
+
     // TODO Some parts of this function are common to the various ICEboard
     // handlers, and could likely be factored out.
     std::string endpoint_name = unique_name + "/port_data";
@@ -190,11 +237,24 @@ inline int iceBoardStandard::handle_packet(struct rte_mbuf* mbuf) {
         cur_seq = iceBoardHandler::get_mbuf_seq_num(mbuf);
     }
 
+    if (unlikely(rx_packets_total == 0) && !check_stream_id(mbuf))
+        return -1;
+
     // Check footers.  The lost packet system fills in the samples of a dropped packet.
     if (unlikely(!iceBoardStandard::check_fpga_shuffle_flags(mbuf)))
         return 0;
 
     int64_t diff = iceBoardHandler::get_packet_diff();
+
+    // The rx ring can still hand over packets for samples handle_idle() marked lost.
+    if (unlikely(filled_without_packets)) {
+        if (diff <= 0) {
+            rx_out_of_order_errors_total += 1;
+            rx_errors_total += 1;
+            return 0;
+        }
+        filled_without_packets = false;
+    }
 
     // This checks if the FPGAs have reset the seq number count
     if (unlikely(!iceBoardHandler::check_for_reset(diff)))
@@ -256,6 +316,11 @@ inline bool iceBoardStandard::advance_frame(uint64_t new_seq, bool first_time) {
     if (lost_samples_frame == nullptr)
         return false;
 
+    out_frame_seq = new_seq;
+    uint64_t newest = newest_frame_seq.load();
+    while (new_seq > newest && !newest_frame_seq.compare_exchange_weak(newest, new_seq)) {
+    }
+
     // Set metadata values.
     out_buf->allocate_new_metadata_object(out_frame_id);
     auto meta = get_chord_metadata(out_buf, out_frame_id);
@@ -302,6 +367,65 @@ inline bool iceBoardStandard::advance_frame(uint64_t new_seq, bool first_time) {
     lost_samples_meta->set_freq_upchan_index(freq_upchan_index);
 
     return true;
+}
+
+inline int iceBoardStandard::handle_idle() {
+
+    if (fpga_stream_id.crate_id == 255)
+        return 0;
+
+    // Zero until the first port starts at the alignment edge.
+    const uint64_t newest = newest_frame_seq.load();
+    if (newest == 0)
+        return 0;
+
+    const uint64_t frame_len = out_buf->frame_size / sample_size;
+
+    if (unlikely(!got_first_packet)) {
+        // The target is set by now, so this returns it unchanged.
+        const uint64_t target_seq = iceBoardHandler::get_alignment_target(newest);
+        if (newest < target_seq + 2 * frame_len)
+            return 0;
+
+        WARN("Port {:d}: no packets two frames after the alignment edge {:d}, marking the "
+             "samples of crate {:d}, slot {:d}, link {:d} lost until packets arrive",
+             port, target_seq, fpga_stream_id.crate_id, fpga_stream_id.slot_id,
+             fpga_stream_id.link_id);
+        port_stream_id = fpga_stream_id;
+        got_first_packet = true;
+        filled_without_packets = true;
+        if (!iceBoardStandard::advance_frame(target_seq, true))
+            return -1;
+        last_seq = target_seq - samples_per_packet;
+    }
+
+    while (newest >= out_frame_seq + 2 * frame_len) {
+        const uint64_t frame_end = out_frame_seq + frame_len;
+        if (!iceBoardStandard::handle_lost_samples(frame_end - (last_seq + samples_per_packet)))
+            return -1;
+        if (!iceBoardStandard::advance_frame(frame_end))
+            return -1;
+        last_seq = frame_end - samples_per_packet;
+        filled_without_packets = true;
+    }
+
+    return 0;
+}
+
+inline bool iceBoardStandard::check_stream_id(struct rte_mbuf* mbuf) {
+    if (fpga_stream_id.crate_id == 255)
+        return true;
+
+    const ice_stream_id_t id = ice_extract_stream_id(iceBoardHandler::get_mbuf_stream_id(mbuf));
+    if (id.crate_id == fpga_stream_id.crate_id && id.slot_id == fpga_stream_id.slot_id
+        && id.link_id == fpga_stream_id.link_id)
+        return true;
+
+    FATAL_ERROR("Port {:d}: got crate {:d}, slot {:d}, link {:d}, but fpga_stream_id is crate "
+                "{:d}, slot {:d}, link {:d}.  Check the cabling, closing kotekan!",
+                port, id.crate_id, id.slot_id, id.link_id, fpga_stream_id.crate_id,
+                fpga_stream_id.slot_id, fpga_stream_id.link_id);
+    return false;
 }
 
 // Note this function is almost identical to the handle_lost_samples function in the

@@ -106,6 +106,17 @@ public:
     virtual int handle_packet(struct rte_mbuf* mbuf) = 0;
 
     /**
+     * @brief Called each time a poll of this handler's port returns no packets.
+     *
+     * Lets a handler make progress on a port that has gone quiet, e.g. one with no link.
+     *
+     * @return int 0 to continue, any other value ends this lcore's loop, as for @c handle_packet.
+     */
+    virtual int handle_idle() {
+        return 0;
+    }
+
+    /**
      * @brief Returns true if this handler is a distributor.
      *
      * Distributor handlers take ownership of the mbuf (either enqueuing it into
