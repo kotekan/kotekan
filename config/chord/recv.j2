@@ -228,13 +228,14 @@ write_dtv:
 # second from each of 16 halves, 91 MB/s; one sample per 42 ms frame is 2.8 MB/s.
 bb_power_pool:
     kotekan_metadata_pool: chordMetadata
-    num_metadata_objects: 65744
+    num_metadata_objects: 295120
 
 bb_power_buffer:
     kotekan_buffer: ndarray
-    # 15.6 GB: 171 s of one beam at every bin, 11 s of all 16. hdf5N2Write stops the other HDF5
-    # writers for about 75 s every 14 minutes, and write_bb_power catches up only about 5 % after it
-    num_frames: 65536
+    # 70 GB: 768 s of one beam at every bin, 48 s of all 16. hdf5N2Write stops the other HDF5
+    # writers for about 80 s every 14 minutes, and write_bb_power catches up only about 5 % after
+    # it, so the backlog grows through windows that follow or overlap each other
+    num_frames: 294912
     value_type: int32
     extents: [{{ samples_per_data_set // bb_num_times_per_output }}, {{ num_local_freq }}, 4]
     quantity_name: "bb_beam_power"
