@@ -14,7 +14,7 @@ the live fleet). Added since: #54, #65, #93/GAP 3, #111, #116, #117, #118, #128.
 **2026-12-17 pass** (kv/chord-gnss `a5481bd3a`, gnss-broker `2c701c79200`; `~/gnss/builds/buglist_review_20261217/SUMMARY.md`):
 #158, #195, #198, #201, #205, #219, #225, #231, #232, #234, #245, #246, #248; parts of #119, #120, #144 residual, #155,
 #190, #191, #211, #215, #216, #223, #241; moot #226 residual, #227 residual, #233, #238, #239, #240, the R09 probe line;
-#218's identification under "Answered by measurement". After the pass (KV 12-17): #241; won't fix #181, #182, #232 residual.
+#218's identification under "Answered by measurement". After the pass (KV 12-17): #241; won't fix #181, #182, #232 residual; moot #169 residual.
 
 ⚠️ **Three of those closed on a MEASUREMENT rather than a fix**, and their write-ups below carry
 the sensitivity as well as the result — #93 in particular is a *null*, and a null is only worth
@@ -162,6 +162,7 @@ that goes with it.
 
 | # | the premise | what killed it |
 |---|---|---|
+| #169 residual | trim EXPIRED on every node with no /set_trim, ~450/h | not a control-plane fault: the broker never posts /set_trim, it arms PRNs present within 90 s (trimarm.py); the gather posts standing trims at ~23.8 Hz and erases a released trim below 1e-3 chips without a final 0, so the node's 4-s TTL zeroes it and WARNs (12-17 code read). The WARN noise is under "Smaller, still true"; silent GW codes passing presence are #267 |
 | #181 | the replica bank applied no shared overlay for B2I, L3OC_D and L2OC_P | KV 12-17: won't fix; no CHORD or standalone chain uses the three bare descriptors (glo_l3oc and glo_l2oc track the overlay-baked GLO_L3OC_P_NH / GLO_L2OC_P_OC) |
 | #182 | the combiner's overlay + navwipe path wiped suffix rungs at the full window's overlay phase | KV 12-17: won't fix; no config sets secondary_overlay or navwipe_bit_records, so the path does not run |
 | #232 residual | CM+CL combined (+3 dB) was not built | KV 12-17: not wanted; gps_l2c and qzss_l2c track CL only since `cb48ad9a99d` / `ae1d822871f` |

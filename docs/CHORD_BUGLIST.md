@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual and #241. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241 and #169 residual; opened #267. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -28,7 +28,7 @@ re-sync that file, or label it as a mirror.
 date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
-- `[quick]` a few hours of our own work: no sky, no node cycle: #266, #257, #256, #253, #252, #230, #222, #216, #211, #198, #171, #169, #152, #144, #120, #119.
+- `[quick]` a few hours of our own work: no sky, no node cycle: #267, #266, #257, #256, #253, #252, #230, #222, #216, #211, #198, #171, #152, #144, #120, #119.
 - `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #245, #243, #242, #234, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97, #56.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
 - `[cycle]` ships only with a node binary cycle: #225, #217, #187, #158, #156.
@@ -110,6 +110,17 @@ the aggregator and gather. #184–#187 below are what the removal left for later
 ---
 
 ## Open — the fix is in the BROKER or a script (ships today, no node cycle)
+
+### #267 [quick] — silent GuoWang codes pass the presence gate for minutes at a time: the broker arms and releases them,
+and every release ends in a trim WARN (2026-12-17, review of #169)
+**What [live, cx40 broker.log 15:21Z; tree]:** gw_1202's QPOP over 900 s: 1243 present 10% (44/447, q 3.10±0.66), 1443
+31%, 1696 17%, 556 0%. These are latitude-gated codes, silent at DRAO (memory gw-latitude-gated-silence-20261212), and
+1243 cycles armed -> released in FLEET-TRIM READBACK ("1243:-0.008(rel)" 15:04:33Z). They lead cx43's trim expiries
+(1243 103, 1443 83, 1696 82, 556 74 since ~02:00Z). guowang_db.py has a --silent list that the presence gate does not
+use, and the broker has no latitude gate.
+**Next:** keep a code the library marks silent at our latitude out of presence (or out of the arm set), and check how a
+silent code reaches q ~3 at all (noise floor, a neighbour code's sidelobe).
+**Check:** the four codes' QPOP present fraction near 0 and no arm/release cycles for them over a day.
 
 ### #266 [quick] — a broker start can fail to import skyfield on some chains, which silently disables their signal-capability filter until the next restart (2026-12-17, review E)
 **What [live, cx40 broker.log]:** at the broker start of 12-17 01:20:53Z, `signal-capability` printed "block lookup
@@ -1078,16 +1089,12 @@ cancels most).
 **KV decides:** put the IRIG-B root fix (#236) on kv-agenda.md; this entry stays "accept for now" (KV 12-16).
 **Check:** a night with 0 episodes at the standalone's threshold.
 
-### #169 residual [quick] — trim EXPIRED with no /set_trim on every node (2026-11-21)
-**Open:** trim EXPIRED with no /set_trim: cx43 1587, cx27 1277 in ~25 h (gw_1202 the largest share); satellites setting, or still the #169 symptom?.
-12-17 [live, review C2]: cx43 5139, cx27 4985 in ~11.5 h since 01:41:22Z, with the control plane clean (1-2 single
-fpga_monitor/restClient misses). It is not the #169 symptom: the top PRNs are latitude-gated silent gw_1202 codes (1243,
-1696, 556, 1443), then weak L1 (bds_b1c/b1i, glo_l1of, gal_e1c, gps_l1ca). The node log has no timestamps, so expiries
-cannot be timed against broker posts. **Next:** check that the broker withholds /set_trim for those PRNs, then close
-(or aggregate the WARN, ~450/h per node).
-**Closed 11-21:** 0 FPGA-controller, socket, rx-ring or corrupt lines on cx43/cx27 since 11-20 01:55Z (CHORD_BUGLIST_CLOSED.md).
-
 ### Smaller, still true
+- **Every trim release ends in a node WARN "trim EXPIRED"** (~460/h on cx43, all chains; #169 residual, closed 12-17):
+  the gather's FleetDll leaks a released trim and erases it below 1e-3 chips without posting a final 0
+  (gnssFleetDll.hpp), so the node's 4-s TTL zeroes ~1e-3 chips (gnssTrackChain.cpp expire_trims_locked) and WARNs.
+  Harmless; it buries a real controller loss. Fix: post an exact 0 before the erase (gather), or WARN only above ~0.01
+  chips (node).
 - **The kept beam-dump stage** (cudaGnssBeamDump, gated, beam_ref_input 100; KV 12-17: keep it as a diagnostic, #241
   closed): its weights have a free phase origin per channel (#239), so any reuse must re-reference offline (rawref_1118).
 - **Atmosphere applied twice in the resurvey tools** (gx10, 2026-11-21; narrowed 12-17, review C2): gnss_resurvey.py
