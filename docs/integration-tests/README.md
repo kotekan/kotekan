@@ -144,6 +144,14 @@ within 0.22 output samples; all deliberate errors fail.
   involved. Gain ratios across the boundaries are 1 within 0.26 % (pathfinder, errors 0.14 %),
   0.10 % (CHORD, 0.05–0.07 %) and 0.03 % (CHIME, 0.03 %).
 
+FRB3 and HFB, on the same tree: in `pulse` and `pulse_dm` every FRB3 code of the checked beams
+reconstructs FRB2 within half a step on all three telescopes (up to 5.4·10⁷ samples), FRB3
+noise level ratios are 1 within 0.19 % (errors 0.10–0.14 %) and arrival times within 0.36
+samples. CHIME `pulse_hfb`: eight HFB bins tile each of the 256 FRB bins; HFB1 noise level
+ratios are 1 within 0.03 % (errors 0.02 %), fluence over the model within 1.8 % (errors 0.5 %),
+arrival times within 0.02 frames; HFB2 noise level ratios within 0.03 %. All deliberate errors
+fail.
+
 ### Coverage
 
 The templates under `config/integration-tests` follow the F-engine examples in
