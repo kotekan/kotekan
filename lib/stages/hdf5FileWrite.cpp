@@ -84,6 +84,7 @@ using namespace HighFive;
  * @conf skip_writing  Bool. Do not actually write anything. Default:
  *       false.
  * @conf use_compression  Bool. Default: true. bitshuffle+zstd (filter 32008).
+ * @conf compression_level  Int. Default: 9. The zstd level, 1 to 22.
  * @conf create_single_file Bool. Default: false. Write all data to one single file,
  *       concatenating the frames along axis 0. Only supported for chord metadata. The
  *       metadata attributes are stored only once (from the first frame), so neither the
@@ -106,6 +107,9 @@ using namespace HighFive;
  *       of a file then need not be contiguous or in time order, as when several senders share
  *       the buffer. A frame whose metadata does not fit the datasets of the current file
  *       starts a new file, or is fatal with @c create_single_file.
+ * @conf frames_per_flush  Int. Default: 1. With several frames in a file, flush the file after
+ *       at most this many frames, or as soon as no further frame is waiting in @c in_buf.
+ *       Frames that are not flushed yet cannot be read, and are lost if kotekan crashes.
  * @conf write_x_frames  Int. Write the first X out of every Y frames (see per_y_frames).
  *       Default: -1 (disabled). Cannot be combined with @c create_single_file.
  * @conf per_y_frames  Int. Period Y for frame decimation (see write_x_frames).
@@ -140,6 +144,7 @@ class hdf5FileWrite : public kotekan::Stage {
 
     const int max_frames = config.get_default<int>(unique_name, "max_frames", -1);
     const bool use_compression = config.get_default<bool>(unique_name, "use_compression", true);
+    const int compression_level = config.get_default<int>(unique_name, "compression_level", 9);
     const bool skip_writing = config.get_default<bool>(unique_name, "skip_writing", false);
     const bool create_single_file =
         config.get_default<bool>(unique_name, "create_single_file", false);
@@ -149,6 +154,7 @@ class hdf5FileWrite : public kotekan::Stage {
         config.get_default<uint64_t>(unique_name, "frames_per_file", 1);
     const bool record_per_frame_metadata =
         config.get_default<bool>(unique_name, "record_per_frame_metadata", false);
+    const int frames_per_flush = config.get_default<int>(unique_name, "frames_per_flush", 1);
 
     const uint64_t num_polarizations = config.get<uint64_t>(unique_name, "num_polarizations");
     const uint64_t num_dishes = config.get<uint64_t>(unique_name, "num_dishes");
@@ -168,6 +174,8 @@ class hdf5FileWrite : public kotekan::Stage {
     int64_t current_file_start_frame = 0;
     // track whether a new file should be started on the next frame
     bool start_new_file = true;
+    // The frames written since the current file was last flushed
+    int frames_since_flush = 0;
     // The per-frame metadata datasets of the current file (record_per_frame_metadata).
     FrameMetadataColumns frame_metadata_file_columns;
 
@@ -187,6 +195,14 @@ public:
         if (frames_per_file == 0)
             FATAL_ERROR("hdf5FileWrite {:s}: frames_per_file must be greater than zero",
                         unique_name);
+
+        if (compression_level < 1 || compression_level > 22)
+            FATAL_ERROR("hdf5FileWrite {:s}: compression_level is {:d}, but must be 1 to 22",
+                        unique_name, compression_level);
+
+        if (frames_per_flush < 1)
+            FATAL_ERROR("hdf5FileWrite {:s}: frames_per_flush is {:d}, but must be at least 1",
+                        unique_name, frames_per_flush);
 
         if ((create_single_file || frames_per_file > 1) && write_x_frames >= 0 && per_y_frames > 0)
             FATAL_ERROR("hdf5FileWrite {:s}: write_x_frames/per_y_frames (frame decimation) cannot "
@@ -490,11 +506,10 @@ public:
                 // };
                 // props.add(H5Pset_filter, H5Z_BLOSC, H5Z_FLAG_MANDATORY, blosc_flags.size(),
                 //           blosc_flags.data());
-                constexpr int bitshuffle_compression_level = 9;
                 const std::vector<unsigned int> bitshuffle_flags{
                     BITSHUFFLE_BLOCKSIZE_AUTO,
                     BITSHUFFLE_COMPRESS_ZSTD,
-                    bitshuffle_compression_level,
+                    static_cast<unsigned int>(compression_level),
                 };
                 props.add(H5Pset_filter, H5Z_BITSHUFFLE, H5Z_FLAG_MANDATORY,
                           bitshuffle_flags.size(), bitshuffle_flags.data());
@@ -555,6 +570,7 @@ public:
                 // (Can only do that after creating the dataset and writing all attributes.)
                 file.flush(); // for good measure
                 file.startSWMRWrite();
+                frames_since_flush = 0;
             }
 
         } // if do_create_dataset
@@ -589,8 +605,11 @@ public:
         // Only flush when writing multiple frames to a single file.
         // Otherwise we'll close the file anyway so we don't need to flush.
         if (create_single_file || (frames_per_file > 1 && !start_new_file)) {
-            // dataset.flush();
-            file.flush();
+            const int next_frame_id = (frame_counter + 1) % buffer->num_frames;
+            if (++frames_since_flush >= frames_per_flush || buffer->is_frame_empty(next_frame_id)) {
+                file.flush();
+                frames_since_flush = 0;
+            }
         } else {
             // explicitly close the file
             the_current_file_pointer.reset();
@@ -748,11 +767,10 @@ public:
             }
             (*(DataSetCreateProps*)&props).add(Chunking(chunk_dims));
 
-            constexpr int bitshuffle_compression_level = 9;
             const std::vector<unsigned int> bitshuffle_flags{
                 BITSHUFFLE_BLOCKSIZE_AUTO,
                 BITSHUFFLE_COMPRESS_ZSTD,
-                bitshuffle_compression_level,
+                static_cast<unsigned int>(compression_level),
             };
             props.add(H5Pset_filter, H5Z_BITSHUFFLE, H5Z_FLAG_MANDATORY, bitshuffle_flags.size(),
                       bitshuffle_flags.data());
