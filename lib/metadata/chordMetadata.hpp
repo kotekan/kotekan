@@ -482,8 +482,11 @@ public:
         return metadata.contains(jsonMetadata::FREQ_UPCHAN_INDEX);
     }
 
+    /// Unset on frequencies that were never upchannelized: then 0 for each coarse frequency.
     std::vector<int> get_freq_upchan_index() const {
         std::lock_guard<std::mutex> lock(this->lock);
+        if (!metadata.contains(jsonMetadata::FREQ_UPCHAN_INDEX))
+            return std::vector<int>(metadata.at(jsonMetadata::COARSE_FREQ).size(), 0);
         return metadata.at(jsonMetadata::FREQ_UPCHAN_INDEX).template get<std::vector<int>>();
     }
 
