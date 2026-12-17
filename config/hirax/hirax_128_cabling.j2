@@ -17,3 +17,11 @@
     124: {"dish": 50, "pol": 1},
 } -%}
 {#- 112 and 116 are dish D4, 120 and 124 are dish C4. -#}
+{#- The ICEboards (crate 0) cabled to each X-engine node: DPDK port p (0-31) of
+    the node receives slot first_slot + p // 8, link (p + 4) % 8. -#}
+{% set xengine_first_slot = {
+    "hirax-corr-00": 0,
+    "hirax-corr-01": 4,
+    "hirax-corr-02": 8,
+    "hirax-corr-03": 12,
+} -%}

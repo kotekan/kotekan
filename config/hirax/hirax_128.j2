@@ -39,9 +39,15 @@
 # indices of the transpose kernel are identical for both domains, so they are
 # produced once and read by both.
 #
-# The config holds no frequency list: each handler reads the F-engine stream id
-# of its link from the packets, and ICETelescope maps it to frequencies.  The
-# frequencies reach the visibilities through the buffer metadata.
+# The config holds no frequency list: each handler is given the F-engine stream
+# id of its link (from hirax_128_cabling.j2 and the host name), checks it
+# against the packets, and ICETelescope maps it to frequencies.  The
+# frequencies reach the visibilities through the buffer metadata.  A link
+# without packets has all its samples marked lost, so the rest of its NUMA
+# domain keeps running.
+#
+# Run with the host's short name, which picks its ICEboard slots:
+#   kotekan -c hirax_128.j2 -e '{"hostname": "'$(hostname -s)'"}'
 #
 # The visibilities go to the receiver node, see hirax_128_recv.j2.
 #
@@ -207,7 +213,7 @@ shared_pool:
 # voltages.  This must be a permutation.  The connected inputs
 # (hirax_128_cabling.j2) go to their dish, the other inputs fill the remaining
 # elements in order.
-{% from "hirax_128_cabling.j2" import connected_inputs %}
+{% from "hirax_128_cabling.j2" import connected_inputs, xengine_first_slot %}
 {% set dest = {} %}
 {% for e, c in connected_inputs.items() %}{% set _ = dest.update({e: c.pol * 128 + c.dish}) %}{% endfor %}
 {% set free = range(256) | reject("in", dest.values()) | list %}
@@ -278,9 +284,11 @@ dpdk:
   handlers:
 {%- for n in numa_domains %}
 {%- for id in range(ports_per_numa) %}
-    - dpdk_handler: iceBoardStandard # port {{ ports_per_numa * n + id }}, NUMA domain {{ n }}
+{%- set p = ports_per_numa * n + id %}
+    - dpdk_handler: iceBoardStandard # port {{ p }}, NUMA domain {{ n }}
       out_buf: host_voltage_buffer_n{{ n }}_{{ id }}
       lost_samples_buf: lost_samples_buffer_n{{ n }}_{{ id }}
+      fpga_stream_id: {crate: 0, slot: {{ xengine_first_slot[hostname] + p // 8 }}, link: {{ (p + 4) % 8 }}}
 {%- endfor %}
 {%- endfor %}
 
