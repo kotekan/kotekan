@@ -17,7 +17,9 @@
 upchan_n2_min_channel: {{ upchan_n2_min_channel }}
 upchan_n2_max_channel: {{ upchan_n2_max_channel }}
 upchan_n2_num_frequencies: (upchan_n2_max_channel - upchan_n2_min_channel) * {{ U }}
-upchan_n2_num_times: samples_per_data_set / {{ U }}
+# A number, not samples_per_data_set / {{ U }}: the counting and accumulate blocks below set their
+# samples_per_data_set to this.
+upchan_n2_num_times: {{ samples_per_data_set // U }}
 
 # The schedule for setUpchanGain, in FPGA bins
 upchan_n2_schedule:
