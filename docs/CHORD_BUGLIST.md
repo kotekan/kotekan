@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual and #245 residual; opened #267 and #268. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; opened #267 and #268. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -29,7 +29,7 @@ date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
 - `[quick]` a few hours of our own work: no sky, no node cycle: #267, #266, #257, #256, #253, #252, #230, #222, #216, #211, #198, #171, #152, #144, #120, #119.
-- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97, #56.
+- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
 - `[cycle]` ships only with a node binary cycle: #268, #225, #217, #187, #158, #156.
 - `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
@@ -1026,12 +1026,6 @@ refine_peak with nh_phase against refine_peak_cuda on the same captures); fix it
   this class of bug.
 - **Fix:** make the contention deterministic (a barrier so the peek goes first at least once), or check "not vacuous" some
   other way. Upstream test code.
-
-### #56 residual [offline] — the 09-10/09-11 bursts were never checked against GuoWang passes (2026-11-21)
-**Open:** the 09-10/09-11 burst times (18:26, 19:13Z ...) were never checked against GuoWang TLE passes; one guowang_passes run settles it.
-**Closed 11-21:** superseded by #218: 37 of 43 10-26 bursts on DIGUI tracks, the N^2 stripes at 1194-1208/1250-1285 MHz on GuoWang passes (CHORD_BUGLIST_CLOSED.md).
-**KV 12-17:** run the check, then close. September elements need a historical source (the orbit archive starts
-12-09).
 
 ### #97 residual [offline] — the source defect fires at its original rate
 **[live]** 44 `SOURCE PERIOD DISAGREES` in 57 minutes (~46/h, against the pre-fix 37–49/h), at
