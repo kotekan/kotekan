@@ -161,7 +161,7 @@ static json base_config() {
 }
 
 // One bufferGains stage with its clock and output buffer.
-struct half {
+struct numaHalf {
     std::unique_ptr<Buffer> clock;
     std::unique_ptr<gainStream> out;
     std::unique_ptr<bufferGains> stage;
@@ -185,7 +185,7 @@ struct harness {
     Config config;
     std::shared_ptr<metadataPool> pool;
     bufferContainer bc;
-    std::vector<half> halves;
+    std::vector<numaHalf> halves;
 
     harness(const std::string& name, const json& initial_block,
             const std::vector<std::vector<int>>& freqs = {local_freq}) :
