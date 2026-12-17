@@ -48,6 +48,8 @@
 #
 # Run with the host's short name, which picks its ICEboard slots:
 #   kotekan -c hirax_128.j2 -e '{"hostname": "'$(hostname -s)'"}'
+# Without it, each handler takes the stream id from its first packet, and a
+# link without packets stalls its NUMA domain.
 #
 # The visibilities go to the receiver node, see hirax_128_recv.j2.
 #
@@ -288,7 +290,9 @@ dpdk:
     - dpdk_handler: iceBoardStandard # port {{ p }}, NUMA domain {{ n }}
       out_buf: host_voltage_buffer_n{{ n }}_{{ id }}
       lost_samples_buf: lost_samples_buffer_n{{ n }}_{{ id }}
+{%- if hostname is defined %}
       fpga_stream_id: {crate: 0, slot: {{ xengine_first_slot[hostname] + p // 8 }}, link: {{ (p + 4) % 8 }}}
+{%- endif %}
 {%- endfor %}
 {%- endfor %}
 
