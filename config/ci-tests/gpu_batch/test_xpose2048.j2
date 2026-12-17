@@ -4,17 +4,24 @@
 #
 # Run a test of the xpose2048 reordering kernel
 #
+# test_xpose256.j2 includes this file to test the HIRAX xpose256 kernel.
+#
 ################################################################################
+{% set num_dishes = num_dishes | default(1024) %}
+{# frequencies per input frame #}
+{% set num_freq_host_buf = num_freq_host_buf | default(1) %}
+{% set num_host_bufs = 16 %}
+{% set num_freq_gpu_buf = num_host_bufs * num_freq_host_buf %}
+{% set xpose_kernel = xpose_kernel | default("cudaTranspose2048_chime") %}
 
 ---
 log_level: debug
 
 num_polarizations: 2
-num_dishes: 1024
+num_dishes: {{ num_dishes }}
 num_elements: num_polarizations * num_dishes
 num_components: 2 # Re/Im
-num_freq_host_buf: 1
-{% set num_freq_gpu_buf = 16 %}
+num_freq_host_buf: {{ num_freq_host_buf }}
 {# run_xpose2048's cuda_stream_base, a pipeline index. test_xpose2048_stream_base.j2 includes this file with 1. #}
 {% set xpose_stream_base = xpose_stream_base | default(0) %}
 num_freq_gpu_buf: {{ num_freq_gpu_buf }}
@@ -52,11 +59,15 @@ host_voltage_buffers:
   metadata_pool: main_pool
   numa_0:
     numa_node: 0
-{%- for id in range(num_freq_gpu_buf) %}
+{%- for id in range(num_host_bufs) %}
     host_voltage_buffer_{{ id }}:
       kotekan_buffer: ndarray
       value_type: int4x2_swapped_withoffset
+{%- if num_freq_host_buf == 1 %}
       extents: [num_freq_host_buf, samples_per_data_set, num_elements]
+{%- else %}
+      extents: [samples_per_data_set, num_freq_host_buf, num_elements]
+{%- endif %}
 {%- endfor %}
 
 host_voltage_ringbuffer:
@@ -93,7 +104,7 @@ set_voltage:
     num_frequencies: num_freq_host_buf
     num_xposed_frequencies: num_freq_gpu_buf
     out_bufs:
-{%- for id in range(num_freq_gpu_buf) %}
+{%- for id in range(num_host_bufs) %}
         - host_voltage_buffer_{{ id }}
 {%- endfor %}
     out_xposed_buf: cpu_xposed_voltage_buffer
@@ -107,7 +118,7 @@ run_send_voltage:
         frame_arrival_period: network_frame_arrival_period
         num_times: samples_per_data_set
         in_buffers:
-{%- for id in range(num_freq_gpu_buf) %}
+{%- for id in range(num_host_bufs) %}
             host_voltage_buffer_{{ id }}: host_voltage_buffer_{{ id }}
 {%- endfor %}
         out_buffers:
@@ -117,7 +128,7 @@ run_send_voltage:
           input_size: samples_per_data_set * num_elements * num_freq_host_buf
           ring_buffer_size: gpu_buffer_depth * input_size
           in_bufs: 
-{%- for id in range(num_freq_gpu_buf) %}
+{%- for id in range(num_host_bufs) %}
             - host_voltage_buffer_{{ id }}
 {%- endfor %}
           signal_buf: host_voltage_ringbuffer
@@ -143,7 +154,7 @@ run_xpose2048:
           in_buf: host_scatter_indices_buffer
           gpu_mem: scatter_indices_buffer
         - name: cudaSyncInput
-        - name: cudaTranspose2048_chime
+        - name: {{ xpose_kernel }}
           input_voltage_name: voltage
           scatter_indices_name: scatter_indices
           output_voltage_name: xposed_voltage

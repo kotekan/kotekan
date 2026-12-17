@@ -8,7 +8,7 @@
 #include "gpuCommand.hpp"     // for gpuCommandType
 #include "kotekanLogging.hpp" // for DEBUG, ERROR, INFO
 
-#include "fmt.hpp" // for compile_string_to_view, join
+#include "fmt.hpp" // for format, compile_string_to_view, join
 
 #include <cassert>     // for assert
 #include <memory>      // for shared_ptr, __shared_ptr_access, dynamic_pointer_cast, mak...
@@ -161,22 +161,37 @@ cudaEvent_t cudaCopyNToRingbuffer::execute(cudaPipelineState& /*pipestate*/,
         // Set the quantity
         meta_ring->set_name("E");
 
-        // Set the shape of the array
+        // Set the shape of the array. Input frames are (F, T, E) with F = 1 (CHIME) or
+        // (T, F, E) (HIRAX).
         assert(meta_in0->dims == 3);
-        assert(meta_in0->get_dimension_name(0) == "F");
-        assert(meta_in0->dim[0] == 1);
-        assert(meta_in0->dim_scaling[0] == 1);
-        assert(meta_in0->get_dimension_name(1) == "T");
-        assert(meta_in0->dim[1] == 16384);
-        assert(meta_in0->dim_scaling[1] == 1);
+        const bool time_outside = meta_in0->get_dimension_name(0) == "T";
+        const int dim_F = time_outside ? 1 : 0;
+        const int dim_T = time_outside ? 0 : 1;
+        const int num_freqs = meta_in0->dim[dim_F];
+        assert(meta_in0->get_dimension_name(dim_F) == "F");
+        assert(time_outside || num_freqs == 1);
+        assert(meta_in0->dim_scaling[dim_F] == 1);
+        assert(meta_in0->get_dimension_name(dim_T) == "T");
+        assert(meta_in0->dim[dim_T] == 16384);
+        assert(meta_in0->dim_scaling[dim_T] == 1);
         assert(meta_in0->get_dimension_name(2) == "E");
         // assert(meta_in0->dim[2] == ...);
         assert(meta_in0->dim_scaling[2] == 1);
-        meta_ring->dims = 4;
-        meta_ring->set_array_dimension(0, _gpu_buffer_depth, "Thi16384", 16384);
-        meta_ring->set_array_dimension(1, in_buffers.size(), "F", 1);
-        meta_ring->set_array_dimension(2, meta_in0->dim[1], "Tlo16384", 1);
-        meta_ring->set_array_dimension(3, meta_in0->dim[2], "E", 1);
+        if (num_freqs == 1) {
+            meta_ring->dims = 4;
+            meta_ring->set_array_dimension(0, _gpu_buffer_depth, "Thi16384", 16384);
+            meta_ring->set_array_dimension(1, in_buffers.size(), "F", 1);
+            meta_ring->set_array_dimension(2, meta_in0->dim[dim_T], "Tlo16384", 1);
+            meta_ring->set_array_dimension(3, meta_in0->dim[2], "E", 1);
+        } else {
+            meta_ring->dims = 5;
+            meta_ring->set_array_dimension(0, _gpu_buffer_depth, "Thi16384", 16384);
+            meta_ring->set_array_dimension(1, in_buffers.size(), fmt::format("Fhi{:d}", num_freqs),
+                                           1);
+            meta_ring->set_array_dimension(2, meta_in0->dim[dim_T], "Tlo16384", 1);
+            meta_ring->set_array_dimension(3, num_freqs, fmt::format("Flo{:d}", num_freqs), 1);
+            meta_ring->set_array_dimension(4, meta_in0->dim[2], "E", 1);
+        }
         meta_ring->set_strides_simple();
 
         // Set the data type
@@ -186,21 +201,22 @@ cudaEvent_t cudaCopyNToRingbuffer::execute(cudaPipelineState& /*pipestate*/,
         assert(output_cursor == 0);
         meta_ring->set_fpga_seq_num(meta_in0->get_fpga_seq_num());
 
-        // Merge metadata from all input buffers
-        // NB This is highly specific to CHIME.
-        std::vector<int> coarse_freq(in_buffers.size());
-        std::vector<int> freq_upchan_factor(in_buffers.size());
-        std::vector<int> freq_upchan_index(in_buffers.size());
+        // Merge metadata from all input buffers, in buffer order
+        std::vector<int> coarse_freq;
+        std::vector<int> freq_upchan_factor;
+        std::vector<int> freq_upchan_index;
         for (size_t i = 0; i < in_buffers.size(); ++i) {
             auto meta_in = std::dynamic_pointer_cast<chordMetadata>(
                 in_buffers.at(i)->get_metadata(gpu_frame_id % in_buffers.at(i)->num_frames));
             if (!meta_in)
                 throw std::runtime_error(
                     "cudaCopyNToRingbuffer: input buffer has no chordMetadata");
-            // Set the frequency for each of the input buffers
-            coarse_freq.at(i) = meta_in->get_coarse_freq().at(0);
-            freq_upchan_factor.at(i) = meta_in->get_freq_upchan_factor().at(0);
-            freq_upchan_index.at(i) = meta_in->get_freq_upchan_index().at(0);
+            // Append the frequencies of each of the input buffers
+            for (int f = 0; f < num_freqs; ++f) {
+                coarse_freq.push_back(meta_in->get_coarse_freq().at(f));
+                freq_upchan_factor.push_back(meta_in->get_freq_upchan_factor().at(f));
+                freq_upchan_index.push_back(meta_in->get_freq_upchan_index().at(f));
+            }
             // Check that the seq_num matches for all input buffers
             if (meta_ring->get_fpga_seq_num() != meta_in->get_fpga_seq_num())
                 FATAL_ERROR("Sequence numbers do not match for all input buffers: {:d} ({:s} ) != "
@@ -225,39 +241,44 @@ cudaEvent_t cudaCopyNToRingbuffer::execute(cudaPipelineState& /*pipestate*/,
     const std::vector<int> coarse_freq = meta_ring->get_coarse_freq();
     const std::vector<int> freq_upchan_factor = meta_ring->get_freq_upchan_factor();
     const std::vector<int> freq_upchan_index = meta_ring->get_freq_upchan_index();
+    const int num_freqs = coarse_freq.size() / in_buffers.size();
+    // Bytes per time sample; the time samples per frame are in dimension 2
+    const int64_t time_size = total_input_size / meta_ring->dim[2];
     for (size_t i = 0; i < in_buffers.size(); ++i) {
         auto meta_in = std::dynamic_pointer_cast<chordMetadata>(
             in_buffers.at(i)->get_metadata(gpu_frame_id % in_buffers.at(i)->num_frames));
         if (!meta_in)
             throw std::runtime_error("cudaCopyNToRingbuffer: input buffer has no chordMetadata");
         // Check that the frequencies match
-        if (coarse_freq.at(i) != meta_in->get_coarse_freq().at(0)) {
-            ERROR("cudaCopyNToRingbuffer: Mismatch in frequency for input buffer {}: "
-                  "metadata has {}, frame has {}",
-                  in_buffers.at(i)->buffer_name, coarse_freq.at(i),
-                  meta_in->get_coarse_freq().at(0));
-            throw std::runtime_error("cudaCopyNToRingbuffer: metadata frequency mismatch");
-        }
-        if (freq_upchan_factor.at(i) != meta_in->get_freq_upchan_factor().at(0)) {
-            ERROR("cudaCopyNToRingbuffer: Mismatch in frequency for input buffer {}: "
-                  "metadata has {}, frame has {}",
-                  in_buffers.at(i)->buffer_name, freq_upchan_factor.at(i),
-                  meta_in->get_freq_upchan_factor().at(0));
-            throw std::runtime_error(
-                "cudaCopyNToRingbuffer: metadata upchannelization factor mismatch");
-        }
-        if (freq_upchan_index.at(i) != meta_in->get_freq_upchan_index().at(0)) {
-            ERROR("cudaCopyNToRingbuffer: Mismatch in frequency for input buffer {}: "
-                  "metadata has {}, frame has {}",
-                  in_buffers.at(i)->buffer_name, freq_upchan_index.at(i),
-                  meta_in->get_freq_upchan_index().at(0));
-            throw std::runtime_error(
-                "cudaCopyNToRingbuffer: metadata upchannelization index mismatch");
+        for (int f = 0; f < num_freqs; ++f) {
+            const int ring_f = i * num_freqs + f;
+            if (coarse_freq.at(ring_f) != meta_in->get_coarse_freq().at(f)) {
+                ERROR("cudaCopyNToRingbuffer: Mismatch in frequency for input buffer {}: "
+                      "metadata has {}, frame has {}",
+                      in_buffers.at(i)->buffer_name, coarse_freq.at(ring_f),
+                      meta_in->get_coarse_freq().at(f));
+                throw std::runtime_error("cudaCopyNToRingbuffer: metadata frequency mismatch");
+            }
+            if (freq_upchan_factor.at(ring_f) != meta_in->get_freq_upchan_factor().at(f)) {
+                ERROR("cudaCopyNToRingbuffer: Mismatch in frequency for input buffer {}: "
+                      "metadata has {}, frame has {}",
+                      in_buffers.at(i)->buffer_name, freq_upchan_factor.at(ring_f),
+                      meta_in->get_freq_upchan_factor().at(f));
+                throw std::runtime_error(
+                    "cudaCopyNToRingbuffer: metadata upchannelization factor mismatch");
+            }
+            if (freq_upchan_index.at(ring_f) != meta_in->get_freq_upchan_index().at(f)) {
+                ERROR("cudaCopyNToRingbuffer: Mismatch in frequency for input buffer {}: "
+                      "metadata has {}, frame has {}",
+                      in_buffers.at(i)->buffer_name, freq_upchan_index.at(ring_f),
+                      meta_in->get_freq_upchan_index().at(f));
+                throw std::runtime_error(
+                    "cudaCopyNToRingbuffer: metadata upchannelization index mismatch");
+            }
         }
         // Check that the fpga_seq_num + the output_cursor matches the input frame fpga_seq_num
         // This ensures that the time in the ring buffer metadata matches the data we just copied
-        if (meta_ring->get_fpga_seq_num()
-                + (int64_t)output_cursor / (meta_ring->dim[1] * meta_ring->dim[3])
+        if (meta_ring->get_fpga_seq_num() + (int64_t)output_cursor / time_size
             != meta_in->get_fpga_seq_num()) {
             ERROR("cudaCopyNToRingbuffer: Mismatch in fpga_seq_num for input buffer {}: "
                   "metadata has {}, frame has {} (output_cursor {})",

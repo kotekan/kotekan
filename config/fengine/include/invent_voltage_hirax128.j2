@@ -1,0 +1,17 @@
+# -*-yaml-*-
+
+# HIRAX-128 generate initial conditions for benchmarks
+
+################################################################################
+
+# Stages
+
+generate_voltage_hirax128:
+    kotekan_stage: inventVoltageCHIME
+{% for id in range(16) %}   # num_frequencies / num_frequencies_per_frame = 16
+    voltage_{{ id }}: host_voltage_buffer_{{ id }}
+{% endfor %}
+    input_kind: random
+    reuse_frames: true          # otherwise we're too slow
+    out_frame_first: 30
+    out_frame_every: 10

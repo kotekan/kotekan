@@ -72,6 +72,7 @@ if(NOT ${IWYU})
         kotekan_cuda
         PRIVATE # Kernels
                 generated/cudaTranspose2048_chime.cpp
+                generated/cudaTranspose256_hirax128.cpp
                 generated/cudaBasebandBeamformer_charts.cpp
                 generated/cudaBasebandBeamformer_chime.cpp
                 generated/cudaBasebandBeamformer_chord.cpp

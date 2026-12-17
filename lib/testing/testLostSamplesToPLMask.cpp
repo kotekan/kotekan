@@ -57,26 +57,26 @@ testLostSamplesToPLMask::testLostSamplesToPLMask(Config& config, const std::stri
             FATAL_ERROR("Lost samples buffers have different number of frames: {:d} != {:d}",
                         buf->num_frames, lost_samples_bufs.at(0)->num_frames);
     }
-    const int num_freq_bins = int(lost_samples_bufs.size());
-
-    if (pl_mask_buf->frame_size
-        != lost_samples_bufs.at(0)->frame_size / PL_MASK_DOWNSAMPLING_FACTOR * num_dishes
-               / PL_MASK_DISHES_PER_BIN * num_polarizations / BITS_PER_BYTE * num_freq_bins)
+    // Each lost samples buffer covers a whole number of frequency bins of the mask
+    const size_t freq_bin_size = lost_samples_bufs.at(0)->frame_size / PL_MASK_DOWNSAMPLING_FACTOR
+                                 * num_dishes / PL_MASK_DISHES_PER_BIN * num_polarizations
+                                 / BITS_PER_BYTE;
+    if (pl_mask_buf->frame_size % (freq_bin_size * lost_samples_bufs.size()) != 0)
         FATAL_ERROR("Unexpected frames sizes for pl_mask {:d} and lost_samples {:d}",
                     pl_mask_buf->frame_size, lost_samples_bufs.at(0)->frame_size);
+    num_freq_bins_per_buf = pl_mask_buf->frame_size / (freq_bin_size * lost_samples_bufs.size());
 
     pl_mask_buf->require_frame_desc(
         kotekan::NDArray<kotekan::GetType_t<kotekan::uint1x8>, 5>::describe(
             "pl_mask",
             {ptrdiff_t(lost_samples_bufs.at(0)->frame_size / PL_MASK_DOWNSAMPLING_FACTOR
                        / PL_MASK_HILO_SPLIT),
-             ptrdiff_t(lost_samples_bufs.size()), num_polarizations,
+             ptrdiff_t(lost_samples_bufs.size()) * num_freq_bins_per_buf, num_polarizations,
              num_dishes / PL_MASK_DISHES_PER_BIN,
              PL_MASK_HILO_SPLIT / BITS_PER_BYTE /* because we count uint1x8, not uint1 */},
             {"T2hi64", "F4", "P", "D8", "T2lo64"}, {128, 4, 1, 8, 16}));
 
-    for (int fbin = 0; fbin < num_freq_bins; ++fbin) {
-        auto lost_samples_buf = lost_samples_bufs.at(fbin);
+    for (auto lost_samples_buf : lost_samples_bufs) {
         lost_samples_buf->require_frame_desc(
             kotekan::NDArray<kotekan::GetType_t<kotekan::uint8>, 1>::describe(
                 "lost_samples", {ptrdiff_t(lost_samples_bufs.at(0)->frame_size)}, {"T"}, {1}));
@@ -86,20 +86,22 @@ testLostSamplesToPLMask::testLostSamplesToPLMask(Config& config, const std::stri
 testLostSamplesToPLMask::~testLostSamplesToPLMask() {}
 
 // produce some data somewhat randomly
-static bool is_lost(int time, int fbin) {
+static bool is_lost(int time, int buf) {
     std::string buffer(2 * sizeof(int), '\0');
     // ensure result is consistent across PL mask downsampling.
     int time_ds = (time / PL_MASK_DOWNSAMPLING_FACTOR) * PL_MASK_DOWNSAMPLING_FACTOR;
     // lost_samples do not depend on dish or polarization
     std::memcpy(buffer.data() + 0 * sizeof(int), &time_ds, sizeof(int));
-    std::memcpy(buffer.data() + 1 * sizeof(int), &fbin, sizeof(int));
+    std::memcpy(buffer.data() + 1 * sizeof(int), &buf, sizeof(int));
     Hash hashval = hash(buffer);
     return hashval.l & 1;
 }
 
 void testLostSamplesToPLMask::main_thread() {
 
-    const int num_freq_bins = int(lost_samples_bufs.size());
+    const int num_bufs = int(lost_samples_bufs.size());
+    const int num_freq_bins = num_bufs * num_freq_bins_per_buf;
+    const int freqs_per_buf = PL_MASK_FREQS_PER_BIN * num_freq_bins_per_buf;
     const int samples_in_dataset = int(lost_samples_bufs.at(0)->frame_size);
 
     int frame_id = 0;
@@ -124,7 +126,7 @@ void testLostSamplesToPLMask::main_thread() {
                                 lost |= is_lost((thi * PL_MASK_HILO_SPLIT + tlo)
                                                         * PL_MASK_DOWNSAMPLING_FACTOR
                                                     + ds,
-                                                fbin);
+                                                fbin / num_freq_bins_per_buf);
                             assert(size_t(pl_idx / BITS_PER_BYTE) < pl_mask_buf->frame_size);
                             // indexing is a bit annoying due to bits and downsampling
                             assert(pl_idx
@@ -164,15 +166,15 @@ void testLostSamplesToPLMask::main_thread() {
         pl_mask_buf->mark_frame_full(unique_name, frame_id);
 
         // lost_samples_buf
-        for (int fbin = 0; fbin < num_freq_bins; ++fbin) {
-            auto lost_samples_buf = lost_samples_bufs.at(fbin);
+        for (int b = 0; b < num_bufs; ++b) {
+            auto lost_samples_buf = lost_samples_bufs.at(b);
             uint8_t* flag_frame = lost_samples_buf->wait_for_empty_frame(unique_name, frame_id);
             if (flag_frame == nullptr)
                 return;
 
             // this one has easy indexing, everyting is just a linear array
             for (int t = 0; t < samples_in_dataset; ++t)
-                flag_frame[t] = is_lost(t, fbin);
+                flag_frame[t] = is_lost(t, b);
 
             lost_samples_buf->allocate_new_metadata_object(frame_id);
             auto lost_samples_meta = get_chord_metadata(lost_samples_buf, frame_id);
@@ -182,13 +184,13 @@ void testLostSamplesToPLMask::main_thread() {
             // physics metadata
             // TODO: add more that dpdk adds
             lost_samples_meta->set_fpga_seq_num(seq_num);
-            lost_samples_meta->set_freq_upchan_factor(std::vector<int>(PL_MASK_FREQS_PER_BIN, 1));
-            lost_samples_meta->set_freq_upchan_index(std::vector<int>(PL_MASK_FREQS_PER_BIN, 0));
+            lost_samples_meta->set_freq_upchan_factor(std::vector<int>(freqs_per_buf, 1));
+            lost_samples_meta->set_freq_upchan_index(std::vector<int>(freqs_per_buf, 0));
             lost_samples_meta->set_time_downsampling_fpga(1);
 
             lost_samples_meta->set_coarse_freq(
-                std::vector<int>(coarse_freq.data() + fbin * PL_MASK_FREQS_PER_BIN,
-                                 coarse_freq.data() + (fbin + 1) * PL_MASK_FREQS_PER_BIN));
+                std::vector<int>(coarse_freq.data() + b * freqs_per_buf,
+                                 coarse_freq.data() + (b + 1) * freqs_per_buf));
 
             lost_samples_meta->check_frame_desc(
                 lost_samples_buf->get_frame_desc<kotekan::GenericNDArray>());
