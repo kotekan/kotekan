@@ -28,8 +28,8 @@ re-sync that file, or label it as a mirror.
 date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
-- `[quick]` a few hours of our own work: no sky, no node cycle: #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
-- `[offline]` analysis on data already archived: #269, #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
+- `[quick]` a few hours of our own work: no sky, no node cycle: #269, #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
+- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
 - `[cycle]` ships only with a node binary cycle: #268, #225, #217, #187, #158, #156.
 - `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
@@ -111,7 +111,7 @@ the aggregator and gather. #184–#187 below are what the removal left for later
 
 ## Open — the fix is in the BROKER or a script (ships today, no node cycle)
 
-### #269 [offline] — a joint clock rate that goes NaN kills the chains that read it: gx10's broker lost 13 of 15 chains
+### #269 [quick] — a joint clock rate that goes NaN kills the chains that read it: gx10's broker lost 13 of 15 chains
 for 43 h (2026-12-17, gx10)
 **What [carried, gx10 session 12-17]:** at 12-16 00:47:43Z gx10's broker took a ~5077-chip joint clock step, its joint
 clock rate went NaN, and 13 of its 15 chains died on ValueError from the NaN (deadreckon gw_nav_fields and others).
@@ -129,6 +129,17 @@ glo_l3oc ("dead-reckon: (l-a) +nan ppm from the JOINT[trk] state", "clock-freq b
 follow by 19:49:32: gw_1202's traceback runs deadreckon.py:2629 dr_seed -> gw_nav_fields -> gw_nav_frame ("cannot
 convert NaN to integer ratio"); the other 12 "cannot convert float NaN to integer". Where the rate first goes NaN is
 not found.
+**Root cause [gx10 journal + tree, 12-17]:** not a one-off. From 12-16 00:24Z gx10's tracker-fed state ran away (rate
+0.0002 -> 0.5 chips/s in 4 min, then pinned at the 1 chip/s clamp, sigma flipping 0/inf, clk to 5e6 chips) while the
+search-fed state stayed at -1102.6 chips; the -5077-chip "step" was trk minus search. gx10's and the DRAO site's
+kotekan-tree state_filter.py (569801637, 11-21) lacked gnss-broker 1b37711cd6e (12-10): it zeroed P[0,1] directly,
+which can leave P indefinite (CHORD's own 12-10 divergence), inside a loop where every chain is primary and the feeders
+consume the clock, rate and slew they feed. Then every "abs(x) > bound" gate let the NaN through.
+**Fixed:** DRAO site kv/standalone-site c742a574f, live 21:01Z (state_filter = broker main + the two below; deadreckon
+and cli ported). gnss-broker kv/nan-guard-269 2b965c252eb (NaN refused in the filter and every joint consumer) and
+b51ef3b2c03 (trk_unfit runaway gate --joint-trk-runaway-rate 0.1 chips/s / --joint-trk-runaway-chips 100 against the
+search-fed state; the filter starts cold after three rate clamps in 60 s), handed to coord for CHORD. gx10: sent to
+its session to port on KV's word. Left: a dead chain still does not restart the broker (only all-dead exits).
 
 ### #267 [quick] — silent GuoWang codes pass the presence gate for minutes at a time: the broker arms and releases them,
 and every release ends in a trim WARN (2026-12-17, review of #169)
