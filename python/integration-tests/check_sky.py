@@ -33,11 +33,13 @@ parts, per input standard deviation from C), with fringe stopping rotated by P_a
 (check_fringestop.phase_centre_drift) and averaged over the bin, plus the truncation of the
 rotated sums towards zero (−½ Σ_j erf(m_j / √(2 j σ_p²)) per component, check_fringestop).
 
-Checks. The written bins, channels and products exactly. Per channel and bin the residuals
-data − model of the same-polarization cross products in groups (baseline length quartiles, and
-for `multiple` the baselines on which two bright points nearly cancel or add), the
-autocorrelations and the cross-polarization products; errors from the scatter over bins (and
-seeds), thresholds from kit.sigma_threshold widened for the degrees of freedom of the scatter.
+Checks. The written bins, channels and products exactly. Per channel the mean residual
+data − model of the same-polarization and the cross-polarization products in quartiles of
+baseline length (and for `multiple` on the baselines on which two bright points nearly cancel
+or add) and of the autocorrelations. Their errors follow from the rounded covariance of the
+inputs (Isserlis), which includes the fluctuations of the sky that all products share; the
+check reports the ratio of the scatter over bins to them. Thresholds from kit.sigma_threshold,
+for the fits widened for the degrees of freedom of their scatter over bins or pairs.
 `gaussian` fits flux, centre, size and orientation to the rounding-corrected visibilities;
 `polarized` recovers 2 Im(X conj(Y)) / I and U / I from the same-dish products; `multiple`
 compares cross products of visibilities of two frequencies from the two seeds; `foreground`
@@ -61,6 +63,8 @@ from kit import (
     C0,
     cirs_position,
     dish_positions,
+    fengine_autocorrelation,
+    fengine_shape,
     grid_track,
     large_seq,
     line_responses,
@@ -572,7 +576,8 @@ def covariances(config, var, products, seqs):
 def bin_models(config, var, products, starts, cov_fn=None):
     """The model [bin, F, product] for the bins at `starts`: Q of the covariance per correlation
     frame (linear between the bin boundaries), rotated by the fringe-stopping phases and
-    averaged, plus the truncation; `cov_fn(seqs)` overrides `covariances`."""
+    averaged, plus the truncation; and the rounded covariance [bin, F, E, E] averaged over each
+    bin. `cov_fn(seqs)` overrides `covariances`."""
     S = value(config, "n2k_samples_per_data_set")
     L = bin_length(config)
     n = L // S
@@ -582,7 +587,7 @@ def bin_models(config, var, products, starts, cov_fn=None):
     pos = np.tile(pos[products.dishes], (2, 1))  # [E, 3]
     nu = np.abs(sky_frequency(config, test_channels(config)))
     site = array_site(config)
-    models = []
+    models, rounded = [], []
     for k, start in enumerate(starts):
         drift = (
             phase_centre_drift(config, start, L, S, site)
@@ -595,6 +600,7 @@ def bin_models(config, var, products, starts, cov_fn=None):
             c = cov[k] + u * (cov[k + 1] - cov[k])  # [F, E, E]
             frames.append([quantized(c[f]) for f in range(len(nu))])
         frames = np.array(frames)  # [n, F, E, E]
+        rounded.append(frames.mean(axis=0))
         m = frames[:, :, products.a, products.b]  # [n, F, X]
         if drift is not None:
             k_nu = 2 * math.pi * nu / C0
@@ -607,7 +613,7 @@ def bin_models(config, var, products, starts, cov_fn=None):
         else:
             m = m.mean(axis=0)
         models.append(m)
-    return np.array(models)
+    return np.array(models), np.array(rounded)
 
 
 def truncation(m, frames, products, S):
@@ -659,11 +665,14 @@ def mean_z(samples):
 
 
 class Verdict:
-    """Named t values; they pass within the threshold for their number and degrees of freedom."""
+    """Named t values; they pass within the threshold for their number and degrees of freedom
+    (None: normal). `scatter` collects the ratios of the scatter over bins to its model.
+    """
 
     def __init__(self):
         self.values = []  # (label, t, dof)
         self.lines = []
+        self.scatter = []
 
     def add(self, label, mean, error, dof, scale=1.0, unit=""):
         t = mean / error
@@ -673,6 +682,8 @@ class Verdict:
         )
 
     def threshold(self, dof):
+        if dof is None:
+            return sigma_threshold(len(self.values))
         return t_threshold(len(self.values), dof)
 
     def failures(self):
@@ -683,36 +694,66 @@ class Verdict:
         ]
 
 
-def jackknife(values, products, sel):
-    """The mean of `values` [X] over the products `sel` and its error from the jackknife over
-    inputs, each left out with all of its products (the products share the noise of their
-    inputs), and the number of inputs."""
-    v = values[sel]
-    a, b = products.a[sel], products.b[sel]
-    n_in = products.num_local
-    total = v.sum()
-    own = np.bincount(a, v, n_in) + np.bincount(b, np.where(a != b, v, 0), n_in)
-    count = np.bincount(a, None, n_in) + np.bincount(b, (a != b).astype(float), n_in)
-    used = count > 0
-    left_out = (total - own[used]) / (len(v) - count[used])
-    m = used.sum()
-    error = math.sqrt((m - 1) / m * ((left_out - left_out.mean()) ** 2).sum())
-    return v.mean(), error, m
+def effective_samples(config):
+    """The independent samples of an N2 bin: its samples over 1 + 2 Σ_{m>0} ρ_m², the variance of
+    a mean of products of inputs with the F-engine autocorrelation ρ over that of white ones.
+    """
+    rho = fengine_autocorrelation(fengine_shape(config))
+    return bin_length(config) / (1 + 2 * (rho[1:] ** 2).sum())
+
+
+def statistic_variance(cov, weights, samples):
+    """Var(Re s) and Var(Im s) of s = Σ_ab W_ab V̂_ab, V̂_ab the mean of x_a x_b* over `samples`
+    independent samples of circular Gaussian inputs with the covariance C = `cov` [E, E]
+    (Isserlis): E|δs|² = Σ W_ab W*_a'b' C_aa' C*_bb' / N, E[δs²] = Σ W_ab W_a'b' C_ab' C*_a'b / N.
+    The products of a common sky share its fluctuations, which a jackknife over inputs misses.
+    """
+    s1 = np.sum(cov * (weights @ cov.conj() @ weights.conj().T)).real
+    s2 = np.sum(cov * (weights @ cov.conj().T @ weights)).real
+    return (s1 + s2) / (2 * samples), (s1 - s2) / (2 * samples)
+
+
+def group_weights(products, sel, values=None):
+    """W [E, E]: 1/n, or `values` [X] / n, on the n products `sel`."""
+    weights = np.zeros((products.num_local, products.num_local), complex)
+    weights[products.a[sel], products.b[sel]] = (
+        1.0 if values is None else values[sel]
+    ) / sel.sum()
+    return weights
 
 
 def group_residuals(
-    verdict, label, residual, products, groups, names, parts=("Re", "Im")
+    verdict,
+    label,
+    residual,
+    cov,
+    per_bin,
+    products,
+    groups,
+    names,
+    parts=("Re", "Im"),
 ):
-    """Adds the mean Re and Im of `residual` [X] in every group of products, with errors from
-    the jackknife over inputs."""
+    """Adds the mean over the bins of `residual` [K, X] in every group of products, Re and Im,
+    with its error from the rounded covariance `cov` [E, E] for `per_bin` independent samples per
+    bin (`statistic_variance`), and the ratio of its scatter over the bins to that model.
+    """
+    K = residual.shape[0]
     for g, name in enumerate(names):
         sel = groups == g
         if not sel.any():
             continue
-        for part in parts:
-            values = residual.real if part == "Re" else residual.imag
-            mean, error, m = jackknife(values, products, sel)
-            verdict.add(f"{label} {name} {part}", mean, error, m - 1, unit=" LSB²")
+        var = statistic_variance(cov, group_weights(products, sel), per_bin)
+        per_sample = residual[:, sel].mean(axis=1)
+        for part, values, v in zip(
+            ("Re", "Im"), (per_sample.real, per_sample.imag), var
+        ):
+            if part not in parts:
+                continue
+            error = math.sqrt(v / K)
+            verdict.add(
+                f"{label} {name} {part}", values.mean(), error, None, unit=" LSB²"
+            )
+            verdict.scatter.append(values.var(ddof=1) / v)
 
 
 def length_groups(products, sel):
@@ -732,36 +773,40 @@ LENGTH_NAMES = [
 ]
 
 
-def residual_checks(verdict, label, data, model, products, f, extra=None):
-    """The mean residuals over the samples of channel slot f in length groups of the
-    same-polarization cross products and of the cross-polarization products, in the groups
-    `extra`, and of the autocorrelations."""
-    residual = (data[:, f] - model[:, f]).mean(axis=0)
+def residual_checks(
+    verdict, label, data, model, rounded, per_bin, products, f, extra=None
+):
+    """The residuals [K] of channel slot f in length groups of the same-polarization cross
+    products and of the cross-polarization products, in the groups `extra`, and of the
+    autocorrelations, with errors from the rounded covariance [K, F, E, E]."""
+    residual = data[:, f] - model[:, f]
+    cov = rounded[:, f].mean(axis=0)
+    args = (verdict, label, residual, cov, per_bin, products)
     for name, sel in [("cross", products.cross), ("cross-pol", products.xpol)]:
         groups = length_groups(products, sel)
-        group_residuals(
-            verdict, f"{label} {name}", residual, products, groups, LENGTH_NAMES
-        )
+        group_residuals(*args[:1], f"{label} {name}", *args[2:], groups, LENGTH_NAMES)
     if extra is not None:
         groups, names = extra
-        group_residuals(verdict, f"{label} cross", residual, products, groups, names)
+        group_residuals(*args[:1], f"{label} cross", *args[2:], groups, names)
     groups = np.where(products.auto, 0, -1)
     group_residuals(
-        verdict, f"{label} auto", residual, products, groups, ["all"], parts=("Re",)
+        *args[:1], f"{label} auto", *args[2:], groups, ["all"], parts=("Re",)
     )
 
 
-def caught(residual, products, sel, num_values):
-    """Whether a deliberate error with the residual [samples, X] fails in a length group of the
-    products `sel` or in the autocorrelations."""
-    mean_residual = residual.mean(axis=0)
+def caught(residual, products, sel, num_values, cov, per_bin):
+    """Whether a deliberate error with the residual [K, X] fails in a length group of the
+    products `sel` or in the autocorrelations, with errors as in `group_residuals`."""
+    K = residual.shape[0]
+    mean = residual.mean(axis=0)
     groups = length_groups(products, sel)
     threshold = sigma_threshold(num_values)
-    tests = [(part, groups == g) for g in range(4) for part in ("real", "imag")]
-    tests.append(("real", products.auto))
-    for part, chosen in tests:
-        mean, error, _ = jackknife(getattr(mean_residual, part), products, chosen)
-        if abs(mean / error) > threshold:
+    for chosen in [groups == g for g in range(4)] + [products.auto]:
+        var = statistic_variance(cov, group_weights(products, chosen), per_bin)
+        m = mean[chosen].mean()
+        if abs(m.real) > threshold * math.sqrt(var[0] / K):
+            return True
+        if abs(m.imag) > threshold * math.sqrt(var[1] / K) and var[1] > 0:
             return True
     return False
 
@@ -789,11 +834,14 @@ def check_fixed(out_dir, var, config, kind):
     products = Products(config)
     data, starts, fringestop = read_bins(out_dir, config, products)
     require(fringestop == {False}, "n2_vis: fringe stopping is on")
-    model = bin_models(config, var, products, starts)
+    model, rounded = bin_models(config, var, products, starts)
+    per_bin = effective_samples(config)
     verdict = Verdict()
     f0 = test_channels(config).index(centre_channel(config))
     for f, channel in enumerate(test_channels(config)):
-        residual_checks(verdict, f"{channel}", data, model, products, f)
+        residual_checks(
+            verdict, f"{channel}", data, model, rounded, per_bin, products, f
+        )
     results = [
         f"{len(starts)} bins of {bin_length(config)} samples, {len(products.index)} products"
     ]
@@ -807,7 +855,14 @@ def check_fixed(out_dir, var, config, kind):
     wrong = data[:, f0].copy()
     wrong[:, sel] = wrong[:, sel].conj()
     require(
-        caught(wrong - model[:, f0], products, sel, len(verdict.values)),
+        caught(
+            wrong - model[:, f0],
+            products,
+            sel,
+            len(verdict.values),
+            rounded[:, f0].mean(axis=0),
+            per_bin,
+        ),
         f"{kind}: a conjugated cross product is not detected",
     )
     results.append("a conjugated cross product fails")
@@ -818,9 +873,17 @@ def finish(verdict, results):
     failures = verdict.failures()
     lines = results + verdict.lines
     require(not failures, "\n  ".join(failures + lines))
-    dofs = sorted({dof for _, _, dof in verdict.values})
-    limits = ", ".join(f"{verdict.threshold(d):.2f}σ ({d} dof)" for d in dofs)
-    return lines + [f"{len(verdict.values)} values within the t thresholds {limits}"]
+    dofs = {dof for _, _, dof in verdict.values}
+    limits = ", ".join(
+        f"{verdict.threshold(d):.2f}σ ({'normal' if d is None else f'{d} dof'})"
+        for d in sorted(dofs, key=lambda d: -1 if d is None else d)
+    )
+    scatter = np.array(verdict.scatter)
+    return lines + [
+        f"scatter over bins / model variance: mean {scatter.mean():.3f} over "
+        f"{len(scatter)} groups",
+        f"{len(verdict.values)} values within the thresholds {limits}",
+    ]
 
 
 def invert_rounding(vis, sigma):
@@ -1010,10 +1073,17 @@ def pair_groups(config, var, products, seq):
     return groups, ["cancelling pair", "adding pair"], f
 
 
-def caught_any(residual, products, num_values):
-    """Whether a deliberate error with the residual [samples, F, X] fails in some channel."""
+def caught_any(residual, products, num_values, rounded, per_bin):
+    """Whether a deliberate error with the residual [K, F, X] fails in some channel."""
     return any(
-        caught(residual[:, f], products, products.cross, num_values)
+        caught(
+            residual[:, f],
+            products,
+            products.cross,
+            num_values,
+            rounded[:, f].mean(axis=0),
+            per_bin,
+        )
         for f in range(residual.shape[1])
     )
 
@@ -1027,13 +1097,15 @@ def check_multiple(runs):
     for name in runs:
         _, side, seed = run_parts(name)
         data, starts, var, config, products = run_data(runs, name)
-        model = bin_models(config, var, products, starts)
-        sides.setdefault(side, {})[seed] = (data, model, var, starts)
+        model, rounded = bin_models(config, var, products, starts)
+        sides.setdefault(side, {})[seed] = (data, model, rounded, var, starts)
     channels = test_channels(config)
+    per_bin = effective_samples(config)
     for side, seeds in sides.items():
-        data = np.concatenate([seeds[s][0] for s in SEEDS])
-        model = np.concatenate([seeds[s][1] for s in SEEDS])
-        var, starts = seeds[SEEDS[0]][2], seeds[SEEDS[0]][3]
+        data, model, rounded = (
+            np.concatenate([seeds[s][i] for s in SEEDS]) for i in range(3)
+        )
+        var, starts = seeds[SEEDS[0]][3], seeds[SEEDS[0]][4]
         groups, names, fp = pair_groups(config, var, products, int(starts.mean()))
         results.append(
             f"{side}: {len(starts)} bins per seed from {starts[0]}; in {channels[fp]} the two "
@@ -1046,30 +1118,42 @@ def check_multiple(runs):
                 f"{side} {channel}",
                 data,
                 model,
+                rounded,
+                per_bin,
                 products,
                 f,
                 (groups, names) if f == fp else None,
             )
-        # Cross products of neighbouring channels from independent seeds
-        (d1, m1), (d2, m2) = ((seeds[s][0], seeds[s][1]) for s in SEEDS)
+        # Cross products of neighbouring channels from independent seeds: x = d1 d2* − m1 m2*
+        # ≈ n1 m2* + m1 n2*, with the noise n of each seed
+        (d1, m1, r1), (d2, m2, r2) = (seeds[s][:3] for s in SEEDS)
         sel = products.cross
+        K = d1.shape[0]
         for f in range(len(channels) - 1):
             x = (d1[:, f] * d2[:, f + 1].conj() - m1[:, f] * m2[:, f + 1].conj()).mean(
                 0
             )
-            for part, values in [("Re", x.real), ("Im", x.imag)]:
-                mean, error, m = jackknife(values, products, sel)
+            w1 = group_weights(products, sel, m2[:, f + 1].mean(axis=0).conj())
+            w2 = group_weights(products, sel, m1[:, f].mean(axis=0).conj())
+            v1 = statistic_variance(r1[:, f].mean(axis=0), w1, K * per_bin)
+            v2 = statistic_variance(r2[:, f + 1].mean(axis=0), w2, K * per_bin)
+            mean = x[sel].mean()
+            for part, m, v in [
+                ("Re", mean.real, v1[0] + v2[0]),
+                ("Im", mean.imag, v1[1] + v2[1]),
+            ]:
                 verdict.add(
                     f"{side} {channels[f]} × {channels[f + 1]} {part}",
-                    mean,
-                    error,
-                    m - 1,
+                    m,
+                    math.sqrt(v),
+                    None,
                     unit=" LSB⁴",
                 )
 
     # Deliberate errors in the first interval
-    data = np.concatenate([sides["before"][s][0] for s in SEEDS])
-    model = np.concatenate([sides["before"][s][1] for s in SEEDS])
+    data, model, rounded = (
+        np.concatenate([sides["before"][s][i] for s in SEEDS]) for i in range(3)
+    )
     num = len(verdict.values)
     wrong = data.copy()
     sel = products.cross | products.xpol
@@ -1089,7 +1173,7 @@ def check_multiple(runs):
     errors[f"a {ERROR_GAIN:.0%} gain step above 600 MHz"] = wrong
     for label, wrong in errors.items():
         require(
-            caught_any(wrong - model, products, num),
+            caught_any(wrong - model, products, num, rounded, per_bin),
             f"multiple: {label} is not detected",
         )
         results.append(f"{label} fails")
@@ -1150,10 +1234,11 @@ def check_foreground(runs):
             for s in seqs
         ]
     )
-    M = [
+    fits = [
         bin_models(config, lines_var, products, starts, cov_fn=lambda _, a=a: C + a * H)
         for a in (0, 1, 2)
     ]
+    M = [m for m, _ in fits]
     q = (M[2] - 2 * M[1] + M[0]) / 2
     p = M[1] - M[0] - q
     sel = products.cross
@@ -1177,11 +1262,13 @@ def check_foreground(runs):
     verdict.add("a (continuum runs)", mean, error, PAIRS - 1)
 
     # The individual runs, pooled over the seeds
-    for kind, model in [("continuum", M[0]), ("lines", M[1])]:
+    per_bin = effective_samples(config)
+    for kind, (model, rounded) in [("continuum", fits[0]), ("lines", fits[1])]:
         d = np.concatenate([data[kind, k] for k in range(1, PAIRS + 1)])
         m = np.concatenate([model] * PAIRS)
+        r = np.concatenate([rounded] * PAIRS)
         for f, channel in enumerate(test_channels(config)):
-            residual_checks(verdict, f"{kind} {channel}", d, m, products, f)
+            residual_checks(verdict, f"{kind} {channel}", d, m, r, per_bin, products, f)
     sigma = invert_auto(data["lines", 1][:, :, products.auto].real.mean())
     clipped = rounding_probabilities(sigma)[[0, -1]].sum()
     results.append(
