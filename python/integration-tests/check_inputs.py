@@ -210,10 +210,19 @@ def track_source(config):
     }
 
 
+def low_end(config):
+    """The configured channel with the lowest sky frequency, and the direction (+1 or -1) of
+    the channel numbers away from it: the first channel in odd Nyquist zones, the last in even
+    ones (CHIME)."""
+    channels = value(config, "frequency_channels")
+    return (channels[0], 1) if zone_sign(config) > 0 else (channels[-1], -1)
+
+
 def pulse_variables(config, variant):
-    """The pulse of `pulse` or `pulse_dm` and, for `pulse_dm`, the frequency channels: the first
-    `PULSE_DM_CHANNELS` slots hold adjacent channels from the first one, and the pulse is
-    referred to the second of them."""
+    """The pulse of `pulse` or `pulse_dm` and, for `pulse_dm`, the frequency channels: up to
+    `PULSE_DM_CHANNELS` channels adjacent to the one with the lowest sky frequency, in the slots
+    of its FRB output band (which keep their number), and the pulse referred to the second
+    of them."""
     seq0 = large_seq(config)
     num_times = value(config, "num_times")
     pulse = {
@@ -224,18 +233,29 @@ def pulse_variables(config, variant):
     if variant == "pulse":
         return None, dict(pulse, peak_seq=seq0 + num_times, dm=0)
     channels = list(value(config, "frequency_channels"))
-    first = channels[0]
-    adjacent = list(range(first, first + PULSE_DM_CHANNELS))
     require(
-        channels == sorted(channels) and channels[PULSE_DM_CHANNELS] > adjacent[-1],
-        "pulse_dm: the frequency channels must be sorted with room for adjacent channels",
+        channels == sorted(channels), "pulse_dm: the frequency channels must be sorted"
     )
-    channels[:PULSE_DM_CHANNELS] = adjacent
+    end, step = low_end(config)
+    ((lo, hi),) = [
+        r
+        for r in config["frb_output_schedule"]["upchan_channel_ranges"].values()
+        if r[0] <= end < r[1]
+    ]
+    num = min(PULSE_DM_CHANNELS, sum(lo <= c < hi for c in channels))
+    adjacent = sorted(end + step * k for k in range(num))
+    slots = slice(0, num) if step > 0 else slice(len(channels) - num, len(channels))
+    rest = channels[num:] if step > 0 else channels[:-num]
+    require(
+        num >= 2 and (rest[0] > adjacent[-1] if step > 0 else rest[-1] < adjacent[0]),
+        "pulse_dm: no room for adjacent channels",
+    )
+    channels[slots] = adjacent
     return channels, dict(
         pulse,
         peak_seq=seq0 + 2 * num_times,
         dm=PULSE_DM,
-        reference_frequency=float(sky_frequency(config, first + 1)),
+        reference_frequency=float(sky_frequency(config, end + step)),
     )
 
 
@@ -966,7 +986,14 @@ def check_pulse_dm(voltage, var, config, values, results):
     _, exists = dish_positions(config)
     dishes = np.nonzero(exists)[0]
     num_inputs = 2 * len(dishes)
-    slots = list(range(PULSE_DM_CHANNELS))
+    end, step = low_end(config)
+    slots = [
+        f
+        for f, c in enumerate(channels)
+        if step * (c - end) >= 0
+        and step * (c - end) < PULSE_DM_CHANNELS
+        and all(end + step * k in channels for k in range(step * (c - end) + 1))
+    ]
     power = pulse_power_bins(voltage, slots, num_bins, dishes)
     # The correlation of the F-engine output between samples, for the error of a bin mean
     rho = fengine_autocorrelation(fengine_shape(config))

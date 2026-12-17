@@ -270,8 +270,9 @@ n = (0.3, 0.2):
   781 samples around the peak, the covariance of 120 pairs of 16 dishes (pol 0) against
   `kit.source_visibility` scaled by the pulse power, after rounding, from the scatter of the
   residuals between channels. The model one bin late must fail.
-- `pulse_dm`, four frames, DM = 100 pc cm⁻³ in the eight adjacent channels from the first
-  configured one, referred to the second. The power per bin against the model. The error
+- `pulse_dm`, four frames, DM = 100 pc cm⁻³ in up to eight adjacent channels from the
+  configured channel with the lowest sky frequency, as many as its FRB output band holds
+  (CHORD: 2), referred to the second. The power per bin against the model. The error
   combines the rounded power of each input, correlated over the F-engine filter, and the
   pulse common to all inputs. At any time the dispersed pulse fills a narrow sub-band, so the
   common part uses K Σ_k p_k² over 64 sub-bands of power p_k. The model with DM reversed and

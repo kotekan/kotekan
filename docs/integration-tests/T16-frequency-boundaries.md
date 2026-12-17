@@ -3,7 +3,10 @@
 **Implemented** in python/integration-tests/check_boundaries.py: `tones` for the boundaries
 where both channels pass through an upchannelizer, `pulse` and `pulse_dm` for all boundaries in
 FRB2, and `n2` for the baseline phases at the start of the pathfinder's U=8 N2 chain. FRB3 and
-HFB are not checked yet.
+HFB are not checked yet. On CHIME, with one FRB band, the boundaries are the adjacent pairs
+217/218, 512/513 and 955/956. `tones` compares a boundary with the slot-to-slot variation of
+its upchannelizer: it scales the errors by the scatter of all slots' factors (Birge ratio)
+when that exceeds 1, and reports the ratio.
 
 The pulse variants use eight pulses (independent noise) at the FRB2 beam nearest zenith, 2/D
 S/SEFD per input. Per coarse channel they compare the noise mean between the pulses, over Σ W2,

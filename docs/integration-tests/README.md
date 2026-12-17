@@ -124,6 +124,20 @@ arrival times within 0.36 output samples (errors 0.15). A 1 % gain step and a on
 fail at every boundary, swapped labels in the tiling check. In both variants 6656 arrives
 about 0.3 output samples after 6655 (2.5σ); the runs share the receiver noise.
 
+CHORD and CHIME ran on the same tree with their kernels regenerated; CHIME also merged #1968
+and #2002. T0 `pulse` and `pulse_dm`, T11 `adjacent` and T16 `tones`, `pulse` and `pulse_dm`
+pass on both. T0 `pulse_dm` has χ²/dof 1.06 (CHORD, 2 channels) and 0.99 (CHIME, 8 channels
+at 418 MHz). T16 noise level ratios are 1 within 0.1 % (errors 0.08–0.12 %), arrival times
+within 0.22 output samples; all deliberate errors fail.
+
+- T16 `tones` first failed on CHORD at 3660/3661 (−3.8σ): the output tone gain of the U=64
+  chain, whose tones come near the int4 clamp, was interpolated between five amplitudes. With
+  65 the per-slot factors are 1 within 0.08 %.
+- On CHIME the tone factors of the 16 slots scatter 3.15 times their errors: slot 738 is
+  0.22 % low, 217/218 and 955/956 carry a common phase of 0.0016 and 0.001 rad. The pathfinder
+  and CHORD scatter as expected (at most 1.12). The cause is open; T16 scales the CHIME errors
+  by this ratio.
+
 ### Coverage
 
 The templates under `config/integration-tests` follow the F-engine examples in

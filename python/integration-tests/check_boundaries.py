@@ -40,7 +40,8 @@ first slot of the two bands, so that they are adjacent on the sky but processed 
   channels of each boundary, with the arrival of each bin at the dispersion delay of its centre
   and the noise taken away from every pulse's sweep.
 
-The boundaries are those of the FRB output bands (`frb_output_schedule`), which include the
+The boundaries are those of the FRB output bands, or with a single band (CHIME) the coarse-channel
+boundaries `ADJACENT_PAIRS`, (`frb_output_schedule`), which include the
 changes of upchannelization factor, and on the pathfinder the start of the U=8 N2 chain. The
 tones check the boundaries where both slots pass through an upchannelizer; the pulse variants
 check the FRB outputs, including the direct U=1 band.
@@ -61,12 +62,10 @@ from check_upchan import (
     coherent_means,
     group_inputs,
     input_autocovariance,
-    input_gains,
     input_model,
     num_groups,
     offset,
     output_covariance,
-    output_gains,
     output_noise,
     read_chain,
     upchan_gains,
@@ -104,6 +103,9 @@ from kit import (
 AMPLITUDE = 1.0
 DIRECTION = [0.3, 0.2]
 NUM_FRAMES = 8  # frames written of each upchannelizer
+# With a single FRB output band (CHIME): the upper channels c of adjacent pairs (c - 1, c)
+ADJACENT_PAIRS = [218, 513, 956]
+GAIN_GRID = 65  # amplitudes at which the output tone gain is computed
 ERROR_GAIN = 0.01
 ERROR_PHASE = 0.05
 NUM_TAPS_LAGS = 4  # the zero lag in output_covariance (lags -taps .. taps)
@@ -200,6 +202,20 @@ def boundary_channels(config):
     channels = list(value(config, "frequency_channels"))
     boundaries = []
     ranges = band_ranges(config)
+    if len(ranges) == 1:
+        # Each pair replaces the two configured channels nearest it
+        placed = {c + d for c in ADJACENT_PAIRS for d in (-1, 0)}
+        for pair in sorted(placed - set(channels)):
+            free = [x for x in channels if x not in placed]
+            channels.remove(min(free, key=lambda x: abs(x - pair)))
+            channels.append(pair)
+        boundaries = list(ADJACENT_PAIRS)
+        channels.sort()
+        require(
+            len(set(channels)) == len(value(config, "frequency_channels")),
+            "T16: the adjacent pairs do not fit the channels",
+        )
+        return channels, boundaries
     for (lo0, hi0), (lo1, hi1) in zip(ranges, ranges[1:]):
         below = [i for i, ch in enumerate(channels) if lo0 <= ch < hi0]
         above = [i for i, ch in enumerate(channels) if lo1 <= ch < hi1]
@@ -286,12 +302,23 @@ def read_means(out_dir, var, config, chain, U, t_star, cycles):
     return means, slots, len(rel)
 
 
+def output_gain(amplitude, sigma):
+    """kit.tone_gain β_out [U, ...] of the int4 output for tones of `amplitude` [U, ...] in noise
+    of `sigma` [U], interpolated between `GAIN_GRID` amplitudes per fine channel: the tones
+    reach the clamp at ±7, where β_out bends."""
+    beta = np.empty(amplitude.shape)
+    for u, s in enumerate(sigma):
+        grid = np.linspace(0, max(amplitude[u].max(), 1e-3), GAIN_GRID)
+        beta[u] = np.interp(amplitude[u], grid, tone_gain(grid, s))
+    return beta
+
+
 def slot_factors(config, chain, U, means, num_rows, m, cycles, autocov):
     """The complex factor of measured over modelled tone [slot] of every slot of `chain`, its
     error per component, and the tone's turn in one output sample [slot]: the least-squares fit
     over the fine channels u and the inputs i of M_{s,u,i} m_{s,i}* / (G_u |m_{s,i}|²) to
     β_out R_u(δ_i), with M the coherent average and m = β_in g [slot, I] the input tone (T11).
-    """
+    β_out is that of the tone's amplitude in each slot."""
     gains = upchan_gains(config, chain)
     delta = cycles / value(config, "num_times")  # [I]
     response = upchan_response(U, np.arange(U)[:, None], delta[None, :])  # [U, I]
@@ -300,19 +327,20 @@ def slot_factors(config, chain, U, means, num_rows, m, cycles, autocov):
     on = power > 0
     safe = np.where(on, power, 1)
     measured = means * m.conj()[:, None, :] / (gains[None, :, None] * safe[:, None, :])
-    amplitude = gains[:, None] * np.sqrt(power.mean(axis=0))[None, :] * np.abs(response)
-    model = output_gains(amplitude, sigma_out) * response  # [U, I]
+    amplitude = (
+        gains[:, None, None] * np.sqrt(power)[None] * np.abs(response)[:, None, :]
+    )
+    beta_out = np.moveaxis(output_gain(amplitude, sigma_out), 0, 1)  # [slot, U, I]
+    model = beta_out * response[None]
     # The variance per component of each measured value
     var_meas = spectrum[None] / (
         2 * num_rows * safe[:, None, :] * gains[None, :, None] ** 2
     )
-    weight = np.where(on[:, None, :], np.abs(model[None]) ** 2 / var_meas, 0)
+    weight = np.where(on[:, None, :], np.abs(model) ** 2 / var_meas, 0)
     total = weight.sum(axis=(1, 2))
     require(np.all(total > 0), f"{chain}: a slot without tones")
     factor = (
-        np.where(on[:, None, :], model.conj()[None] * measured / var_meas, 0).sum(
-            axis=(1, 2)
-        )
+        np.where(on[:, None, :], model.conj() * measured / var_meas, 0).sum(axis=(1, 2))
         / total
     )
     # The data one output sample late: the tone of input i turns by -2π δ_i U
@@ -727,8 +755,10 @@ def check(out_dir, var, config):
     _, boundaries = boundary_channels(config)
     sources = var["sources"]
     g, cycles, group = input_model(config, sources)
-    beta_in = input_gains(g, group, len(sources))
-    tone = beta_in[group] * (group >= 0) * g  # [F, I]
+    # The int4 tone gain of every input in every channel, for the tone's amplitude there
+    grid = np.linspace(0, np.abs(g).max(), 33)
+    beta_in = np.interp(np.abs(g), grid, tone_gain(grid, NOISE))
+    tone = beta_in * (group >= 0) * g  # [F, I]
     autocov = input_autocovariance(config)
     # The other side of each boundary channel
     partner = {}
@@ -737,6 +767,7 @@ def check(out_dir, var, config):
 
     # Per boundary channel in an upchannelizer: (chain, factor, error, turn, swapped factor)
     fits = {}
+    scatter = []
     for chain, U, t_star in chains(config):
         means, slots, num_rows = read_means(
             out_dir, var, config, chain, U, t_star, cycles
@@ -751,6 +782,12 @@ def check(out_dir, var, config):
         swapped, _, _ = slot_factors(
             config, chain, U, means, num_rows, tone[others], cycles, autocov
         )
+        # The scatter of the factors of all slots of the chain around their mean: a boundary is
+        # compared with the slot-to-slot variation (Birge ratio, if above 1)
+        z = np.concatenate([(p - p.mean()) / error for p in (factor.real, factor.imag)])
+        birge = max(1.0, math.sqrt(z @ z / (len(z) - 2))) if len(slots) > 2 else 1.0
+        error = error * birge
+        scatter.append(f"{chain} {birge:.2f} over {len(slots)} slots")
         for i, s in enumerate(slots):
             if channels[s] in partner:
                 fits[channels[s]] = (chain, factor[i], error[i], turn[i], swapped[i])
@@ -790,6 +827,7 @@ def check(out_dir, var, config):
             errors[kind] += [abs(d.real) / err, abs(d.imag) / err]
 
     require(values, "T16: no boundary has both sides in an upchannelizer")
+    results.append("slot scatter over the errors (applied): " + ", ".join(scatter))
 
     # A delay common to the boundary slots: the phase slope over sky frequency
     nu, phase, err = (np.array(x) for x in zip(*phases))
@@ -814,6 +852,9 @@ def check(out_dir, var, config):
     results.append(f"{len(values)} values within {threshold:.2f}σ")
     require(
         not bad,
-        f"{len(bad)} values beyond {threshold:.2f}σ:\n    " + "\n    ".join(bad),
+        f"{len(bad)} values beyond {threshold:.2f}σ: "
+        + ", ".join(bad)
+        + "\n  "
+        + "\n  ".join(results),
     )
     return results
