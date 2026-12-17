@@ -364,6 +364,25 @@ DetectionPhase detection_phase(const ChannelizedReplicaBank& bank, double best_c
     return out;
 }
 
+int period_label(const ChannelizedReplicaBank& bank, int nh, int n_nh, long peak_tau_samples,
+                 double sample_rate) {
+    if (nh < 0 || n_nh <= 1)
+        return nh;
+    // detection_phase's lag_periods.
+    const double L = (double)bank.code_length();
+    const double cps = bank.chip_rate_hz() / sample_rate;
+    const double tau_chips = (double)peak_tau_samples * bank.chip_rate_hz() / sample_rate;
+    const int span =
+        (int)std::llround((double)bank.repl_period_hops() * (double)bank.fft_len() * cps / L);
+    int lag = 0;
+    if (span > 0) {
+        lag = ((int)std::floor(tau_chips / L) % span + span) % span;
+        if (lag > span / 2)
+            lag -= span;
+    }
+    return ((nh + lag) % n_nh + n_nh) % n_nh;
+}
+
 SeedPropagation propagate_seed(const ChannelizedReplicaBank& bank, const SeedState& sd,
                                long long hop0, double sample_rate, double carrier_hz,
                                double trim_chips) {

@@ -50,8 +50,9 @@ namespace gnss {
 ///
 /// @param data  the covering channels' columns, [chan][hop], in the same order as
 ///        @c cov_global; only the leading @c n_hops of each are used.
-/// @param nh_phase  the overlay alignment the peak was found at, or < 0 for none. Without it
-///        the refine despreads an overlay-blind replica against an overlay-aligned peak.
+/// @param nh_phase  the overlay alignment at @c coarse_cp (@ref period_label), or < 0 for none.
+///        Without it the refine despreads an overlay-blind replica against an overlay-aligned
+///        peak.
 /// @return the refined code phase (the argument of a replica at @c anchor), in chips.
 double refine_peak(const ChannelizedReplicaBank& bank, int prn_index,
                    const std::vector<std::vector<std::complex<float>>>& data,
@@ -88,7 +89,7 @@ struct CudaRefineGroup {
 /// @param groups  one entry per <=64-channel group; `stage` is scratch and may be resized
 /// @param window  the snapshot, [hop][window_stride] interleaved, as the stage holds it
 /// @param window_stride  channels per hop in @c window (the stage's full row, not the group's)
-/// @param nh_phase  the overlay alignment the peak was found at, or < 0 for none
+/// @param nh_phase  the overlay alignment at @c coarse_cp (@ref period_label), or < 0 for none
 double refine_peak_cuda(std::vector<CudaRefineGroup>& groups, const ChannelizedReplicaBank& bank,
                         int prn_index, const std::complex<float>* window, int window_stride,
                         long long anchor, double coarse_cp, int nh_phase, double dop,
@@ -174,6 +175,13 @@ struct DetectionPhase {
 DetectionPhase detection_phase(const ChannelizedReplicaBank& bank, double best_cp, int best_nh,
                                int n_nh, double dop, long long snap_start_hop, long long anchor,
                                double sample_rate, long peak_tau_samples);
+
+/// The overlay alignment at a peak's code phase mod L: @p nh plus the whole primary periods
+/// inside @p peak_tau_samples, folded to a signed residual as @ref detection_phase folds them.
+/// The acquire can trade lag periods against alignment, so this, not @p nh, is the nh_phase
+/// @ref refine_peak needs at @c coarse_cp. Returns @p nh when it is < 0 or @p n_nh <= 1.
+int period_label(const ChannelizedReplicaBank& bank, int nh, int n_nh, long peak_tau_samples,
+                 double sample_rate);
 
 /// A seed as it arrives at a tracker (the /set_seeds contract, numeric fields only).
 struct SeedState {

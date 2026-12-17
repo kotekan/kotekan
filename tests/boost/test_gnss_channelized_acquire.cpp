@@ -4,7 +4,7 @@
 #include "gnssChannelizedAcquire.hpp"  // for channelized_accumulate, channelized_peak
 #include "gnssChannelizedDespread.hpp" // for channelized_despread (cp refine, as the stage does)
 #include "gnssChannelizedReplica.hpp"  // for ChannelizedReplicaBank (real production replica)
-#include "gnssSeedTransport.hpp"       // for detection_phase
+#include "gnssSeedTransport.hpp"       // for detection_phase, period_label
 #include "gnssSignal.hpp"              // for signal_by_name, SignalDescriptor
 #include "gpsCACode.hpp"               // for generate_ca_code
 
@@ -733,6 +733,40 @@ BOOST_AUTO_TEST_CASE(detection_phase_whole_code_bank) {
         gnss::detection_phase(pbank, 137.0, 0, 1, dop, snap_hop, panchor, FS, 0);
     BOOST_CHECK_EQUAL(dq.cp_long, -1.0);
     BOOST_CHECK_EQUAL(dq.cp_at_ref, -1.0);
+}
+
+// The acquire can return any (alignment, lag) pair with whole periods traded between them,
+// (nh - d, tau + d periods). period_label, the refine's nh_phase, and cp_long must not depend on
+// which. N = 256 makes the lag span 16 periods, as at CHORD.
+BOOST_AUTO_TEST_CASE(period_label_is_invariant_under_the_lag_trade) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("GPS_L5_Q");
+    BOOST_REQUIRE(sig != nullptr);
+    constexpr double FS = 20.0e6;
+    constexpr int N = 256;
+    gnss::ChannelizedReplicaBank bank(*sig, FS, 5.0e6, N, 4, dsp::Window::Hamming, {1});
+    const long per = 20000; // samples per code period
+    const long span = (long)bank.repl_period_hops() * 2 * N;
+    BOOST_REQUIRE_EQUAL(span, 16 * per);
+    const long long anchor = span;
+    const long long snap_hop = 276480000000LL + 123457LL;
+    const double L = (double)sig->code_length, LL = 20.0 * L;
+    const int n_nh = 20, nh0 = 9;
+    const long tau0 = 3 * per + 1234;
+    const int label0 = gnss::period_label(bank, nh0, n_nh, tau0, FS);
+    BOOST_CHECK_EQUAL(label0, 12);
+    const double cpl0 =
+        gnss::detection_phase(bank, 4466.75, nh0, n_nh, 1500.0, snap_hop, anchor, FS, tau0).cp_long;
+    for (int d = -10; d <= 5; ++d) { // lag 3 + d over the folded range (-8, 8]
+        const int nh = ((nh0 - d) % n_nh + n_nh) % n_nh;
+        const long tau = ((tau0 + d * per) % span + span) % span;
+        BOOST_CHECK_EQUAL(gnss::period_label(bank, nh, n_nh, tau, FS), label0);
+        const double cpl =
+            gnss::detection_phase(bank, 4466.75, nh, n_nh, 1500.0, snap_hop, anchor, FS, tau)
+                .cp_long;
+        const double dl = std::fmod(cpl - cpl0 + 1.5 * LL, LL) - 0.5 * LL;
+        BOOST_CHECK_SMALL(dl, 1e-6);
+    }
+    BOOST_CHECK_EQUAL(gnss::period_label(bank, -1, n_nh, tau0, FS), -1);
 }
 
 // Doppler-hinted search: the broker sends the physical predicted Doppler, and

@@ -628,8 +628,10 @@ int main(int argc, char** argv) {
                 for (int m = 0; m < rhops; ++m)
                     d[(size_t)c][(size_t)m] = data[(size_t)c][(size_t)m];
             const double t_ref0 = tnow();
+            const int ref_nh =
+                gnss::period_label(sbank, best_nh, n_nh, a.peak_tau_samples, o.sample_rate);
             const double best_cp = gnss::refine_peak(
-                sbank, 0, d, s_chans, a.code_phase_chips, best_nh, det_dop, anchor,
+                sbank, 0, d, s_chans, a.code_phase_chips, ref_nh, det_dop, anchor,
                 (o.refine_hops > 0 && o.refine_hops < rhops) ? o.refine_hops : rhops, o.sample_rate,
                 o.refine_span, o.refine_step, o.threads);
 
@@ -671,7 +673,7 @@ int main(int argc, char** argv) {
                 }
                 const double t_g0 = tnow();
                 const double gcp = gnss::refine_peak_cuda(
-                    rgroups, sbank, 0, win.data(), (int)nc, anchor, a.code_phase_chips, best_nh,
+                    rgroups, sbank, 0, win.data(), (int)nc, anchor, a.code_phase_chips, ref_nh,
                     det_dop, o.sample_rate, o.refine_span, o.refine_step);
                 const double t_g = tnow() - t_g0;
                 printf("    CUDA refine: cp %.6f  CPU %.6f  delta %+.3e chips  |  %.3f s vs %.3f s "

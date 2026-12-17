@@ -754,19 +754,11 @@ void GnssChannelizedSearch::search_snapshot() {
         // The vote moves only the label; tau and the refined fine phase stay the winner's. It
         // needs a strict majority and at least three voters, and a tie keeps the winner's label.
         if (detected && _n_nh > 1 && best_nh >= 0 && _nh_prof.size() >= 3) {
-            const double per_samp =
-                (_replica->code_length() / _replica->chip_rate_hz()) * _sample_rate;
-            const int span = (int)std::llround((double)Mp * (double)_fft_len / per_samp);
-            auto label_of = [&](int nh, long long tau) {
-                int lag = (int)((double)tau / per_samp) % span;
-                if (lag > span / 2)
-                    lag -= span;
-                return ((nh + lag) % _n_nh + _n_nh) % _n_nh;
-            };
             std::map<int, int> votes;
             for (const auto& e : _nh_prof)
-                ++votes[label_of(e.nh, (long long)e.tau)];
-            const int mine = label_of(best_nh, (long long)a.peak_tau_samples);
+                ++votes[gnss::period_label(*_replica, e.nh, _n_nh, e.tau, _sample_rate)];
+            const int mine =
+                gnss::period_label(*_replica, best_nh, _n_nh, a.peak_tau_samples, _sample_rate);
             int maj = mine, maj_n = 0;
             for (const auto& kv : votes)
                 if (kv.second > maj_n || (kv.second == maj_n && kv.first == mine)) {
@@ -798,14 +790,16 @@ void GnssChannelizedSearch::search_snapshot() {
             // Refine the code phase with refine_peak or refine_peak_cuda (gnssSeedTransport.hpp),
             // which scripts/gnss/e2e.cpp also drives.
             const double t_ref0 = steady_s();
+            const int ref_nh = (_n_nh > 1) ? gnss::period_label(*_replica, best_nh, _n_nh,
+                                                                a.peak_tau_samples, _sample_rate)
+                                           : -1;
             double best_cp;
 #ifdef GNSS_CUDA
             if (!_cuda_ref_groups.empty()) {
                 // Reads the snapshot in its [hop][n_chan] layout.
                 best_cp = gnss::refine_peak_cuda(_cuda_ref_groups, *_replica, p, _snapshot.data(),
-                                                 _n_chan, anchor, a.code_phase_chips,
-                                                 (_n_nh > 1) ? best_nh : -1, dop, _sample_rate,
-                                                 _refine_span, _refine_step);
+                                                 _n_chan, anchor, a.code_phase_chips, ref_nh, dop,
+                                                 _sample_rate, _refine_span, _refine_step);
             } else
 #endif
             {
@@ -816,9 +810,9 @@ void GnssChannelizedSearch::search_snapshot() {
                     for (int m = 0; m < hpr; ++m)
                         d[i][m] = _snapshot[((size_t)m) * _n_chan + cov_local[i]];
                 const int rh = (_refine_hops > 0 && _refine_hops < hpr) ? _refine_hops : hpr;
-                best_cp = gnss::refine_peak(
-                    *_replica, p, d, cov_global, a.code_phase_chips, (_n_nh > 1) ? best_nh : -1,
-                    dop, anchor, rh, _sample_rate, _refine_span, _refine_step, _acquire_threads);
+                best_cp = gnss::refine_peak(*_replica, p, d, cov_global, a.code_phase_chips, ref_nh,
+                                            dop, anchor, rh, _sample_rate, _refine_span,
+                                            _refine_step, _acquire_threads);
             }
             int n_nh = _n_nh;
             if (!_sync_sec.empty()) {
