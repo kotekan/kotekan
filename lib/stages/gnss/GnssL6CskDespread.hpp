@@ -45,7 +45,8 @@
  * 1278.75 / 1176.45. One pass of the replica bank's adjoint over the L6 channels gives a
  * symbol's 20460 chip outputs; the even and the odd chips are each correlated with both codes
  * at every rotation by one FFT, and the code whose peak stands highest over its parity fixes
- * the interleave (the status counts which parity carries which code).
+ * the interleave (the status counts which parity carries which code). Once the strong symbols
+ * agree on it, a slot keeps it (par_lock) and tests both only every 16th symbol.
  *
  * Symbols are numbered per slot as GnssCskDespread's frames (receiver time over 4 ms). A
  * message second starts with the 32-bit preamble 0x1ACFFC1D, the four symbols 26, 207, 252, 29,
@@ -65,7 +66,7 @@
  * @par REST
  * GET `<unique_name>/get_status`: one row per slot with symbols, {l5_prn, d_prn, e_prn, snr_db_d,
  * snr_db_e, out_d, out_e, live, n_sym, n_drop, preambles_d, preambles_e, parity_d_even,
- * parity_d_odd, utc_ref, id_ref, sym}: out_d and out_e, whether each code's values go out; live,
+ * parity_d_odd, parity_lock, utc_ref, id_ref, sym}: out_d and out_e, whether each code's values go out; live,
  * whether the newest record despreads the slot; sym, the newest
  * @c symbol_export symbols as [id, n_d, db_d, n_e, db_e], each code's strongest rotation and its
  * power over the mean of the other rotations, dB.
@@ -126,6 +127,7 @@ private:
         long long id;
         int n_d, n_e;
         float db_d, db_e;
+        bool one_par; // correlated on the kept interleave only (par_lock)
     };
     struct Slot {
         int prn = 0;             // the L5 slot's PRN
@@ -133,6 +135,10 @@ private:
         std::map<long long, Symbol> sym; // by id; workers finish out of order
         long long n_sym = 0, n_drop = 0, pre_d = 0, pre_e = 0;
         long long par_d[2] = {0, 0}; // which parity (even, odd) carried code D
+        // The parity kept for code D (code E the other), or -1: each symbol tests both. Set when
+        // PARITY_VOTES strong symbols that tested both mostly agree, and checked likewise.
+        int par_lock = -1;
+        std::array<int, 2> par_votes{{0, 0}};
         long long peak_in = 0, peak_mirror = 0; // where code D's global peak fell
         int ms_off = 0;  // the symbol epoch's offset into the 4 ms grid, ms (symbol sync)
         std::array<int, 4> votes{{0, 0, 0, 0}};

@@ -29,6 +29,11 @@ constexpr int N_ROT = 256;             // rotations N = 0..255
 constexpr double SYM_S = 4e-3;
 constexpr double SYNC_DB = 12.0; // a symbol votes on the epoch when it stands this far over the mean
 constexpr int SYNC_VOTES = 40;   // votes per decision
+// The interleave: strong symbols that test both parities vote on it, PARITY_VOTES per decision,
+// and a share of PARITY_KEEP keeps it; a kept one is tested again every PARITY_CHECK symbols.
+constexpr int PARITY_VOTES = 40;
+constexpr double PARITY_KEEP = 0.9;
+constexpr long long PARITY_CHECK = 16;
 // QZSS light time to the ground, s: 0.12-0.135 for its geosynchronous orbits. A preamble's second
 // is round(receive GPS time - this), so any value within +-0.3 s of the truth gives the same second.
 constexpr double QZSS_LIGHT_S = 0.127;
@@ -44,9 +49,11 @@ const int PREAMBLE[4] = {0x1A, 0xCF, 0xFC, 0x1D};
 
 // A symbol's confidence from its peak's power over the mean of the other rotations (db) and the
 // code's mean signal power over the same noise (s): correlate's power at each rotation is
-// exponential on noise, and the symbol is the strongest of both parities' 2 N_ROT rotations.
-uint8_t csk_conf(float db, double s) {
-    return gnss::nav_conf(gnss::csk_log_odds(std::pow(10.0, db / 10.0), s, 2 * N_ROT - 1));
+// exponential on noise, and the symbol is the strongest of both parities' 2 N_ROT rotations, or
+// of the kept parity's N_ROT.
+uint8_t csk_conf(float db, double s, bool one_par) {
+    const int rivals = (one_par ? 1 : 2) * N_ROT - 1;
+    return gnss::nav_conf(gnss::csk_log_odds(std::pow(10.0, db / 10.0), s, rivals));
 }
 
 // IS-QZSS-L6 Table 3.2.2-1: the 20-stage register's initial state per PRN, octal.
@@ -509,10 +516,11 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
             continue;
         if (((S % _n_workers) + _n_workers) % _n_workers != wk.w)
             continue;
-        int ms_off;
+        int ms_off, lock;
         {
             std::lock_guard<std::mutex> lk(_m);
             ms_off = s.ms_off;
+            lock = s.par_lock;
         }
         // The symbol epoch within the 4 ms grid, found from the data (ms_off, below).
         const long long chip_lo = S * L6_SYM + (long long)ms_off * (L6_SYM / 4);
@@ -543,16 +551,28 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
         const double utc = b.utc[(size_t)p] + (double)((n_s - (long double)b.wstart) / _fs);
 
         // Each code against both parities: the stronger fixes the interleave for this symbol.
+        // A kept interleave puts code D on its parity and code E on the other.
         int nd[2], ne[2], gd[2], ge[2];
         double dd[2], de[2];
-        for (int par = 0; par < 2; ++par) {
-            spectrum(z, par, wk);
-            correlate(s.d, wk, nd[par], dd[par], gd[par]);
-            correlate(s.e, wk, ne[par], de[par], ge[par]);
+        const bool one_par = lock >= 0 && id % PARITY_CHECK != 0;
+        int pd, pe;
+        if (one_par) {
+            pd = lock;
+            pe = 1 - lock;
+            spectrum(z, pd, wk);
+            correlate(s.d, wk, nd[pd], dd[pd], gd[pd]);
+            spectrum(z, pe, wk);
+            correlate(s.e, wk, ne[pe], de[pe], ge[pe]);
+        } else {
+            for (int par = 0; par < 2; ++par) {
+                spectrum(z, par, wk);
+                correlate(s.d, wk, nd[par], dd[par], gd[par]);
+                correlate(s.e, wk, ne[par], de[par], ge[par]);
+            }
+            pd = dd[0] >= dd[1] ? 0 : 1;
+            pe = de[0] >= de[1] ? 0 : 1;
         }
-        const int pd = dd[0] >= dd[1] ? 0 : 1;
-        const int pe = de[0] >= de[1] ? 0 : 1;
-        Symbol sym{id, nd[pd], ne[pe], (float)dd[pd], (float)de[pe]};
+        Symbol sym{id, nd[pd], ne[pe], (float)dd[pd], (float)de[pe], one_par};
 
         std::lock_guard<std::mutex> lk(_m);
         if (s.cap) {
@@ -584,6 +604,21 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
         // lag ~2557.5 d + N. Vote over the strong symbols; a clear majority for d != 0 moves the
         // grid back by d ms (forward by 4 - d).
         const double gdb = std::max(dd[pd], de[pe]);
+        if (!one_par && gdb > SYNC_DB && pe == 1 - pd) {
+            s.par_votes[(size_t)pd]++;
+            const int n = s.par_votes[0] + s.par_votes[1];
+            if (n >= PARITY_VOTES) {
+                const int best = s.par_votes[1] > s.par_votes[0] ? 1 : 0;
+                const int keep = s.par_votes[(size_t)best] >= PARITY_KEEP * n ? best : -1;
+                if (keep != s.par_lock)
+                    INFO("GnssL6CskDespread[{:s}]: L5 PRN {:d}: interleave {:s} ({:d} of {:d} "
+                         "votes for code D on the {:s} chips)",
+                         unique_name, s.prn, keep >= 0 ? "kept" : "tested on every symbol",
+                         s.par_votes[(size_t)best], n, best == 0 ? "even" : "odd");
+                s.par_lock = keep;
+                s.par_votes = {0, 0};
+            }
+        }
         if (gdb > SYNC_DB) {
             const int g = dd[pd] >= de[pe] ? gd[pd] : ge[pe];
             const int d = (int)std::floor(g / (L6_CODE / 4.0)) % 4;
@@ -597,6 +632,8 @@ void GnssL6CskDespread::despread(Slot& s, const RecordBatch& b, int p,
                 if (best != 0 && s.votes[(size_t)best] * 2 > s.n_votes) {
                     s.ms_off = (s.ms_off + 4 - best) % 4;
                     s.n_sync++;
+                    s.par_lock = -1; // an odd move swaps the parities
+                    s.par_votes = {0, 0};
                     INFO("GnssL6CskDespread[{:s}]: L5 PRN {:d}: symbol epoch moved {:d} ms ({:d} of {:d} "
                          "votes), now {:d} ms into the grid",
                          unique_name, s.prn, best, s.votes[(size_t)best], s.n_votes, s.ms_off);
@@ -664,6 +701,7 @@ void GnssL6CskDespread::get_status_callback(kotekan::connectionInstance& conn) {
                         {"preambles_e", s.pre_e},
                         {"parity_d_even", s.par_d[0]},
                         {"parity_d_odd", s.par_d[1]},
+                        {"parity_lock", s.par_lock},
                         {"peak_d_in_0_255", s.peak_in},
                         {"peak_d_mirrored", s.peak_mirror},
                         {"ms_off", s.ms_off},
@@ -781,8 +819,8 @@ void GnssL6CskDespread::send_symbols() {
                 }
                 rd.value[rd.n] = (uint8_t)it->second.n_d;
                 re.value[re.n] = (uint8_t)it->second.n_e;
-                rd.conf[rd.n++] = csk_conf(it->second.db_d, sig_d);
-                re.conf[re.n++] = csk_conf(it->second.db_e, sig_e);
+                rd.conf[rd.n++] = csk_conf(it->second.db_d, sig_d, it->second.one_par);
+                re.conf[re.n++] = csk_conf(it->second.db_e, sig_e, it->second.one_par);
             }
             if (rd.n > 0 && on_d)
                 rows_d.push_back(rd);
