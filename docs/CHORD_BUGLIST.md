@@ -121,6 +121,14 @@ and the DRAO site broker run the same deadreckon code; neither has a CHAIN DIED 
 and make the consumers skip a non-finite value rather than raise. A chain death should also restart the chain or the
 broker (gx10 sat dead for 43 h).
 **Check:** a replay or unit test with a 5000-chip step keeps every chain alive and the rate finite.
+**Evidence [carried, gx10]:** gx10:/home/lwlab/gnss/bladerf/broker/nan_clock_20261216/broker_journal_0047Z.log (2934
+lines, 19:47:25-19:50:00 EST, coordinates filtered; worktree kv/bladerf-gnss at its 12-15 17:17Z start). From 19:47:30
+local, JOINT-CLK[trk] "COAST (refused: step -5077.142 chips from the last adopted joint clock)" on glo_l2of, glo_l3oc,
+bds_b2b and glo_l2oc, and gal_e5a/e5b refuse an E13 ESCAPE implying ~-1415 chips. The first NaN is 19:47:43.025 on
+glo_l3oc ("dead-reckon: (l-a) +nan ppm from the JOINT[trk] state", "clock-freq bias +nan Hz"). 13 CHAIN DIED lines
+follow by 19:49:32: gw_1202's traceback runs deadreckon.py:2629 dr_seed -> gw_nav_fields -> gw_nav_frame ("cannot
+convert NaN to integer ratio"); the other 12 "cannot convert float NaN to integer". Where the rate first goes NaN is
+not found.
 
 ### #267 [quick] — silent GuoWang codes pass the presence gate for minutes at a time: the broker arms and releases them,
 and every release ends in a trim WARN (2026-12-17, review of #169)
