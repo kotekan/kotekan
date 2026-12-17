@@ -38,6 +38,19 @@ hfb1_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
 
 # Buffers
 
+# The gains record of the HFB1 weights: the update_id of the gains they use,
+# from the FPGA sample of each record frame on
+# (HFB1 has its own max_upchannelization_factor, so its own switch frame)
+host_hfb1_gains_record_buffer:
+    kotekan_buffer: ndarray
+    num_frames: gains_record_buffer_depth
+    value_type: uint8
+    extents: [64]
+    quantity_name: "gains_update_id"
+    dimnames: ["char"]
+    dimscalings: [1]
+    metadata_pool: gains_pool
+
 # Phases
 
 # One frame is one set of weights, covering hfb1_phase_lifetime_in_samples input samples.
@@ -139,6 +152,8 @@ run_set_hfb1_U128_phase:
     upchan_max_num_channels: upchan_hfb_upchan_U128_max_num_channels
     frb1_phase: host_hfb1_U128_phase_buffer
     bf_mask: host_bf_mask_buffer
+    gains: host_gains_buffer
+    gains_record: host_hfb1_gains_record_buffer
     frb1_phase_lifetime_in_samples: hfb1_phase_lifetime_in_samples
     # The weight stream starts at the sequence number of the first voltage frame
     metadata_source:
