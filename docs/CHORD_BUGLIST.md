@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual and #241. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -26,6 +26,15 @@ re-sync that file, or label it as a mirror.
 
 **Signs:** `code_resid_m` is meas - model now, so October numbers in the entries carry the opposite sign. The reviewers
 date the flip differently (11-21 or 12-02 21:40Z).
+
+**Tags** (in each heading; 2026-12-17, KV):
+- `[quick]` a few hours of our own work: no sky, no node cycle: #266, #257, #256, #253, #252, #238, #234, #230, #222, #216, #211, #198, #171, #169, #152, #144, #120, #119.
+- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #245, #243, #242, #231, #220, #218, #204, #203, #201, #192, #190, #157, #155, #145, #97, #56.
+- `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
+- `[cycle]` ships only with a node binary cycle: #225, #217, #187, #158, #156.
+- `[KV]` waits on a KV decision (the entry's **KV decides** line): #262, #251, #246, #228, #217, #215, #191, #184, #158, #151.
+- `[external]` waits on someone outside: Jim, hardware, upstream: #255, #236, #165, #120.
+- `[parked]` set aside by KV: #265, #250.
 
 **How to read the marks.** `[tree]` = checked against the working tree, with the check named.
 `[live]` = measured on the running fleet, with the date and the number. `[bench]` / `[archive]` =
@@ -102,14 +111,14 @@ the aggregator and gather. #184–#187 below are what the removal left for later
 
 ## Open — the fix is in the BROKER or a script (ships today, no node cycle)
 
-### #266 — a broker start can fail to import skyfield on some chains, which silently disables their signal-capability filter until the next restart (2026-12-17, review E)
+### #266 [quick] — a broker start can fail to import skyfield on some chains, which silently disables their signal-capability filter until the next restart (2026-12-17, review E)
 **What [live, cx40 broker.log]:** at the broker start of 12-17 01:20:53Z, `signal-capability` printed "block lookup
 FAILED (No module named 'skyfield') -> filter DISABLED" on gps_l5 and glo_l3oc. The other chains in the same start
 loaded the registry. The 01:31Z restart was clean. Why the import failed is not known.
 **Next:** add "block lookup FAILED" to the post-restart grep, next to CHAIN DIED; then find why the import failed.
 **Check:** no "block lookup FAILED" line after a broker restart.
 
-### #264 — fadr_abs jumps on 4.5% of GuoWang 2-s steps against the polled gauge (2026-12-17, dtv)
+### #264 [offline] — fadr_abs jumps on 4.5% of GuoWang 2-s steps against the polled gauge (2026-12-17, dtv)
 **What [archive, dtv's 16-instance poll 12-17 11:31Z; memory chord-beammaps-dtv-20261210]:** fadr_abs (kv/fadr-abs
 `0f8638d8fc4`, the gauge-free fleet phase the beam maps use) differs from the polled gauge by > 0.05 cycle on 4.5% of
 GuoWang 2-s steps. thinking's reading [carried]: an |A|-weighted mean over a signed subset of instances that churns
@@ -117,7 +126,7 @@ between steps.
 **Next:** hold the subset (or the weights) fixed across a step, or flag the steps where it changed.
 **Check:** the same poll shows < 0.5% of steps past 0.05 cycle.
 
-### #262 — QZSS L6 arcs break 35-88 times per satellite-hour, against 0-2 on the other symbol chains: site L6 gaps and wrong CSK values (2026-12-16, thinking + coord; review C2)
+### #262 [KV, offline] — QZSS L6 arcs break 35-88 times per satellite-hour, against 0-2 on the other symbol chains: site L6 gaps and wrong CSK values (2026-12-16, thinking + coord; review C2)
 **What [archive, fadr arcs 12-16; memory chord-svn49-mirror-pickup-20261216 and the coord handoff 12-16 ~09:3x-10:0xZ;
 builds/l6gap_1216/]:** L6D 35-53, L6E 38-88 arcs/sat-h in every fold mode (19:16-20:55Z: L6D 43.4 on J201, L6E 74.0 on
 J211). Two causes found. (1) Site L6 gaps: the site's qzss_l5 tracker loses prompt for 3-20 s every 1.5-2.5 min, the L6
@@ -132,7 +141,7 @@ values.
 into #245's residual.
 **Check:** an L6 recount on a night after the fix: L6D/L6E within 2x of the other symbol chains.
 
-### #261 — sbas_l5 PRN 133 and glo_l2p R25 cycle release -> rail: each re-seed lands off the peak again (2026-12-17, reviews A and E; the sbas_l5 split from review C2)
+### #261 [offline] — sbas_l5 PRN 133 and glo_l2p R25 cycle release -> rail: each re-seed lands off the peak again (2026-12-17, reviews A and E; the sbas_l5 split from review C2)
 **What [live, cx40 broker.log 12-17]:** the lobe referee (185c96248, closed #195) releases a railed PRN and restarts it
 from its seed, so a PRN whose seed sits more than a clamp from its peak cycles release -> rail every ~2.6 min. sbas_l5
 PRN 133 was released 10 times in 45 min (10:01-10:46Z, trim +0.83..+1.47, at the 1.47-chip clamp); glo_l2p R25 16 times
@@ -144,7 +153,7 @@ Out-of-band trims 12-17 10:28-12:41Z: sbas_l5 -0.203 and glo_l2p -0.082 chips (r
 chip apart. Under the no-tables rule the per-satellite offset is the root to find, not a constant to store.
 **Check:** at most one release a day for each.
 
-### #260 — 12-17 02:52-03:04Z: gal_e5a's and bds_b2a's own clock walked 2.5 chips off TRK_STATE, and every cycle adopted the difference (2026-12-17, review B)
+### #260 [offline] — 12-17 02:52-03:04Z: gal_e5a's and bds_b2a's own clock walked 2.5 chips off TRK_STATE, and every cycle adopted the difference (2026-12-17, review B)
 **What [live, cx40 broker.log, review B]:** the "legacy" clock in their `JOINT-CLK[trk]` lines walked +0.19 chip per
 30 s (153.07 -> 155.61 chips) while TRK_STATE held 151.98-152.07, with ADOPTED every cycle (|delta| up to 3.55 chips,
 inside joint_clk_max_chips 5), and snapped back at 03:02:47Z. In the same minutes gps_l5 logged 87 cp-fit flushes with
@@ -154,7 +163,7 @@ the 1176.45 MHz chains moved. Not a #152 latch (B: 0 latch minutes 12-16/17 on T
 **Next:** those chains' l-a rate and cp-fit history over 02:45-03:10Z, and whether any arc broke.
 **Check:** none yet; it has been seen once.
 
-### #257 — DTV tools stop silently: steering skipped for 25 h on a stale frame0.json, and the 10-min saves stop when Kerberos lapses (2026-12-15, dtv)
+### #257 [quick] — DTV tools stop silently: steering skipped for 25 h on a stale frame0.json, and the 10-min saves stop when Kerberos lapses (2026-12-15, dtv)
 **What [carried, dtv D 12-15 20:30Z and 12-12 02:20Z; tree kv/dtv dtv_steer.py:508]:** gnss-dtv-steer skips a GPU whose
 frame0 (builds/gw1202/frame0.json[-1]) is off the latest frame. With the 12-14 19:07Z start missing from that file,
 steering was off 12-14 19:14Z -> 12-15 20:48Z (131k "skipped" lines) while the unit stayed active. fleet_bringup now
@@ -165,7 +174,7 @@ pile up.
 person.
 **Check:** a stale frame0.json or an expired ticket gives an ALERT within 10 min.
 
-### #256 — DTV: MUOS channels trip whenever they are restored from unfolded or > 15-min-old weights, and the watcher's recovery has three holes (2026-12-17, dtv)
+### #256 [quick] — DTV: MUOS channels trip whenever they are restored from unfolded or > 15-min-old weights, and the watcher's recovery has three holes (2026-12-17, dtv)
 **What [carried, memory chord-dtv-handoff-20261106 12-03 .. 12-17 01:54Z; tree kv/dtv]:** MUOS (fids 1844-1944) tripped
 after restores on 12-03, 12-08 (16 ch), 12-11 (24), 12-15 (cx19 1846) and 12-17 01:27Z (22, from 3-h-old saves across
 the outage); each needs a fresh setup + identify on KV's go (12-17: 02:12-02:44Z, in a CX-1-clear window, #231
@@ -176,7 +185,7 @@ recovers; the watcher restores only a GPU it sees 600..30000 frames after its st
 second trip; never save a tripped channel's state.
 **Check:** an F-engine start with no hand setup ends at 317/317 with 0 trips.
 
-### #253 — gen_fleet's bad-input block: a preview reads the preview dir, and a regen during an F-engine outage takes bffs's all-bad list (2026-12-16, coord)
+### #253 [quick] — gen_fleet's bad-input block: a preview reads the preview dir, and a regen during an F-engine outage takes bffs's all-bad list (2026-12-16, coord)
 **What [tree, gen_fleet.py:781-791; carried, coord handoff 12-16]:** with `--check`/`--keep-bad-inputs` the block is
 read from the file at `out`, which is the preview dir under `--preview-dir`. An empty preview dir silently falls back to
 bffs's current list (12-16: a preview picked up elements 6 and 27, which the live configs do not carry). Without
@@ -186,7 +195,7 @@ bffs's current list (12-16: a preview picked up elements 6 and 27, which the liv
 inputs.
 **Check:** a preview into an empty dir with --keep-bad-inputs has the live configs' block, byte for byte.
 
-### #252 — the bring-up script misreads recv1 twice and re-pins with no DTV handshake (2026-12-17, coord)
+### #252 [quick] — the bring-up script misreads recv1 twice and re-pins with no DTV handshake (2026-12-17, coord)
 **What [tree, gnss-broker main 2c701c79200]:** (1) `fleet_bringup.sh` step 5 loops while recv1's `/status` answers
 after `choco stop`, but an idle recv1 (maintenance, `{"running": false}`) always answers: the 12-17 bring-up died there
 at 01:29:20Z and the rest ran by hand (builds/cycle-20261217b/rest.sh). (2) `fleet_health.py:181` picks the newest
@@ -198,7 +207,7 @@ builds/cycle-<id>/DTV_SAVED; fleet_bringup does not.
 **Check:** a dry run against an idle recv1 passes step 5; fleet_health names the newest acq_YYYYMMDD_HHMMSS after an old
 dir is touched.
 
-### #251 — an F-engine start cannot be folded until someone measures its pol_step by hand: since 12-17 01:14Z the lane relay sends no instrumental phase and DTV restores are unfolded (2026-12-17, thinking + dtv)
+### #251 [KV] — an F-engine start cannot be folded until someone measures its pol_step by hand: since 12-17 01:14Z the lane relay sends no instrumental phase and DTV restores are unfolded (2026-12-17, thinking + dtv)
 **What [live 13:20Z and 13:37Z, tree]:** `fixtures/obs/lane_relay/current.json` inst_phase knots 0, why_none "the
 pol_step of start 1797470062 (2026-12-17T01:14:22Z) were not measured" (C1: cx43 inst_phase_knots 0 on both GPUs,
 13:00Z), so every carried lane rides the pooled delays of #246, which the relay does not log. elem_ref_cron measures a
@@ -219,7 +228,7 @@ row edit; log the relay's pooled table.
 from cal_1217 now; and whether pol_step is measured automatically at each start.
 **Check:** current.json inst_phase knots > 0 within an hour of a start with no hand step; dtv's restore log says folded.
 
-### #250 — the site's GLONASS sign check catches a slip only after CHORD has wiped 1-3 rows with the wrong sign: hold a weak satellite before it slips (2026-12-17, KV: "We should park this work until after the holiday break -- can you add to the todo list to investigate this in the new year?")
+### #250 [parked] — the site's GLONASS sign check catches a slip only after CHORD has wiped 1-3 rows with the wrong sign: hold a weak satellite before it slips (2026-12-17, KV: "We should park this work until after the holiday break -- can you add to the todo list to investigate this in the new year?")
 **What [live, 12-17]:** the standalone site's `nav_symbol_anchor.py` (kv/standalone-site) checks each GLONASS stream's
 sign on every string's time mark, every 2 s (6c976b087). Since 05:18Z it also holds a satellite unresolved after any
 re-anchor, re-acquired streams included, until its marks agree for 30 s with no gap over 6 s (9fc6c64d6). thinking's
@@ -237,7 +246,7 @@ so weigh breaks prevented against seconds held.
 nav_decode's window chaining across the flip): 1 of 5 catches. A site anchor restart clears every hold and UNSTABLE mark (both in memory),
 so a hunting stream posts resolved again until its next re-anchor.
 
-### #242 — in a boresight transit the trk chains fall back to the search-fed joint state and adopt its clock (2026-11-23, from the restart analysis)
+### #242 [offline] — in a boresight transit the trk chains fall back to the search-fed joint state and adopt its clock (2026-11-23, from the restart analysis)
 **What [live, cx40 broker.log 12-17, review A]:** the tracker-fed joint state (TRK_STATE) takes no updates while a
 satellite is in the transit cone (jtrk withholds its feed), goes stale, and every `joint-source trk` chain (gal_e5a,
 bds_b2a, gal_e5b, bds_b2b, bds_b3i, gal_e6) switches to the search-fed state. 12-17 after the bring-up: 5 fallbacks on
@@ -250,23 +259,12 @@ every trk chain (01:41, 02:03, 07:53, 09:15, 10:59Z; 3.5-20 min each, ~69 min in
 out of the cp-fit history, not out of the clock solve the search state reads.
 **Next:** per transit, the consumers' JOINT-CLK adoptions and their code_resid_m against the arc losses.
 
-### #241 — retire the site's GuoWang beam-dump capture: the standalone system now covers GuoWang (2026-11-23, KV: "We might want to consider pulling that out altogether; the standalone system already handles it now, so let's make a note.")
-**What [tree, live 12-17, review A]:** the scheduler stopped for good 11-23, and the corrcal catch-up finished 11-24
-01:12Z (1438 GB pulled, 107/108 windows reduced, raw deleted on the nodes; only w5, 12.9 GB, kept). The track-beam loop
-was retired 12-09 (#238-#240, closed). /tmp/gnss/beamdump is empty on cx19 and cx43. Left: every node config still
-carries two gated cudaGnssBeamDump stages (beam_ref_input 100), and the stage was reused for the CentiSpace 1176 lobe
-(121f8955399, 5b48591c31f, 12-05). If it is kept, its weights have a free phase origin per channel (#239): any reuse must
-re-reference offline (rawref_1118).
-**KV decides:** keep the gated cudaGnssBeamDump node stage as a diagnostic, or remove it (stages, gates, arm cron) at a
-cycle.
-**Check:** none; it is a decision.
-
-### #238 residual — the broker's frame0 anchor is a float64: 75 ns early on every chain (2026-12-17)
+### #238 residual [quick] — the broker's frame0 anchor is a float64: 75 ns early on every chain (2026-12-17)
 **Open:** the broker's utc0_sample0 is a float64, so the frame0 anchor is 75 ns early on every chain (3814.7 ns against
 the true 3890 ns; memory chord-sample-grid-gpst-20261204). It affects absolute timing only.
 **Closed 12-17:** the track-beam loop the entry was about was retired 12-09 (CHORD_BUGLIST_CLOSED.md).
 
-### #231 residual — CHUANGXIN 1-03 / 1-04 at 369.05 MHz: null them (2026-12-17)
+### #231 residual [offline] — CHUANGXIN 1-03 / 1-04 at 369.05 MHz: null them (2026-12-17)
 **Open:** null CX-1-03/04 at 369 MHz by DTV-side steering or a separate stage. #190 cannot do it: GnssN2Project covers
 1140-1304.9 MHz (61c07f2c5). dtv_steer.py is built for MUOS: its 10 s update, 30 s rate and per-pass eigen start need
 checking against a LEO that crosses the sky in ~13 min. Until then the pass freeze holds 8 GPUs ~15 % of the day, and DTV
@@ -274,7 +272,7 @@ setups must wait for CX-1-clear windows.
 **Closed 12-17:** the pass freeze, live since 11-21 (kv/dtv `cd9eb77d2`, `--pass-tle`, cx1.tle by cron)
 (CHORD_BUGLIST_CLOSED.md).
 
-### #230 — no alert for the first GuoWang satellites at 1174.404 MHz: the filed odd 50° planes would land inside the L5 / E5a band, and railing will be the first sign (2026-11-07, KV: "our first indication will be railing at 1174, so maybe we should set up some sort of watch there, maybe flag as a todo, we can likely hand that to Jim to add to the Prometheus / grafana alerts")
+### #230 [quick] — no alert for the first GuoWang satellites at 1174.404 MHz: the filed odd 50° planes would land inside the L5 / E5a band, and railing will be the first sign (2026-11-07, KV: "our first indication will be railing at 1174, so maybe we should set up some sort of watch there, maybe flag as a todo, we can likely hand that to Jim to add to the Prometheus / grafana alerts")
 **What:** the ITU filing (CM20 2023) puts 216 more GuoWang satellites in 12 odd 50° planes at
 1174.404 MHz (GPS L5 - 2.046 MHz), RAAN midway between the 12 flying 1202.025 MHz planes; the polar
 rings may instead use 1178.496 MHz (L5 + 2.046). None fly yet. The gw_1202 chain and the beam dump do
@@ -296,7 +294,7 @@ Fold this into the oddsat alarm plan, which is planned but not built.
 **Status:** filed 11-07, not started. Orbits, numbers and channels: the GuoWang Full Build page
 (https://claude.ai/artifact/FKaSJgsCPb3HYuxg6DVEMR; sources in builds/gw1202/future/).
 
-### #222 — a broker cold start after a long outage predicts from an expired BRDC set and hints nothing for up to 15 min: the collapse guard cannot see a sky that was empty from the first parse (2026-10-30, live)
+### #222 [quick] — a broker cold start after a long outage predicts from an expired BRDC set and hints nothing for up to 15 min: the collapse guard cannot see a sky that was empty from the first parse (2026-10-30, live)
 **What:** the stack had been down 19 h. The broker started at 16:44:45Z and every chain parsed the cached
 BRDC files at 16:44:47, whose records were all more than 4 h from toe, so `brdc_predict` kept none: `ctx.pred`
 empty, no `narrowed search` line, `n_prn 0` on every chain in `/get_status`, and the aggregator logged "0/N
@@ -316,7 +314,7 @@ before adopting gps_l5's clock (03:41Z) [carried, coord]; 12-17's restart after 
 long-outage cold start; close on either. **Workaround until then:** after an outage longer than ~4 h, restart the broker
 once the `BRDC hourly merge` line has appeared, or wait 15 min.
 
-### #211 — restart ORDER: a broker restart on a cold search throws the model-primary chains onto grating lobes; the rule is scripted, one gate is unbuilt (2026-10-19, measured, self-healing)
+### #211 [quick] — restart ORDER: a broker restart on a cold search throws the model-primary chains onto grating lobes; the rule is scripted, one gate is unbuilt (2026-10-19, measured, self-healing)
 **What:** on 10-19 a broker restart within minutes of an aggregator restart bootstrapped on a cold search, and every
 model-primary chain walked back from grating lobes for half an hour (CHORD_BUGLIST_CLOSED.md). **Rule:** the
 aggregator is the one instance never to cycle beside the broker; restart the broker only once the aggregator's LABEL
@@ -333,7 +331,7 @@ fleet_bringup avoids one.
 **Check:** the 10-19 judge after a broker restart: at T+20 min every model-primary chain has 0 excursions and no lobe
 walk, and 0 CHAIN DIED.
 
-### #220 — the GLONASS chains (glo_l3oc, glo_l2oc, glo_l2of) carry per-satellite / per-signal code offsets against the GPS/Galileo/BeiDou chains, so none can join the tracker-fed joint state (2026-10-28)
+### #220 [offline] — the GLONASS chains (glo_l3oc, glo_l2oc, glo_l2of) carry per-satellite / per-signal code offsets against the GPS/Galileo/BeiDou chains, so none can join the tracker-fed joint state (2026-10-28)
 **What:** all three GLONASS chains are unfed and stay `joint-source: search`.
 - **Chain medians** (m, clock included, isb_obs_ext 10-26 06-13Z): glo_l3oc 4463.48 vs gps_l5 4450.93, so L3OC sits
   ~+12.5 m.
@@ -361,7 +359,7 @@ clamp: at the clamp the chain loses R13, and the term uses half of L2OC's 73-m r
 trims 12-17 10:28-12:41Z: glo_l2oc -0.199, glo_l3oc +0.104 chips. Same class as SVN 807/808/813: root-cause it, no
 constant.
 
-### #204 — fleet-wide window starvation: five storms overnight, the 00:23 rotation stalls the broker, and the runbook's check is gone (2026-10-18)
+### #204 [offline] — fleet-wide window starvation: five storms overnight, the 00:23 rotation stalls the broker, and the runbook's check is gone (2026-10-18)
 **What:** five clusters of FADR BREAK on 8-10 chains within ~2 s, all `silent0` gap 255-263 on every PRN: 03:07:44,
 03:08:20, 03:09:16, 03:26:18, 03:57:30Z; none after 03:58Z (10-17 13-24Z ran 5-85 such clusters per hour, and 00:23-02:4xZ
 today 1-24 per 10 min, so better, not new). In 3 of the 5 every chain first logged "COMB-DLL: no windows yet" /
@@ -384,7 +382,7 @@ delaycompress; cron :23). broker.log grows ~4.2 GB/day, so the 4G maxsize rotate
 runs at normal priority. The gather still exports no /telem_recv recv_dropped counter (12:21Z). 12:23Z: the
 1176/E6/B3I chains spend 1.1-1.4 s of each 2-s pass (max 2.1-2.9 s, 3-10 % overrun), with no capacity gauge or alert.
 
-### #203 residual — gps_l5's search clock solve drops to not-established with 5-7 satellites present (2026-11-21)
+### #203 residual [offline] — gps_l5's search clock solve drops to not-established with 5-7 satellites present (2026-11-21)
 **Open:** gps_l5's search clock solve drops to "not established" with 5-7 satellites present (64 WITHHELD lines 02:41-03:04Z 11-21); why it scatters is unexplained.
 12-17 02:00-12:20Z [live, review A]: "nh hint: search solve not established" in 78 two-minute windows, donor WITHHELD in
 43 minutes per chain (bds_b3i), 17 of them in hour 02; the 12-06/12-12 solve changes (73c090e1a6a, 2d728d540e5) did not
@@ -392,7 +390,7 @@ remove it. The spells also gate NH hint learning (searchhint.py:161). **Next:** 
 each not-established verdict (clockhealth).
 **Closed 11-21:** #191 step 0c COAST `a3bfeabfc`: bds_b3i held 152.26 -> 151.88 over 02:47-03:07Z 11-21, 0 JOINT-CLK refusals (CHORD_BUGLIST_CLOSED.md).
 
-### #201 residual — L2OC still leaves its peak ~4 times in 12 h (2026-12-17)
+### #201 residual [offline] — L2OC still leaves its peak ~4 times in 12 h (2026-12-17)
 **Open:** L2OC still leaves its main peak ~4 times in 12 h (12-17: R06, R08 and R10 twice, each released by the glo_l3oc
 referee and re-armed in 30-38 s). What kicks a settled loop off its peak is open, as are fix (2), the birth test for later
 BOC chains (test the seed at cp and cp +-1 chip, keep the strongest fleet q), and fix (3), holding the integrator while
@@ -400,12 +398,12 @@ the PRN is not present (not built). R10/R13's L3OC carries a ~+40 m term (#220),
 on those two.
 **Closed 12-17:** fixes (1) and (4), `--xband-referee glo_l3oc` (3c9c4df4467) (CHORD_BUGLIST_CLOSED.md).
 
-### #198 residual — a parallel fleet roll takes ~3.3 min to REST and ~6.5 min to frames; the stop/start split is unmeasured (2026-12-17)
+### #198 residual [quick] — a parallel fleet roll takes ~3.3 min to REST and ~6.5 min to frames; the stop/start split is unmeasured (2026-12-17)
 **Open:** cycles roll all eight nodes in parallel: 12-16 regen 20:59:57Z, node_up x8 "up" 21:03:15Z, frames
 21:03:38-21:06:43Z (cycle-20261216w/go.log). Whether a node's ~3.3 min is the stop or the start is unmeasured.
 **Closed 12-17:** the serial ~30 s per node is gone with the parallel roll (CHORD_BUGLIST_CLOSED.md).
 
-### #184 — four finished A/B arms stay in the broker because retiring them moves the replay digests (2026-10-13)
+### #184 [KV] — four finished A/B arms stay in the broker because retiring them moves the replay digests (2026-10-13)
 **What [tree]:** the removal pass retired every finished A/B except the ones whose live arm changes the `broker_equiv`
 digest of the seven recorded replays: `--n2-combiners` (the path-B population), `--seed-bias-source` ema/slow with
 `--seed-bias-alpha`, state_filter's median gauge, and fits' optional `fft_len` precision argument. Each keeps a dead arm
@@ -426,7 +424,7 @@ fresh captures this entry waits for must be recorded with the gather GET order t
 order-tolerant), or the comb-taps arm stays uncovered.
 **KV decides:** retire the four arms and re-bless the digests at the current tree, or keep waiting for fresh replays.
 
-### #216 — the fleet's node list: one list in the manifest, but three scripts and the DTV watcher still type their own, and nothing runs the test (2026-10-25, KV: "fix up hardcoded node lists, make sure we're able to scale up and down quickly")
+### #216 [quick] — the fleet's node list: one list in the manifest, but three scripts and the DTV watcher still type their own, and nothing runs the test (2026-10-25, KV: "fix up hardcoded node lists, make sure we're able to scale up and down quickly")
 **What [tree, live 12-17, reviews A and E]:** the fleet list (`nodes:` in config/gnss_fleet_chord.yaml, derived by
 config/gnss_fleet.py; d586d7bede2, 10-25) is in main and in use: cx47 went off (ffc852e8f0c, 12-15) and back
 (ddf2bd5d8c9, 12-16) with one line each, and gps_l2c/qzss_l2c dll-spacing is `fleet` since b79af0c62b6 (11-24); the
@@ -439,7 +437,7 @@ noticed, and cx47 went out and back this week.
 `test_fleet_hosts.py`.
 **Check:** `test_fleet_hosts.py` passes on main, and something runs it.
 
-### #215 — a mask change still costs a regen and a node restart: a live REST element mask is the one direction left (2026-10-25, KV: "a weirdly large amount of processing")
+### #215 [KV] — a mask change still costs a regen and a node restart: a live REST element mask is the one direction left (2026-10-25, KV: "a weirdly large amount of processing")
 **What [tree, 12-17, review A]:** (a) inputs out for hardware reasons are a mask (config/gnss_bad_inputs.json,
 dd6432e9434), not an epoch, and (b) the positions and the shared ref are keyed by ref_key (pointing + cube_order +
 wiring); both are live (CHORD_BUGLIST_CLOSED.md). The 12-17 RFIA1 change masked inputs 16/80 and opened a new epoch, and
@@ -450,7 +448,7 @@ restart.
 **KV decides:** build (c), or close the entry.
 **Check:** none until (c) is wanted.
 
-### #218 — ⚠️ IMPORTANT: GuoWang: what scales to ~850 satellites above the horizon when 1268.52 MHz has no code? (2026-10-28, KV: "potentially disastrous if they're all broadcasting, we don't have the modes to blank that much sky")
+### #218 [offline] — ⚠️ IMPORTANT: GuoWang: what scales to ~850 satellites above the horizon when 1268.52 MHz has no code? (2026-10-28, KV: "potentially disastrous if they're all broadcasting, we don't have the modes to blank that much sky")
 **What [live, archive 12-12..12-14, review A]:** the emitter is GuoWang (identified 10-27..29, CHORD_BUGLIST_CLOSED.md).
 1202.025 MHz is coded and laned: gw_1202 locked 136 of 163 coded transmitters on 12-12, seeded from the site feed, with
 model lanes for risers (6eacd8ed236); the projected main-lobe residual went from 28-30 to 1.0 Jy (12-14 against
@@ -468,7 +466,7 @@ elements per channel). A known code allows waveform subtraction, which costs no 
 The DIGUI-67 code 1696 is only on the local branch kv/gw1202 96317a9e2. **KV decides:** push kv/gw1202 96317a9e2.
 **Check:** the projected 1261.9-1275.6 MHz level against control as satellites are added (12-13: 4-5 %).
 
-### #190 — the projection's open half: a detector of unknown emitters, and model lanes for catalogued emitters no chain tracks (2026-10-13, KV: "swap over once we get back on sky")
+### #190 [offline] — the projection's open half: a detector of unknown emitters, and model lanes for catalogued emitters no chain tracks (2026-10-13, KV: "swap over once we get back on sky")
 **What [tree, live 12-17, review B]:** GnssN2Project projects lanes, not the N^2's own eigenvectors: lanes since kotekan
 80c5f17ca (10-20), on the GPU since 8d6f7320a (11-27); eigen_channels only feeds null_db (CHORD_BUGLIST_CLOSED.md). Model
 lanes for catalogued emitters are live: kotekan 1923589a3 (lane_model, 12-11) and 63c01cbc7 (per-source gate, 12-12);
@@ -482,7 +480,7 @@ as the standing path for any catalogued emitter no chain tracks. A satellite lea
 369 MHz is outside the stage's 1140-1304.9 MHz (#231 residual).
 **Check:** any judge needs a control other than cx19, which stops being one at cycle-20261217c.
 
-### #191 — close the joint receiver state out: the BeiDou and Galileo levels, gps_l2c's admission, retire the fallbacks (2026-10-14, KV: "work on getting this finished when the sky comes back")
+### #191 [KV, sky] — close the joint receiver state out: the BeiDou and Galileo levels, gps_l2c's admission, retire the fallbacks (2026-10-14, KV: "work on getting this finished when the sky comes back")
 **What [live 12-17, reviews A, B and E]:** TRK_STATE is fed by seven chains (jtrk.py, `joint-trk-feed`; 2186 JTRK gal,
 2184 bds and 729 gps lines on 12-17), and six consume `clk,rate,slew` from it (be0ed1dbdd7, eaf2ebb10b3). The +12 m
 per-signal steps were the 10-24 floating-point modulo in the range model (50fd24b46); steps 0a, 0c, 2 and step 3 on the
@@ -514,7 +512,7 @@ bias state (KV 10-14).
 **Check:** step 1's gate on several daily windows; the standing readback trims per chain median within ±0.05 chips after
 step 3 (met on the six chains, ±0.016).
 
-### #171 — the ALERT files and heartbeats reach no one: publish them to CHORD's Prometheus / Grafana (2026-10-09; #233 merged 12-17, KV 11-20: "Ultimately we should be publishing all the viewer metrics to a prometheus endpoint so it can be scraped and viewed in our larger CHORD grafana setup")
+### #171 [quick] — the ALERT files and heartbeats reach no one: publish them to CHORD's Prometheus / Grafana (2026-10-09; #233 merged 12-17, KV 11-20: "Ultimately we should be publishing all the viewer metrics to a prometheus endpoint so it can be scraped and viewed in our larger CHORD grafana setup")
 **What [live 12-17, reviews A and B]:** three ALERT producers, and nothing reads any of them. (1)
 `fixtures/obs/elem_ref/ALERT` has stood since 12-16: 1202 and l2of have no reference, and the configs still carry
 elem_shared_ref_20261216_ghrecable.json while auto_ref.json is in use (a regen item). (2) cx40 `fleet_health.log` holds
@@ -527,7 +525,7 @@ as /metrics in the Prometheus text format so the site's Grafana scrapes and aler
 ALERT before forwarding.
 **Check:** an ALERT from each producer reaches the site's Grafana.
 
-### #158 residual — the row projection is off since 10-20: re-enable it, or delete elem_proj and REC_PROJ_COST (2026-12-17)
+### #158 residual [KV, cycle] — the row projection is off since 10-20: re-enable it, or delete elem_proj and REC_PROJ_COST (2026-12-17)
 **Open:** the bright-satellite row projection has been off fleet-wide since 10-20 (361ef97a2ba: the assembler slot
 saturated at 96 elements), so REC_PROJ_COST is never set and every obs row reads proj_b -1 (11-23..12-17). joint_sigma is
 still the constant 0.3; the trk feed is gated by the transit veto instead. **KV decides:** re-enable the row projection
@@ -535,7 +533,7 @@ still the constant 0.3; the trk feed is gated by the transit veto instead. **KV 
 **Closed 12-17:** the export (telemetry v8), the dB judge (10-12) and phase 1c (superseded by lanes)
 (CHORD_BUGLIST_CLOSED.md).
 
-### #144 residual — the L5-band chains' transit sky has no LEO, and C58's pointing stops at a cx40 reboot
+### #144 residual [quick] — the L5-band chains' transit sky has no LEO, and C58's pointing stops at a cx40 reboot
 **What [live 12-16/17, review B]:** the GLONASS half is closed (#129). Open: `gw-transits: 1` is set on six chains
 (gal_e5b, bds_b2b, glo_l3oc, gw_1202, bds_b3i, gal_e6); gps_l5, gal_e5a and bds_b2a carry neither it nor CentiSpace (X,
 in band at 1176.45 MHz, within 0.4 deg on 12-11, vetoed only in cs_1176's own sky). C58 (NORAD 40748) is in the broker's
@@ -545,7 +543,7 @@ pass appears in the 12-16/17 logs. Evidence `fixtures/projtest/unk/`.
 **Next:** add CentiSpace (X) and `gw-transits` to the L5-band chains' transit sky, or write down why not. Close the C58
 half at its first `BORESIGHT TRANSIT C58` line once oddsat-pointing has a unit.
 
-### #151 residual — the seeds and the sky still keep two ephemerides
+### #151 residual [KV] — the seeds and the sky still keep two ephemerides
 The reload cadence is fixed (`b2223cc7a`, closed). EPH-REBASE (#101), off on every chain since 10-11 (#125), was
 removed 2026-10-13 with its "no step is computed" half (the census, the shared-store flag and the popped step are at
 `be7d46e8e`); what remains is the two-copies design note:
@@ -557,7 +555,7 @@ removed 2026-10-13 with its "no step is computed" half (the census, the shared-s
   new file it leads the seeds (900-s reload) by up to ~15 min. No symptom recorded. **KV decides:** unify the two
   copies, or close as won't-fix.
 
-### #152 — the joint clock latches chips off the search clock and nothing notices or re-latches it (2026-09-28)
+### #152 [quick] — the joint clock latches chips off the search clock and nothing notices or re-latches it (2026-09-28)
 **Twice now a transit has left the shared joint clock confidently wrong, adopted fleet-wide.** 09-23
 08:00–10:39Z, after E31 at 0.3°: joint − legacy +2.0 chips. 09-28 from 13:09Z, after C13 at 3.0°: −1.8 to −2.4
 chips until C33's pass began at 13:38 (the pass then reshuffled it to −0.7 by 14:03). Both sit inside the
@@ -623,7 +621,7 @@ the search was healthy) found 0 latch minutes in 1507: 12-16 03:27-22:05Z p1/p50
 01:31-12:38Z -0.291/-0.091/+0.013. #260 (12-17 02:52Z) is a known non-latch. **Next:** retarget the detector at the
 `JOINT-CLK[trk]` lines against the search clock, run a week (two days done, 0 alarms), close.
 
-### #155 — dTEC arcs die in transits of 1176-MHz emitters: the fleet ADR holds the arc while the victim band's residual is dark (2026-09-29)
+### #155 [offline] — dTEC arcs die in transits of 1176-MHz emitters: the fleet ADR holds the arc while the victim band's residual is dark (2026-09-29)
 **What:** the tracking lock holds through transits since #142, but dTEC product arcs did not: on 09-29 only 39% of
 E5a × E6 arcs survived a transit (26/67), against 96-99% in quiet windows, and 58% came out SLIPPED (arc key held, level
 displaced). Mechanism, one case (E16 through C39, 09-29 04:24-04:47Z): E5a's C/N0 sat at 6-19 dB-Hz for ~5 min while E6
@@ -649,7 +647,7 @@ command is in the page footer). Page https://claude.ai/artifact/15dmeuuxeESKk2WN
   - A row's `carr_resid_m` is dominated by the ~100-ms record-count stamp (±40 m). Judge a
     band's ADR only at exact grid hops.
 
-### #119 — `--fit-flush-on-reject`: the flushes moved to the transit cone's edges, and the revert trigger is still to be rewritten (2026-09-10; root cause 11-21)
+### #119 [quick] — `--fit-flush-on-reject`: the flushes moved to the transit cone's edges, and the revert trigger is still to be rewritten (2026-09-10; root cause 11-21)
 **What [live 12-17, review B]:** the root cause was in-band boresight transits leaking into the other PRNs' searches,
 and the in-cone fix (3c56ba37036) is live (CHORD_BUGLIST_CLOSED.md): 0 in-cone flushes on 12-17, and G13 cost 36 flushes
 against ~410 per pass before. But 91 of the 186 flushes on 12-17 (all gps_l5, ~17/h) fell just outside the 5-deg cone
@@ -662,7 +660,7 @@ the rejected rates are physically impossible.
 out-of-cone flushes only; read the 02:52Z cluster's dumps.
 **Check:** the flushes per transit just outside the cone (12-17: G13 36, G32 32) on the next full-sky day.
 
-### #120 — the stack's boot path on cx40: untested across a reboot, and two units would not come back (2026-10-11; moved to cx40 12-15)
+### #120 [quick, external] — the stack's boot path on cx40: untested across a reboot, and two units would not come back (2026-10-11; moved to cx40 12-15)
 **What [live 12-17, reviews B and E]:** the stack runs on cx40 since 12-15 17:34Z as user units (`ConditionHost=|cx40`,
 `Linger=yes`; gnss-stack.target and gnss-cubevm.target enabled, WantedBy default.target). cx40 has not rebooted since
 the move (up since 12-11 21:04Z), and the target-stop propagation is untested there (the 12-15 cut-over stopped units by
@@ -679,7 +677,7 @@ dir; gnss-sky's unit is in no repo. The obs writers show NRestarts 3 each from t
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
-### #263 — SVN 49 is not lit through the mirror: the mirror lane follows the brightest satellite, and the model lane cannot be re-learned while it is projected (2026-12-16, thinking)
+### #263 [offline] — SVN 49 is not lit through the mirror: the mirror lane follows the brightest satellite, and the model lane cannot be re-learned while it is projected (2026-12-16, thinking)
 **What [archive + cx51 canary 12-16; memory chord-svn49-mirror-pickup-20261216]:** the mirror path works end to end on
 G31 (overlap^2 0.94-0.99 with its native L2 lanes; 12.1 sigma at 14:26Z) after two fixes: the node packed
 conj(template) (kotekan kv/mirror-svn49 3d4b60aa3, live switch set_template_conj), and CHORD's raw channel sample sits
@@ -691,7 +689,7 @@ a cold start is right without a POST; a re-learn pass with the SVN 49 model off 
 --mirror-prn-alias exist only locally.
 **Check:** the pinned slot's mirror lane points at SVN 49 above the alias level on a pass.
 
-### #254 — a bring-up still needs a re-pin restart of all eight nodes, and four bands' shared models never agree (2026-12-17, coord)
+### #254 [offline] — a bring-up still needs a re-pin restart of all eight nodes, and four bands' shared models never agree (2026-12-17, coord)
 **What [tree + live 12-17]:** fleet_health's pin check (R < 0.95 on a band with >= 4 warm instances = "a model pinned on
 noise"; its docstring: "only a node restart re-pins it") drives fleet_bringup's step 7, which restarts every node.
 12-17: the first judge (01:37:22Z) flagged bds_b1i, bds_b3i, glo_l2oc, glo_l2of, gw_1202, sbas_l1; the re-pin at
@@ -703,7 +701,7 @@ on every judge since 12-12: sbas_l1 (0.79-0.96), gw_1202, glo_l2of (GPU-1 halves
 a model pinned apart from one still converging; the four habitual bands.
 **Check:** a bring-up with no re-pin restart reaches R >= 0.95 on every non-habitual band within 30 min.
 
-### #249 — a GNSS satellite's lane is applied with geometry 0.2-0.55 s old: the steering table is rebuilt only per 3.5 mm of path error, and MEO lanes are not turned to the frame's time (2026-12-01, KV: "Let's file the MEO geometric corrections as a bug in the buglist -- they're far subdominant right now")
+### #249 [offline] — a GNSS satellite's lane is applied with geometry 0.2-0.55 s old: the steering table is rebuilt only per 3.5 mm of path error, and MEO lanes are not turned to the frame's time (2026-12-01, KV: "Let's file the MEO geometric corrections as a bug in the buglist -- they're far subdominant right now")
 **What [live, cx43 GPU 0, 12-01 14:15Z; `~/gnss/fixtures/l5_floor_1201/README.md`, `lane_sf.py`, `gate_lag.py`]:** the
 lane path has no transport delay to speak of: the 10.5 ms records and the N2 frames both run about 0.55 s behind the wall
 clock and reach `GnssN2Project` in step. The lateness is in the geometry the lane carries:
@@ -729,25 +727,20 @@ gate is now whether the lanes' own leak limits, which is #243. A third age term,
 12-08) are evaluated a sixth of the channels per frame, and slow movers are not turned. Check with `lane_sf.py` on a
 `get_lanes` poll: the raw change of a strong lane at 1 s lag should fall from 0.24-0.66% to the re-steered 0.13-0.43%.
 
-### #246 residual — the fleet-wide instrumental phase turns on only with the start's steps and pol_step (2026-12-17)
+### #246 residual [KV] — the fleet-wide instrumental phase turns on only with the start's steps and pol_step (2026-12-17)
 **Open:** the table turns on only with the start's sample steps and pol_step, and it has been off since the 12-17 01:14Z
 F-engine start (inst_phase_knots 0 on cx43, 13:00Z): #251. 1.35 ns rms per input is left unexplained (review C1).
 **Closed 12-17:** the mechanism, one process-wide phase per element and channel (68b387067, 8fa418881, 670a4fa16,
 603125712) (CHORD_BUGLIST_CLOSED.md).
 
-### #234 residual — a chain with more live PRNs than telem rows drops rows (2026-12-17)
+### #234 residual [quick] — a chain with more live PRNs than telem rows drops rows (2026-12-17)
 **Open:** a chain whose live PRNs exceed its telem rows drops rows: gps_l5 (32 PRNs, 14 rows) did for ~20 min at the
 12-17 01:17Z boot (every node's gnss0/gnss1 gps_l5_telem_pack "more live PRNs than the 14 wire rows ... DROPPING PRN 29
 onwards" through window 1401+; none after the 01:40Z restart; cause not read). Fix: the generator refuses it (gps_l5
 32/14, glo_l2of/l2p 25/14, gps_l1ca and gal 32/20), or the boot despreads no more PRNs than rows.
 **Closed 12-17:** gw_1202, telem-rows 24 (26d4927c0fc) (CHORD_BUGLIST_CLOSED.md).
 
-### #232 residual — CM+CL combined is not built (2026-12-17)
-**Open:** gps_l2c and qzss_l2c track CL; CM is no longer tracked, and CM+CL combined (+3 dB, CM's CNAV) is not built.
-**KV decides:** is a CM+CL combination wanted?
-**Closed 12-17:** CL fleet-wide since 12-06 04:17Z (cb48ad9a99d; QZSS ae1d822871f) (CHORD_BUGLIST_CLOSED.md).
-
-### #228 — gw_1202 lanes are held for up to elem_dir_hold_s = 1500 s, a GNSS-sized hold on LEO satellites: held GuoWang lanes fill the lane budget (2026-11-06, KV: "hold off on the lane hold fix, please file as a todo")
+### #228 [KV] — gw_1202 lanes are held for up to elem_dir_hold_s = 1500 s, a GNSS-sized hold on LEO satellites: held GuoWang lanes fill the lane budget (2026-11-06, KV: "hold off on the lane hold fix, please file as a todo")
 **What:** a slot whose row falls below elem_dir_coh_min keeps publishing its last coherent direction, steered with
 the current geometry, for elem_dir_hold_s (GnssGpuRecordAssemble). The value is 1500 s on every assembler. That
 suits a MEO satellite whose bright pass takes the tracker's lock; a GuoWang satellite crosses the beam in seconds
@@ -764,13 +757,13 @@ k_lanes_max is 72 (was 40). Since 01:40Z held lanes are 20-26 % of gw_1202's lan
 hold_expired 0 (a pass ends before 1500 s), hold_refused 10-16 M. Whether held GW lanes cost depth is still unmeasured.
 **KV decides:** a per-chain hold for gw_1202 in seconds, or close as covered by the agree gate.
 
-### #225 residual — re-read cx19's projection load once it projects (2026-12-17)
+### #225 residual [cycle] — re-read cx19's projection load once it projects (2026-12-17)
 **Open:** re-read cx19's frame_ms and projection cores after cycle-20261217c (9cce147e338 drops its
 `n2-project: "off"`, so it takes the common GPU path).
 **Closed 12-17:** OpenMP workers (14face496, c01ad0c76) and the GPU projection (8d6f7320a): frame_ms 21.5-23.5 of
 41.9 ms on 7 nodes (CHORD_BUGLIST_CLOSED.md).
 
-### #217 — the assemblers' transit freeze holds every PRN's inter-pol weights for 400-600 s per transit and leaves no trace (2026-10-26; raised 12-17)
+### #217 [KV, cycle] — the assemblers' transit freeze holds every PRN's inter-pol weights for 400-600 s per transit and leaves no trace (2026-10-26; raised 12-17)
 **What [live 12-17, review C1; carried, dtv]:** `GnssGpuRecordAssemble::shared_frozen()` and `gnss::formation_frozen()`
 hold the element model through a boresight transit on the broker's `_bore` post. REST /get_elem_cal exports
 shared_frozen, form_frozen and bore_sep_deg (422ea1bf8, 11ab0ee25), but only at poll time: there is no gauge (cx43
@@ -784,7 +777,7 @@ branch.
 **KV decides:** build the node fix, or not.
 **Check:** the gauge reads 1 through the next boresight transit, and the INFO lines bracket it.
 
-### #187 — clean-up that waits on the new binaries and the restarted broker (2026-10-13; moved here 12-17: node work)
+### #187 [cycle] — clean-up that waits on the new binaries and the restarted broker (2026-10-13; moved here 12-17: node work)
 **What [tree]:** (a) the generator still emits keys the C++ now reads only to refuse other values (cudaGnssInject
 `conjugate`, `phi_fp16`, `despread_max_chips`, `despread_chips_centered`, `trim_endpoint`; cudaCorrelatorDual
 `gnss_freq_map`, `gnss_synth_compact`, `rfi_all_pass`), so a regenerated config still starts on d30be5f66; (b) the
@@ -798,29 +791,7 @@ comment at gnssRecordChain.cpp:1828 in the same change. Check after each step: `
 
 The entries below came from the 10-12 comment review and are unconfirmed or dormant.
 
-### #181 — the replica bank applies no shared overlay for B2I, L3OC_D and L2OC_P (2026-10-12, dormant)
-**What [tree]:** the shared-overlay ladder in the `ChannelizedReplicaBank` constructor omits `BDS_B2I`, `GLO_L3OC_D`
-and `GLO_L2OC_P` (GLO_L3OC_P is in it since b4ab492da, 10-17; checked at a37cf16ae, review C1), although each has
-`secondary_length > 0`; `channels()` / `hoprate_stream` apply no overlay for them
-and the NH search reports "no secondary code". No live chain uses them. Only `BDS_B2I` (`B2I_NH20`) and `GLO_L3OC_D`
-(`L3OC_BC5`) keep a shared `gnssOverlay` registry row; the pilots' rows (`L3OC_NH10`, `L2OC_OC2`) were removed
-2026-10-13, though their arrays stay in the code generators.
-**Fix:** add them to the ladder (for B2I and L3OC_D the shared overlay can come from the registry). Check: a replica
-test with `nh_phase >= 0`. (10-18: the CHORD chains sidestep it, as glo_l3oc tracks `GLO_L3OC_P_NH` and glo_l2oc
-`GLO_L2OC_P_OC`, the overlays baked in; the ladder matters only to a search on the bare descriptors.) No CHORD or
-standalone chain uses the three bare descriptors.
-**KV decides:** fix (three ladder rows and a replica test), or close as won't-fix while nothing uses them.
-
-### #182 — the combiner's overlay + navwipe path wipes suffix rungs at the full window's overlay phase (2026-10-12, dormant)
-**What [tree]:** `gnssCombinerChain.cpp:840-940` (moved 11-19, e4da83b07; the `!_secondary.empty() && _navwipe_bit_records > 0` branch) passes the
-full window's `best_ph` to `overlay_apply` for every rung, but `overlay_apply` counts the chip index from the first record
-of the window it is given; a suffix rung starting d records later needs `best_ph + d` (the navwipe pin beside it is
-shifted). No live config sets `secondary_overlay` or `navwipe_bit_records`, so the path does not run.
-**Fix:** shift the phase by the rung's record offset, as `pin_here` does. 12-17: still dormant, no config sets
-`secondary_overlay` (review C1).
-**KV decides:** fix it, or delete the dormant path (won't-fix).
-
-### #156 — `get_chord_metadata()` reads an object's `parent_pool` while `deepCopy` can be assigning it (object-content race; found 2026-09-30)
+### #156 [cycle] — `get_chord_metadata()` reads an object's `parent_pool` while `deepCopy` can be assigning it (object-content race; found 2026-09-30)
 - **What:** `chordMetadata::deepCopy` does `*this = *chord_other` under both objects' locks, and that assigns the weak_ptr
   `parent_pool` (chordMetadata.cpp:157-174 at a37cf16ae). `get_chord_metadata()` and `metadata_is_chord` read
   `mc->parent_pool.lock()` with no lock (chordMetadata.cpp:661, 669, 678, 691).
@@ -837,7 +808,7 @@ shifted). No live config sets `secondary_overlay` or `navwipe_bit_records`, so t
 - **Check:** the #1714 frame-cycle test with B observed through get_chord_metadata() (the template in the TSan review
   avoided exactly this), run under TSan (cf06:/var/tmp/kvand-tsan-review, `setarch -R`).
 
-### #145 residual — ElemCal keeps only the last element with rho² > 0.99
+### #145 residual [offline] — ElemCal keeps only the last element with rho² > 0.99
 The reference-weight defect is fixed (`978561481`, closed). Left from the same review [tree, a37cf16ae, review C1]: of
 the elements with rho² > 0.99 the last is kept at the median weight of the solved elements and the others get 0
 (gnssElemCal.hpp:244-288); the weights are all zero only when every gated element exceeds 0.99. Unmeasured. The likely
@@ -849,7 +820,7 @@ PRN.
 
 ## Open — bench or offline, no deployment at all
 
-### #265 — the TEC receiver constant stepped from -15 to about -21 TECU between 12-05 and 12-12 (2026-12-14, thinking; TEC parked by KV)
+### #265 [parked] — the TEC receiver constant stepped from -15 to about -21 TECU between 12-05 and 12-12 (2026-12-14, thinking; TEC parked by KV)
 **What [archive; memory chord-tec-night-20261214]:** K was -15.0 ± 1 TECU on 12-03..05 and -22.3/-21.2/-20.8 on
 12-12..14 (rx E1-E5a +2.6 ns). Galileo 1-s noise is also up ~20% since 12-10 (0.015 -> 0.019). Nights 12-06..12-11 are
 not run yet.
@@ -857,7 +828,7 @@ not run yet.
 then match it against that week's cycles and site work.
 **Check:** the step dated to one change.
 
-### #259 — the E6 projected residual is up 33% on every node since the 12-17 F-engine start, and cx19's control 4x since the 12-16 start, neither explained (2026-12-17, thinking)
+### #259 [offline] — the E6 projected residual is up 33% on every node since the 12-17 F-engine start, and cx19's control 4x since the 12-16 start, neither explained (2026-12-17, thinking)
 **What [archive, matched sidereal pairs; cf06 /var/tmp/kvand-deproj/figs_1217n; memory chord-l5-wide-blips-20261216]:**
 projected, 12-16 -> 12-17: E6 1276-1295 MHz 0.77 -> 1.02 Jy, all 7 nodes alike; L5, skirt, GW 1199-1206, E5b, L2, B3I
 within ±13%. cx19's control has read ~4x higher across the whole band since 12-16 (reference floor 1.25x), the same on
@@ -867,7 +838,7 @@ pickup): a ~2 Jy bump at 1284 MHz on both node groups, not GuoWang, unexplained.
 or the cal_1216 scale. The control comparison ends with cycle-20261217c; a gain change would still touch every node.
 **Check:** E6 back near 0.77 Jy once #251's table is live; the 12-16 start's F-engine gain table against 12-15's.
 
-### #258 — the projector leaks a bright satellite's own response while its tracker has lost prompt lock: the sidereal "L5 blips" (2026-12-17, KV: "could these be dropped locks?")
+### #258 [sky] — the projector leaks a bright satellite's own response while its tracker has lost prompt lock: the sidereal "L5 blips" (2026-12-17, KV: "could these be dropped locks?")
 **What [archive + live 12-17; memory chord-l5-wide-blips-20261216; fixtures/l5blip_mf/]:** the predicted blip at
 02:26:55Z (cx43, 6 projected L5 channels) imaged as GPS 25: 0.605 at its direction against 0.534 for the best alias in
 a ±6 deg grid, and a median of 0.007 for the other 31 satellites. GPS 25 lost prompt lock at 02:26:44/54Z (C/N0 22.8).
@@ -881,7 +852,7 @@ lock at that spot every sidereal day (the pol-null hypothesis).
 **Check:** the next predicted chain member images nothing above the alias level. (Review B suggested #190; it is a
 separate mechanism with its own test.)
 
-### #247 — G31 near the horizon keeps 12-31% of its L2 power in the projected channels (2026-11-26, KV: "I'm a little worried about that G31 remnant, we should be tracking it still ... Let's add a buglist entry and dig into it after the delay rework.")
+### #247 [sky] — G31 near the horizon keeps 12-31% of its L2 power in the projected channels (2026-11-26, KV: "I'm a little worried about that G31 remnant, we should be tracking it still ... Let's add a buglist entry and dig into it after the delay rework.")
 **What [archive, 11-26 05-07Z, `fixtures/deproj_1125/sat_fit.py` + `l2_who.py`]:** power per input toward G31 (IIR-M,
 has L2C; el 5-14), projected / control: 1227.93 MHz (where gps_l2c measures) 0.0006 / 0.0052 = 12%; 1226.17 MHz 0.0009 /
 0.0029 = 31%; 1229.30 MHz 0.0006 / 0.0030 = 21%. The GPS L2C satellites as a whole keep 0.26% at 1227.93 and
@@ -900,14 +871,14 @@ and cx19 stops being the control at cycle-20261217c; after it no live channel is
 **KV decides:** re-measure G31 while cx19 is still unprojected (before cycle-20261217c), or accept a method with no
 control (sat_fit projected against model).
 
-### #245 residual — the J09 check was never run (2026-12-17)
+### #245 residual [offline] — the J09 check was never run (2026-12-17)
 **Open:** run `fixtures/qzss_l6/l6_track.py` on one night's projected 1277.9/1279.3 MHz channels (cx43): the static J09
 mode should fall to the second mode's level (0.0016 per input offline). L6 feed holes: #262.
 **Closed 12-17:** the qzss_l6d/qzss_l6e chains on the site's CSK symbols; J09 = PRN 201/211, native lane 201 at coh 0.86
 on cx43 (CHORD_BUGLIST_CLOSED.md).
 
 
-### #243 — the node's lane projection leaves ~8x the imprint of an ideal MEO projector in the fully laned stretch (2026-11-24, KV: "I would like to dig into the 8x expectations, but let's file that a buglist item and we'll come back to it")
+### #243 [offline] — the node's lane projection leaves ~8x the imprint of an ideal MEO projector in the fully laned stretch (2026-11-24, KV: "I would like to dig into the 8x expectations, but let's file that a buglist item and we'll come back to it")
 **What [archive, 11-20 N2]:** in 1212.3-1218 MHz the beam statistic's negative eigen-part (the unrecorded projector's
 hole) reads 617 on the node against 98 for 24 ideal moving MEO lanes; per bin the node has 11-15 modes below 0.1 and
 another 14 between 0.1 and 0.5, against 18 and 6 ideal. Same on all 14 comb phases. Write-up:
@@ -923,7 +894,7 @@ record recovers it: Tau A through cx43's projmean records, main-lobe response me
 level. The 11-20 numbers above predate the noise model (12-01), the GPU projector (11-27), k 72 and in-channel lanes
 (12-04): re-measure on current data before digging into why 11-15 modes per bin are part-deep.
 
-### #237 — the array-mean beam's own phase and amplitude from fast GuoWang crossings: think it through once the GW birds track well (2026-11-22, KV: "we should keep this option in mind, maybe add a todo to think it through carefully once the GW birds track well")
+### #237 [sky] — the array-mean beam's own phase and amplitude from fast GuoWang crossings: think it through once the GW birds track well (2026-11-22, KV: "we should keep this option in mind, maybe add a todo to think it through carefully once the GW birds track well")
 **What:** the complex beam maps (`~/gnss/fixtures/beamjones_1121/`, 11-21) give every feed over the coherent array
 mean, g_e(u)/Ḡ(u), per channel, X and Y. Ḡ(u) itself (pieces 2 and 3: magnitude and the phase every feed shares) cancels in
 every product, and along a MEO pass its phase is degenerate with the carrier (range, clocks, ionosphere), which drift on the
@@ -941,7 +912,7 @@ several constellations can fill one map.
 **Next:** once the LEO walk is understood, see what is recorded at <= 1 s; on a few main-lobe passes remove a smooth
 trend and check that crossing passes agree in shared cells (the beam is fixed on the sky, clock noise is not).
 
-### #223 — GDV map, after a few days' soak: the day/night amplitude, direct surface evaluation (2026-10-30, KV: "file the GDV questions as todo for once we've soaked a few days")
+### #223 [sky] — GDV map, after a few days' soak: the day/night amplitude, direct surface evaluation (2026-10-30, KV: "file the GDV questions as todo for once we've soaked a few days")
 Live since 10-30 17:41Z: config/gdvmap_taua_20261030.json, a per-band penalised (az, el) surface fitted on 66 h
 (builds/gdv_refit_1030/out/RESULTS.md), sampled into the broker's cells and read by the 2-deg kernel lookup. Open:
 - **Diurnal amplitude.** The north-low excess is x0.5-0.9 of the all-hours map from 20 to 06 h local mean solar time
@@ -956,7 +927,7 @@ Live since 10-30 17:41Z: config/gdvmap_taua_20261030.json, a per-band penalised 
   (E5b, B2a, B2b) against evaluating the surface; a node-grid format with bilinear lookup would remove it.
 - Standing level differences the map does not touch: Galileo E5 vs E6 ~+1.4 m; per-satellite B2a/B2b offsets.
 
-### #224 — Tau A beam, after a few days' soak: per-satellite levels, the east-west core, residual compression (2026-10-30, KV: "file the beam questions as todo for once we've soaked a few days")
+### #224 [sky] — Tau A beam, after a few days' soak: per-satellite levels, the east-west core, residual compression (2026-10-30, KV: "file the beam questions as todo for once we've soaked a few days")
 State: builds/beam_taua_1029/out/RESULTS.md (final, unbinned, envelope, night2night). The builder now subtracts the
 5-min pedestal and divides by its low envelope (5bb428fb2), keeps the closest satellite's rows in a vetoed minute
 (--veto-keep-own) and places each l0 row at its own time (27a47a23e). Open:
@@ -973,7 +944,7 @@ State: builds/beam_taua_1029/out/RESULTS.md (final, unbinned, envelope, night2ni
 - **The element set changed:** the 12-15 G/H recabling and the 12-17 C01 -> RFIA1 change both change the element set the
   beam is built from.
 
-### #221 — the beam-cube level still varies 0.6-2 dB over a day, and a single night's skirt repeats only to ~1-1.4 dB: origin unknown (2026-10-30, KV: "figure out the origin of the residual variation in the level")
+### #221 [sky] — the beam-cube level still varies 0.6-2 dB over a day, and a single night's skirt repeats only to ~1-1.4 dB: origin unknown (2026-10-30, KV: "figure out the origin of the residual variation in the level")
 Since 5bb428fb2 a master divides each sample by the low envelope of its pedestal (10th percentile of the 5-min
 pedestal over +-2 h) instead of the 5-min pedestal, which carries every satellite near the beam (0.7-1.4 dB between
 quiet bins 10-20 min apart, 6-9 dB over 10-29, x3-10 in a boresight transit). What is left and not explained:
@@ -989,14 +960,14 @@ quiet bins 10-20 min apart, 6-9 dB over 10-29, x3-10 in a boresight transit). Wh
 Analysis and products: builds/beam_taua_1029/out/{envelope,night2night,early_oct}/ and RESULTS.md; scripts
 scratch_kv/cubefix/pedestal_variability.py, pedestal_lowenv.py.
 
-### #192 residual — refine_peak_cuda takes no nh_phase (2026-11-21)
+### #192 residual [offline] — refine_peak_cuda takes no nh_phase (2026-11-21)
 **Open:** `refine_peak_cuda` takes no nh_phase (gnssSeedTransport.hpp; the CPU refine_peak does). 12-17 [tree,
 a37cf16ae, review C2]: the gap is live on every aggregator search (all seven use use_cuda_acquire), including
-GPS_L5_Q, GAL_E5A_Q and BDS_B2A_P with nh_search; the code now documents it. **KV decides:** fix it (pass best_nh), or
-measure the refine bias and close as won't-fix.
+GPS_L5_Q, GAL_E5A_Q and BDS_B2A_P with nh_search; the code now documents it. **KV 12-17:** measure the refine bias first (CPU
+refine_peak with nh_phase against refine_peak_cuda on the same captures); fix it only if the bias matters.
 **Closed 11-21:** `fe24af48b` (43 decisions), `13036dea8` (re-bless), `0aa92696c` (fixtures retired), `273f3cb16` (gather F1/F2); item (g) gone (CHORD_BUGLIST_CLOSED.md).
 
-### #157 — `test_buffer_peek` fails its `peeks_won > 0` check under ThreadSanitizer (flaky under slowdown; found 2026-09-30)
+### #157 [offline] — `test_buffer_peek` fails its `peeks_won > 0` check under ThreadSanitizer (flaky under slowdown; found 2026-09-30)
 - **What:** under TSan's slowdown the worker thread wins every iteration, so `BOOST_CHECK(peeks_won > 0)`
   (tests/boost/test_buffer_peek.cpp:428, and the similar check at :524, at a37cf16ae) fails. It failed 6/11 runs on #1714's commit and
   5/11 on develop. It passes without TSan, and TSan reports no race.
@@ -1005,13 +976,13 @@ measure the refine bias and close as won't-fix.
 - **Fix:** make the contention deterministic (a barrier so the peek goes first at least once), or check "not vacuous" some
   other way. Upstream test code.
 
-### #56 residual — the 09-10/09-11 bursts were never checked against GuoWang passes (2026-11-21)
+### #56 residual [offline] — the 09-10/09-11 bursts were never checked against GuoWang passes (2026-11-21)
 **Open:** the 09-10/09-11 burst times (18:26, 19:13Z ...) were never checked against GuoWang TLE passes; one guowang_passes run settles it.
 **Closed 11-21:** superseded by #218: 37 of 43 10-26 bursts on DIGUI tracks, the N^2 stripes at 1194-1208/1250-1285 MHz on GuoWang passes (CHORD_BUGLIST_CLOSED.md).
-**KV decides:** one guowang_passes run with September elements (the orbit archive starts 12-09, so they need a
-historical source), or drop the line.
+**KV 12-17:** run the check, then close. September elements need a historical source (the orbit archive starts
+12-09).
 
-### #97 residual — the source defect fires at its original rate
+### #97 residual [offline] — the source defect fires at its original rate
 **[live]** 44 `SOURCE PERIOD DISAGREES` in 57 minutes (~46/h, against the pre-fix 37–49/h), at
 snr 531 with a 0.0-chip within-period residual — so the search's period label is wrong on strong,
 clean detections. The command side is fixed (the label is now a fleet consensus, so no single
@@ -1024,7 +995,7 @@ searches.
 
 ## Open — blocked upstream
 
-### #236 — IRIG-B couples into the F-engine sample clock: a 10 Hz timing pattern common to every satellite caps record coherence at ~0.946 (2026-11-21, paper item 5; cause 12-13)
+### #236 [external] — IRIG-B couples into the F-engine sample clock: a 10 Hz timing pattern common to every satellite caps record coherence at ~0.946 (2026-11-21, paper item 5; cause 12-13)
 **What [live 11-21; cause 12-13, dtv and thinking, review C2]:** in a 120-s capture of the gather's :11061 records (11-21,
 `~/gnss/fixtures/record_phase_1121/`, gnss_paper `86c957b`) the per-record prompt phase carries a 10.0 Hz pattern locked
 to F-engine time modulo 100 ms, 0.76 rad peak-to-peak, identical on every satellite; |r_1| saturates at 0.946. The cause
@@ -1037,7 +1008,7 @@ chord-beammaps-dtv-20261210). It scales with f_c: a timing term. Mitigation: gns
 **KV decides:** put the IRIG-B root fix on kv-agenda.md (it is not there now).
 **Check:** once the coupling is fixed, the 10 Hz pattern is gone from a record capture; then remove fadr-irig.
 
-### #165 — recv1's ConfigTracker exits whenever an X-engine reconnects with a different config or binary, so every node cycle restarts recv1 (2026-10-10; widened 2026-11-21)
+### #165 [external] — recv1's ConfigTracker exits whenever an X-engine reconnects with a different config or binary, so every node cycle restarts recv1 (2026-10-10; widened 2026-11-21)
 **What [live 10-10/11]:** `ConfigInfo` carries the sender's version, commit and cmake settings; when a node
 reconnects on a new binary the receiver FATALs on the mismatch, so every binary rollout costs recv1 a restart and
 about a minute of N² gap — and every recv1 restart is a #164 exposure.
@@ -1058,7 +1029,7 @@ recv1. The acq dirs acq_20261216_210806 and acq_20261217_013049 were moved to
 
 ## Open — measured, real, and nobody's lever
 
-### #255 — CHORD's sample clock lurches against GPS: 53 episodes on the night of 12-13/14, the same class as #147 but 5-15x smaller (2026-12-14, KV: "very concerning... nail down in the hardware asap")
+### #255 [external] — CHORD's sample clock lurches against GPS: 53 episodes on the night of 12-13/14, the same class as #147 but 5-15x smaller (2026-12-14, KV: "very concerning... nail down in the hardware asap")
 **What [archive, dtv 12-13 19:34 -> 12-14 15:08Z; memory chord-dtv-pickup-20261214, chord-beammaps-dtv-20261210]:** 53
 episodes in 19.6 h (9.6% of minutes), the largest 32 ns in 7 min (07:39Z); also seen 12-12. The lurches are common to
 every MEO satellite with code 0.94-1.04 x carrier (corr 0.999): the sampling time moves; a timestamp label error would
@@ -1080,7 +1051,7 @@ cancels most).
 **KV decides:** put the IRIG-B root fix (#236) on kv-agenda.md; this entry stays "accept for now" (KV 12-16).
 **Check:** a night with 0 episodes at the standalone's threshold.
 
-### #169 residual — trim EXPIRED with no /set_trim on every node (2026-11-21)
+### #169 residual [quick] — trim EXPIRED with no /set_trim on every node (2026-11-21)
 **Open:** trim EXPIRED with no /set_trim: cx43 1587, cx27 1277 in ~25 h (gw_1202 the largest share); satellites setting, or still the #169 symptom?.
 12-17 [live, review C2]: cx43 5139, cx27 4985 in ~11.5 h since 01:41:22Z, with the control plane clean (1-2 single
 fpga_monitor/restClient misses). It is not the #169 symptom: the top PRNs are latitude-gated silent gw_1202 codes (1243,
@@ -1090,6 +1061,8 @@ cannot be timed against broker posts. **Next:** check that the broker withholds 
 **Closed 11-21:** 0 FPGA-controller, socket, rx-ring or corrupt lines on cx43/cx27 since 11-20 01:55Z (CHORD_BUGLIST_CLOSED.md).
 
 ### Smaller, still true
+- **The kept beam-dump stage** (cudaGnssBeamDump, gated, beam_ref_input 100; KV 12-17: keep it as a diagnostic, #241
+  closed): its weights have a free phase origin per channel (#239), so any reuse must re-reference offline (rawref_1118).
 - **Atmosphere applied twice in the resurvey tools** (gx10, 2026-11-21; narrowed 12-17, review C2): gnss_resurvey.py
   still subtracts Saastamoinen by default (unless --no-tropo) while the broker's model carries it; gnss_resid_vs_el.py
   defaults to `--atmos none` (safe), but its help says it adds the model back while the code subtracts, and under

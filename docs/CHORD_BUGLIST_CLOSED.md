@@ -14,7 +14,7 @@ the live fleet). Added since: #54, #65, #93/GAP 3, #111, #116, #117, #118, #128.
 **2026-12-17 pass** (kv/chord-gnss `a5481bd3a`, gnss-broker `2c701c79200`; `~/gnss/builds/buglist_review_20261217/SUMMARY.md`):
 #158, #195, #198, #201, #205, #219, #225, #231, #232, #234, #245, #246, #248; parts of #119, #120, #144 residual, #155,
 #190, #191, #211, #215, #216, #223, #241; moot #226 residual, #227 residual, #233, #238, #239, #240, the R09 probe line;
-#218's identification under "Answered by measurement".
+#218's identification under "Answered by measurement". After the pass (KV 12-17): #241; won't fix #181, #182, #232 residual.
 
 ⚠️ **Three of those closed on a MEASUREMENT rather than a fix**, and their write-ups below carry
 the sensitivity as well as the result — #93 in particular is a *null*, and a null is only worth
@@ -27,6 +27,7 @@ that goes with it.
 
 | # | what it was | closed by | check |
 |---|---|---|---|
+| #241 | the site's GuoWang beam-dump capture (scheduler, arm cron, catch-up) outlived the standalone system that replaced it | scheduler stopped 11-23; catch-up finished 11-24 (1438 GB, 107/108 windows, node raw deleted); KV 12-17: keep the gated cudaGnssBeamDump stage as a diagnostic | /tmp/gnss/beamdump empty on cx19 and cx43 (12-17); the stage's phase-origin caveat is under "Smaller, still true" |
 | #244 | our node configs rendered the stock template without production's vars (dtv.j2's detect-only bundle), so choco's /dtv_mask_enabled push stopped every node (crash loop 2026-11-25 02:09-02:13Z) | `cb4bc90a8` (choco_vars.py: render with choco's vars.yaml; bundle pathfinder-run1-day1-ef14658c), nodes restarted 03:27-03:35Z | all 8 in choco development; a POST of /dtv_mask_enabled true on each logs "DTV mask on", NRestarts 0. Never `choco maint off` our nodes (it returns them to nodes.yaml's normal and choco kills our kotekan): use `choco mode development` |
 | #122 | the readback carried a chain-common offset on the non-primary bands | `50fd24b46` (#191 0b, frame-0 GPST modulo the exact code period) | 11-21 median readback trims b2b -0.04, b3i -0.005, e6 +0.003, e5a -0.017, e5b -0.009, inside #191's +-0.05 |
 | #126 | the F-engine axis was drift-free but ~217 ms stale, usable only for labels | #208 `9f9808c7c` (ephemeris at the hop-axis epoch; `dr-fengine-axis: 1`) | the dead-reckon ephemeris runs on the F-engine axis since 10-19 |
@@ -161,6 +162,9 @@ that goes with it.
 
 | # | the premise | what killed it |
 |---|---|---|
+| #181 | the replica bank applied no shared overlay for B2I, L3OC_D and L2OC_P | KV 12-17: won't fix; no CHORD or standalone chain uses the three bare descriptors (glo_l3oc and glo_l2oc track the overlay-baked GLO_L3OC_P_NH / GLO_L2OC_P_OC) |
+| #182 | the combiner's overlay + navwipe path wiped suffix rungs at the full window's overlay phase | KV 12-17: won't fix; no config sets secondary_overlay or navwipe_bit_records, so the path does not run |
+| #232 residual | CM+CL combined (+3 dB) was not built | KV 12-17: not wanted; gps_l2c and qzss_l2c track CL only since `cb48ad9a99d` / `ae1d822871f` |
 | #94 | the shared-parameter estimators: 1 of 6 sites done | 11-21 stale sweep: S1/S2 done, S3 gone (`529232899`), S1's rest is #191 step 3; folded into #191 |
 | #106 | the establishment excursion and its never-built pre-clamp instrument | 11-21 stale sweep: the excursion is #211's restart transient; the instrument could not size it (the disc saturates); folded into #211 |
 | #185 | the #98 relative integrity veto (600 s baseline) never ran: `_FROZEN` pinned its baseline to 0, and the dead arm was removed 10-13 | KV 11-21: not wanted; the absolute veto is what has always run |
