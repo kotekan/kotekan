@@ -72,8 +72,8 @@ and the Boost `sky_tone_phase` case passed.
 
 ## Level 4. Planned astronomy tests
 
-These tests are proposals for review. The T0 pulse variants and T16 `tones` and `n2` have
-runner entries; the other tests have none yet.
+These tests are proposals for review. The T0 pulse variants and T16 have runner entries; the
+other tests have none yet.
 Level 3 is reserved for RFI excision: the false-flag rate of the spectral kurtosis on
 Gaussian noise, and whether a bright noise-like source is flagged. It has no plan yet.
 
@@ -114,6 +114,15 @@ above repeat unchanged, T11 `adjacent` now with the split at 6656. T16 `n2` (812
 errors from a jackknife over inputs): the baseline phases of coarse 6656 and of its eight
 U=8 fine channels agree with coarse 6655 within 0.0019 rad (at most 1.5σ); a 0.05 rad step
 fails at 35σ or more. The Boost N2 tests pass on that build.
+
+### 2026-12-17
+
+On the same build, T16 `pulse` and `pulse_dm` (DM = 100 pc cm⁻³) pass at all seven pathfinder
+boundaries, including 5984/5985 into the direct U=1 band. Noise level ratios are 1 within
+0.21 % (errors 0.10–0.15 %), fluence over the model 0.946 to 1.034 (errors 2.3–2.6 %),
+arrival times within 0.36 output samples (errors 0.15). A 1 % gain step and a one-sample shift
+fail at every boundary, swapped labels in the tiling check. In both variants 6656 arrives
+about 0.3 output samples after 6655 (2.5σ); the runs share the receiver noise.
 
 ### Coverage
 

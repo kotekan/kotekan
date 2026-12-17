@@ -1506,8 +1506,8 @@ def pulse_filters(config, pulse, channel, chirp=True):
 
     with x = δ Δν (negative in even zones), ν_c the line centre and ε_j the fractional delay. Its
     impulse response is g_j[m] = Σ_k R_j[k] exp(2πi δ_k m) / N_p (`pulse_impulse`). Without
-    the geometric delay of the dishes. With `chirp` false, Φ is left out (a deliberate error).
-    """
+    the geometric delay of the dishes. Lines missing from the pulse's `channels` have R_j = 0.
+    With `chirp` false, Φ is left out (a deliberate error)."""
     shape = fengine_shape(config)
     _, _, size = pulse_blocks(config)
     k = np.arange(size)
@@ -1531,6 +1531,8 @@ def pulse_filters(config, pulse, channel, chirp=True):
         )
         h = 1.0 if shape is None else grid[i]
         h = np.asarray(h, dtype=np.float32).astype(float)
+        if channel + j not in pulse.get("channels", [channel + j]):
+            h = 0 * h  # the line does not emit
         phase = -2 * np.pi * delta * (delay - shift) - (phi if chirp else 0)
         responses.append(h * np.exp(1j * phase))
         shifts.append(shift)

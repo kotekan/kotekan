@@ -260,8 +260,9 @@ private:
  *                            receiver noise), `direction` ([n_x, n_y]), `peak_seq` (FPGA
  *                            sample of the peak at `reference_frequency`), `fwhm_samples`
  *                            (intensity), optional `dm` (pc cm^-3, default 0), optional
- *                            `reference_frequency` (Hz, default 715e6), optional `pol` and
- *                            optional `active_inputs`. Default: none.
+ *                            `reference_frequency` (Hz, default 715e6), optional `pol`,
+ *                            optional `active_inputs` and optional `channels` (coarse
+ *                            channels whose lines emit, as for `sources`). Default: none.
  * @conf pulse_block_size     Int. The overlap-save block of the pulses, a power of 2 at least
  *                            the size chosen from the delays. Default: that size.
  * @conf noise_rms           Float. Default 0.
@@ -306,6 +307,7 @@ public:
         double fwhm;                // [samples]
         double dm;                  // [pc cm^-3]
         double reference_frequency; // [Hz]
+        std::vector<int> channels;  // the lines that emit; empty: all
     };
 
     /// The dispersion constant [Hz^2 s / (pc cm^-3)], as `basebandApiManager::K_DM`

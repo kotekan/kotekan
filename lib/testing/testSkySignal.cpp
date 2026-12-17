@@ -280,6 +280,8 @@ testSkySignal::testSkySignal(const kotekan::Config& config, const std::string& u
         pulse.dm = s.contains("dm") ? s.at("dm").get<double>() : 0.0;
         pulse.reference_frequency =
             s.contains("reference_frequency") ? s.at("reference_frequency").get<double>() : 715e6;
+        if (s.contains("channels"))
+            pulse.channels = s.at("channels").get<std::vector<int>>();
         if (!(pulse.amplitude >= 0))
             FATAL_ERROR_NON_OO("testSkySignal: pulse snr must not be negative");
         if (pulse.n_x * pulse.n_x + pulse.n_y * pulse.n_y > 1)
@@ -665,6 +667,10 @@ void testSkySignal::pulse_rows(const std::ptrdiff_t f, const int d0, const int d
             const std::int64_t reach = std::int64_t(std::ceil(4 * pulse.fwhm));
             for (int j = -max_alias; j <= max_alias; ++j) {
                 const int channel = frequency_channels[f] + j;
+                if (!pulse.channels.empty()
+                    && std::find(pulse.channels.begin(), pulse.channels.end(), channel)
+                           == pulse.channels.end())
+                    continue;
                 const double nu_c = freq0 + channel * channel_width;
                 const double delay = dispersion_delay(pulse, nu_c);
                 const std::int64_t shift = std::llround(delay);

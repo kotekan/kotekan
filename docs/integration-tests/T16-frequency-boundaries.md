@@ -1,8 +1,18 @@
 # T16. Frequency boundaries
 
-**`tones` and `n2` implemented** (python/integration-tests/check_boundaries.py): `tones` for
-the boundaries where both channels pass through an upchannelizer, `n2` for the baseline phases
-at the start of the pathfinder's U=8 N2 chain. The pulse checks are planned.
+**Implemented** in python/integration-tests/check_boundaries.py: `tones` for the boundaries
+where both channels pass through an upchannelizer, `pulse` and `pulse_dm` for all boundaries in
+FRB2, and `n2` for the baseline phases at the start of the pathfinder's U=8 N2 chain. FRB3 and
+HFB are not checked yet.
+
+The pulse variants use eight pulses (independent noise) at the FRB2 beam nearest zenith, 2/D
+S/SEFD per input. Per coarse channel they compare the noise mean between the pulses, over Σ W2,
+with the rounded power of the samples a bin averages (frb.jl's FRB1 is the mean power); the
+fluence over the noise mean with |AF|² / (Σ W2 · cells) times the pulse fluence and the signal
+that the int4 roundings keep; and the arrival time with the peak plus the dispersion delay of
+each bin. `pulse_dm` emits each boundary's pulses only from the lines c − 3 .. c + 2, so that
+the pulses of different boundaries do not cross. Deliberate errors: a 1 % gain step and a shift
+by one output sample on the upper side, and swapped labels in the tiling check.
 Compare the response on both sides of each change in spectral resolution.
 [T11](T11-upchan-response.md) checks adjacent coarse channels within a band. T16 uses the
 same predictions to look for a discontinuity between bands. Use one flux scale and one

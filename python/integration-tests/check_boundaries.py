@@ -20,6 +20,26 @@ first slot of the two bands, so that they are adjacent on the sky but processed 
   the phase of the model visibility (the geometric delays weighted by the channel shape and,
   for a fine channel, by |R_u|²), must agree. A phase step of `ERROR_PHASE` rad in c must fail.
 
+- `pulse`: `PULSES` pulses without dispersion (T0's model, 4 ms FWHM, independent noise) at the
+  position of the FRB2 beam nearest zenith, spread over the frames written, with first-stage RFI excision off. FRB2 holds the U=1 band as well, so every
+  boundary is checked. Per coarse channel (the FRB2 bins of its fine channels):
+  - the noise mean between the pulses over Σ W2 (kit.frb2_weights), against the rounded power of
+    the upchannelized (or, for U=1, coarse) samples, averaged over the samples a bin combines
+    (frb.jl's I is the mean power);
+  - in the beam on the pulse, the fluence over the noise mean against |AF|² / (Σ W2 · cells)
+    (kit.frb2_response) times the pulse fluence and the fraction of the pulse power that each
+    int4 rounding keeps (Bussgang);
+  - the arrival time, the centroid of the excess, against the peak.
+  For each boundary the ratio of the noise levels and the differences of fluence and arrival
+  time of c - 1 and c must vanish, and the bins must tile the band in sky-frequency order. A
+  gain step of `ERROR_GAIN`, a shift by one output sample and swapped labels must each fail.
+
+- `pulse_dm`: `PULSES` pulses per boundary with DM = `PULSE_DM` pc cm⁻³ (T18), referred to the
+  edge between c - 1 and c, emitted only by the lines c - 3 .. c + 2 that reach these two
+  channels, so that the pulses of different boundaries do not cross. The same checks for the
+  channels of each boundary, with the arrival of each bin at the dispersion delay of its centre
+  and the noise taken away from every pulse's sweep.
+
 The boundaries are those of the FRB output bands (`frb_output_schedule`), which include the
 changes of upchannelization factor, and on the pathfinder the start of the U=8 N2 chain. The
 tones check the boundaries where both slots pass through an upchannelizer; the pulse variants
@@ -30,11 +50,13 @@ See docs/integration-tests/T16-frequency-boundaries.md.
 
 import math
 
+import h5py
 import numpy as np
 
 from check_upchan import (
     FENGINE_NUM_TAPS,
     NOISE,
+    centres,
     chains,
     coherent_means,
     group_inputs,
@@ -43,6 +65,7 @@ from check_upchan import (
     input_model,
     num_groups,
     offset,
+    output_covariance,
     output_gains,
     output_noise,
     read_chain,
@@ -50,17 +73,30 @@ from check_upchan import (
 )
 from kit import (
     dish_positions,
+    dispersion_delay,
     direction_vector,
+    fengine_autocorrelation,
     fengine_response,
     fengine_shape,
+    fine_channels,
+    frame_files,
+    frb1_grid,
+    frb2_beam_positions,
+    frb2_frequencies,
+    frb2_response,
+    frb2_weights,
     geometric_delay,
+    input_factor,
     large_seq,
     n2_inputs,
     read_n2,
     require,
+    rounded_gaussian,
     sigma_threshold,
     sky_frequency,
+    tone_gain,
     upchan_response,
+    upchan_t_star,
     value,
 )
 
@@ -70,16 +106,77 @@ DIRECTION = [0.3, 0.2]
 NUM_FRAMES = 8  # frames written of each upchannelizer
 ERROR_GAIN = 0.01
 ERROR_PHASE = 0.05
+NUM_TAPS_LAGS = 4  # the zero lag in output_covariance (lags -taps .. taps)
 # `n2`: the noise source, the integration length in frames, the integrations written and the
 # bins per channel of the model visibility
 N2_SOURCE = {"snr": 0.5, "direction": DIRECTION}
 N2_SUBINTEGRATIONS = 8
 N2_INTEGRATIONS = 2
 N2_MODEL_BINS = 1024
+# `pulse`: the pulses (S/SEFD per input, PULSE_BEAM_SNR / D), FWHM in intensity (s), FRB2 frames
+# written, the window around a peak (FWHMs), the beams whose noise is measured, and the time
+# segments for the errors of the noise means
+PULSES = 8
+PULSE_DM = 100
+PULSE_BEAM_SNR = 2.0
+PULSE_FWHM = 4e-3
+PULSE_FRAMES = 2
+PULSE_REACH = 3.0
+PULSE_NOISE_BEAMS = 16
+PULSE_SEGMENTS = 32
 
 
 def variants(config):
-    return ["tones"] + ["n2"] * ("n2k_U8_schedule" in config)
+    return ["tones", "pulse", "pulse_dm"] + ["n2"] * ("n2k_U8_schedule" in config)
+
+
+def pulse_beam(config):
+    """The FRB2 beam nearest zenith and its position."""
+    positions = frb2_beam_positions(config)
+    beam = int(np.argmin((positions**2).sum(axis=1)))
+    return beam, [float(x) for x in positions[beam]]
+
+
+def pulse_dm_sources(config):
+    """The pulses of `pulse_dm`: those of `pulse` for every boundary c, dispersed, referred to
+    the edge between c - 1 and c and emitted by the lines c - 3 .. c + 2. `boundary` is for the
+    check (testSkySignal ignores it)."""
+    _, boundaries = boundary_channels(config)
+    return [
+        dict(
+            pulse,
+            dm=PULSE_DM,
+            reference_frequency=float(sky_frequency(config, c, -0.5)),
+            channels=list(range(c - 3, c + 3)),
+            boundary=c,
+        )
+        for c in boundaries
+        for pulse in pulse_sources(config)
+    ]
+
+
+def pulse_sources(config):
+    """The pulses of `pulse`, each at the centre of an FRB2 sample, evenly spaced over the frames
+    written."""
+    _, direction = pulse_beam(config)
+    ds = value(config, "frb_downsampling_factor")
+    spacing = PULSE_FRAMES * value(config, "frb_num_output_times") // PULSES
+    first = large_seq(config) + upchan_t_star(config) + ds // 2
+    fwhm = (
+        PULSE_FWHM
+        * value(config, "adc_frequency")
+        / value(config, "num_samples_per_frame")
+    )
+    return [
+        {
+            "snr": PULSE_BEAM_SNR / value(config, "num_dishes"),
+            "direction": direction,
+            "peak_seq": first + (spacing // 2 + k * spacing) * ds,
+            "fwhm_samples": round(fwhm),
+            "dm": 0,
+        }
+        for k in range(PULSES)
+    ]
 
 
 def band_ranges(config):
@@ -121,6 +218,23 @@ def boundary_channels(config):
 def variables(tel, config, variant):
     num_times = value(config, "num_times")
     channels, _ = boundary_channels(config)
+    if variant in ("pulse", "pulse_dm"):
+        return {
+            "first_fpga_seq_num": large_seq(config),
+            "input_kind": "sky",
+            "noise_rms": NOISE,
+            "noise_period_frames": 0,
+            "fengine_num_taps": FENGINE_NUM_TAPS,
+            "frequency_channels": channels,
+            "pulses": (
+                pulse_sources(config)
+                if variant == "pulse"
+                else pulse_dm_sources(config)
+            ),
+            "rfi_excision_enabled": False,
+            "outputs": ["frb2_beams"],
+            "write_frames": {"frb2_beams": PULSE_FRAMES},
+        }
     if variant == "n2":
         fine = value(config, "n2k_U8_num_frequencies")
         return {
@@ -327,7 +441,286 @@ def check_n2(out_dir, var, config):
     return results
 
 
+def bin_noise_model(config):
+    """Per FRB2 bin: the noise mean of FRB1 up to a common factor, the mean over the fine channels
+    it combines of q, the rounded variance per component (U=1: of the coarse samples), and
+    the fraction of the pulse's excess over the noise that the int4 roundings keep:
+    Σ_b β_out² β_in² σ̃_b² / Σ_b q_b, with σ̃_b² the variance of the summed fine channel b for
+    input noise before rounding, β the Bussgang gains (kit.tone_gain at zero amplitude); for
+    U=1 β_in² σ² / q_in."""
+    rho = fengine_autocorrelation(fengine_shape(config))
+    q_in = rounded_gaussian(NOISE)[0] ** 2
+    beta_in = float(tone_gain(0.0, NOISE)[0])
+    rounded = input_autocovariance(config)
+    exact = NOISE**2 * rho
+    per_pfb = {}
+    noise, keep = [], []
+    for chan, U, u in fine_channels(config):
+        if U == 1:
+            noise.append(q_in)
+            keep.append(beta_in**2 * NOISE**2 / q_in)
+            continue
+        I = input_factor(config, U)
+        if I not in per_pfb:
+            gains = upchan_gains(config, f"upchan_U{I}")
+            sigma, q, _ = output_noise(I, gains, rounded, np.zeros(1))
+            pre = output_covariance(I, gains, exact)[:, NUM_TAPS_LAGS].real / 2
+            beta_out = np.array([tone_gain(0.0, s)[0] for s in sigma])
+            per_pfb[I] = (q, beta_out**2 * beta_in**2 * pre)
+        q, kept = per_pfb[I]
+        B = I // U
+        fine = slice(u * B, (u + 1) * B)
+        noise.append(q[fine].mean())
+        keep.append(kept[fine].sum() / q[fine].sum())
+    return np.array(noise), np.array(keep)
+
+
+def read_frb2(out_dir, config, beams):
+    """FRB2 [T, beam, Fbar] of the sorted beams `beams` from the per-frame files, the FPGA sample
+    at the centre of every output sample [T], and the (coarse_freq, freq_upchan_factor,
+    freq_upchan_index) of the used bins of the first frame."""
+    ds = value(config, "frb_downsampling_factor")
+    num_f = len(fine_channels(config))
+    data, labels, slots = [], [], None
+    for _, filename in frame_files(out_dir, "frb2_beams").items():
+        with h5py.File(filename, "r") as f:
+            dset = f["frb2_beams"]
+            seq = int(dset.attrs["fpga_seq_num"])
+            if slots is None:
+                slots = list(
+                    zip(
+                        *(
+                            np.atleast_1d(dset.attrs[k])[:num_f].tolist()
+                            for k in [
+                                "coarse_freq",
+                                "freq_upchan_factor",
+                                "freq_upchan_index",
+                            ]
+                        )
+                    )
+                )
+            x = dset[0, beams, :num_f, :]  # [beam, Fbar, T]
+        data.append(np.moveaxis(x, 2, 0).astype(np.float64))
+        labels.append(seq + ds * np.arange(x.shape[2]) + (ds - 1) / 2)
+    require(data, "frb2_beams: no output files")
+    return np.concatenate(data), np.concatenate(labels), slots
+
+
+def tiling_errors(config, slots, results=None):
+    """The number of FRB2 bins (coarse, U, u) in Fbar order that are not in sky-frequency order,
+    or, within adjacent coarse channels, not next to the previous one by half the sum of their
+    widths."""
+    width = abs(sky_frequency(config, 1) - sky_frequency(config, 0))
+    nu = np.array(
+        [float(sky_frequency(config, c, (u + 0.5) / U - 0.5)) for c, U, u in slots]
+    )
+    w = np.array([width / U for _, U, _ in slots])
+    sign = np.sign(nu[-1] - nu[0])
+    step = sign * np.diff(nu)
+    expected = (w[1:] + w[:-1]) / 2
+    channels = np.array([c for c, _, _ in slots])
+    # Adjacent coarse channels must tile; across a gap of channels the bins only increase
+    adjacent = np.abs(np.diff(channels)) <= 1
+    bad = (step <= 0) | (adjacent & ~np.isclose(step, expected, rtol=1e-9, atol=1e-6))
+    if results is not None:
+        results.append(
+            f"frb2 bins: {len(nu)} in sky-frequency order, {adjacent.sum()} adjacent pairs tile"
+        )
+    return int(bad.sum())
+
+
+def check_pulse(out_dir, var, config):
+    _, boundaries = boundary_channels(config)
+    pulses = var["pulses"]
+    slots = fine_channels(config)
+    coarse_all = np.array([c for c, _, _ in slots])
+    channels = sorted({b - 1 for b in boundaries} | set(boundaries))
+    # Only the bins of the boundary channels
+    an = np.nonzero(np.isin(coarse_all, channels))[0]
+    coarse = coarse_all[an]
+    nus = frb2_frequencies(config)[an]
+    ds = value(config, "frb_downsampling_factor")
+    results = []
+    values = []  # (label, z)
+
+    # The beam on the pulses and the noise beams
+    beam, direction = pulse_beam(config)
+    positions = frb2_beam_positions(config)
+    noise_beams = sorted(
+        set(np.linspace(0, len(positions) - 1, PULSE_NOISE_BEAMS).astype(int).tolist())
+        | {beam}
+    )
+    x, labels, written = read_frb2(out_dir, config, noise_beams)  # [T, R', F_all]
+    x = x[:, :, an]
+
+    # Labels: as configured, and tiling the band
+    require(
+        [tuple(int(v) for v in w) for w in written] == [tuple(s) for s in slots],
+        "frb2_beams: the bin labels differ from kit.fine_channels",
+    )
+    require(tiling_errors(config, written, results) == 0, "frb2 bins: no tiling")
+    swapped = list(written)
+    i = int(np.nonzero(coarse_all == boundaries[0])[0][0])
+    swapped[i - 1], swapped[i] = swapped[i], swapped[i - 1]
+    caught_labels = tiling_errors(config, swapped)
+
+    # The arrival of every pulse in every bin [K, F] at the bin centre, and which pulses each
+    # bin measures (`boundary`: a pulse for the channels c - 1 and c only)
+    arrival = np.array(
+        [
+            p["peak_seq"] + dispersion_delay(config, p, nus.astype(np.float64))
+            for p in pulses
+        ]
+    )
+    own = np.array(
+        [
+            (
+                np.isin(coarse, [p["boundary"] - 1, p["boundary"]])
+                if "boundary" in p
+                else np.ones(len(coarse), bool)
+            )
+            for p in pulses
+        ]
+    )
+    # The window around an arrival: the pulse, its sweep within a bin, and two samples
+    width = abs(float(sky_frequency(config, 1) - sky_frequency(config, 0)))
+    bin_width = np.array([width / U for _, U, _ in np.array(slots)[an]])
+    sweep = np.abs(
+        np.array(
+            [
+                dispersion_delay(config, p, nus - bin_width / 2)
+                - dispersion_delay(config, p, nus + bin_width / 2)
+                for p in pulses
+            ]
+        )
+    ).max(axis=0)
+    reach = PULSE_REACH * pulses[0]["fwhm_samples"] + sweep + 2 * ds  # [F]
+    # The pulses that reach each bin: all, or those with a line within two channels of it
+    reaches = np.array(
+        [
+            (
+                np.isin(coarse[:, None] + np.arange(-2, 3)[None, :], p["channels"]).any(
+                    axis=1
+                )
+                if "channels" in p
+                else np.ones(len(coarse), bool)
+            )
+            for p in pulses
+        ]
+    )
+    dt = labels[None, :, None] - arrival[:, None, :]  # [K, T, F]
+    near = (np.abs(dt) <= reach[None, None, :]) & reaches[:, None, :]
+    on = (near & own[:, None, :]).any(axis=0)  # [T, F]
+    off = ~near.any(axis=0)
+    owned = np.where(own[:, None, :], np.abs(dt), np.inf)
+    t = np.take_along_axis(dt, owned.argmin(axis=0)[None], axis=0)[0]  # [T, F]
+    require(on.any(axis=0).all(), "frb2: a bin without its pulse in the frames written")
+    require(
+        (off.sum(axis=0) > PULSE_SEGMENTS).all(), "frb2: too few samples off the pulses"
+    )
+
+    w2 = (
+        frb2_weights(config, positions[noise_beams], nus)
+        .astype(np.float64)
+        .sum(axis=(2, 3))
+    )  # [F, R']
+    noise_model, keep = (m[an] for m in bin_noise_model(config))
+
+    # Noise level per bin over Σ W2, from equal segments of the samples off the pulses
+    level = np.zeros((PULSE_SEGMENTS, len(an)))
+    for f in range(len(an)):
+        for k, seg in enumerate(
+            np.array_split(np.nonzero(off[:, f])[0], PULSE_SEGMENTS)
+        ):
+            level[k, f] = (x[seg, :, f].mean(axis=0) / w2[f]).mean()
+    level_mean = level.mean(axis=0) / noise_model
+    level_err = level.std(axis=0, ddof=1) / math.sqrt(PULSE_SEGMENTS) / noise_model
+
+    # The beam on the pulses: excess fluence over the noise mean, and its centroid
+    r0 = noise_beams.index(beam)
+    y = x[:, r0]  # [T, F]
+    n_off = off.sum(axis=0)
+    mean0 = (y * off).sum(axis=0) / n_off
+    rel_var = (((y - mean0) * off) ** 2).sum(axis=0) / (n_off - 1) / mean0**2
+    excess = np.where(on, y / mean0 - 1, 0)
+    var_t = np.where(on, rel_var * (1 + excess) ** 2, 0)
+    af2 = frb2_response(config, [direction], nus, [direction], nus)[:, 0]
+    _, valid = frb1_grid(config)
+    fluence_fpga = pulses[0]["fwhm_samples"] * math.sqrt(math.pi / (4 * math.log(2)))
+    model_fluence = (
+        own.sum(axis=0)
+        * pulses[0]["snr"]
+        * fluence_fpga
+        / ds
+        * af2
+        / (w2[:, r0] * valid.sum())
+        * keep
+    )
+
+    def per_channel(c):
+        """Aggregates over the bins of coarse channel c: noise level, fluence ratio, arrival."""
+        f = coarse == c
+        lv = level_mean[f].mean()
+        lv_err = math.sqrt((level_err[f] ** 2).sum()) / f.sum()
+        flu = excess[:, f].sum()
+        flu_err = math.sqrt(var_t[:, f].sum())
+        model = model_fluence[f].sum()
+        arr = (t[:, f] * excess[:, f]).sum() / flu
+        arr_err = math.sqrt(((t[:, f] - arr) ** 2 * var_t[:, f]).sum()) / flu
+        return lv, lv_err, flu / model, flu_err / model, arr / ds, arr_err / ds
+
+    stats = {c: per_channel(c) for c in channels}
+    caught = {"gain": 0, "sample": 0}
+    threshold = None
+    pairs = []
+    for c in boundaries:
+        lv0, lv0e, fl0, fl0e, ar0, ar0e = stats[c - 1]
+        lv1, lv1e, fl1, fl1e, ar1, ar1e = stats[c]
+        ratio = lv1 / lv0
+        ratio_err = ratio * math.hypot(lv0e / lv0, lv1e / lv1)
+        fl_err = math.hypot(fl0e, fl1e)
+        ar_err = math.hypot(ar0e, ar1e)
+        values.append((f"{c - 1}/{c} noise level", (ratio - 1) / ratio_err))
+        values.append((f"{c - 1}/{c} fluence", (fl1 - fl0) / fl_err))
+        values.append((f"{c - 1}/{c} arrival", (ar1 - ar0) / ar_err))
+        pairs.append((c, ratio, ratio_err, fl1 - fl0, fl_err, ar1 - ar0, ar_err))
+        results.append(
+            f"{c - 1}/{c}: noise level ratio {ratio:.5f} ± {ratio_err:.5f}, fluence/model "
+            f"{fl0:.4f} / {fl1:.4f} (± {fl_err:.4f}), arrival {ar0:+.3f} / {ar1:+.3f} "
+            f"(± {ar_err:.3f}) output samples"
+        )
+    for c, (lv, lve, fl, fle, ar, are) in stats.items():
+        values.append((f"{c} fluence / model", (fl - 1) / fle))
+        values.append((f"{c} arrival", ar / are))
+    threshold = sigma_threshold(len(values))
+    for c, ratio, ratio_err, _, _, dar, ar_err in pairs:
+        caught["gain"] += abs(ratio * (1 + ERROR_GAIN) - 1) / ratio_err > threshold
+        caught["sample"] += abs(dar + 1) / ar_err > threshold
+    results.append(
+        f"frb2 beam {beam} at {direction} on the pulse, peak S/N per sample "
+        f"{excess.max():.2f}"
+    )
+    failures = []
+    for kind, n in caught.items():
+        results.append(
+            f"deliberate error {kind}: {n} of {len(pairs)} boundaries beyond threshold"
+        )
+        if n != len(pairs):
+            failures.append(f"the deliberate error `{kind}` is not detected everywhere")
+    results.append(f"deliberate error labels: {caught_labels} tiling violations")
+    if caught_labels == 0:
+        failures.append("swapped labels are not detected")
+    bad = [f"{label}: {z:+.2f}σ" for label, z in values if not abs(z) <= threshold]
+    if bad:
+        failures.append(f"{len(bad)} values beyond {threshold:.2f}σ: " + ", ".join(bad))
+    results.append(f"{len(values)} values, threshold {threshold:.2f}σ")
+    require(not failures, "; ".join(failures) + "\n  " + "\n  ".join(results))
+    return results
+
+
 def check(out_dir, var, config):
+    if "pulses" in var:
+        return check_pulse(out_dir, var, config)
     if "noise_sources" in var:
         return check_n2(out_dir, var, config)
     channels = list(value(config, "frequency_channels"))
