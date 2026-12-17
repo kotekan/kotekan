@@ -858,8 +858,7 @@ void N2Accumulate::main_thread() {
                     float frac_skipped = 2.0
                                          * static_cast<float>(_vis_input_frames_skipped_rfi.at(f))
                                          / _vis_samples_in_out_frame;
-                    skipped_input_frames.labels({_freq_labels.at(f), "rfi"})
-                        .set(frac_skipped);
+                    skipped_input_frames.labels({_freq_labels.at(f), "rfi"}).set(frac_skipped);
                 }
                 output_and_reset(in_frame_id, in_rfiframemask_frame_id, out_frame_id);
 
