@@ -981,7 +981,8 @@ void testSkySignal::fill(kotekan::int4x2_swapped_withoffset_t* const frame,
         index[t] = noise_index(frame_seq + t_begin - history + t);
 
     // Work items of up to 64 dishes of one channel. For each polarization, a row of samples per
-    // element, then the block of elements is written row by row.
+    // element, then the block of elements is written row by row. Sources often emit in a few
+    // neighbouring channels only, so the items are handed out one at a time.
     constexpr int block_size = 64;
     const int num_dish_blocks = (num_dishes + block_size - 1) / block_size;
 #pragma omp parallel
@@ -1006,7 +1007,7 @@ void testSkySignal::fill(kotekan::int4x2_swapped_withoffset_t* const frame,
 #endif
             scratch.pulse_delay.resize(pulse_size);
         }
-#pragma omp for
+#pragma omp for schedule(dynamic)
         for (std::ptrdiff_t item = 0; item < num_frequencies * num_dish_blocks; ++item) {
             const std::ptrdiff_t f = item / num_dish_blocks;
             const int d0 = int(item % num_dish_blocks) * block_size;
