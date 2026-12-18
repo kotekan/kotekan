@@ -146,15 +146,17 @@ private:
 };
 
 /// The reply to a stage's GET <unique_name>/comb: the combs its frames carry ("residue",
-/// empty until planned) and each of its chains' channels on them.
-inline nlohmann::json comb_reply(const CombWatch& w,
-                                 const std::map<std::string, ChainComb>& chains) {
+/// empty until planned) and each of its chains' channels on them; only @p chain's when it is
+/// not empty (the request's ?chain= query).
+inline nlohmann::json comb_reply(const CombWatch& w, const std::map<std::string, ChainComb>& chains,
+                                 const std::string& chain = "") {
     nlohmann::json j = {
         {"planned", w.planned()},
         {"residue", w.planned() ? CombWatch::combs(w.coarse_freq()) : std::vector<int>()},
         {"chains", nlohmann::json::object()}};
     for (const auto& c : chains)
-        j["chains"][c.first] = to_json(c.second);
+        if (chain.empty() || c.first == chain)
+            j["chains"][c.first] = to_json(c.second);
     return j;
 }
 

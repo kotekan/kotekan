@@ -91,6 +91,7 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     lane_max_age_s(config.get_default<double>(unique_name, "lane_max_age_s", 1.0)),
     lane_serve_freq_ids(
         config.get_default<std::vector<int>>(unique_name, "lane_serve_freq_ids", {})),
+    lane_serve_max(config.get_default<int>(unique_name, "lane_serve_freq_ids_max", -1)),
     lane_coh_min(config.get_default<double>(unique_name, "lane_coh_min", 0.08)),
     lane_min_new_frac(config.get_default<double>(unique_name, "lane_min_new_frac", 0.1)),
     lane_one_per_sat_coh(config.get_default<double>(unique_name, "lane_one_per_sat_coh", 0.0)),
@@ -540,6 +541,11 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
             config.get<std::string>(unique_name, "updatable_config/bad_inputs"),
             std::bind(&GnssN2Project::bad_inputs_callback, this, _1));
     }
+    kotekan::restServer::instance().register_get_callback(
+        unique_name + "/comb", [this](kotekan::connectionInstance& conn) {
+            std::lock_guard<std::mutex> lk(comb_mtx);
+            conn.send_json_reply(gnss::comb_reply(comb_watch, {{"live_freq_ids", comb_live}}));
+        });
     bi_initialised = true;
 }
 
@@ -1909,6 +1915,37 @@ void GnssN2Project::set_lanes_callback(kotekan::connectionInstance& conn, nlohma
     conn.send_json_reply(nlohmann::json{{"lanes", n_in}, {"ready", labelled_pub.load()}});
 }
 
+void GnssN2Project::label(const std::vector<int>& cf, int n_chan) {
+    // A frame with fewer channels than num_local_freq (gpu: the comb's live slots) leaves the
+    // last places unnamed (-1): never live, never on the eigen path.
+    if ((int)cf.size() == n_chan)
+        for (int f = 0; f < num_local_freq; ++f)
+            freq_ids[f] = f < n_chan ? cf[f] : -1;
+    else if (gpu)
+        FATAL_ERROR("GnssN2Project: {:s} names {:d} coarse frequencies for {:d} slots",
+                    in_buf->buffer_name, (int)cf.size(), n_chan);
+    std::string err;
+    gnss::ChainComb c = gnss::plan_chain_comb(live_freq_ids, cf, err, num_local_freq);
+    if (!err.empty())
+        FATAL_ERROR("GnssN2Project: live_freq_ids: {:s}", err);
+    // lane_serve_freq_ids over the whole band: the channels of this GPU's comb.
+    if (lane_serve_max >= 0) {
+        const std::vector<int> combs = gnss::CombWatch::combs(cf);
+        std::vector<int> serve;
+        for (int f : lane_serve_freq_ids)
+            if (std::binary_search(combs.begin(), combs.end(), f % 16))
+                serve.push_back(f);
+        if ((int)serve.size() > lane_serve_max)
+            FATAL_ERROR("GnssN2Project: {:d} of lane_serve_freq_ids on this comb, more than "
+                        "lane_serve_freq_ids_max {:d}",
+                        (int)serve.size(), lane_serve_max);
+        lane_serve_freq_ids = serve;
+    }
+    std::lock_guard<std::mutex> lk(comb_mtx);
+    comb_watch.plan(cf);
+    comb_live = std::move(c);
+}
+
 void GnssN2Project::main_thread() {
     frameID in_id(in_buf);
     frameID out_id(gpu ? in_buf : out_buf); // no output with gpu
@@ -2065,15 +2102,19 @@ void GnssN2Project::main_thread() {
             const uint8_t* h = (const uint8_t*)in;
             int32_t hh[4];
             std::memcpy(hh, h + 16, sizeof(hh));
-            if (hh[0] != gnss_n2proj::LIVE_VERSION || hh[1] != num_local_freq
-                || hh[2] != (int32_t)per_freq || hh[3] != gnss_n2proj::LIVE_MAGIC)
+            // The slots are the comb's live channels: at most num_local_freq, the same on every
+            // frame.
+            if (hh[0] != gnss_n2proj::LIVE_VERSION || hh[1] < 1 || hh[1] > num_local_freq
+                || (n_slots > 0 && hh[1] != n_slots) || hh[2] != (int32_t)per_freq
+                || hh[3] != gnss_n2proj::LIVE_MAGIC)
                 FATAL_ERROR("GnssN2Project: {:s} holds a live-block frame of version {:d}, {:d} "
                             "channels of {:d} words; expected version {:d}, {:d} of {:d}",
                             in_buf->buffer_name, hh[0], hh[1], hh[2], gnss_n2proj::LIVE_VERSION,
-                            num_local_freq, (int)per_freq);
+                            n_slots > 0 ? n_slots : num_local_freq, (int)per_freq);
+            n_slots = hh[1];
             k_app = (const int32_t*)(h + 64);
-            in = (const int32_t*)(h + gnss_n2proj::live_head_bytes(num_local_freq));
-            proj = in + per_int;
+            in = (const int32_t*)(h + gnss_n2proj::live_head_bytes(n_slots));
+            proj = in + (size_t)n_slots * per_freq;
         } else {
             out = (int32_t*)out_buf->wait_for_empty_frame(unique_name, out_id);
             if (out == nullptr)
@@ -2093,11 +2134,14 @@ void GnssN2Project::main_thread() {
             if (prev_seq >= 0 && seq > prev_seq)
                 dt = (double)(seq - prev_seq) * tick_s;
             prev_seq = seq;
-            if (!labelled && meta->has_coarse_freq()) {
+            if (meta->has_coarse_freq()) {
                 const std::vector<int> cf = meta->get_coarse_freq();
-                if ((int)cf.size() == num_local_freq)
-                    freq_ids = cf;
-                labelled = true;
+                if (!labelled) {
+                    label(cf, gpu ? n_slots : num_local_freq);
+                    labelled = true;
+                } else if (comb_watch.changed(cf)) {
+                    FATAL_ERROR("{:s}", comb_watch.change_message(unique_name, cf));
+                }
             }
         }
         // The mask of the frame this one's basis is applied to: with gpu, the next.
@@ -2125,7 +2169,8 @@ void GnssN2Project::main_thread() {
             std::sort(eig.begin(), eig.end());
             int n_eig = 0;
             for (int f = 0; f < num_local_freq; ++f) {
-                eigen_ch[f] = eigen_channels == "all"                                   ? 1
+                eigen_ch[f] = freq_ids[f] < 0                                           ? 0
+                              : eigen_channels == "all"                                 ? 1
                               : eigen_channels == "live"                                ? live_ch[f]
                               : std::binary_search(eig.begin(), eig.end(), freq_ids[f]) ? 1
                                                                                         : 0;

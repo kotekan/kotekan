@@ -176,6 +176,19 @@ GnssChannelizedSearch::GnssChannelizedSearch(Config& config, const std::string& 
         FATAL_ERROR("GnssChannelizedSearch: {:s}", e.what());
         return;
     }
+    // With channel_ids_max, channel_ids is the band over every comb, a frame holds
+    // channel_ids_max columns, and each names its own (GnssChanMetadata::freq_ids).
+    _band_map = config.exists(unique_name, "channel_ids_max");
+    if (_band_map) {
+        _n_chan = config.get<int>(unique_name, "channel_ids_max");
+        if (_n_chan < 1) {
+            FATAL_ERROR("GnssChannelizedSearch: channel_ids_max {:d} < 1", _n_chan);
+            return;
+        }
+        _band_ids = _chan_ids;
+        std::sort(_band_ids.begin(), _band_ids.end());
+        _chan_ids.assign((size_t)_n_chan, -1);
+    }
     // FDMA (GLONASS L1OF/L2OF): satellites share one code and are separated by carrier, so each
     // slot needs its own offset from band centre. Empty for CDMA.
     _replica->set_prn_freq_offsets(
@@ -974,12 +987,36 @@ void GnssChannelizedSearch::main_thread() {
             break;
         }
         const long long frame_first_hop = mi->sample_seq / _fft_len;
+        // The frame's column names: a snapshot takes the frames that name its columns alike.
+        std::vector<int> names;
+        if (_band_map) {
+            names = mi->freq_ids;
+            bool ok = (int)names.size() <= _n_chan;
+            for (int f : names)
+                ok = ok && (f < 0 || std::binary_search(_band_ids.begin(), _band_ids.end(), f));
+            if (!ok)
+                FATAL_ERROR("GnssChannelizedSearch[{:s}]: a frame names channels {} outside "
+                            "channel_ids or more than channel_ids_max {:d}",
+                            unique_name, fmt::join(names, ","), _n_chan);
+            names.resize((size_t)_n_chan, -1);
+            if (filling && names != _chan_ids) {
+                filling = false;
+                INFO("GnssChannelizedSearch[{:s}]: the frames' channels changed during a "
+                     "snapshot; it starts again",
+                     unique_name);
+            }
+        }
 
         if (!filling && frame_first_hop - _snap_start_hop >= _pass_interval_hops) {
             std::lock_guard<std::mutex> lk(_m);
             if (!_worker_busy) {
                 filling = true;
                 filled_hops = 0;
+                // The worker is idle: the bank is rebuilt for a new column map.
+                if (_band_map && names != _chan_ids) {
+                    _chan_ids = names;
+                    _repl0_cover.clear();
+                }
                 _snap_start_hop = frame_first_hop; // snapshot hop 0 is this frame's hop 0
                 // Zero first so dropped frames leave signal-free holes. Each frame is placed at
                 // its sample_seq offset below, so a drop does not shift the code phase of the

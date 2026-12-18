@@ -6,7 +6,7 @@
 #include "prometheusMetrics.hpp" // for Metrics
 #include "visUtil.hpp"           // for frameID
 
-#include <algorithm> // for min, max
+#include <algorithm> // for min, max, sort, binary_search
 #include <chrono>    // for the warn rate limit
 #include <cmath>     // for floor
 #include <complex>   // for complex
@@ -48,6 +48,12 @@ GnssChanAlignMerge::GnssChanAlignMerge(Config& config, const std::string& unique
         return;
     }
     _out_chan = std::accumulate(_in_chans.begin(), _in_chans.end(), 0);
+    if (config.exists(unique_name, "band_freq_ids")) {
+        _band = config.get<std::vector<int>>(unique_name, "band_freq_ids");
+        std::sort(_band.begin(), _band.end());
+        for (int c : _in_chans)
+            _names.emplace_back((size_t)c, -1);
+    }
     for (size_t i = 0; i < in_bufs.size(); ++i) {
         const size_t need = (size_t)_n_hops * _in_chans[i] * sizeof(cf);
         if ((size_t)in_bufs[i]->frame_size < need)
@@ -59,6 +65,25 @@ GnssChanAlignMerge::GnssChanAlignMerge(Config& config, const std::string& unique
     if ((size_t)out_buf->frame_size < out_need)
         FATAL_ERROR("GnssChanAlignMerge: out_buf frame {:d} B < {:d} ({:d} hops x {:d} chan)",
                     (size_t)out_buf->frame_size, out_need, _n_hops, _out_chan);
+}
+
+void GnssChanAlignMerge::take_names(int i, const std::vector<int>& freq_ids) {
+    if (freq_ids.empty())
+        return;
+    std::vector<int> nm(freq_ids);
+    bool ok = (int)nm.size() <= _in_chans[i];
+    for (int f : nm)
+        ok = ok && (f < 0 || std::binary_search(_band.begin(), _band.end(), f));
+    if (!ok)
+        FATAL_ERROR("GnssChanAlignMerge[{:s}]: input {:d} names channels {} outside "
+                    "band_freq_ids or more than its {:d}",
+                    unique_name, i, fmt::join(nm, ","), _in_chans[i]);
+    nm.resize((size_t)_in_chans[i], -1);
+    if (nm != _names[i]) {
+        INFO("GnssChanAlignMerge[{:s}]: input {:d} carries freq_ids {}", unique_name, i,
+             fmt::join(freq_ids, ","));
+        _names[i] = std::move(nm);
+    }
 }
 
 void GnssChanAlignMerge::main_thread() {
@@ -196,6 +221,8 @@ void GnssChanAlignMerge::main_thread() {
         }
         frames[i] = in_bufs[i]->frames[in_ids[i]];
         seqs[i] = (int64_t)get_gnss_chan_metadata(in_bufs[i], in_ids[i])->sample_seq;
+        if (!_band.empty())
+            take_names(i, get_gnss_chan_metadata(in_bufs[i], in_ids[i])->freq_ids);
         present[i] = 1;
         behind[i] = 0;
         if (announced[i]) {
@@ -289,7 +316,10 @@ void GnssChanAlignMerge::main_thread() {
                 out_seq = seqs[i];
                 break;
             }
-        get_gnss_chan_metadata(out_buf, out_id)->sample_seq = (uint64_t)out_seq;
+        GnssChanMetadata* out_md = get_gnss_chan_metadata(out_buf, out_id);
+        out_md->sample_seq = (uint64_t)out_seq;
+        for (const std::vector<int>& nm : _names)
+            out_md->freq_ids.insert(out_md->freq_ids.end(), nm.begin(), nm.end());
         if (!logged_first) {
             INFO("GnssChanAlignMerge[{:s}]: first aligned frame at sample_seq {:d} across {:d} "
                  "inputs ({:d} channels merged)",

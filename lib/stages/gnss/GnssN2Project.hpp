@@ -11,6 +11,7 @@
 #include "Stage.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
+#include "gnssCombPlan.hpp" // for CombWatch, ChainComb
 #include "gnssElemSteer.hpp"
 #include "gnssFleetLane.hpp"
 #include "gnssFleetPlan.hpp" // for LanePlan, PlanWant
@@ -92,6 +93,10 @@
  *                        flagging more than half the stations is an outage and is ignored.
  *                        GET <unique_name>/get_bad_inputs serves the mask in force (update_id,
  *                        seq, the masked stations' inputs).
+ *
+ * The first frame's coarse frequencies label the channels; a later frame with other ones is
+ * FATAL (a rewired comb: kotekan restarts). GET <unique_name>/comb serves live_freq_ids on them
+ * (gnss::comb_reply; with gpu, local_channels are the slots).
  * @conf mode             String, default live, and live is the only value accepted.
  * @conf tau_s            Double. Covariance EMA time constant, s (0.5).
  * @conf k_max            Int. Rank cap (3).
@@ -185,6 +190,9 @@
  *                             get_lanes also serves, for the relay to carry into the
  *                             projected band (L1 C/A to L2). Nothing is written on them
  *                             (empty).
+ * @conf lane_serve_freq_ids_max Int, optional. With it, lane_serve_freq_ids lists the whole
+ *                             band and only those on the comb of the first frame (freq_id mod
+ *                             16) are served; at most this many.
  * @conf fleet_lanes           Bool. Accept posted lanes (false).
  * @conf elem_positions_enu    Double list, [n][3]. The tracker elements' positions, metres
  *                             ENU (the assemblers' value). Required with fleet_lanes.
@@ -425,7 +433,8 @@
  * frame in place on the GPU, before it is copied out, and N2Accumulate reads that frame and the
  * GPU's copy of the record it applied. This stage then reads, per frame, the live channels'
  * raw and projected blocks (in_buf: the live-block frame, gnssN2ProjectMath.hpp; num_local_freq
- * is the live channel count and every channel is live), builds each basis from the raw block as
+ * is the most live channels a comb has, the frame's header gives its count, the same on every
+ * frame, and every channel is live), builds each basis from the raw block as
  * above, turned to the next frame's time, and writes it to basis_buf for the GPU, which applies
  * the newest it has from the next frame on. Neither side waits for the other: a frame the GPU
  * has no empty live-block frame for is not seen here, and a record with no empty basis_buf frame
@@ -488,7 +497,10 @@ private:
     std::vector<int> tracker_stations;
     const int k_lanes_max;
     const double lane_max_age_s;
-    const std::vector<int> lane_serve_freq_ids;
+    /// With lane_serve_freq_ids_max (lane_serve_max >= 0), the list's channels on this GPU's
+    /// comb once labelled.
+    std::vector<int> lane_serve_freq_ids;
+    const int lane_serve_max;
     const double lane_coh_min;
     const double lane_min_new_frac;
     const double lane_one_per_sat_coh;
@@ -765,6 +777,16 @@ private:
     void build_fleet(double t_utc);
     void get_lanes_callback(kotekan::connectionInstance& conn);
     void get_bad_inputs_callback(kotekan::connectionInstance& conn);
+    /// freq_ids from the first labelled frame's coarse frequencies @p cf, of @p n_chan channels,
+    /// and the comb they make.
+    void label(const std::vector<int>& cf, int n_chan);
+    /// The comb of the first labelled frame and live_freq_ids on it, for GET <unique_name>/comb;
+    /// a later frame with other coarse frequencies is FATAL.
+    std::mutex comb_mtx;
+    gnss::CombWatch comb_watch;
+    gnss::ChainComb comb_live;
+    /// gpu: the live slots per frame, from the first frame (0 before it)
+    int n_slots = 0;
     void set_lanes_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
 
     // In-channel lanes

@@ -47,6 +47,10 @@
  * @conf out_buf     cfloat32 [hop][sum chan_i]
  * @conf in_channels channels per input, in in_bufs order
  * @conf samples_per_data_set  hops per frame (all inputs and the output)
+ * @conf band_freq_ids  Int list, optional. The inputs' channels over every comb: each input frame
+ *                       names its own (GnssChanMetadata::freq_ids, which must be in it), and
+ *                       the output frame names its columns, each input's places in turn, -1
+ *                       where an input has named nothing (yet) or holds fewer channels.
  * @conf input_timeout_s  seconds an input may deliver nothing before it is treated as absent
  *                        (default 5; must be > 0)
  *
@@ -77,6 +81,12 @@ private:
     /// output period n x _input_timeout_s. Long enough to pick up a frame already queued, which
     /// is all a rejoining sender needs, and short enough that absent inputs cost almost nothing.
     static constexpr double absent_poll_s = 0.002;
+    /// With band_freq_ids: the band (sorted) and each input's channel names, from its latest
+    /// named frame (-1: none yet); an input that leaves keeps its names.
+    std::vector<int> _band;
+    std::vector<std::vector<int>> _names;
+    /// Input @p i's frame names @p freq_ids: checked against the band and kept.
+    void take_names(int i, const std::vector<int>& freq_ids);
 };
 
 #endif // GNSS_CHAN_ALIGN_MERGE_HPP

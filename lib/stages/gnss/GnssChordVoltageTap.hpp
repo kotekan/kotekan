@@ -11,8 +11,10 @@
 #include "Stage.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
+#include "gnssCombPlan.hpp" // for CombWatch, ChainComb
 
 #include <atomic> // for atomic (live element selection)
+#include <map>    // for map
 #include <mutex>  // for mutex (element_power and rf_stats snapshots)
 #include <string>
 #include <vector>
@@ -41,20 +43,32 @@
  * replicas to an absolute pre-channelization sample index. The output's
  * GnssChanMetadata::sample_seq is fpga_seq_num * @c fft_length.
  *
+ * With @c chan_ids_max, @c chan_ids and @c band_power_chans list freq_ids over the whole band,
+ * the same on every node. The first frame's coarse_freq gives the channels this GPU carries
+ * (gnss::plan_chain_comb), in ascending freq_id; a later frame with other channels is FATAL. The
+ * output then always holds chan_ids_max channels: the comb's first, the rest zero (0x88), and
+ * its GnssChanMetadata names them (freq_ids). A comb with none of
+ * chan_ids writes no output frames.
+ *
  * REST: POST unique_name/set_element re-points the tapped elements; GET
  * unique_name/element_power and GET unique_name/rf_stats serve per-element power and the
- * RF-path monitor.
+ * RF-path monitor; with chan_ids_max, GET unique_name/comb serves the plan (gnss::comb_reply,
+ * entries chan_ids and band_power_chans).
  *
  * @conf in_buf        CHORD voltage ndarray [time][freq][pol][dish], 4+4b
  * @conf out_buf       [hop][chan][element] bytes
- * @conf chan_ids      frame channel indices to extract (covering set; config/chord_band_plan.py)
+ * @conf chan_ids      frame channel indices to extract (covering set; config/chord_band_plan.py);
+ *                     with chan_ids_max, freq_ids
+ * @conf chan_ids_max  most of chan_ids one comb carries: the output's channels (optional)
  * @conf n_elements    elements to extract
  * @conf element_offset first element (default 0)
  * @conf frame_chan_stride  channel axis stride of the input frame (num_local_freq)
  * @conf frame_elem_stride  element axis stride of the input frame (num_elements)
  * @conf samples_per_data_set hops per frame
  * @conf fft_length    real samples per hop (default 16384), for the seq -> sample conversion
- * @conf band_power_chans  local channel indices to monitor for power and clipping (empty = off)
+ * @conf band_power_chans  local channel indices to monitor for power and clipping (empty = off);
+ *                     with chan_ids_max, freq_ids
+ * @conf band_power_chans_max  most of band_power_chans one comb carries (with chan_ids_max)
  * @conf band_power_period_s  seconds between passes (default 10)
  * @conf band_power_hop_stride  sample every Nth hop within a pass (default 32)
  *
@@ -64,14 +78,27 @@ class GnssChordVoltageTap : public kotekan::Stage {
 public:
     GnssChordVoltageTap(kotekan::Config& config, const std::string& unique_name,
                         kotekan::bufferContainer& buffer_container);
-    ~GnssChordVoltageTap() override = default;
+    ~GnssChordVoltageTap() override;
     void main_thread() override;
 
 private:
+    /// Sets _chan_ids and _bp_chans to the local channels of their freq_ids in @p coarse_freq.
+    void plan_comb(const std::vector<int>& coarse_freq);
+
     Buffer* in_buf;
     Buffer* out_buf;
 
-    std::vector<int> _chan_ids;
+    std::vector<int> _chan_ids; ///< local channels, once planned with chan_ids_max
+    /// With chan_ids_max: chan_ids and band_power_chans as configured (freq_ids), the plan and
+    /// the comb it was made for (under _comb_lock).
+    bool _band = false;
+    std::vector<int> _band_freq_ids, _bp_freq_ids_band;
+    std::vector<int> _chan_freq_ids; ///< the freq_ids tapped, named in the output's metadata
+    int _n_chan_max = 0;             ///< channels per output hop
+    int _bp_max = 0;
+    std::mutex _comb_lock;
+    gnss::CombWatch _watch;
+    std::map<std::string, gnss::ChainComb> _combs;
     int _n_elements;
     /// First tapped element, settable at runtime via POST <unique_name>/set_element
     /// {"element": N} so a dark element can be replaced without regenerating configs. Atomic

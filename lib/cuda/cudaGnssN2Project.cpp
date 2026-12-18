@@ -6,6 +6,7 @@
 #include "gnssN2ProjectMath.hpp"       // for the record and live-block layouts
 #include "gpuCommand.hpp"              // for gpuCommandType
 #include "kotekanLogging.hpp"          // for INFO, FATAL_ERROR
+#include "restServer.hpp"              // for restServer, connectionInstance
 
 #include <algorithm>
 #include <cstring>
@@ -108,11 +109,20 @@ cudaGnssN2Project::cudaGnssN2Project(Config& config, const std::string& unique_n
     gpu_buffers_used.push_back(std::make_tuple(basis_mem, true, false, true));
     gpu_buffers_used.push_back(std::make_tuple(live_mem, true, false, true));
     CHECK_CUDA_ERROR(cudaMallocHost((void**)&staging, rec_bytes));
+    if (instance_num == 0)
+        kotekan::restServer::instance().register_get_callback(
+            unique_name + "/comb", [this](kotekan::connectionInstance& conn) {
+                cudaGnssN2ProjectState& st = state();
+                std::lock_guard<std::mutex> lk(st.comb_mtx);
+                conn.send_json_reply(gnss::comb_reply(st.watch, {{"live_freq_ids", st.live}}));
+            });
     set_command_type(gpuCommandType::KERNEL);
     set_name("cudaGnssN2Project");
 }
 
 cudaGnssN2Project::~cudaGnssN2Project() {
+    if (get_instance_num() == 0)
+        kotekan::restServer::instance().remove_get_callback(unique_name + "/comb");
     unregister_host_buffer(live);
     if (staging)
         cudaFreeHost(staging);
@@ -168,6 +178,15 @@ void cudaGnssN2Project::resolve(const chordMetadata& meta) {
     if (bs != CUBLAS_STATUS_SUCCESS)
         FATAL_ERROR("cudaGnssN2Project: cublasCreate: {:s}", cublasGetStatusString(bs));
     st.newest.assign(rec_bytes, 0);
+    std::string err;
+    gnss::ChainComb comb = gnss::plan_chain_comb(live_freq_ids, coarse, err, num_local_freq);
+    if (!err.empty())
+        FATAL_ERROR("cudaGnssN2Project: live_freq_ids: {:s}", err);
+    {
+        std::lock_guard<std::mutex> lk(st.comb_mtx);
+        st.watch.plan(coarse);
+        st.live = std::move(comb);
+    }
     st.resolved = true;
     INFO("cudaGnssN2Project: {:d} live channels (freq_ids {:d}..{:d}) of {:d}, {:d} stations, up "
          "to {:d} directions, FP32; records from {:s}, live blocks to {:s} ({:.2f} MB/frame)",
@@ -279,6 +298,8 @@ cudaEvent_t cudaGnssN2Project::execute(cudaPipelineState&, const std::vector<cud
         FATAL_ERROR("cudaGnssN2Project: {:s}[{:d}] has no metadata", corr_mem, gpu_frame_id);
     if (!st.resolved)
         resolve(*meta);
+    else if (meta->has_coarse_freq() && st.watch.changed(meta->get_coarse_freq()))
+        FATAL_ERROR("{:s}", st.watch.change_message(unique_name, meta->get_coarse_freq()));
     const int S = (int)st.slot_chan.size();
     seq = meta->get_fpga_seq_num();
     tdf = meta->get_time_downsampling_fpga();

@@ -5,10 +5,12 @@
 #include "gnssRowsSubtract.hpp"  // for prompt_vectors, project_off, add_outer_lower
 #include "kotekanLogging.hpp"    // for INFO, WARN, FATAL_ERROR
 #include "prometheusMetrics.hpp" // for Metrics
+#include "restServer.hpp"        // for restServer, connectionInstance
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <thread>
 
 using kotekan::bufferContainer;
@@ -49,14 +51,27 @@ GnssN2RowsSubtract::GnssN2RowsSubtract(Config& config, const std::string& unique
                         std::min(num_elements, n_live));
     ntri = (size_t)n * (n + 1) / 2;
     rows = gnss_gpu::gpu_rows(config, config.get<std::string>(unique_name, "rows_path"));
-    row_fids = config.get<std::vector<std::vector<int32_t>>>(unique_name, "row_freq_ids");
-    if (row_fids.size() != rows.size())
-        FATAL_ERROR("GnssN2RowsSubtract: row_freq_ids has {:d} rows, gnss_rows {:d}",
-                    row_fids.size(), rows.size());
-    for (size_t r = 0; r < rows.size(); ++r)
-        if (row_fids[r].size() != rows[r].channels.size())
-            FATAL_ERROR("GnssN2RowsSubtract: row_freq_ids[{:d}] has {:d} channels, {:s} {:d}", r,
-                        row_fids[r].size(), rows[r].name, rows[r].channels.size());
+    // Rows given by their bands learn their channels and freq_ids from the tiles' frames.
+    band = rows[0].band;
+    if (band) {
+        row_fids.resize(rows.size());
+        kotekan::restServer::instance().register_get_callback(
+            unique_name + "/comb", [this](kotekan::connectionInstance& conn) {
+                std::lock_guard<std::mutex> lk(comb_mtx);
+                std::map<std::string, std::string> q = conn.get_query();
+                conn.send_json_reply(
+                    gnss::comb_reply(watch, combs, q.count("chain") ? q["chain"] : ""));
+            });
+    } else {
+        row_fids = config.get<std::vector<std::vector<int32_t>>>(unique_name, "row_freq_ids");
+        if (row_fids.size() != rows.size())
+            FATAL_ERROR("GnssN2RowsSubtract: row_freq_ids has {:d} rows, gnss_rows {:d}",
+                        row_fids.size(), rows.size());
+        for (size_t r = 0; r < rows.size(); ++r)
+            if (row_fids[r].size() != rows[r].channels.size())
+                FATAL_ERROR("GnssN2RowsSubtract: row_freq_ids[{:d}] has {:d} channels, {:s} {:d}",
+                            r, row_fids[r].size(), rows[r].name, rows[r].channels.size());
+    }
     if (frames_per_bin < 1 || every_frames < 1 || samples_per_hop < 1 || hops_per_record < 1
         || samples_per_data_set % hops_per_record != 0)
         FATAL_ERROR("GnssN2RowsSubtract: frames_per_bin, samples_per_hop and hops_per_record must "
@@ -80,6 +95,22 @@ GnssN2RowsSubtract::GnssN2RowsSubtract(Config& config, const std::string& unique
                     out_buf->frame_size, out_bytes);
 }
 
+GnssN2RowsSubtract::~GnssN2RowsSubtract() {
+    if (band)
+        kotekan::restServer::instance().remove_get_callback(unique_name + "/comb");
+}
+
+void GnssN2RowsSubtract::plan_rows(const std::vector<int>& coarse_freq) {
+    std::map<std::string, gnss::ChainComb> c;
+    for (size_t r = 0; r < rows.size(); ++r) {
+        c[rows[r].name] = gnss_gpu::plan_row(rows[r], coarse_freq);
+        row_fids[r].assign(c[rows[r].name].freq_ids.begin(), c[rows[r].name].freq_ids.end());
+    }
+    std::lock_guard<std::mutex> lk(comb_mtx);
+    watch.plan(coarse_freq);
+    combs = std::move(c);
+}
+
 void GnssN2RowsSubtract::live_reader() {
     const gnss_n2proj::Layout L{num_elements};
     const size_t per_freq = L.per_freq();
@@ -91,9 +122,11 @@ void GnssN2RowsSubtract::live_reader() {
         int32_t hh[4];
         std::memcpy(hh, f + 16, sizeof(hh));
         const auto meta = std::dynamic_pointer_cast<chordMetadata>(live_buf->get_metadata(id));
-        if (hh[0] != gnss_n2proj::LIVE_VERSION || hh[1] != num_local_freq
+        // The slots are the comb's live channels, at most num_local_freq.
+        const int S = hh[1];
+        if (hh[0] != gnss_n2proj::LIVE_VERSION || S < 1 || S > num_local_freq
             || hh[2] != (int32_t)per_freq || hh[3] != gnss_n2proj::LIVE_MAGIC || !meta
-            || !meta->has_coarse_freq() || (int)meta->get_coarse_freq().size() != num_local_freq) {
+            || !meta->has_coarse_freq() || (int)meta->get_coarse_freq().size() != S) {
             frames_total.labels({"bad_live"}).inc();
         } else {
             LiveEntry e;
@@ -101,12 +134,12 @@ void GnssN2RowsSubtract::live_reader() {
             std::memcpy(&e.src_seq, f + 8, sizeof(int64_t));
             const std::vector<int> fids = meta->get_coarse_freq();
             e.fid.assign(fids.begin(), fids.end());
-            e.k.resize(num_local_freq);
-            std::memcpy(e.k.data(), f + 64, 4 * (size_t)num_local_freq);
-            const int32_t* proj = (const int32_t*)(f + gnss_n2proj::live_head_bytes(num_local_freq))
-                                  + (size_t)num_local_freq * per_freq;
-            e.proj.resize((size_t)num_local_freq * ntri);
-            for (int s = 0; s < num_local_freq; ++s) {
+            e.k.resize(S);
+            std::memcpy(e.k.data(), f + 64, 4 * (size_t)S);
+            const int32_t* proj =
+                (const int32_t*)(f + gnss_n2proj::live_head_bytes(S)) + (size_t)S * per_freq;
+            e.proj.resize((size_t)S * ntri);
+            for (int s = 0; s < S; ++s) {
                 const int32_t* blk = proj + (size_t)s * per_freq;
                 cf* out = &e.proj[(size_t)s * ntri];
                 for (size_t t = 0; t < ntri; ++t)
@@ -135,8 +168,8 @@ void GnssN2RowsSubtract::basis_reader() {
         std::memcpy(head, f + 8, sizeof(head));
         const int version = head[0], nb = head[1], n_slots = head[3], k_slot = head[4];
         const size_t slot_bytes = (size_t)head[5];
-        bool ok = head[6] == gnss_n2proj::BASIS_MAGIC && nb == n && n_slots == num_local_freq
-                  && k_slot >= 0
+        bool ok = head[6] == gnss_n2proj::BASIS_MAGIC && nb == n && n_slots >= 1
+                  && n_slots <= num_local_freq && k_slot >= 0
                   && (version == gnss_n2proj::BASIS_VERSION
                       || version == gnss_n2proj::BASIS_VERSION_MODEL)
                   && std::memcmp(f + 64, stations.data(), 4 * (size_t)n) == 0;
@@ -180,7 +213,7 @@ void GnssN2RowsSubtract::rows_reader() {
     int id = 0;
     size_t fg_total = 0;
     for (const gnss_gpu::GpuRow& r : rows)
-        fg_total += r.channels.size();
+        fg_total += r.max_chan;
     const size_t rec_words = (size_t)tiles_buf->frame_size / sizeof(int32_t);
     while (!stop_thread) {
         const uint8_t* tiles = tiles_buf->wait_for_full_frame(unique_name, id);
@@ -189,16 +222,32 @@ void GnssN2RowsSubtract::rows_reader() {
         const uint8_t* ctl = ctl_buf->wait_for_full_frame(unique_name, id);
         if (ctl == nullptr)
             break;
-        // n_rec from the first row's header; the tiles frame is n_rec x fg_total x n_tile tiles.
-        const auto* h0 = (const gnss_gpu::FrameHdr*)(ctl + rows[0].ctl_offset);
-        const int n_rec = h0->n_rec;
+        if (band) {
+            const auto meta = std::dynamic_pointer_cast<chordMetadata>(tiles_buf->get_metadata(id));
+            if (!meta || !meta->has_coarse_freq())
+                FATAL_ERROR("GnssN2RowsSubtract: {:s} carries no coarse_freq, which gnss_rows "
+                            "given by their bands need",
+                            tiles_buf->buffer_name);
+            const std::vector<int> cf = meta->get_coarse_freq();
+            if (!watch.planned())
+                plan_rows(cf);
+            else if (watch.changed(cf))
+                FATAL_ERROR("{:s}", watch.change_message(unique_name, cf));
+        }
+        // n_rec from the header of the first row with channels on this comb; the tiles frame is
+        // n_rec x fg_total x n_tile tiles.
+        size_t r0 = 0;
+        while (r0 < rows.size() && rows[r0].channels.empty())
+            ++r0;
+        const int n_rec =
+            r0 < rows.size() ? ((const gnss_gpu::FrameHdr*)(ctl + rows[r0].ctl_offset))->n_rec : 0;
         const size_t per_tile_chan = n_rec > 0 ? rec_words / ((size_t)n_rec * fg_total * 512) : 0;
         if (n_rec < 1 || per_tile_chan * n_rec * fg_total * 512 != rec_words
             || (int64_t)n_rec * hops_per_record != samples_per_data_set) {
             frames_total.labels({"bad_rows"}).inc();
         } else {
             RowsEntry e;
-            std::memcpy(&e.sample0, ctl + rows[0].ctl_offset + 16, sizeof(int64_t));
+            std::memcpy(&e.sample0, ctl + rows[r0].ctl_offset + 16, sizeof(int64_t));
             for (size_t r = 0; r < rows.size(); ++r)
                 gnss_gpu::prompt_vectors(ctl + rows[r].ctl_offset, (const int32_t*)tiles, rows[r],
                                          (int)fg_total, (int)per_tile_chan, num_elements, n_live,
@@ -216,7 +265,7 @@ void GnssN2RowsSubtract::rows_reader() {
 }
 
 void GnssN2RowsSubtract::add_frame(const LiveEntry& L, const BasisEntry& B, const RowsEntry& R) {
-    const int S = num_local_freq;
+    const int S = (int)L.fid.size();
     if (bin_fid.empty()) {
         bin_fid = L.fid;
         bin_frames.assign(S, 0);
@@ -286,13 +335,13 @@ bool GnssN2RowsSubtract::emit_bin() {
     if (f == nullptr)
         return false;
     std::memset(f, 0, out_bytes);
-    const int32_t head[5] = {RSUB_VERSION, n, num_local_freq, frames_per_bin, RSUB_MAGIC};
+    const int32_t head[5] = {RSUB_VERSION, n, (int32_t)bin_fid.size(), frames_per_bin, RSUB_MAGIC};
     std::memcpy(f, &bin_seq0, sizeof(int64_t));
     std::memcpy(f + 8, &bin_seq1, sizeof(int64_t));
     std::memcpy(f + 16, head, sizeof(head));
     std::memcpy(f + 64, stations.data(), 4 * (size_t)n);
     uint8_t* p = f + 64 + (4 * (size_t)n + 7) / 8 * 8;
-    for (int s = 0; s < num_local_freq; ++s) {
+    for (size_t s = 0; s < bin_fid.size(); ++s) {
         const int32_t sh[4] = {bin_fid[s], bin_frames[s], bin_vec[s], 0};
         std::memcpy(p, sh, sizeof(sh));
         auto* pp = (cf*)(p + 16);
@@ -340,7 +389,7 @@ void GnssN2RowsSubtract::main_thread() {
         {
             std::lock_guard<std::mutex> lk(mtx);
             for (const BasisEntry& b : basis_q)
-                if (b.src_seq == L.src_seq) {
+                if (b.src_seq == L.src_seq && b.fid.size() == L.fid.size()) {
                     B = b;
                     have_b = true;
                 }
@@ -365,6 +414,8 @@ void GnssN2RowsSubtract::main_thread() {
             frames_total.labels({"no_basis"}).inc();
         else if (!have_r)
             frames_total.labels({"no_rows"}).inc();
+        else if (!bin_fid.empty() && bin_fid.size() != L.fid.size())
+            frames_total.labels({"bad_live"}).inc();
         else {
             add_frame(L, B, R);
             frames_total.labels({"added"}).inc();

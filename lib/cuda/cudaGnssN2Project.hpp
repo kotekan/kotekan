@@ -12,12 +12,14 @@
 #include "cudaCommand.hpp"
 #include "cudaDeviceInterface.hpp"
 #include "cudaGnssN2ProjectKernel.hpp"
+#include "gnssCombPlan.hpp" // for CombWatch, ChainComb
 #include "prometheusMetrics.hpp"
 
 #include <cstdint>
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -38,6 +40,10 @@ public:
     /// its freq_id, in local channel order (GnssN2Project's slot order).
     bool resolved = false;
     std::vector<int> slot_chan, slot_fid;
+    /// The comb resolved from, and live_freq_ids on it, for GET <unique_name>/comb (comb_mtx).
+    std::mutex comb_mtx;
+    gnss::CombWatch watch;
+    gnss::ChainComb live;
     int* d_chan = nullptr;
     float2 *d_v = nullptr, *d_q = nullptr, *d_w = nullptr, *d_m = nullptr;
     cublasHandle_t blas = nullptr;
@@ -73,6 +79,9 @@ public:
  *
  * kotekan_gnss_n2project_gpu_basis_lag_frames: frames between the applied record's source frame
  * and this one (1 when GnssN2Project keeps up; -1 before the first record).
+ *
+ * The slots are resolved once; a later frame with other coarse frequencies (a rewired comb) is
+ * FATAL. GET <unique_name>/comb serves live_freq_ids on the comb (gnss::comb_reply).
  *
  * @conf num_elements, num_local_freq, samples_per_data_set, sub_integration_ntime, buffer_depth
  *       As the correlator: 128 inputs, one integration per frame.
