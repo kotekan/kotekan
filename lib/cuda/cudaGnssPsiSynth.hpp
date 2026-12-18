@@ -42,6 +42,7 @@
 
 #include <complex>
 #include <cuda_runtime.h>
+#include <memory>
 #include <stdint.h>
 #include <vector>
 
@@ -255,6 +256,26 @@ PsiSplit build_psi_split_from(const gnss::ChannelizedReplicaBank& bank, int prn_
                               int G, const PsiCodeSplit& cs, bool frac = true,
                               PsiBuildMethod method = PsiBuildMethod::FFT,
                               bool keep_double = false);
+
+/// The host buffers @ref build_psi_split_into keeps between builds: the bank's PhiB, the FFT
+/// plans and arrays, and the accumulators. Used by one thread at a time.
+class PsiBuildWork {
+public:
+    PsiBuildWork();
+    ~PsiBuildWork();
+    PsiBuildWork(const PsiBuildWork&) = delete;
+    PsiBuildWork& operator=(const PsiBuildWork&) = delete;
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+/// @ref build_psi_split_from into @c S, reusing the storage of @c S and @c work, so that a
+/// builder that rebuilds tables of the same geometry allocates nothing once warm. The tables
+/// are bit-identical to @ref build_psi_split_from's.
+void build_psi_split_into(PsiSplit& S, PsiBuildWork& work, const gnss::ChannelizedReplicaBank& bank,
+                          int prn_index, const std::vector<int>& chans, double doppler_hz,
+                          double sample_rate, int G, const PsiCodeSplit& cs, bool frac = true,
+                          PsiBuildMethod method = PsiBuildMethod::FFT, bool keep_double = false);
 
 } // namespace gnss_cuda
 

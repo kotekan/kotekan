@@ -67,10 +67,11 @@ void psi_kernel(const std::vector<cd>& Phi, int Lf, double inv, int n_chips, boo
 /// O(G * n_chips * P): the reference for psi_convolve_fft, and the lookback's builder (211
 /// entries per channel at L5 geometry, not worth a transform).
 void psi_convolve(const std::vector<cd>& Phi, int Lf, double inv, int n_chips, bool frac,
-                  const int8_t* code, int P, int G, bool prev, float2* out, cd* dbl) {
-    std::vector<cd> K;
+                  const int8_t* code, int P, int G, bool prev, float2* out, cd* dbl,
+                  std::vector<cd>& K, std::vector<double>& acc_r, std::vector<double>& acc_i) {
     const int M = prev ? n_chips - 1 : P;
-    std::vector<double> acc_r((size_t)M), acc_i((size_t)M);
+    acc_r.resize((size_t)M);
+    acc_i.resize((size_t)M);
     for (int g = 0; g < G; ++g) {
         psi_kernel(Phi, Lf, inv, n_chips, frac, (double)g / (double)G, K);
         std::fill(acc_r.begin(), acc_r.end(), 0.0);
@@ -151,6 +152,11 @@ public:
     PsiCircularFft(const PsiCircularFft&) = delete;
     PsiCircularFft& operator=(const PsiCircularFft&) = delete;
 
+    /// Built for this period and span (same transform length)?
+    bool fits(int P, int n_chips) const {
+        return P == _P && fft_size_for(P + n_chips - 1) == _N;
+    }
+
     /// FFT(prim zero-padded to N) / N, kept for every convolution of this build (the 1/N is
     /// the inverse transform's normalisation, folded into the one factor computed once).
     void set_code(const int8_t* prim) {
@@ -203,9 +209,9 @@ private:
 
 /// psi_convolve's plain table (prev = false) through @c fft. Same output contract.
 void psi_convolve_fft(const std::vector<cd>& Phi, int Lf, double inv, int n_chips, bool frac,
-                      PsiCircularFft& fft, int P, int G, float2* out, cd* dbl) {
-    std::vector<cd> K;
-    std::vector<cd> acc((size_t)P);
+                      PsiCircularFft& fft, int P, int G, float2* out, cd* dbl, std::vector<cd>& K,
+                      std::vector<cd>& acc) {
+    acc.resize((size_t)P);
     for (int g = 0; g < G; ++g) {
         psi_kernel(Phi, Lf, inv, n_chips, frac, (double)g / (double)G, K);
         fft.convolve(K, acc.data());
@@ -218,12 +224,11 @@ void psi_convolve_fft(const std::vector<cd>& Phi, int Lf, double inv, int n_chip
     }
 }
 
-/// The bank's filter at the full span, with cps and n_chips checked.
-gnss::ChannelizedReplicaBank::HopRateFilter psi_filter(const gnss::ChannelizedReplicaBank& bank,
-                                                       int prn_index, const std::vector<int>& chans,
-                                                       double doppler_hz, double sample_rate,
-                                                       double* inv_cps) {
-    auto f = bank.hoprate_filter(chans, doppler_hz, prn_index);
+/// The bank's filter (PhiB) at the full span into @c f, with cps and n_chips checked.
+void psi_filter(const gnss::ChannelizedReplicaBank& bank, int prn_index,
+                const std::vector<int>& chans, double doppler_hz, double sample_rate,
+                double* inv_cps, gnss::ChannelizedReplicaBank::HopRateFilter& f) {
+    bank.hoprate_filter_b(chans, doppler_hz, prn_index, f);
     const int Lf = bank.fft_len() * bank.num_taps();
     const double cps = bank.eff_chip_rate() / sample_rate
                        * (1.0 + bank.code_doppler_sign * doppler_hz / bank.carrier_hz());
@@ -232,10 +237,19 @@ gnss::ChannelizedReplicaBank::HopRateFilter psi_filter(const gnss::ChannelizedRe
         throw std::runtime_error("build_psi_split: the bank truncates the PFB span (max_chips "
                                  "must be 0): a truncated gather is not interpolable");
     *inv_cps = 1.0 / cps;
-    return f;
 }
 
 } // namespace
+
+struct PsiBuildWork::Impl {
+    gnss::ChannelizedReplicaBank::HopRateFilter f; ///< PhiB only
+    std::unique_ptr<PsiCircularFft> fft;
+    std::vector<cd> K, acc;
+    std::vector<double> acc_r, acc_i;
+};
+
+PsiBuildWork::PsiBuildWork() : impl(std::make_unique<Impl>()) {}
+PsiBuildWork::~PsiBuildWork() = default;
 
 PsiCodeSplit psi_split_code(const int8_t* code, long L, int P) {
     if (P <= 0 || L % P != 0)
@@ -267,10 +281,22 @@ PsiSplit build_psi_split_from(const gnss::ChannelizedReplicaBank& bank, int prn_
                               const std::vector<int>& chans, double doppler_hz, double sample_rate,
                               int G, const PsiCodeSplit& cs, bool frac, PsiBuildMethod method,
                               bool keep_double) {
-    const auto t0 = std::chrono::steady_clock::now();
     PsiSplit S;
+    PsiBuildWork work;
+    build_psi_split_into(S, work, bank, prn_index, chans, doppler_hz, sample_rate, G, cs, frac,
+                         method, keep_double);
+    return S;
+}
+
+void build_psi_split_into(PsiSplit& S, PsiBuildWork& work, const gnss::ChannelizedReplicaBank& bank,
+                          int prn_index, const std::vector<int>& chans, double doppler_hz,
+                          double sample_rate, int G, const PsiCodeSplit& cs, bool frac,
+                          PsiBuildMethod method, bool keep_double) {
+    const auto t0 = std::chrono::steady_clock::now();
+    PsiBuildWork::Impl& w = *work.impl;
     double inv = 0.0;
-    const auto f = psi_filter(bank, prn_index, chans, doppler_hz, sample_rate, &inv);
+    psi_filter(bank, prn_index, chans, doppler_hz, sample_rate, &inv, w.f);
+    const auto& f = w.f;
     const int Lf = bank.fft_len() * bank.num_taps();
     const int P = cs.P;
     if (P <= 0 || (int)cs.prim.size() != P || cs.Ns <= 0 || (int)cs.sec.size() != cs.Ns)
@@ -293,10 +319,15 @@ PsiSplit build_psi_split_from(const gnss::ChannelizedReplicaBank& bank, int prn_
     if (keep_double) {
         S.plain_d.assign(S.psi_plain.size(), cd(0.0, 0.0));
         S.prev_d.assign(S.psi_prev.size(), cd(0.0, 0.0));
+    } else {
+        S.plain_d.clear();
+        S.prev_d.clear();
     }
-    std::unique_ptr<PsiCircularFft> fft;
+    PsiCircularFft* fft = nullptr;
     if (method == PsiBuildMethod::FFT) {
-        fft = std::make_unique<PsiCircularFft>(P, f.n_chips);
+        if (!w.fft || !w.fft->fits(P, f.n_chips))
+            w.fft = std::make_unique<PsiCircularFft>(P, f.n_chips);
+        fft = w.fft.get();
         fft->set_code(cs.prim.data());
     }
     for (int ci = 0; ci < nc; ++ci) {
@@ -305,16 +336,16 @@ PsiSplit build_psi_split_from(const gnss::ChannelizedReplicaBank& bank, int prn_
         cd* plain_d = keep_double ? S.plain_d.data() + (size_t)ci * G * P : nullptr;
         if (fft)
             psi_convolve_fft(f.PhiB[(size_t)ci], Lf, inv, f.n_chips, frac, *fft, P, G, plain,
-                             plain_d);
+                             plain_d, w.K, w.acc);
         else
             psi_convolve(f.PhiB[(size_t)ci], Lf, inv, f.n_chips, frac, cs.prim.data(), P, G, false,
-                         plain, plain_d);
+                         plain, plain_d, w.K, w.acc_r, w.acc_i);
         psi_convolve(f.PhiB[(size_t)ci], Lf, inv, f.n_chips, frac, cs.prim.data(), P, G, true,
                      S.psi_prev.data() + (size_t)ci * S.n_prev,
-                     keep_double ? S.prev_d.data() + (size_t)ci * S.n_prev : nullptr);
+                     keep_double ? S.prev_d.data() + (size_t)ci * S.n_prev : nullptr, w.K, w.acc_r,
+                     w.acc_i);
     }
     S.build_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    return S;
 }
 
 } // namespace gnss_cuda
