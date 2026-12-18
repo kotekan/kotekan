@@ -4,7 +4,10 @@
 #include "kotekanLogging.hpp" // for FATAL_ERROR_NON_OO
 
 #include <algorithm> // for sort, clamp
+#include <cstddef>   // for offsetof
 #include <cstring>   // for memcpy, memcmp
+#include <map>       // for map
+#include <mutex>     // for mutex, lock_guard
 #include <set>       // for set
 #include <utility>   // for move, pair
 
@@ -25,6 +28,10 @@ size_t align_up(size_t b) {
     return (b + REC_ROW_ALIGN - 1) / REC_ROW_ALIGN * REC_ROW_ALIGN;
 }
 
+std::mutex rec_comb_lock;
+// Per record buffer: the frames' coarse_freq, and each chain's comb by chain_id.
+std::map<std::string, std::pair<std::vector<int>, std::map<int64_t, ChainComb>>> rec_combs;
+
 std::string chain_ids(const std::vector<RecRow>& rows) {
     std::string s;
     for (const RecRow& r : rows)
@@ -33,6 +40,33 @@ std::string chain_ids(const std::vector<RecRow>& rows) {
 }
 
 } // namespace
+
+void set_rec_comb(const std::string& buf, const std::vector<int>& coarse_freq, int64_t chain_id,
+                  const ChainComb& comb) {
+    std::lock_guard<std::mutex> lock(rec_comb_lock);
+    rec_combs[buf].first = coarse_freq;
+    rec_combs[buf].second[chain_id] = comb;
+}
+
+bool find_rec_comb(const std::string& buf, int64_t chain_id, ChainComb& comb,
+                   std::vector<int>& coarse_freq) {
+    std::lock_guard<std::mutex> lock(rec_comb_lock);
+    const auto it = rec_combs.find(buf);
+    if (it == rec_combs.end() || it->second.second.count(chain_id) == 0)
+        return false;
+    coarse_freq = it->second.first;
+    comb = it->second.second.at(chain_id);
+    return true;
+}
+
+ChainComb rec_comb(const std::string& who, const std::string& buf, int64_t chain_id,
+                   std::vector<int>& coarse_freq) {
+    ChainComb comb;
+    if (!find_rec_comb(buf, chain_id, comb, coarse_freq))
+        FATAL_ERROR_NON_OO("{:s}: the records host of {:s} published no comb for chain_id {:d}",
+                           who, buf, chain_id);
+    return comb;
+}
 
 RecRow rec_row(const nlohmann::json& j) {
     RecRow r;
@@ -91,10 +125,13 @@ size_t RecDir::find(int64_t offset) const {
     FATAL_ERROR_NON_OO("no rec_row of {:s} starts at byte {:d}", _buf, offset);
 }
 
-void RecDir::write(uint8_t* frame, size_t i, int64_t wstart) const {
+void RecDir::write(uint8_t* frame, size_t i, int64_t wstart, bool empty) const {
     if (i == 0)
         std::memcpy(frame, _image.data(), HEAD_BYTES);
-    std::memcpy(frame + HEAD_BYTES + i * sizeof(RecRow), &_rows[i], sizeof(RecRow));
+    RecRow r = _rows[i];
+    if (empty)
+        r.n_chan = 0;
+    std::memcpy(frame + HEAD_BYTES + i * sizeof(RecRow), &r, sizeof(RecRow));
     std::memcpy(frame + _image.size() + i * sizeof(int64_t), &wstart, sizeof(wstart));
 }
 
@@ -102,6 +139,13 @@ int64_t RecDir::wstart(const uint8_t* frame, size_t i) const {
     int64_t w;
     std::memcpy(&w, frame + _image.size() + i * sizeof(int64_t), sizeof(w));
     return w;
+}
+
+bool RecDir::empty(const uint8_t* frame, size_t i) const {
+    int64_t n_chan;
+    std::memcpy(&n_chan, frame + HEAD_BYTES + i * sizeof(RecRow) + offsetof(RecRow, n_chan),
+                sizeof(n_chan));
+    return n_chan == 0;
 }
 
 void RecDir::check(const std::string& who, int id, const uint8_t* frame) const {
@@ -125,8 +169,9 @@ void RecDir::check(const std::string& who, int id, const uint8_t* frame) const {
     for (size_t i = 0; i < _rows.size(); ++i) {
         RecRow got;
         std::memcpy(&got, frame + HEAD_BYTES + i * sizeof(RecRow), sizeof(RecRow));
+        // An empty record's entry has n_chan 0.
         for (const auto& [field, member] : FIELDS)
-            if (got.*member != _rows[i].*member)
+            if (got.*member != _rows[i].*member && !(member == &RecRow::n_chan && got.n_chan == 0))
                 FATAL_ERROR_NON_OO("{:s}: frame {:d} of {:s}: directory row {:d} has {:s} {:d}, "
                                    "this host's row {:d} (chain_id {:d}) has {:d}",
                                    who, id, _buf, i, field, got.*member, i, _rows[i].chain_id,

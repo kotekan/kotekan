@@ -63,6 +63,19 @@ public:
     /// FATAL unless @p cube_buf (named @p cbuf) holds a cube frame of this chain.
     void check_cube_buf(const std::string& cbuf, const Buffer* cube_buf);
 
+    /// The config's band_freq_ids, the chain's whole band; empty in a config without one.
+    const std::vector<int>& band() const {
+        return _band;
+    }
+    /// The comb columns of its record: max_chan with a band, else channel_ids' count.
+    int max_chan() const {
+        return _rec_chan;
+    }
+    /// With a band, the channels the frames carry (gnss::plan_chain_comb's freq_ids, at least
+    /// one), and @p coarse_freq, the frames' channels. Called once, before the first
+    /// begin_frame(); a chain with channel_ids sets them itself.
+    void set_channels(const std::vector<int>& freq_ids, const std::vector<int>& coarse_freq);
+
     /// Start a frame: apply the staged REST state, adopt the frame's slot -> PRN map
     /// (@ref follow_frame_prns) and set the channel weights. @p in stays valid, and may be
     /// written in place by the live projection, until the frame's last assemble_record().
@@ -101,6 +114,11 @@ private:
     /// Slot 2's modulus (chips), 0 = unreduced; see record_cp_mod_chips.
     double _rec_cp_mod_chips = 0.0;
 
+    /// band_freq_ids, or empty; the record's comb columns; set_channels has run.
+    std::vector<int> _band;
+    int _rec_chan = 0;
+    std::atomic<bool> _planned{false};
+
     /// Element axis (>= 1).
     int _n_elements = 0;
     /// The element the record header's correlation slots carry: the broker's loop reference.
@@ -116,6 +134,8 @@ private:
     double _elem_sum_tau_s = 0.5; ///< cal EMA time constant (s), short enough to follow the
                                   ///< inter-element fringe rotation as a satellite transits
     // Element steering (gnssElemSteer.hpp).
+    std::vector<double> _steer_pos; ///< elem_positions_enu from the reference element; empty = off
+    double _steer_sign = 1.0;
     gnss::ElemSteer _steer;          ///< per-(slot, channel, element) geometric phasors
     std::mutex _steer_mtx;           ///< guards _steer (REST vs main)
     double _elem_sum_min_w = 0.02;   ///< the reference element stays the phase anchor while its
@@ -448,6 +468,8 @@ private:
     // elem_dir_hold_agree_cos2 (0 = off): that mean is kept only while it agrees with the
     // slot's most coherent channel (LaneDirection::cross_overlap).
     bool _lane_on = false;
+    double _lane_tau_s = 0.5, _lane_best_tau_s = 6000.0, _lane_lead_s = 0.0;
+    int _lane_fit = 0;
     int _lane_every = 4;
     double _lane_coh_min = 0.02;
     double _lane_hold_s = 0.0;
@@ -489,7 +511,8 @@ private:
     std::vector<gnss::ElemSteer::cf> _lane_shift;   ///< [n_elem]
     bool _inst_on = false;
     bool _inst_apply = true; ///< lane_transfer_inst_apply
-    int _inst_df_fid = 0;    ///< the channel spacing the estimate is fed at, freq_ids
+    double _inst_tau_s = 300.0;
+    int _inst_df_fid = 0; ///< the channel spacing the estimate is fed at, freq_ids
     gnss::InstDelay _inst;
     /// !_inst_apply: the transfers' carry by InstCarryBoard
     gnss::InstCarryCache _inst_carry;
@@ -499,6 +522,7 @@ private:
     kotekan::prometheus::Gauge* _m_inst_warm = nullptr;
     kotekan::prometheus::MetricFamily<kotekan::prometheus::Gauge>* _m_lane_pub = nullptr;
     bool _proj_ready = false;
+    std::string _proj_mode_s; ///< elem_proj_mode as configured
     uint8_t _proj_nchan_warned = 0;
     std::vector<std::unique_ptr<gnss::ProjSubspace>> _proj_own; ///< per slot, while it is a source
     gnss::ProjSubspace _proj_probe;                             ///< the probe-row stack

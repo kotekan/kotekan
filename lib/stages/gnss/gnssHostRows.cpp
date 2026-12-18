@@ -230,6 +230,31 @@ std::vector<HostWorker> host_workers(Config& config, const std::string& unique_n
     return out;
 }
 
+void reply_comb(connectionInstance& conn, const std::string& path, const CombWatch& watch,
+                const std::map<std::string, ChainComb>& combs,
+                const std::vector<std::string>& chains) {
+    const RestQuery query = conn.get_query();
+    const auto it = query.find("chain");
+    if (it == query.end()) {
+        conn.send_json_reply(comb_reply(watch, combs));
+        return;
+    }
+    if (std::find(chains.begin(), chains.end(), it->second) == chains.end()) {
+        std::string all;
+        for (const std::string& c : chains)
+            all += (all.empty() ? "" : ", ") + c;
+        conn.send_error(
+            fmt::format(fmt("{:s} has no chain {:s}; its chains are {:s}"), path, it->second, all),
+            HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    std::map<std::string, ChainComb> one;
+    const auto c = combs.find(it->second);
+    if (c != combs.end())
+        one.insert(*c);
+    conn.send_json_reply(comb_reply(watch, one));
+}
+
 void rest_register_unique(const std::string& path,
                           std::function<void(connectionInstance&)> callback,
                           std::vector<std::string>& paths) {

@@ -6,6 +6,7 @@
 
 #include <algorithm>     // for replace
 #include <functional>    // for bind
+#include <map>           // for map
 #include <set>           // for set
 #include <string>        // for string
 #include <sys/syscall.h> // for SYS_gettid
@@ -116,6 +117,25 @@ void GnssCoherentCombiner::main_thread() {
         verbs.push_back(row.chain.rest_verbs());
     }
     gnss::rest_register_rows(unique_name, _host_rows, chains, verbs, _rest_paths);
+    // The records host's comb of each row, once it has planned.
+    if (_rec_dir)
+        gnss::rest_register_unique(
+            unique_name + "/comb",
+            [this, chains](kotekan::connectionInstance& conn) {
+                gnss::CombWatch watch;
+                std::map<std::string, gnss::ChainComb> combs;
+                for (size_t i = 0; i < _rows.size(); ++i) {
+                    gnss::ChainComb comb;
+                    std::vector<int> cf;
+                    if (gnss::find_rec_comb(_rec_buf->buffer_name,
+                                            _rec_dir->row(_rows[i].dir_row).chain_id, comb, cf)) {
+                        combs[chains[i]] = comb;
+                        watch.plan(cf);
+                    }
+                }
+                gnss::reply_comb(conn, unique_name + "/comb", watch, combs, chains);
+            },
+            _rest_paths);
     if (_workers[0].cpus.empty()) {
         gnss::run_rows(_workers.size(), get_cpu_affinity(),
                        std::bind(&GnssCoherentCombiner::run_worker, this, std::placeholders::_1));
@@ -160,8 +180,9 @@ void GnssCoherentCombiner::run_frames(const gnss::HostWorker& w) {
         _rec_dir->check(consumer, id, f);
         for (size_t k = 0; k < w.rows.size(); ++k) {
             const Row& row = _rows[w.rows[k]];
-            emit[k] = ingest_record(w.rows[k], (const float*)(f + row.rec_offset),
-                                    _rec_dir->wstart(f, row.dir_row));
+            const int64_t wstart = _rec_dir->wstart(f, row.dir_row);
+            emit[k] = !_rec_dir->empty(f, row.dir_row)
+                      && ingest_record(w.rows[k], (const float*)(f + row.rec_offset), wstart);
         }
         _rec_buf->mark_frame_empty(consumer, id);
         for (size_t k = 0; k < w.rows.size(); ++k)

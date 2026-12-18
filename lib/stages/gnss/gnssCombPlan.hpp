@@ -4,6 +4,7 @@
  *  - gnss::comb_max_chan
  *  - gnss::ChainComb
  *  - gnss::plan_chain_comb
+ *  - gnss::plan_real_comb
  *  - gnss::CombWatch
  *
  * A node's GPU sees one comb of the F-engine's channels (freq_id mod @c n_comb, 16 on CHORD).
@@ -19,8 +20,9 @@
 #include "fmt.hpp"  // for format
 #include "json.hpp" // for json
 
-#include <algorithm> // for max, sort, unique
+#include <algorithm> // for max, sort, unique, find
 #include <cstddef>   // for size_t
+#include <cstdint>   // for int64_t
 #include <map>       // for map
 #include <string>    // for string
 #include <vector>    // for vector
@@ -86,6 +88,21 @@ inline ChainComb plan_chain_comb(const std::vector<int>& band, const std::vector
         c.freq_ids.push_back(h.first);
         c.local.push_back(h.second);
     }
+    return c;
+}
+
+/// plan_chain_comb for a real input sampled at @p fft_len: a band id above fft_len / 2 (second
+/// Nyquist zone) is carried by frame channel fft_len - id. The comb names the band's ids, in the
+/// order of their frame channels.
+inline ChainComb plan_real_comb(const std::vector<int>& band, const std::vector<int>& coarse_freq,
+                                std::string& err, int max_chan, int64_t fft_len, int n_comb = 16) {
+    std::vector<int> frame_ids;
+    for (int f : band)
+        frame_ids.push_back(f > fft_len / 2 ? (int)(fft_len - f) : f);
+    ChainComb c = plan_chain_comb(frame_ids, coarse_freq, err, max_chan, n_comb);
+    for (int& f : c.freq_ids)
+        if (std::find(band.begin(), band.end(), f) == band.end())
+            f = (int)(fft_len - f);
     return c;
 }
 

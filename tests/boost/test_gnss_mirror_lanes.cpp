@@ -8,6 +8,7 @@
 #include "GnssMirrorLanes.hpp"  // for GnssMirrorLanes
 #include "buffer.hpp"           // for Buffer
 #include "bufferContainer.hpp"  // for bufferContainer
+#include "chordMetadata.hpp"    // for chordMetadata, get_chord_metadata
 #include "gnssGpuChain.hpp"     // for ctl_bytes, FrameHdr
 #include "gnssGpuRows.hpp"      // for row_tag
 #include "gnssMirrorPack.hpp"   // for plan_frame, write_ctl, pack_at
@@ -41,9 +42,9 @@ cd unpack(uint8_t b) {
     return {(double)((b >> 4) - 8), (double)((b & 15) - 8)};
 }
 
-} // namespace
-
-BOOST_AUTO_TEST_CASE(lane_from_mirror_row) {
+/// Feeds GnssMirrorLanes a satellite's mirror row frames and checks its lane on the row's channels.
+/// With @p band the row names its band, and the frames' coarse_freq carries its channels.
+void mirror_row(bool band) {
     const Grid g = Grid::from_unix(FRAME0_UNIX_NS, 18, 14820);
     const json row = {
         {"name", "gnss0_gps_l2py"}, {"chain", "gps_l2py"},
@@ -59,28 +60,38 @@ BOOST_AUTO_TEST_CASE(lane_from_mirror_row) {
     for (int e = 0; e < N_EL; ++e)
         for (double v : {20.0 * n01(rng), 20.0 * n01(rng), 0.0})
             pos.push_back(v);
-    const json cfg = {{"log_level", "warn"},
-                      {"cpu_affinity", {0}},
-                      {"lanes",
-                       {{"gnss_row", row},
-                        {"fg_total", N_CHAN},
-                        {"num_elements", N_EL},
-                        {"num_live_elements", N_EL},
-                        {"hops_per_record", HPR},
-                        {"samples_per_data_set", N_HOPS},
-                        {"fft_len", 16384},
-                        {"frame0_unix_ns", FRAME0_UNIX_NS},
-                        {"channel_ids", {6230, 6231, 6232}},
-                        {"elem_positions_enu", pos},
-                        {"elem_dir_tau_s", 0.01},
-                        {"geo_every_s", 0.0},
-                        {"tiles_buf", "tiles"},
-                        {"ctl_buf", "ctl"}}}};
+    json cfg = {{"log_level", "warn"},
+                {"cpu_affinity", {0}},
+                {"lanes",
+                 {{"gnss_row", row},
+                  {"fg_total", N_CHAN},
+                  {"num_elements", N_EL},
+                  {"num_live_elements", N_EL},
+                  {"hops_per_record", HPR},
+                  {"samples_per_data_set", N_HOPS},
+                  {"fft_len", 16384},
+                  {"frame0_unix_ns", FRAME0_UNIX_NS},
+                  {"channel_ids", {6230, 6231, 6232}},
+                  {"elem_positions_enu", pos},
+                  {"elem_dir_tau_s", 0.01},
+                  {"geo_every_s", 0.0},
+                  {"tiles_buf", "tiles"},
+                  {"ctl_buf", "ctl"}}}};
+    if (band) {
+        cfg["lanes"].erase("channel_ids");
+        cfg["lanes"]["band_freq_ids"] = {6230, 6231, 6232, 6400};
+        cfg["lanes"]["gnss_row"]["channels"] = {6230, 6231, 6232, 6400};
+        cfg["lanes"]["gnss_row"]["max_chan"] = N_CHAN;
+    }
+    // The comb the frames carry: the row's three channels after another.
+    const std::vector<int> coarse_freq = {6000, 6230, 6231, 6232};
+    gnss::ProjBoard::instance().retire("/gnss0", "/gnss0_gps_l2py_n2assemble/lane/7");
     kotekan::Config config;
     config.update_config(cfg);
     kotekan::bufferContainer bc;
-    Buffer tiles_buf(2, (size_t)N_REC * N_CHAN * N_TILE * 512 * 4, nullptr, "tiles", "standard", 0,
-                     false, false, std::vector<int>{}, false);
+    auto pool = metadataPool::create(4, sizeof(chordMetadata), "tiles_pool", "chordMetadata");
+    Buffer tiles_buf(2, (size_t)N_REC * N_CHAN * N_TILE * 512 * 4, band ? pool : nullptr, "tiles",
+                     "standard", 0, false, false, std::vector<int>{}, false);
     Buffer ctl_buf(2, gnss_gpu::ctl_bytes(MIRROR_N_PRN, N_CHAN), nullptr, "ctl", "standard", 0,
                    false, false, std::vector<int>{}, false);
     bc.add_buffer("tiles", &tiles_buf);
@@ -163,6 +174,10 @@ BOOST_AUTO_TEST_CASE(lane_from_mirror_row) {
                         tv[0] = (int32_t)std::lround(v.real());
                         tv[1] = (int32_t)std::lround(v.imag());
                     }
+        if (band) {
+            tiles_buf.allocate_new_metadata_object(f % 2);
+            get_chord_metadata(&tiles_buf, f % 2)->set_coarse_freq(coarse_freq);
+        }
         ctl_buf.mark_frame_full("feeder", f % 2);
         tiles_buf.mark_frame_full("feeder", f % 2);
     }
@@ -199,4 +214,15 @@ BOOST_AUTO_TEST_CASE(lane_from_mirror_row) {
         BOOST_CHECK_EQUAL(e.src, 2);
         BOOST_CHECK_CLOSE(e.los[2], std::sin(el), 1e-6);
     }
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(lane_from_mirror_row) {
+    mirror_row(false);
+}
+
+// The row plans its channels from the frames' comb.
+BOOST_AUTO_TEST_CASE(lane_from_mirror_row_of_a_band) {
+    mirror_row(true);
 }

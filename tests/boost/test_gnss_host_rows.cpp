@@ -13,8 +13,10 @@
 #include "GnssTelemSend.hpp"         // for GnssTelemSend
 #include "bufferContainer.hpp"       // for bufferContainer
 #include "bufferSend.hpp"            // for bufferFrameHeaderNoConfigTracker
+#include "chordMetadata.hpp"         // for chordMetadata, get_chord_metadata
+#include "gnssCombPlan.hpp"          // for comb_max_chan
 #include "gnssGpuChain.hpp"          // for FrameHdr, PrnCtl, off_winstart, off_prnctl
-#include "gnssGpuRows.hpp"           // for gpu_rows
+#include "gnssGpuRows.hpp"           // for gpu_rows, row_tag
 #include "gnssHostRows.hpp"          // for host_rows, rest_register_unique
 #include "gnssRecRows.hpp"           // for RecDir, RecRow
 #include "gnssRecord.hpp"            // for frame_floats, REC_P_ENERGY
@@ -1848,7 +1850,7 @@ BOOST_AUTO_TEST_CASE(rec_dir_mismatch_is_fatal) {
     const std::vector<std::tuple<std::string, int64_t gnss::RecRow::*, int64_t, int64_t>> fields = {
         {"chain_id", &gnss::RecRow::chain_id, 9, b.chain_id},
         {"n_prn", &gnss::RecRow::n_prn, 2, b.n_prn},
-        {"n_chan", &gnss::RecRow::n_chan, 0, b.n_chan},
+        {"n_chan", &gnss::RecRow::n_chan, b.n_chan + 4, b.n_chan},
         {"offset", &gnss::RecRow::offset, b.offset + 64, b.offset},
         {"bytes", &gnss::RecRow::bytes, b.bytes - 4, b.bytes}};
     for (const auto& [field, member, planted, own] : fields) {
@@ -2529,4 +2531,266 @@ BOOST_AUTO_TEST_CASE(rest_by_chain_while_the_rows_run) {
             throw FatalError(bad);
     });
     BOOST_CHECK_EQUAL(msg, "");
+}
+
+namespace {
+
+/// The comb a GPU's frames carry in comb_rows(): freq_id mod 16 == 5, and its rewired successor.
+const std::vector<int> COMB5 = {5, 21, 37, 53};
+const std::vector<int> COMB6 = {6, 22, 38, 54};
+/// Rows gnss0_a and gnss0_b of a GPU half that name their bands: COMB5 carries two of a's, 21 and
+/// 16347, the second-zone id of frame channel 37, and none of b's.
+const std::vector<int> BAND_A = {21, 16347, 38, 40};
+const std::vector<int> BAND_B = {102, 103};
+/// Their gnss_row channels: the frame channels of the band.
+const std::vector<int> FRAME_A = {21, 37, 38, 40};
+constexpr int COMB_HOP0 = 1000 * 2048;
+
+/// A record host gnss0_records whose rows gnss0_a and gnss0_b, of one PRN on two elements, read a
+/// GPU half's tiles and control blocks by band_freq_ids, one record a frame, and write its record
+/// buffer gnss0_rec_buf with their comb, beside a telemetry host gnss0_telem on that buffer
+/// writing gnss0_telem_buf, one record a frame.
+json comb_config() {
+    const std::vector<std::vector<int>> bands = {BAND_A, BAND_B};
+    json cfg = {{"log_level", "warn"},
+                {"cpu_affinity", {0}},
+                {"samples_per_data_set", 2048},
+                {"telescope", {{"num_polarizations", 2}, {"num_dishes", 2}}}};
+    json rec = {{"kotekan_stage", "GnssGpuRecordAssemble"},
+                {"n_elements", 2},
+                {"num_elements", 16},
+                {"num_synth", 16},
+                {"hops_per_record", 2048},
+                {"fft_len", 16384},
+                {"sample_rate", 3.2e9},
+                {"spectrum_window_samples", 1e9},
+                {"chan_export", true},
+                {"out_buf", "gnss0_rec_buf"},
+                {"workers", {{{"rows", {"gnss0_a", "gnss0_b"}}, {"cpu_affinity", {0}}}}}};
+    json tel = {{"kotekan_stage", "GnssTelemPack"},
+                {"inst", "node.0"},
+                {"n_elements", 2},
+                {"hops_per_record", 2048},
+                {"fft_len", 16384},
+                {"records_per_frame", 1},
+                {"in_buf", "gnss0_rec_buf"},
+                {"out_buf", "gnss0_telem_buf"}};
+    int fg = 0;
+    size_t ctl = 0, at = gnss::RecDir::bytes(2);
+    for (int i = 0; i < 2; ++i) {
+        const std::string name = i == 0 ? "gnss0_a" : "gnss0_b";
+        const int max_chan = gnss::comb_max_chan(i == 0 ? FRAME_A : BAND_B);
+        const size_t ctl_b = gnss_gpu::ctl_bytes(1, max_chan);
+        at = (at + gnss::REC_ROW_ALIGN - 1) / gnss::REC_ROW_ALIGN * gnss::REC_ROW_ALIGN;
+        const int64_t b = gnss::frame_floats(1, 2, max_chan) * sizeof(float);
+        const json rec_row = rec_row_json({i + 1, 1, max_chan, (int64_t)at, b});
+        at += b;
+        rec["chains"][name] = {{"tiles_buf", "gnss0_rows_tiles_buf"},
+                               {"ctl_buf", "gnss0_rows_ctl_buf"},
+                               {"prns", {1}},
+                               {"band_freq_ids", bands[i]},
+                               {"max_chan", max_chan},
+                               {"fg_total", 3},
+                               {"rec_row", rec_row},
+                               {"gnss_row",
+                                {{"name", name},
+                                 {"chain", name.substr(6)},
+                                 {"chain_id", i + 1},
+                                 {"row", i},
+                                 {"channels", i == 0 ? FRAME_A : BAND_B},
+                                 {"max_chan", max_chan},
+                                 {"lane_base", 0},
+                                 {"lanes", 16},
+                                 {"fg_offset", fg},
+                                 {"ctl_offset", ctl},
+                                 {"ctl_bytes", ctl_b},
+                                 {"n_prn", 1}}}};
+        tel["chains"][name] = {
+            {"chain", name.substr(6)},   {"n_prn", 1},           {"max_prn", 1},
+            {"band_freq_ids", bands[i]}, {"max_chan", max_chan}, {"rec_row", rec_row}};
+        fg += max_chan;
+        ctl += ctl_b;
+    }
+    cfg["gnss0_records"] = rec;
+    cfg["gnss0_telem"] = tel;
+    cfg["gnss0_rows_ctl_buf"] = {
+        {"kotekan_buffer", "standard"}, {"num_frames", 2}, {"frame_size", ctl}};
+    // [Tc][fg_total][Tile][16][16][2] int32, one record and one mixed tile per channel.
+    cfg["gnss0_rows_tiles_buf"] = {
+        {"kotekan_buffer", "standard"}, {"num_frames", 2}, {"frame_size", 3 * 512 * 4}};
+    cfg["gnss0_rec_buf"] = {{"kotekan_buffer", "standard"}, {"num_frames", 4}, {"frame_size", at}};
+    cfg["gnss0_telem_buf"] = {{"kotekan_buffer", "standard"},
+                              {"metadata_pool", "gnss_pool"},
+                              {"num_frames", 4},
+                              {"frame_size", gnss::telem_frame_bytes(1, 1, 2)}};
+    return cfg;
+}
+
+/// Starts comb_config()'s hosts and feeds them a frame of the GPU half on each of @p combs, the
+/// control block of row a written as the injector packs its comb's two channels, b's left zero.
+/// Checks the first record frame, its telemetry and both hosts' GET /comb, then returns the first
+/// FATAL a host's thread raised, or "" once the hosts have taken every frame. Throws a FatalError
+/// naming what differs.
+std::string feed_combs(const std::vector<std::vector<int>>& combs) {
+    kotekan::restServer::instance().start("127.0.0.1", 0);
+    const unsigned short port = kotekan::restServer::instance().port();
+    const json cfg = comb_config();
+    kotekan::Config config;
+    config.update_config(cfg);
+    kotekan::bufferContainer bc;
+    // The tiles carry chordMetadata, so they are made here.
+    json others = cfg;
+    others.erase("gnss0_rows_tiles_buf");
+    std::vector<std::unique_ptr<Buffer>> bufs = buffers_of(others, bc);
+    auto chord_pool = metadataPool::create(4, sizeof(chordMetadata), "tiles_pool", "chordMetadata");
+    Buffer tiles(2, cfg["gnss0_rows_tiles_buf"]["frame_size"].get<size_t>(), chord_pool,
+                 "gnss0_rows_tiles_buf", "standard", 0, false, false, std::vector<int>{}, false);
+    bc.add_buffer("gnss0_rows_tiles_buf", &tiles);
+    Buffer* ctl = bc.get_buffer("gnss0_rows_ctl_buf");
+    Buffer* rec = bc.get_buffer("gnss0_rec_buf");
+    Buffer* tel = bc.get_buffer("gnss0_telem_buf");
+    GnssGpuRecordAssemble as(config, "/gnss0_records", bc);
+    GnssTelemPack pack(config, "/gnss0_telem", bc);
+    tiles.register_producer("feeder");
+    ctl->register_producer("feeder");
+    rec->register_consumer("reader");
+    tel->register_consumer("reader");
+    as.start();
+    pack.start();
+    std::string bad;
+    timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 10;
+    for (size_t k = 0; k < combs.size(); ++k) {
+        const int id = (int)k % 2;
+        const int64_t hop0 = COMB_HOP0 + (int64_t)k * 2048;
+        uint8_t* c = ctl->wait_for_empty_frame("feeder", id);
+        std::memset(c, 0, ctl->frame_size);
+        gnss_gpu::FrameHdr h{};
+        h.n_rec = 1;
+        h.n_prn = 1;
+        h.n_chan = 2;
+        h.seq0 = hop0 * 16384;
+        h.utc0 = 1.7e9;
+        h.n_rows_spec = gnss_gpu::ROWS_PLAIN;
+        h.lanes_per_slot = gnss_gpu::LANES_FULL;
+        h._pad1 = gnss_gpu::row_tag(1, 0, 0);
+        std::memcpy(c, &h, sizeof(h));
+        std::memcpy(c + gnss_gpu::off_winstart(), &h.seq0, sizeof(h.seq0));
+        gnss_gpu::PrnCtl pc{};
+        pc.prn = 1;
+        std::memcpy(c + gnss_gpu::off_prnctl(), &pc, sizeof(pc));
+        std::memset(tiles.wait_for_empty_frame("feeder", id), 0, tiles.frame_size);
+        tiles.allocate_new_metadata_object(id);
+        get_chord_metadata(&tiles, id)->set_fpga_seq_num(hop0);
+        get_chord_metadata(&tiles, id)->set_coarse_freq(combs[k]);
+        ctl->mark_frame_full("feeder", id);
+        tiles.mark_frame_full("feeder", id);
+        if (k > 0)
+            continue;
+        // Row a's record and row b's empty one, zero, both at the frame's hop.
+        if (rec->wait_for_full_frame_timeout("reader", 0, until) != 0) {
+            bad += " no record frame (" + kotekan::kotekanLogging::get_error_message() + ");";
+            break;
+        }
+        const uint8_t* f = rec->frames[0];
+        std::vector<gnss::RecRow> rows;
+        for (const char* r : {"gnss0_a", "gnss0_b"})
+            rows.push_back(gnss::rec_row(cfg["gnss0_records"]["chains"][r]["rec_row"]));
+        const gnss::RecDir dir("reader", rows, rec);
+        dir.check("reader", 0, f);
+        if (dir.wstart(f, 0) != h.seq0 || dir.wstart(f, 1) != h.seq0 || dir.empty(f, 0)
+            || !dir.empty(f, 1))
+            bad +=
+                fmt::format(" record wstarts {:d} and {:d}, empty {:d} and {:d};", dir.wstart(f, 0),
+                            dir.wstart(f, 1), dir.empty(f, 0), dir.empty(f, 1));
+        for (int64_t b = 0; b < rows[1].bytes; ++b)
+            if (f[rows[1].offset + b] != 0) {
+                bad += " row b's block is not zero;";
+                break;
+            }
+        rec->mark_frame_empty("reader", 0);
+        // Row a's telemetry names its comb's two channels; row b's has none, and no record.
+        for (int t = 0; t < 2; ++t) {
+            if (tel->wait_for_full_frame_timeout("reader", t, until) != 0) {
+                bad += " no telemetry frame;";
+                break;
+            }
+            gnss::TelemHeader th;
+            std::memcpy(&th, tel->frames[t], sizeof(th));
+            const std::string chain(th.chain, strnlen(th.chain, gnss::TELEM_NAME));
+            const std::string got =
+                fmt::format("{:s} {:d}/{:d} [{:d}, {:d}] present {:d}", chain, th.n_chan,
+                            th.max_chan, th.chan_id[0], th.chan_id[1], th.present);
+            if (got != (chain == "a" ? "a 2/2 [21, 16347] present 1" : "b 0/1 [0, 0] present 0"))
+                bad += " telemetry " + got + ";";
+            tel->mark_frame_empty("reader", t);
+        }
+        // Each host names the comb, and each chain's channels on it.
+        const json want = {
+            {"planned", true},
+            {"residue", {5}},
+            {"chains",
+             {{"a",
+               {{"freq_ids", {21, 16347}}, {"local_channels", {1, 2}}, {"n", 2}, {"max_chan", 2}}},
+              {"b",
+               {{"freq_ids", json::array()},
+                {"local_channels", json::array()},
+                {"n", 0},
+                {"max_chan", 1}}}}}};
+        for (const std::string host : {"/gnss0_records", "/gnss0_telem"}) {
+            const Reply r = http(port, host + "/comb");
+            if (r.status != 200 || json::parse(r.body) != want)
+                bad += fmt::format(" GET {:s}/comb {:d} {:s};", host, r.status, r.body);
+        }
+        // Or one chain's.
+        json only_b = want;
+        only_b["chains"].erase("a");
+        const Reply b = http(port, "/gnss0_records/comb?chain=b");
+        if (b.status != 200 || json::parse(b.body) != only_b)
+            bad += fmt::format(" GET /comb?chain=b {:d} {:s};", b.status, b.body);
+        if (http(port, "/gnss0_telem/comb?chain=c").status != 400)
+            bad += " GET /comb?chain=c is not a bad request;";
+    }
+    std::string msg;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10)) {
+        msg = kotekan::kotekanLogging::get_error_message();
+        if (msg != "not set"
+            || (tiles.get_num_full_frames() == 0 && ctl->get_num_full_frames() == 0))
+            break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (msg == "not set")
+        msg.clear();
+    as.stop();
+    pack.stop();
+    for (auto& b : bufs)
+        b->send_shutdown_signal();
+    tiles.send_shutdown_signal();
+    as.join();
+    pack.join();
+    // Both rows' telemetry of the later frames.
+    if (bad.empty() && msg.empty() && tel->get_num_full_frames() != 2 * ((int)combs.size() - 1))
+        bad += fmt::format(" {:d} more telemetry frames;", tel->get_num_full_frames());
+    if (!bad.empty())
+        throw FatalError("comb rows:" + bad);
+    return msg;
+}
+
+} // namespace
+
+// Rows that name their bands plan their channels from the first tiles frame: a chain on the comb
+// writes its record and telemetry on the comb's channels, one off it empty records and telemetry
+// without channels or records.
+BOOST_AUTO_TEST_CASE(comb_rows_plan_from_the_frames) {
+    BOOST_CHECK_EQUAL(fatal_of([] { throw FatalError(feed_combs({COMB5})); }), "");
+    BOOST_CHECK_EQUAL(fatal_of([] { throw FatalError(feed_combs({COMB5, COMB5})); }), "");
+}
+
+// A later frame on another comb is FATAL: a row does not re-plan.
+BOOST_AUTO_TEST_CASE(comb_rows_refuse_a_rewire) {
+    BOOST_CHECK_EQUAL(fatal_of([] { throw FatalError(feed_combs({COMB5, COMB6})); }),
+                      "/gnss0_a_n2assemble: the frames' channels changed (comb [5] -> [6]): this "
+                      "stage does not re-plan; kotekan restarts on the new comb");
 }

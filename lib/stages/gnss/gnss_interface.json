@@ -447,6 +447,56 @@
     }
    }
   },
+  "record.dir": {
+   "REC_DIR_MAGIC": 1380270916,
+   "REC_ROW_ALIGN": 64,
+   "RecRow": {
+    "fields": [
+     [
+      "chain_id",
+      0,
+      8,
+      "i64"
+     ],
+     [
+      "n_prn",
+      8,
+      8,
+      "i64"
+     ],
+     [
+      "n_chan",
+      16,
+      8,
+      "i64"
+     ],
+     [
+      "offset",
+      24,
+      8,
+      "i64"
+     ],
+     [
+      "bytes",
+      32,
+      8,
+      "i64"
+     ]
+    ],
+    "size": 40
+   },
+   "dir_bytes": [
+    {
+     "bytes": 64,
+     "n": 1
+    },
+    {
+     "bytes": 1312,
+     "n": 27
+    }
+   ],
+   "empty": "n_chan 0 in a row's entry: its chain has no channels on the comb; its block is zero, its wstart the record's"
+  },
   "record.elem": {
    "ELEM_E_IM": {
     "meaning": "corr;early;rot=exp(-i*REC_PHI0);sign=r2c",

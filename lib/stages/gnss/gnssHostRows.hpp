@@ -5,8 +5,9 @@
 #ifndef GNSS_HOST_ROWS_HPP
 #define GNSS_HOST_ROWS_HPP
 
-#include "Config.hpp"     // for Config
-#include "restServer.hpp" // for connectionInstance
+#include "Config.hpp"       // for Config
+#include "gnssCombPlan.hpp" // for CombWatch, ChainComb
+#include "restServer.hpp"   // for connectionInstance
 
 #include "json.hpp" // for json
 
@@ -91,6 +92,13 @@ void rest_register_unique(
     const std::string& path,
     std::function<void(kotekan::connectionInstance&, nlohmann::json&)> callback,
     std::vector<std::string>& paths);
+
+/// Reply to GET <unique_name>/comb at @p path with gnss::comb_reply of @p watch and @p combs, the
+/// planned chains', or with ?chain=<chain> with that chain's entry only. A chain not in @p chains,
+/// the host's, is a bad request.
+void reply_comb(kotekan::connectionInstance& conn, const std::string& path,
+                const gnss::CombWatch& watch, const std::map<std::string, gnss::ChainComb>& combs,
+                const std::vector<std::string>& chains);
 
 /// With a @c chains block, register GET `<unique_name>/chains`, which lists @p rows, each with
 /// its broker chain from @p chains unless that is empty, and add it to @p paths.

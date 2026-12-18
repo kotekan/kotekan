@@ -46,7 +46,9 @@
  * With in_bufs on the host block every row reads that one buffer, a GPU half's record buffer
  * (GnssGpuRecordAssemble): each frame holds one record of every row, each at its @c rec_row,
  * after a directory that each worker checks against its rows' before it reads a frame. A
- * worker then takes each frame whole, folding in each of its rows' records in turn.
+ * worker then takes each frame whole, folding in each of its rows' records in turn, and skips
+ * an empty one (n_chan 0 in the directory: its chain has no channels on the comb), which emits
+ * nothing.
  *
  * Temporal integration is an exponential moving average with time constant
  * K = @c integration_length records (alpha = 1/K), updated every record and emitted every K/10

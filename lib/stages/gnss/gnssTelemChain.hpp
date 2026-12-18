@@ -38,6 +38,17 @@ public:
     const std::string& inst() const {
         return _inst;
     }
+    /// The config's band_freq_ids, the chain's whole band; empty when it names channel_ids.
+    const std::vector<int>& band() const {
+        return _band;
+    }
+    /// The comb columns of its records and frames.
+    int max_chan() const {
+        return _n_cols;
+    }
+    /// With a band, the freq_ids of the columns that carry data, in order (gnss::plan_chain_comb's
+    /// freq_ids). Called once, before the first add_record().
+    void set_channels(const std::vector<int>& freq_ids);
 
     /// Whether a record at @p wstart has a slot; a record without one is counted dropped.
     bool on_grid(int64_t wstart);
@@ -49,9 +60,9 @@ public:
     bool window_open() const {
         return _cur_win >= 0;
     }
-    /// Every record slot of the open window is filled.
+    /// Every record slot of the open window is filled, or empty (a band the comb misses).
     bool window_full() const {
-        return _cur_present == ((1u << _rec_per_frame) - 1u);
+        return (_cur_present | _cur_empty) == ((1u << _rec_per_frame) - 1u);
     }
     /// Write the open window into @p frame, an out_buf frame, and reset. Returns its wstart0.
     int64_t pack(uint8_t* frame);
@@ -71,9 +82,12 @@ private:
     int _rec_per_frame = 4;
     int64_t _hops_per_record = 0;
     int64_t _fft_len = 0;
-    /// Comb columns this sender ships (the header's max_chan): the unsummed comb (gnssRecord.hpp
-    /// chan block) goes after each row's record header, with the column freq_ids in the frame
-    /// header, so the broker can fit a delay across channels.
+    /// Comb columns this sender ships (the header's max_chan), and the first _n_chan of them that
+    /// carry data: the unsummed comb (gnssRecord.hpp chan block) goes after each row's record
+    /// header, with the column freq_ids in the frame header, so the broker can fit a delay across
+    /// channels.
+    std::vector<int> _band;
+    int _n_cols = 0;
     int _n_chan = 0;
     std::vector<int> _chan_ids; ///< [n_chan] freq_id per comb column; rides on every frame
 
@@ -85,8 +99,10 @@ private:
     // The frame being accumulated. -1 = none open.
     int64_t _cur_win = -1;
     uint32_t _cur_present = 0;
+    /// Slots of empty records seen in the open window.
+    uint32_t _cur_empty = 0;
     double _cur_utc0 = 0.0;
-    std::vector<float> _rows; ///< [rec_per_frame][max_prn][telem_row_floats(_n_chan)]
+    std::vector<float> _rows; ///< [rec_per_frame][max_prn][telem_row_floats(_n_cols)]
 
     /// Wire row of input PRN slot p in the open window, or -1 if it is not carried. Fixed for
     /// the window; see GnssTelemPack on row compaction.

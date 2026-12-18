@@ -2,6 +2,8 @@
 
 #include "StageFactory.hpp"     // for REGISTER_KOTEKAN_STAGE
 #include "Telescope.hpp"        // for Telescope
+#include "chordMetadata.hpp"    // for get_chord_metadata
+#include "gnssCombPlan.hpp"     // for plan_real_comb, CombWatch, comb_reply
 #include "gnssGpuChain.hpp"     // for FrameHdr, PrnCtl, off_*, frame_bytes, ROW_P
 #include "gnssGpuRows.hpp"      // for gpu_row
 #include "gnssMirrorPack.hpp"   // for MIRROR_N_PRN, MIRROR_LANES
@@ -11,10 +13,12 @@
 
 #include "json.hpp" // for json
 
-#include <algorithm>  // for max, copy
-#include <cmath>      // for atan2, asin, cos
-#include <cstdlib>    // for atoi
-#include <functional> // for bind
+#include <algorithm>    // for max, copy
+#include <cmath>        // for atan2, asin, cos
+#include <cstdlib>      // for atoi
+#include <fmt/ranges.h> // for vector formatting
+#include <functional>   // for bind
+#include <map>          // for map
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -36,8 +40,7 @@ GnssMirrorLanes::GnssMirrorLanes(Config& config, const std::string& unique_name,
     _tiles_buf->register_consumer(unique_name);
     _ctl_buf->register_consumer(unique_name);
 
-    const gnss_gpu::GpuRow g =
-        gnss_gpu::gpu_row(config.get<nlohmann::json>(unique_name, "gnss_row"));
+    _gpu = gnss_gpu::gpu_row(config.get<nlohmann::json>(unique_name, "gnss_row"));
     const int n_elem = config.get<int>(unique_name, "num_elements");
     const int n_live = config.get<int>(unique_name, "num_live_elements");
     const int hpr = config.get<int>(unique_name, "hops_per_record");
@@ -51,14 +54,19 @@ GnssMirrorLanes::GnssMirrorLanes(Config& config, const std::string& unique_name,
                         unique_name);
         _frame0_unix_ns = tel.to_time_ns(0);
     }
-    _fids = config.get<std::vector<int>>(unique_name, "channel_ids");
-    const int n_chan = (int)g.channels.size();
-    if ((int)_fids.size() != n_chan || g.n_prn != MIRROR_N_PRN
-        || g.lanes != MIRROR_LANES * MIRROR_N_PRN)
+    // With a band the row is sized for max_chan, and the comb names its channels.
+    _band = config.get_default<std::vector<int>>(unique_name, "band_freq_ids", {});
+    const std::vector<int> fids = _band.empty()
+                                      ? config.get<std::vector<int>>(unique_name, "channel_ids")
+                                      : std::vector<int>();
+    const gnss_gpu::GpuRow& g = _gpu;
+    const int n_chan = g.max_chan;
+    if (g.band == _band.empty() || (_band.empty() && (int)fids.size() != n_chan)
+        || g.n_prn != MIRROR_N_PRN || g.lanes != MIRROR_LANES * MIRROR_N_PRN)
         FATAL_ERROR("GnssMirrorLanes[{:s}]: gnss_row {:s} is {:d} channels x {:d} PRN on {:d} "
                     "lanes; a mirror row is {:d} PRN on {:d} lanes, and channel_ids has {:d}",
                     unique_name, g.name, n_chan, g.n_prn, g.lanes, MIRROR_N_PRN,
-                    MIRROR_LANES * MIRROR_N_PRN, _fids.size());
+                    MIRROR_LANES * MIRROR_N_PRN, fids.size());
     _shape = gnss_gpu::EplShape{
         n_elem,       g.lanes,
         n_live,       n_chan,
@@ -78,25 +86,21 @@ GnssMirrorLanes::GnssMirrorLanes(Config& config, const std::string& unique_name,
     _group = "/" + g.name.substr(0, g.name.find('_'));
     _epl.assign(gnss_gpu::frame_bytes(MIRROR_N_PRN, n_chan, gnss_gpu::ROWS_PLAIN, n_live), 0);
 
-    auto pos = config.get<std::vector<double>>(unique_name, "elem_positions_enu");
+    _pos = config.get<std::vector<double>>(unique_name, "elem_positions_enu");
     const int ref = config.get_default<int>(unique_name, "reference_element", 0);
-    if ((int)pos.size() != 3 * n_live || ref < 0 || ref >= n_live)
+    if ((int)_pos.size() != 3 * n_live || ref < 0 || ref >= n_live)
         FATAL_ERROR("GnssMirrorLanes[{:s}]: elem_positions_enu needs 3 x {:d} values and "
                     "reference_element one of them",
                     unique_name, n_live);
     for (int i = 0; i < 3; ++i) {
-        const double r0 = pos[(size_t)ref * 3 + i];
+        const double r0 = _pos[(size_t)ref * 3 + i];
         for (int e = 0; e < n_live; ++e)
-            pos[(size_t)e * 3 + i] -= r0;
+            _pos[(size_t)e * 3 + i] -= r0;
     }
-    std::vector<double> f_mhz;
-    for (int f : _fids)
-        f_mhz.push_back(f * 0.1953125);
-    _steer =
-        gnss::ElemSteer(std::move(pos), std::move(f_mhz), MIRROR_N_PRN,
-                        config.get_default<double>(unique_name, "elem_steer_sign", 1.0), 120.0);
-    _lane = gnss::LaneDirection(n_live, n_chan, MIRROR_N_PRN,
-                                config.get_default<double>(unique_name, "elem_dir_tau_s", 0.5));
+    _steer_sign = config.get_default<double>(unique_name, "elem_steer_sign", 1.0);
+    _tau_s = config.get_default<double>(unique_name, "elem_dir_tau_s", 0.5);
+    if (_band.empty())
+        set_channels(fids);
     _every = std::max(1, config.get_default<int>(unique_name, "elem_dir_every", 4));
     _coh_min = config.get_default<double>(unique_name, "elem_dir_coh_min", 0.05);
     _geo_chains = config.get_default<std::vector<std::string>>(unique_name, "geo_chains",
@@ -109,20 +113,45 @@ GnssMirrorLanes::GnssMirrorLanes(Config& config, const std::string& unique_name,
     _cnt.assign(MIRROR_N_PRN, 0);
     _records.assign(MIRROR_N_PRN, 0);
     _published.assign(MIRROR_N_PRN, 0);
-    _steer_buf.resize((size_t)n_chan * n_live);
     _v.resize((size_t)n_live);
     _dir.resize((size_t)n_live);
 
     kotekan::restServer::instance().register_get_callback(
         unique_name + "/get_status",
         std::bind(&GnssMirrorLanes::get_status_callback, this, std::placeholders::_1));
+    if (!_band.empty()) {
+        _chain_name = g.chain;
+        kotekan::restServer::instance().register_get_callback(
+            unique_name + "/comb", [this](kotekan::connectionInstance& conn) {
+                std::lock_guard<std::mutex> lk(_m);
+                std::map<std::string, gnss::ChainComb> chains;
+                if (_watch.planned())
+                    chains[_chain_name] = _comb;
+                conn.send_json_reply(gnss::comb_reply(_watch, chains));
+            });
+    }
     INFO("GnssMirrorLanes[{:s}]: row {:s}, {:d} channels, board group {:s}, lines of sight from "
          "{:d} chains",
          unique_name, g.name, n_chan, _group, _geo_chains.size());
 }
 
+void GnssMirrorLanes::set_channels(const std::vector<int>& fids) {
+    using gnss::mirror::MIRROR_N_PRN;
+    const int n_live = _shape.n_live;
+    _fids = fids;
+    _shape.n_chan = (int)fids.size();
+    std::vector<double> f_mhz;
+    for (int f : _fids)
+        f_mhz.push_back(f * 0.1953125);
+    _steer = gnss::ElemSteer(_pos, std::move(f_mhz), MIRROR_N_PRN, _steer_sign, 120.0);
+    _lane = gnss::LaneDirection(n_live, _shape.n_chan, MIRROR_N_PRN, _tau_s);
+    _steer_buf.resize((size_t)_shape.n_chan * n_live);
+}
+
 GnssMirrorLanes::~GnssMirrorLanes() {
     kotekan::restServer::instance().remove_get_callback(unique_name + "/get_status");
+    if (!_band.empty())
+        kotekan::restServer::instance().remove_get_callback(unique_name + "/comb");
 }
 
 void GnssMirrorLanes::read_geometry() {
@@ -226,8 +255,36 @@ void GnssMirrorLanes::main_thread() {
         const uint8_t* ctl = _ctl_buf->wait_for_full_frame(unique_name, ctl_id);
         if (ctl == nullptr)
             break;
+        if (!_band.empty()) {
+            const std::shared_ptr<chordMetadata> meta = get_chord_metadata(_tiles_buf, tiles_id);
+            if (!meta || !meta->has_coarse_freq())
+                FATAL_ERROR("GnssMirrorLanes[{:s}]: tiles frame {:d} carries no CHORD metadata "
+                            "with the channels (coarse_freq) to plan its band on",
+                            unique_name, tiles_id);
+            const std::vector<int> cf = meta->get_coarse_freq();
+            if (!_watch.planned()) {
+                std::string err;
+                const gnss::ChainComb comb =
+                    gnss::plan_real_comb(_band, cf, err, _shape.n_chan, _fft_len);
+                if (!err.empty())
+                    FATAL_ERROR("GnssMirrorLanes[{:s}]: {:s}", unique_name, err);
+                gnss_gpu::plan_row(_gpu, cf);
+                if (std::vector<int32_t>(comb.local.begin(), comb.local.end()) != _gpu.channels)
+                    FATAL_ERROR("GnssMirrorLanes[{:s}]: band_freq_ids put the comb on local "
+                                "channels {}, gnss_row on {}",
+                                unique_name, comb.local, _gpu.channels);
+                std::lock_guard<std::mutex> lk(_m);
+                _watch.plan(cf);
+                _comb = comb;
+                _idle = comb.empty();
+                set_channels(comb.freq_ids);
+                INFO("GnssMirrorLanes[{:s}]: {:s}", unique_name, gnss::to_json(comb).dump());
+            } else if (_watch.changed(cf)) {
+                FATAL_ERROR("{:s}", _watch.change_message(unique_name, cf));
+            }
+        }
         const uint8_t* blk = ctl + _ctl_offset;
-        const bool tagged = ((const gnss_gpu::FrameHdr*)blk)->_pad1 == _tag;
+        const bool tagged = !_idle && ((const gnss_gpu::FrameHdr*)blk)->_pad1 == _tag;
         if (tagged)
             _shape.assemble(unique_name, blk, (const int32_t*)tiles, _epl.data(), _epl.size());
         _tiles_buf->mark_frame_empty(unique_name, tiles_id);
@@ -243,7 +300,7 @@ void GnssMirrorLanes::main_thread() {
         if (tagged)
             take_frame();
         ++_frames;
-        _untagged += !tagged;
+        _untagged += !tagged && !_idle;
     }
 }
 

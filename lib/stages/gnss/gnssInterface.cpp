@@ -3,6 +3,7 @@
 #include "GnssChanMetadata.hpp" // for GnssChanMetadata
 #include "gnssBandPlan.hpp"     // for BandSpan, half_bandwidth_hz, occupied_band
 #include "gnssGpuChain.hpp" // for FrameHdr, PrnCtl, MAX_REC, LANES_*, ROWS_*, ROW_*, frame_bytes
+#include "gnssRecRows.hpp"  // for RecRow, RecDir, REC_DIR_MAGIC, REC_ROW_ALIGN
 #include "gnssRecord.hpp"   // for REC_*, CHAN_*, ELEM_*, CMB_*, CUBE_*, cube_frame_bytes
 #include "gnssSignal.hpp"   // for ALL_SIGNALS, Modulation, SignalDescriptor
 #include "gnssTelem.hpp"    // for TelemHeader, TELEM_*, telem_frame_bytes
@@ -97,6 +98,10 @@ constexpr Field prn_ctl_fields[] = {
     FIELD(gnss_gpu::PrnCtl, rot),
 };
 
+constexpr Field rec_row_fields[] = {FIELD(RecRow, chain_id), FIELD(RecRow, n_prn),
+                                    FIELD(RecRow, n_chan), FIELD(RecRow, offset),
+                                    FIELD(RecRow, bytes)};
+
 #undef FIELD
 
 // True if the fields cover [0, size) in order, with no gap or overlap: a field added to a struct
@@ -117,6 +122,8 @@ static_assert(covers(frame_hdr_fields, std::size(frame_hdr_fields), sizeof(gnss_
               "frame_hdr_fields must list every FrameHdr field in order");
 static_assert(covers(prn_ctl_fields, std::size(prn_ctl_fields), sizeof(gnss_gpu::PrnCtl)),
               "prn_ctl_fields must list every PrnCtl field in order");
+static_assert(covers(rec_row_fields, std::size(rec_row_fields), sizeof(RecRow)),
+              "rec_row_fields must list every RecRow field in order");
 
 // {"size": bytes, "fields": [[name, offset, size, type], ...]}, type e.g. "u16" or "u16[8]".
 json wire_struct(const Field* fields, size_t n, size_t size) {
@@ -367,6 +374,18 @@ json gpu_chain() {
             {"frame_bytes", frames}};
 }
 
+json record_dir() {
+    json dirs = json::array();
+    for (size_t n : {1, 27})
+        dirs.push_back(json{{"n", n}, {"bytes", RecDir::bytes(n)}});
+    return {{"REC_DIR_MAGIC", REC_DIR_MAGIC},
+            {"REC_ROW_ALIGN", REC_ROW_ALIGN},
+            {"empty", "n_chan 0 in a row's entry: its chain has no channels on the comb; its "
+                      "block is zero, its wstart the record's"},
+            {"RecRow", wire_struct(rec_row_fields, std::size(rec_row_fields), sizeof(RecRow))},
+            {"dir_bytes", dirs}};
+}
+
 json metadata() {
     GnssChanMetadata m;
     const size_t size = m.get_serialized_size();
@@ -429,6 +448,7 @@ json build_gnss_interface() {
             {"record.chan", record_chan()},
             {"record.elem", record_elem()},
             {"record.cmb", record_cmb()},
+            {"record.dir", record_dir()},
             {"cube", cube()},
             {"gpu_chain", gpu_chain()},
             {"metadata", metadata()},

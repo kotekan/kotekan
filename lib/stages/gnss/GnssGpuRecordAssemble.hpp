@@ -5,6 +5,7 @@
 #include "Stage.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
+#include "gnssCombPlan.hpp"
 #include "gnssEplAssemble.hpp"
 #include "gnssGpuRows.hpp"
 #include "gnssHostRows.hpp"
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,14 @@
  * assembles each one itself from the tiles and the control block into its own frame
  * (gnssEplAssemble.hpp), and releases both before its first record.
  *
+ * A row with @c band_freq_ids plans its channels from the first tiles frame's coarse_freq
+ * (gnss::plan_real_comb): those of its band the comb carries, at most @c max_chan, in the order of
+ * their frame channels, the
+ * first channels of its slice of the tiles and of its control block. A later frame on other
+ * channels is FATAL. A row whose band misses the comb reads no block and writes empty records
+ * (gnss::RecDir) into a GPU half's record buffer, or nothing into its own out_buf. GET
+ * <unique_name>/comb replies with each band row's channels (gnss::comb_reply).
+ *
  * @conf in_buf   gnssGpuChain frames from the cudaProcess chain
  * @conf tiles_buf, ctl_buf  instead of in_buf: the N^2 tiles and cudaGnssInject's control
  *                blocks, with num_elements, num_synth, lanes_per_slot and hops_per_record, and
@@ -66,6 +76,11 @@
  *                columns. chain_id is its gnss_row's when it has one.
  * @conf chain    String (optional, a row's). Its broker chain, for a row without gnss_row,
  *                whose chain it must otherwise be.
+ * @conf channel_ids  Int list. The freq_id of each channel the frames carry, in their order.
+ * @conf band_freq_ids  Int list, with tiles_buf: the chain's whole band. With it, channel_ids is
+ *                ignored.
+ * @conf max_chan Int (default gnss::comb_max_chan of the band). With band_freq_ids, the most
+ *                channels a comb carries: the rows of the control block, tiles and record.
  * @conf prns     initial slot -> PRN map; its length must equal the frame's n_prn
  * @conf sample_rate  rate of the wstart sample counter, Hz
  * @conf record_cp_mod_chips  Float (default 0 = off). Reduce record slot 2 (the code-phase
@@ -121,6 +136,18 @@ private:
         /// Its frame holds the next tiles and control-block frames, assembled by its worker with
         /// an earlier row's, and its records are not yet run.
         bool assembled = false;
+        /// With band_freq_ids: the frames' channels it planned from, and whether the comb
+        /// carries none of its band, when it writes empty records.
+        gnss::CombWatch watch;
+        gnss::ChainComb comb;
+        /// Its gnss_row; a band row's channels set when planned.
+        gnss_gpu::GpuRow gpu;
+        /// The chain's name in GET /comb.
+        std::string chain_name;
+        bool idle = false;
+        /// An empty record's frame start (sample).
+        int64_t idle_seq0 = 0;
+        bool real_input = true;
         gnss_gpu::EplShape epl_shape{};
         /// With gnss_row: the block's offset in ctl_buf and the row tag it must carry; else
         /// 0, the tag of a chain's own control block.
@@ -137,7 +164,7 @@ private:
         bool marks = true;
         /// With a GPU half's record buffer: its block's offset, its row of the directory, and
         /// whether its worker runs other rows.
-        size_t rec_offset = 0, dir_row = 0;
+        size_t rec_offset = 0, rec_bytes = 0, dir_row = 0;
         bool shares_worker = false;
         std::atomic<uint64_t> records_done{0};
         /// Push leg: each completed window is pushed to cube_buf with its address (chain, window
@@ -178,6 +205,12 @@ private:
     bool assemble_frames(const gnss::HostWorker& w, size_t pos);
     /// Take @p row's slice of a GPU half's tiles and control block from its gnss_row.
     void read_gpu_row(kotekan::Config& config, const gnss::HostRow& hr, Row& row);
+    /// Plan the channels of row @p row, which has a band, from the frames' @p coarse_freq, once.
+    void plan_row(size_t row, const std::vector<int>& coarse_freq);
+    /// GET <unique_name>/comb.
+    void get_comb(kotekan::connectionInstance& conn);
+    /// Guards each row's watch and comb, which GET /comb reads.
+    std::mutex _comb_mtx;
     /// Pack row @p row's completed window into its cube_buf and mark it full, or count it
     /// dropped if the next frame is not empty.
     void emit_cube_window(size_t row);

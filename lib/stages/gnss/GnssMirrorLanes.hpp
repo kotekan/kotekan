@@ -11,8 +11,10 @@
 #include "Stage.hpp"             // for Stage
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "gnssCombPlan.hpp"      // for CombWatch
 #include "gnssElemSteer.hpp"     // for ElemSteer
 #include "gnssEplAssemble.hpp"   // for EplShape
+#include "gnssGpuRows.hpp"       // for GpuRow
 #include "gnssLaneDirection.hpp" // for LaneDirection
 #include "restServer.hpp"        // for connectionInstance
 
@@ -44,11 +46,16 @@
  * @buffer tiles_buf The GPU half's mixed tiles, [Tc][fg_total][Tile][16][16][2] int32.
  * @buffer ctl_buf   The GPU half's control blocks.
  *
- * @conf gnss_row        The row's gnss_rows entry (gnssGpuRows.hpp).
+ * @conf gnss_row        The row's gnss_rows entry (gnssGpuRows.hpp); with band_freq_ids, one
+ *                       given by its band, whose max_chan sizes the row.
  * @conf fg_total        Int. The tiles' channel count.
  * @conf num_elements, num_live_elements, hops_per_record, fft_len
  * @conf frame0_unix_ns  Int (default 0: the telescope's). Sample 0's UTC Unix time, ns.
  * @conf channel_ids     Int list. The row's channels' freq_ids, in its order.
+ * @conf band_freq_ids   Int list: the row's whole band; with it, channel_ids is ignored. Its
+ *                       channels are those the first tiles frame's coarse_freq carries
+ *                       (gnss::plan_real_comb), the first of its slice; a later frame on other
+ * channels is FATAL, and a row whose band misses the comb reads no block.
  * @conf elem_positions_enu Double list, [num_live_elements][3] m ENU.
  * @conf reference_element Int (default 0). The element whose phasor is unity.
  * @conf elem_steer_sign Double (default 1). As the record chains'.
@@ -77,6 +84,8 @@ private:
     /// Each slot's line of sight from the GPS chains' newest lanes.
     void read_geometry();
     void get_status_callback(kotekan::connectionInstance& conn);
+    /// The row's channels' freq_ids, in its order: its directions and steering; under _m.
+    void set_channels(const std::vector<int>& fids);
 
     Buffer* _tiles_buf;
     Buffer* _ctl_buf;
@@ -85,9 +94,20 @@ private:
     int64_t _tag;
     std::string _owner_base, _group;
     std::vector<int> _fids;
+    /// With band_freq_ids: the band, the frames' channels it planned from, and whether the comb
+    /// carries none of it.
+    std::vector<int> _band;
+    gnss::CombWatch _watch; ///< under _m
+    gnss::ChainComb _comb;  ///< under _m
+    /// Its gnss_row; with a band, its channels set when planned.
+    gnss_gpu::GpuRow _gpu;
+    std::string _chain_name;
+    bool _idle = false;
     int64_t _fft_len, _frame0_unix_ns;
     std::vector<uint8_t> _epl;
 
+    std::vector<double> _pos; ///< elem_positions_enu from the reference element
+    double _steer_sign, _tau_s;
     gnss::ElemSteer _steer;
     gnss::LaneDirection _lane;
     int _every;

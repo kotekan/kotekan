@@ -87,6 +87,12 @@
  * @conf chan_export       Bool, must be true (default true).
  * @conf channel_ids       Int list. freq_id of each comb column, sent in every frame header;
  *                           n_chan entries.
+ * @conf band_freq_ids     Int list, with rec_row; with it, n_chan and channel_ids are ignored: the
+ * chain's whole band. Its columns are max_chan; the first frame's comb, which the records host
+ * planned (gnss::rec_comb) names the ones that carry data (gnssCombPlan.hpp), n_chan in the header.
+ * A chain whose band misses the comb sends its frames with n_chan 0 and no record present. GET
+ * <unique_name>/comb replies with each band row's channels (gnss::comb_reply).
+ * @conf max_chan          Int (default gnss::comb_max_chan of the band). With band_freq_ids.
  * @conf chains            Map (optional). One row per entry; each sets ROW_KEYS itself, and
  *                           out_buf unless this block sets it, and reads every other key from
  *                           this block. No two rows may carry one chain and inst.
@@ -137,6 +143,9 @@ private:
         kotekan::prometheus::Counter* dropped = nullptr;
         /// With a GPU half's record buffer: its block's offset and its row of the directory.
         size_t rec_offset = 0, dir_row = 0;
+        /// With band_freq_ids: its columns are named, by the records host's comb.
+        bool planned = false;
+        gnss::ChainComb comb;
         gnss::TelemChain chain;
     };
     const std::vector<gnss::HostRow> _host_rows;
@@ -163,6 +172,15 @@ private:
     /// As worker @p w, take each frame of the GPU half's record buffer and pack its rows'
     /// records. Returns when shutting down.
     void run_frames(const gnss::HostWorker& w);
+    /// Name the columns of row @p row, which has a band, from the comb of the record buffer's
+    /// records host, as consumer @p consumer.
+    void plan_row(size_t row, const std::string& consumer);
+    /// GET <unique_name>/comb.
+    void get_comb(kotekan::connectionInstance& conn);
+    /// Guards each row's comb and _watch, which GET /comb reads.
+    std::mutex _comb_mtx;
+    /// The frames' channels the records host planned from.
+    gnss::CombWatch _watch;
     /// run_worker on a thread of its own, counted among the stage's threads.
     void run_pinned(size_t w);
     /// Pack row @p row's next record, reading it as consumer @p consumer, and write its window

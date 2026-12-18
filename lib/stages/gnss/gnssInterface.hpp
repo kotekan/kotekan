@@ -16,6 +16,8 @@
  *    stands for REC_P_RE + i*REC_P_IM, and <x> for a mean over records. sign=r2c on a
  *    correlation means its phase is in the r2c-flipped internal sense: for the prompt,
  *    arg(A)/2pi = Phi_cmd - Phi_rx (gnssRecord.hpp, CARRIER PHASE);
+ *  - record.dir: the gnssRecRows.hpp directory of a GPU half's record buffer: its constants,
+ *    the RecRow fields, the empty-record marker and sample directory sizes;
  *  - cube: the beam-cube constants, array order and sample frame sizes. The array order is
  *    typed from GnssGpuRecordAssemble's writer and the header fields before CUBE_UTC0_OFFSET
  *    are not listed, so CUBE_VERSION alone guards both;

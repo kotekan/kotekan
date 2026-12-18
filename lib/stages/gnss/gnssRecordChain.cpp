@@ -1,6 +1,7 @@
 #include "gnssRecordChain.hpp"
 
 #include "configUpdater.hpp" // for configUpdater
+#include "gnssCombPlan.hpp"  // for comb_max_chan
 #include "gnssRecord.hpp"
 #include "gnssSharedPin.hpp" // for ref_offset, pin_rotation
 
@@ -164,6 +165,17 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
                  _name, mode, _g_fleet_ref.empty() ? "NONE configured: own pin" : "loaded",
                  _fleet_slew_rad_s * 180.0 / M_PI, _fleet_min_sim);
     }
+    // The chain's channels: channel_ids, or with band_freq_ids those of the band the frames'
+    // comb carries, which the host sets at the first frame (set_channels). Everything sized or
+    // labelled by channel is built there; the record's comb block has _rec_chan columns.
+    _band = config.get_default<std::vector<int>>(cfg_path, "band_freq_ids", {});
+    const std::vector<int> fids =
+        _band.empty() ? config.get_default<std::vector<int>>(cfg_path, "channel_ids", {})
+                      : std::vector<int>();
+    const bool labelled = !_band.empty() || !fids.empty();
+    _rec_chan = _band.empty()
+                    ? (int)fids.size()
+                    : config.get_default<int>(cfg_path, "max_chan", gnss::comb_max_chan(_band));
     // Element steering: geometric per-(satellite, channel, element) phasors. Off unless
     // elem_positions_enu is given (flat [n_elements][3], metres ENU of any fixed array point).
     // The positions are re-referenced to the configured reference element, so its phasor is
@@ -172,31 +184,21 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     // (gnssElemSteer.hpp).
     {
         auto pos = config.get_default<std::vector<double>>(cfg_path, "elem_positions_enu", {});
-        const double st_sign = config.get_default<double>(cfg_path, "elem_steer_sign", 1.0);
-        const double st_hold = 120.0; // how long a post's geometry stays valid, s
+        _steer_sign = config.get_default<double>(cfg_path, "elem_steer_sign", 1.0);
         if (!pos.empty()) {
             if ((int)pos.size() != 3 * _n_elements)
                 FATAL_ERROR("GnssGpuRecordAssemble: elem_positions_enu has {:d} values, "
                             "want 3*n_elements = {:d}",
                             (int)pos.size(), 3 * _n_elements);
-            // Read channel_ids locally: _spec_freq_ids is not set until further down.
-            auto _st_fids = config.get_default<std::vector<int>>(cfg_path, "channel_ids", {});
-            if (_st_fids.empty())
-                FATAL_ERROR("GnssGpuRecordAssemble: elem steering needs channel_ids (the "
-                            "per-channel RF frequencies)");
+            if (!labelled)
+                FATAL_ERROR("GnssGpuRecordAssemble: elem steering needs channel_ids or "
+                            "band_freq_ids (the per-channel RF frequencies)");
             for (int i = 0; i < 3; ++i) {
                 const double r0 = pos[(size_t)_reference_element * 3 + i];
                 for (int e = 0; e < _n_elements; ++e)
                     pos[(size_t)e * 3 + i] -= r0;
             }
-            std::vector<double> f_mhz;
-            for (int id : _st_fids)
-                f_mhz.push_back(id * 0.1953125);
-            _steer = gnss::ElemSteer(std::move(pos), std::move(f_mhz), (int)_prns.size(), st_sign,
-                                     st_hold);
-            INFO("GnssGpuRecordAssemble[{:s}]: element steering READY ({:d} elements, "
-                 "{:d} channels, sign {:+.0f}) -- awaiting /set_sat_geometry posts",
-                 _name, _n_elements, (int)_st_fids.size(), st_sign);
+            _steer_pos = std::move(pos);
         }
     }
     const int n = (int)_prns.size();
@@ -261,19 +263,17 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         _lane_hold_agree_cos2 = std::min(
             1.0,
             std::max(0.0, config.get_default<double>(cfg_path, "elem_dir_hold_agree_cos2", 0.0)));
-        _lane_fids = config.get_default<std::vector<int>>(cfg_path, "channel_ids", {});
         _lane_group = _name.substr(0, _name.find('_'));
         const int np = (int)_prns.size();
-        _lane = gnss::LaneDirection(_n_elements, (int)_lane_fids.size(), np, tau);
-        _lane.set_best_tau_s(
-            config.get_default<double>(cfg_path, "elem_dir_hold_best_tau_s", 6000.0));
-        const int lane_fit = config.get_default<int>(cfg_path, "elem_dir_fit", 0);
-        const double lane_lead = config.get_default<double>(cfg_path, "elem_dir_lead_s", 0.0);
-        if (lane_fit < 0 || lane_fit > 1 || !(lane_lead >= 0.0) || (lane_lead > 0.0 && !lane_fit))
+        _lane_tau_s = tau;
+        _lane_best_tau_s = config.get_default<double>(cfg_path, "elem_dir_hold_best_tau_s", 6000.0);
+        _lane_fit = config.get_default<int>(cfg_path, "elem_dir_fit", 0);
+        _lane_lead_s = config.get_default<double>(cfg_path, "elem_dir_lead_s", 0.0);
+        if (_lane_fit < 0 || _lane_fit > 1 || !(_lane_lead_s >= 0.0)
+            || (_lane_lead_s > 0.0 && !_lane_fit))
             FATAL_ERROR("elem_dir_fit is 0 (average) or 1 (line), elem_dir_lead_s >= 0 and only "
                         "with elem_dir_fit 1: got {:d}, {:f}",
-                        lane_fit, lane_lead);
-        _lane.set_fit(lane_fit, lane_lead);
+                        _lane_fit, _lane_lead_s);
         _lane_scratch.assign((size_t)_n_elements, std::complex<double>(0.0, 0.0));
         _lane_t_prev.assign((size_t)np, 0.0);
         _lane_prn.assign((size_t)np, 0);
@@ -292,48 +292,27 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
             if (std::find(_lane_xfer_fids.begin(), _lane_xfer_fids.end(), fid)
                 == _lane_xfer_fids.end())
                 _lane_xfer_prn_fids.push_back(fid);
-        for (const int fid : _lane_xfer_prn_fids)
-            if (std::find(_lane_fids.begin(), _lane_fids.end(), fid) != _lane_fids.end())
-                FATAL_ERROR("lane_transfer_freq_ids: {:d} is one of channel_ids", fid);
-        _lane_ok.assign(_lane_fids.size(), 0);
         _lane_hdir.assign((size_t)_n_elements, std::complex<double>(0.0, 0.0));
-        _lane_pubdir.assign(_lane_fids.size() * (size_t)_n_elements,
-                            std::complex<double>(0.0, 0.0));
         _lane_shift.assign((size_t)_n_elements, gnss::ElemSteer::cf(1.0f, 0.0f));
-        if (_lane_on && _lane_fids.empty()) {
+        if (_lane_on && !labelled) {
             WARN("elem_dir_publish all needs channel_ids: lane directions OFF");
             _lane_on = false;
         }
-        _inst_df_fid = _lane_fids.size() >= 2 ? _lane_fids[1] - _lane_fids[0] : 0;
-        _inst_on = _lane_on && !_lane_xfer_prn_fids.empty() && _inst_df_fid != 0
+        // The instrumental delay is fed at the spacing of the first two channels: with a band,
+        // any two the comb carries, so it is on if a comb can carry two.
+        const bool two = _band.empty() ? fids.size() >= 2 && fids[1] != fids[0]
+                                       : gnss::comb_max_chan(_band) >= 2;
+        _inst_on = _lane_on && !_lane_xfer_prn_fids.empty() && two
                    && config.get_default<bool>(cfg_path, "lane_transfer_inst_slope", true);
         _inst_apply = config.get_default<bool>(cfg_path, "lane_transfer_inst_apply", true);
+        _inst_tau_s = config.get_default<double>(cfg_path, "lane_transfer_inst_tau_s", 300.0);
         if (_inst_on) {
-            _inst = gnss::InstDelay(
-                _n_elements, _inst_df_fid * 0.1953125e6,
-                config.get_default<double>(cfg_path, "lane_transfer_inst_tau_s", 300.0));
             auto& m = kotekan::prometheus::Metrics::instance();
             _m_inst_rms_ns =
                 &m.add_gauge("kotekan_gnss_record_assemble_lane_inst_delay_rms_ns", _name);
             _m_inst_weight = &m.add_gauge("kotekan_gnss_record_assemble_lane_inst_weight", _name);
             _m_inst_warm = &m.add_gauge("kotekan_gnss_record_assemble_lane_inst_warm", _name);
         }
-        if (_lane_on)
-            INFO("lane directions: publishing every running non-probe slot's prompt-row "
-                 "direction per channel to the board group {:s}, tau {:.2f} s ({:s}), every {:d} "
-                 "records, coherence >= {:.3f}, held {:.0f} s from a mean within {:.2f} of "
-                 "the slot's best coherence (floor {:.2f}) that agrees with its most coherent "
-                 "channel to cos^2 {:.2f}, captured on a {:.2f}x coherence jump "
-                 "below cos^2 {:.2f} of the held direction, transferred to {:d} more channels, "
-                 "instrumental delay {:s}",
-                 _lane_group, tau,
-                 _lane.fit() ? fmt::format("line fit, read {:.3f} s ahead", lane_lead) : "average",
-                 _lane_every, _lane_coh_min, _lane_hold_s, _lane_hold_frac, _lane_hold_coh_min,
-                 _lane_hold_agree_cos2, _lane_capture_gain, _lane_capture_cos2,
-                 (int)_lane_xfer_fids.size(),
-                 !_inst_on     ? "off"
-                 : _inst_apply ? "on"
-                               : "estimated, not applied");
         if (_lane_on) {
             auto& m = kotekan::prometheus::Metrics::instance();
             _m_lane_pub =
@@ -344,7 +323,6 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     // (the board is keyed on freq_id) and elem_sum (the shadow learners). Off by default;
     // /set_elem_proj changes the mode live.
     {
-        auto fids = config.get_default<std::vector<int>>(cfg_path, "channel_ids", {});
         const std::string mode_s =
             config.get_default<std::string>(cfg_path, "elem_proj_mode", "off");
         _proj_mode = (mode_s == "live") ? 2 : (mode_s == "shadow") ? 1 : 0;
@@ -358,17 +336,10 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
             return;
         }
         _proj_sys = sys[0];
-        _proj_ready = _elem_sum && !fids.empty();
+        _proj_ready = _elem_sum && labelled;
+        _proj_mode_s = mode_s;
         if (_proj_ready) {
-            _proj_fids = fids;
             _proj_own.resize((size_t)n);
-            _proj_probe = gnss::ProjSubspace(_n_elements, (int)fids.size(), _proj_probe_tau_s,
-                                             _proj_kmax_alloc);
-            _proj_steer.assign((size_t)_proj_kmax_alloc * fids.size() * _n_elements,
-                               gnss::ElemSteer::cf(1.0f, 0.0f));
-            _proj_Q.resize(fids.size());
-            for (auto& Q : _proj_Q)
-                Q.init(_n_elements, _proj_kmax_alloc);
             _proj_isB.assign((size_t)n, 0);
             _proj_isProbe.assign((size_t)n, 0);
             _proj_dropped.assign((size_t)n, 0);
@@ -381,19 +352,8 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
             _sim_pp.assign((size_t)n, -1.0);
             _g_proj.assign((size_t)_n_elements, {0.0, 0.0});
             _v_scratch.assign((size_t)_n_elements, {0.0, 0.0});
-            _proj_probe_frac.assign(fids.size(), 0.0);
-            _proj_probe_on.assign(fids.size(), 0);
-            _proj_probe_used.assign(fids.size(), 0);
             _proj_steered.assign((size_t)n, 0);
             _proj_owner_probe = _name + "/probe";
-            _proj_k_ch.assign(fids.size(), 0);
-            _proj_src_ch.assign(fids.size(), 0);
-            INFO("GnssGpuRecordAssemble[{:s}]: bright-satellite projection READY, mode {:s} "
-                 "(system {:c}, group {:s}, {:d} channels, deg {:.1f}, rank <= {:d}, tau own "
-                 "{:.1f} s / probe {:.1f} s, probe trigger frac >= {:.2f}); POST /set_elem_proj "
-                 "to change",
-                 _name, mode_s, _proj_sys, _proj_group, (int)fids.size(), _proj_deg.load(),
-                 _proj_kmax_alloc, _proj_tau_s, _proj_probe_tau_s, _proj_probe_frac_min.load());
         } else if (_proj_mode.load() != 0) {
             WARN("GnssGpuRecordAssemble[{:s}]: elem_proj_mode {:s} requested but the projection "
                  "needs elem_sum and channel_ids -- OFF",
@@ -414,22 +374,20 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     // list the despread runs, which labels each channel with its sky frequency. Without it
     // nothing accumulates, and /get_spectrum answers with an error rather than a 404 so a
     // mis-wired poller sees why.
-    _spec_freq_ids = config.get_default<std::vector<int>>(cfg_path, "channel_ids", {});
 
     // Per-channel comb export (gnssRecord.hpp): the unsummed per-channel taps appended after the
     // PRN records. The cross-channel sum destroys the frequency axis a delay lives on; the comb
     // keeps it. channel_ids is required: a delay fit across mislabelled frequencies returns a
     // confident wrong tau.
     _chan_export = config.get_default<bool>(cfg_path, "chan_export", false);
-    if (_chan_export && _spec_freq_ids.empty()) {
+    if (_chan_export && !labelled) {
         FATAL_ERROR("GnssGpuRecordAssemble[{:s}]: chan_export needs channel_ids -- an unlabelled "
                     "frequency axis makes every delay fit downstream confidently wrong",
                     _name);
         return;
     }
 
-    if (!_spec_freq_ids.empty()) {
-        const size_t nc = _spec_freq_ids.size();
+    if (labelled) {
         // Window index = floor(wstart / spectrum_window_samples) on the F-engine sample clock, so
         // every instance assigns a record to the same window without coordination. The length
         // is in samples so the division is exact integer arithmetic, and every instance must be
@@ -441,28 +399,15 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
                         _name, (long long)_spec_win_samples);
             return;
         }
-        const int depth = config.get_default<int>(cfg_path, "spectrum_ring_depth", 8);
-        _spec_ring.resize((size_t)std::max(2, depth));
-        for (auto& w : _spec_ring) {
-            w.re.assign((size_t)n * nc, 0.0);
-            w.im.assign((size_t)n * nc, 0.0);
-            w.energy.assign((size_t)n * nc, 0.0);
-            w.nrec.assign(n, 0);
-            w.phi0.assign(n, 0.0);
-            w.nreanchor.assign(n, 0);
-        }
-        INFO("per-channel spectrum export ON: {:d} channels, freq_id {:d}..{:d}; "
-             "ADDRESSABLE windows of {:d} samples ({:.3f} s), ring depth {:d}",
-             (int)nc, _spec_freq_ids.front(), _spec_freq_ids.back(), (long long)_spec_win_samples,
-             (double)_spec_win_samples / _sample_rate, (int)_spec_ring.size());
+        _spec_ring.resize(
+            (size_t)std::max(2, config.get_default<int>(cfg_path, "spectrum_ring_depth", 8)));
         _spec_scratch.assign((size_t)_n_elements, {0.0, 0.0});
     }
 
     // Beam cube (see the header): the (channel x element) axis, un-collapsed. Needs
     // channel_ids (a frequency per bin).
-    _cube_on = config.get_default<bool>(cfg_path, "beam_cube", false) && !_spec_freq_ids.empty();
+    _cube_on = config.get_default<bool>(cfg_path, "beam_cube", false) && labelled;
     if (_cube_on) {
-        const int nc = (int)_spec_freq_ids.size();
         // One bin per channel.
         const int bin_width = config.get_default<int>(cfg_path, "beam_cube_bin_width", 0);
         if (bin_width > 1) {
@@ -471,7 +416,6 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
                         _name, bin_width);
             return;
         }
-        _cube_bins = nc;
 
         // Window length in F-engine samples (wstart's unit; one hop is fft_length samples), for
         // the same reason as spectrum_window_samples: the index is an exact integer division,
@@ -481,20 +425,8 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         // exact 1 s window exists.
         _cube_win_samples = (int64_t)config.get_default<double>(
             cfg_path, "beam_cube_window_samples", 96.0 * 2048.0 * 16384.0);
-        const int depth = std::max(2, config.get_default<int>(cfg_path, "beam_cube_ring_depth", 8));
-        _cube_ring.resize((size_t)depth);
-        const size_t ncell = (size_t)n * _cube_bins * _n_elements;
-        const size_t nbin = (size_t)n * _cube_bins;
-        for (auto& W : _cube_ring) {
-            W.coh_re.assign(ncell, 0.0);
-            W.coh_im.assign(ncell, 0.0);
-            W.incoh.assign(ncell, 0.0);
-            W.w.assign(nbin, 0.0);
-            W.energy.assign(nbin, 0.0);
-            W.nrec.assign((size_t)n, 0);
-            W.phi0.assign((size_t)n, 0.0);
-            W.nreanchor.assign((size_t)n, 0);
-        }
+        _cube_ring.resize(
+            (size_t)std::max(2, config.get_default<int>(cfg_path, "beam_cube_ring_depth", 8)));
         // Push leg (see the header). Frames are addressed <short hostname>/<stage> by default: a
         // stage name is unique only within a node, and one bufferRecv receives the whole fleet.
         {
@@ -507,21 +439,16 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
                                                           std::string(hn) + "/" + _name);
         }
         _cube_gpu = config.get_default<int>(cfg_path, "beam_cube_gpu", -1);
-        _cube_max_bins = std::max(
-            _cube_bins, config.get_default<int>(cfg_path, "beam_cube_max_bins", _cube_bins));
+        _cube_max_bins =
+            std::max(_rec_chan, config.get_default<int>(cfg_path, "beam_cube_max_bins", _rec_chan));
         _cube_max_prn = std::max(n, config.get_default<int>(cfg_path, "beam_cube_max_prn", n));
-        INFO("GnssGpuRecordAssemble[{:s}]: BEAM CUBE on -- {:d} PRN x {:d} channel(s) x {:d} "
-             "element(s); coherent + incoherent, "
-             "windows of {:d} samples ({:.5f} s), ring depth {:d}; "
-             "{:d} cell(s), {:.1f} MB",
-             _name, n, nc, _n_elements, (long long)_cube_win_samples,
-             (double)_cube_win_samples / _sample_rate, depth, ncell,
-             depth * (3.0 * ncell + 2.0 * nbin) * sizeof(double) / 1e6);
     } else if (config.get_default<bool>(cfg_path, "beam_cube", false)) {
         WARN("GnssGpuRecordAssemble[{:s}]: beam_cube requested but this config has no "
              "channel_ids (no frequency axis) -- the cube is OFF.",
              _name);
     }
+    if (_band.empty())
+        set_channels(fids, {});
     // Last: the subscription stages the block's initial list at once. The key is read as JSON
     // because the lookup walks up the tree, where a node config's /updatable_config/bad_inputs
     // is the block itself.
@@ -549,25 +476,153 @@ void RecordChain::check_out_buf(const Buffer* out_buf) {
         return;
     }
     if (_chan_export) {
-        const size_t need =
-            gnss::frame_floats(n, _n_elements, (int)_spec_freq_ids.size()) * sizeof(float);
+        const size_t need = gnss::frame_floats(n, _n_elements, _rec_chan) * sizeof(float);
         if ((size_t)out_buf->frame_size < need) {
             FATAL_ERROR("GnssGpuRecordAssemble[{:s}]: chan_export needs a {:d} B frame ({:d} PRN "
                         "x {:d} record floats, then {:d} PRN x {:d} chan x {:d}); out_buf is "
                         "{:d} B. The generator sizes this -- regenerate the config.",
-                        _name, need, n, rec_stride, n, (int)_spec_freq_ids.size(),
-                        gnss::CHAN_FLOATS, (size_t)out_buf->frame_size);
+                        _name, need, n, rec_stride, n, _rec_chan, gnss::CHAN_FLOATS,
+                        (size_t)out_buf->frame_size);
             return;
         }
         INFO("GnssGpuRecordAssemble[{:s}]: exporting the UNSUMMED comb -- {:d} channels x {:d} "
              "floats per PRN per record, appended after the records ({:d} B frame)",
-             _name, (int)_spec_freq_ids.size(), gnss::CHAN_FLOATS, need);
+             _name, _rec_chan, gnss::CHAN_FLOATS, need);
     }
 }
 
 void RecordChain::check_rec_row(const gnss::RecRow& r) const {
-    gnss::check_rec_row(_name, r, (int)_prns.size(), _n_elements,
-                        _chan_export ? (int)_spec_freq_ids.size() : 0);
+    gnss::check_rec_row(_name, r, (int)_prns.size(), _n_elements, _chan_export ? _rec_chan : 0);
+}
+
+namespace {
+
+/// Those of @p fids that @p coarse_freq carries, in order.
+std::vector<int> carried(const std::vector<int>& fids, const std::vector<int>& coarse_freq) {
+    std::vector<int> out;
+    for (int f : fids)
+        if (std::find(coarse_freq.begin(), coarse_freq.end(), f) != coarse_freq.end())
+            out.push_back(f);
+    return out;
+}
+
+} // namespace
+
+void RecordChain::set_channels(const std::vector<int>& freq_ids,
+                               const std::vector<int>& coarse_freq) {
+    const int n = (int)_prns.size();
+    const size_t nc = freq_ids.size();
+    if (!_steer_pos.empty()) {
+        std::vector<double> f_mhz;
+        for (int id : freq_ids)
+            f_mhz.push_back(id * 0.1953125);
+        {
+            std::lock_guard<std::mutex> lk(_steer_mtx);
+            // A post's geometry stays valid for 120 s.
+            _steer = gnss::ElemSteer(_steer_pos, std::move(f_mhz), n, _steer_sign, 120.0);
+        }
+        INFO("GnssGpuRecordAssemble[{:s}]: element steering READY ({:d} elements, "
+             "{:d} channels, sign {:+.0f}) -- awaiting /set_sat_geometry posts",
+             _name, _n_elements, (int)nc, _steer_sign);
+    }
+
+    _lane_fids = freq_ids;
+    _lane = gnss::LaneDirection(_n_elements, (int)nc, n, _lane_tau_s);
+    _lane.set_best_tau_s(_lane_best_tau_s);
+    _lane.set_fit(_lane_fit, _lane_lead_s);
+    // A band's transfer lists name the whole band: keep the channels this GPU carries.
+    if (!coarse_freq.empty()) {
+        _lane_xfer_fids = carried(_lane_xfer_fids, coarse_freq);
+        _lane_xfer_prn_fids = carried(_lane_xfer_prn_fids, coarse_freq);
+    }
+    for (const int fid : _lane_xfer_prn_fids)
+        if (std::find(_lane_fids.begin(), _lane_fids.end(), fid) != _lane_fids.end())
+            FATAL_ERROR("lane_transfer_freq_ids: {:d} is one of channel_ids", fid);
+    _lane_ok.assign(nc, 0);
+    _lane_pubdir.assign(nc * (size_t)_n_elements, std::complex<double>(0.0, 0.0));
+    _inst_df_fid = nc >= 2 ? freq_ids[1] - freq_ids[0] : 0;
+    _inst_on = _inst_on && !_lane_xfer_prn_fids.empty() && _inst_df_fid != 0;
+    if (_inst_on)
+        _inst = gnss::InstDelay(_n_elements, _inst_df_fid * 0.1953125e6, _inst_tau_s);
+    if (_lane_on)
+        INFO("lane directions: publishing every running non-probe slot's prompt-row "
+             "direction per channel to the board group {:s}, tau {:.2f} s ({:s}), every {:d} "
+             "records, coherence >= {:.3f}, held {:.0f} s from a mean within {:.2f} of "
+             "the slot's best coherence (floor {:.2f}) that agrees with its most coherent "
+             "channel to cos^2 {:.2f}, captured on a {:.2f}x coherence jump "
+             "below cos^2 {:.2f} of the held direction, transferred to {:d} more channels, "
+             "instrumental delay {:s}",
+             _lane_group, _lane_tau_s,
+             _lane.fit() ? fmt::format("line fit, read {:.3f} s ahead", _lane_lead_s) : "average",
+             _lane_every, _lane_coh_min, _lane_hold_s, _lane_hold_frac, _lane_hold_coh_min,
+             _lane_hold_agree_cos2, _lane_capture_gain, _lane_capture_cos2,
+             (int)_lane_xfer_fids.size(),
+             !_inst_on     ? "off"
+             : _inst_apply ? "on"
+                           : "estimated, not applied");
+
+    if (_proj_ready) {
+        _proj_fids = freq_ids;
+        _proj_probe = gnss::ProjSubspace(_n_elements, (int)nc, _proj_probe_tau_s, _proj_kmax_alloc);
+        _proj_steer.assign((size_t)_proj_kmax_alloc * nc * _n_elements,
+                           gnss::ElemSteer::cf(1.0f, 0.0f));
+        _proj_Q.resize(nc);
+        for (auto& Q : _proj_Q)
+            Q.init(_n_elements, _proj_kmax_alloc);
+        _proj_probe_frac.assign(nc, 0.0);
+        _proj_probe_on.assign(nc, 0);
+        _proj_probe_used.assign(nc, 0);
+        _proj_k_ch.assign(nc, 0);
+        _proj_src_ch.assign(nc, 0);
+        INFO("GnssGpuRecordAssemble[{:s}]: bright-satellite projection READY, mode {:s} "
+             "(system {:c}, group {:s}, {:d} channels, deg {:.1f}, rank <= {:d}, tau own "
+             "{:.1f} s / probe {:.1f} s, probe trigger frac >= {:.2f}); POST /set_elem_proj "
+             "to change",
+             _name, _proj_mode_s, _proj_sys, _proj_group, (int)nc, _proj_deg.load(),
+             _proj_kmax_alloc, _proj_tau_s, _proj_probe_tau_s, _proj_probe_frac_min.load());
+    }
+
+    if (nc > 0) {
+        std::lock_guard<std::mutex> lk(_spec_mtx);
+        _spec_freq_ids = freq_ids;
+        for (auto& w : _spec_ring) {
+            w.re.assign((size_t)n * nc, 0.0);
+            w.im.assign((size_t)n * nc, 0.0);
+            w.energy.assign((size_t)n * nc, 0.0);
+            w.nrec.assign(n, 0);
+            w.phi0.assign(n, 0.0);
+            w.nreanchor.assign(n, 0);
+        }
+        INFO("per-channel spectrum export ON: {:d} channels, freq_id {:d}..{:d}; "
+             "ADDRESSABLE windows of {:d} samples ({:.3f} s), ring depth {:d}",
+             (int)nc, _spec_freq_ids.front(), _spec_freq_ids.back(), (long long)_spec_win_samples,
+             (double)_spec_win_samples / _sample_rate, (int)_spec_ring.size());
+    }
+
+    if (_cube_on) {
+        _cube_bins = (int)nc;
+        const size_t ncell = (size_t)n * _cube_bins * _n_elements;
+        const size_t nbin = (size_t)n * _cube_bins;
+        for (auto& W : _cube_ring) {
+            W.coh_re.assign(ncell, 0.0);
+            W.coh_im.assign(ncell, 0.0);
+            W.incoh.assign(ncell, 0.0);
+            W.w.assign(nbin, 0.0);
+            W.energy.assign(nbin, 0.0);
+            W.nrec.assign((size_t)n, 0);
+            W.phi0.assign((size_t)n, 0.0);
+            W.nreanchor.assign((size_t)n, 0);
+        }
+        const size_t depth = _cube_ring.size();
+        INFO("GnssGpuRecordAssemble[{:s}]: BEAM CUBE on -- {:d} PRN x {:d} channel(s) x {:d} "
+             "element(s); coherent + incoherent, "
+             "windows of {:d} samples ({:.5f} s), ring depth {:d}; "
+             "{:d} cell(s), {:.1f} MB",
+             _name, n, (int)nc, _n_elements, (long long)_cube_win_samples,
+             (double)_cube_win_samples / _sample_rate, depth, ncell,
+             depth * (3.0 * ncell + 2.0 * nbin) * sizeof(double) / 1e6);
+    }
+    _planned.store(true);
 }
 
 void RecordChain::check_cube_buf(const std::string& cbuf, const Buffer* cube_buf) {
@@ -632,6 +687,12 @@ nlohmann::json RecordChain::get_lane_inst() {
     // Read off the record path without a lock: a torn double gives one element one wrong delay
     // in one poll, which the relay's pooling over instances and time absorbs.
     nlohmann::json out;
+    if (!_planned.load() || !_inst_on)
+        return {{"warm", false},
+                {"weight", 0.0},
+                {"rms_ns", 0.0},
+                {"df_hz", 0.0},
+                {"delay_ns", nlohmann::json::array()}};
     out["warm"] = _inst.warm();
     out["weight"] = _inst.weight();
     out["rms_ns"] = _inst.rms_s() * 1e9;
@@ -649,7 +710,7 @@ void RecordChain::set_sat_geometry_callback(kotekan::connectionInstance& conn,
     // let the steering follow the satellite between the ~30 s posts (gnssElemSteer.hpp); a bare
     // [az, el] is held as a snapshot. PRNs this stage does not hold are skipped.
     int n_up = 0;
-    if (!_steer.enabled()) {
+    if (_steer_pos.empty()) {
         conn.send_json_reply(nlohmann::json{{"updated", 0}, {"steering", "off"}});
         return;
     }
@@ -923,7 +984,7 @@ int64_t RecordChain::assemble_record(int r, float* out) {
     // covering mask, must not carry the previous record's value.
     if (_chan_export)
         std::fill(out + gnss::chan_block_offset(n_prn, _n_elements),
-                  out + gnss::frame_floats(n_prn, _n_elements, n_chan), 0.0f);
+                  out + gnss::frame_floats(n_prn, _n_elements, _rec_chan), 0.0f);
     const int64_t wstart = winstart[r];
     const double utc = hdr.utc0 + (double)wstart / _sample_rate;
 
@@ -1534,7 +1595,7 @@ int64_t RecordChain::assemble_record(int r, float* out) {
                 // serves window sums, and a cross-record rate fit needs the unsummed
                 // records.
                 if (_chan_export) {
-                    float* cb = out + gnss::chan_offset(p, ch, n_prn, n_chan, _n_elements);
+                    float* cb = out + gnss::chan_offset(p, ch, n_prn, _rec_chan, _n_elements);
                     const std::complex<double> ge = tap(erow, ch) * w;
                     const std::complex<double> gl = tap(lrow, ch) * w;
                     cb[gnss::CHAN_RE] = (float)g.real();
@@ -1804,6 +1865,9 @@ nlohmann::json RecordChain::get_spectrum(const RestQuery& query) {
     // available: [lo, hi] so the broker can resynchronise: `too_old` means the records are gone
     // and the caller must skip ahead; `not_yet` is normal (instances lag each other by a few
     // records) and the caller re-asks.
+    if (!_planned.load())
+        throw std::invalid_argument("no channels yet: this chain plans them from its first frame, "
+                                    "and has none when its band misses the comb");
     if (_spec_freq_ids.empty())
         throw std::invalid_argument("per-channel spectrum export is off: this stage's config has "
                                     "no 'channel_ids' (regenerate the node config with "
@@ -2670,7 +2734,7 @@ nlohmann::json RecordChain::get_elem_cal() {
             pj["sources"] = _proj_desc;
         }
         nlohmann::json chans = nlohmann::json::array();
-        for (size_t ch = 0; ch < _proj_fids.size(); ++ch)
+        for (size_t ch = 0; _planned.load() && ch < _proj_fids.size(); ++ch)
             chans.push_back(
                 {{"fid", _proj_fids[ch]},
                  {"k", ch < _proj_k_ch.size() ? _proj_k_ch[ch] : 0},

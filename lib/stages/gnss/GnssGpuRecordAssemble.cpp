@@ -4,9 +4,13 @@
 #include "StageFactory.hpp"
 #include "chordMetadata.hpp"    // for chordMetadata, get_chord_metadata
 #include "gnssChanPower.hpp"    // for ChanPower
+#include "gnssCombPlan.hpp"     // for plan_real_comb, ChainComb, CombWatch, comb_reply
 #include "gnssProjSubspace.hpp" // for ProjBoard
 
-#include <algorithm>     // for replace
+#include <algorithm>     // for replace, any_of
+#include <cstring>       // for memset
+#include <fmt/ranges.h>  // for vector formatting
+#include <map>           // for map
 #include <set>           // for set
 #include <sys/syscall.h> // for SYS_gettid
 #include <unistd.h>      // for syscall
@@ -33,11 +37,30 @@ const std::vector<std::string> GnssGpuRecordAssemble::ROW_ONLY_KEYS = {"beam_cub
                                                                        "record_cp_mod_chips",
                                                                        "tiles_buf"};
 
+namespace {
+
+/// Bit c: channel @p ids[c] is in the second Nyquist zone of real input of hop @p fft_len.
+uint64_t second_zone(const std::vector<int>& ids, int64_t fft_len) {
+    uint64_t mask = 0;
+    for (size_t c = 0; c < ids.size() && c < 64; ++c)
+        if ((int64_t)ids[c] > fft_len / 2)
+            mask |= 1ULL << c;
+    return mask;
+}
+
+} // namespace
+
 std::vector<std::string> GnssGpuRecordAssemble::row_keys(Config& config,
                                                          const std::string& unique_name) {
     std::vector<std::string> keys = ROW_KEYS;
     if (config.exists(unique_name, "out_buf"))
         std::replace(keys.begin(), keys.end(), std::string("out_buf"), std::string("rec_row"));
+    // Rows that name their band, not their channels, all do.
+    if (config.exists(unique_name, "chains"))
+        for (const auto& row : config.get_value(unique_name, "chains"))
+            if (row.is_object() && row.contains("band_freq_ids"))
+                std::replace(keys.begin(), keys.end(), std::string("channel_ids"),
+                             std::string("band_freq_ids"));
     return keys;
 }
 
@@ -70,6 +93,11 @@ GnssGpuRecordAssemble::GnssGpuRecordAssemble(Config& config, const std::string& 
             || (in && config.exists(hr.cfg_path, "gnss_row")))
             FATAL_ERROR("{:s}: gnss_row and fg_total go together, with tiles_buf", hr.name);
         Row& row = _rows.emplace_back(config, hr, clock_s);
+        const bool band = !row.chain.band().empty();
+        if (in && band)
+            FATAL_ERROR("{:s}: band_freq_ids needs tiles_buf and ctl_buf, whose metadata names the "
+                        "comb",
+                        hr.name);
         if (in) {
             row.in_buf =
                 buffer_container.get_buffer(config.get<std::string>(hr.cfg_path, "in_buf"));
@@ -83,7 +111,7 @@ GnssGpuRecordAssemble::GnssGpuRecordAssemble(Config& config, const std::string& 
                 config.get<int>(hr.cfg_path, "num_elements"),
                 config.get_default<int>(hr.cfg_path, "num_synth", 128),
                 config.get<int>(hr.cfg_path, "n_elements"),
-                (int)config.get<std::vector<int>>(hr.cfg_path, "channel_ids").size(),
+                row.chain.max_chan(),
                 (int)config.get<std::vector<int>>(hr.cfg_path, "prns").size(),
                 config.get_default<int>(hr.cfg_path, "lanes_per_slot", gnss_gpu::LANES_FULL),
                 hops_per_record,
@@ -94,12 +122,13 @@ GnssGpuRecordAssemble::GnssGpuRecordAssemble(Config& config, const std::string& 
             row.fft_len = config.get<int64_t>(hr.cfg_path, "fft_len");
             // Second-Nyquist-zone channels (ids above fft_len / 2 on real input): the injector
             // packs their replica unconjugated (GnssCudaDespread::second_zone_mask), so their
-            // tiles are conjugated back here. Both sides read the same channel_ids.
-            if (config.get_default<std::string>(hr.cfg_path, "input_type", "real") == "real") {
-                const auto ids = config.get<std::vector<int>>(hr.cfg_path, "channel_ids");
-                for (size_t c = 0; c < ids.size() && c < 64; ++c)
-                    if ((int64_t)ids[c] > row.fft_len / 2)
-                        row.epl_shape.conj_mask |= 1ULL << c;
+            // tiles are conjugated back here. Both sides read the same channel_ids, or plan the
+            // same comb.
+            row.real_input =
+                config.get_default<std::string>(hr.cfg_path, "input_type", "real") == "real";
+            if (row.real_input && !band) {
+                row.epl_shape.conj_mask = second_zone(
+                    config.get<std::vector<int>>(hr.cfg_path, "channel_ids"), row.fft_len);
                 if (row.epl_shape.conj_mask)
                     INFO("{:s}: second-Nyquist-zone channels {:#x} (conjugated tiles)", hr.name,
                          (unsigned long long)row.epl_shape.conj_mask);
@@ -123,6 +152,7 @@ GnssGpuRecordAssemble::GnssGpuRecordAssemble(Config& config, const std::string& 
                             rec.chain_id);
             row.out_buf = _rec_buf;
             row.rec_offset = rec.offset;
+            row.rec_bytes = rec.bytes;
             rec_rows.push_back(rec);
         } else {
             if (config.exists(hr.cfg_path, "rec_row"))
@@ -170,6 +200,27 @@ GnssGpuRecordAssemble::GnssGpuRecordAssemble(Config& config, const std::string& 
     for (const gnss::HostWorker& w : _workers)
         register_inputs(w);
     gnss::rest_register_rows(unique_name, _host_rows, chains, verbs, _rest_paths);
+    if (std::any_of(_rows.begin(), _rows.end(),
+                    [](const Row& r) { return !r.chain.band().empty(); }))
+        gnss::rest_register_unique(
+            unique_name + "/comb", [this](kotekan::connectionInstance& conn) { get_comb(conn); },
+            _rest_paths);
+}
+
+void GnssGpuRecordAssemble::get_comb(kotekan::connectionInstance& conn) {
+    std::lock_guard<std::mutex> lk(_comb_mtx);
+    std::map<std::string, gnss::ChainComb> combs;
+    std::vector<std::string> chains;
+    const gnss::CombWatch* watch = nullptr;
+    for (const Row& row : _rows) {
+        chains.push_back(row.chain_name);
+        if (row.watch.planned()) {
+            combs[row.chain_name] = row.comb;
+            watch = &row.watch;
+        }
+    }
+    gnss::reply_comb(conn, unique_name + "/comb", watch ? *watch : gnss::CombWatch(), combs,
+                     chains);
 }
 
 void GnssGpuRecordAssemble::register_inputs(const gnss::HostWorker& w) {
@@ -250,7 +301,11 @@ bool GnssGpuRecordAssemble::run_records(size_t i, const uint8_t* in) {
     Row& row = _rows[i];
     const std::string& name = _host_rows[i].name;
     Buffer* out_buf = row.out_buf;
-    const int n_rec = row.chain.begin_frame(in);
+    // A row without channels writes an empty record into a GPU half's record buffer, every row
+    // being in each frame, and nothing into its own.
+    if (row.idle && !_rec_dir)
+        return true;
+    const int n_rec = row.idle ? row.epl_shape.n_rec : row.chain.begin_frame(in);
     if (_rec_dir) {
         // Each frame holds one record of every row, and a worker of several rows holds each of
         // its frames open until its last row's record is written there.
@@ -268,13 +323,20 @@ bool GnssGpuRecordAssemble::run_records(size_t i, const uint8_t* in) {
         uint8_t* frame = out_buf->wait_for_empty_frame(row.producer, row.out_id);
         if (frame == nullptr)
             return false;
-        const int64_t wstart = row.chain.assemble_record(r, (float*)(frame + row.rec_offset));
-        emit_cube_window(i);
-        if (_rec_dir) {
-            _rec_dir->write(frame, row.dir_row, wstart);
-        } else if (out_buf->metadata_pool) {
-            out_buf->allocate_new_metadata_object(row.out_id);
-            get_gnss_chan_metadata(out_buf, row.out_id)->sample_seq = wstart;
+        if (row.idle) {
+            std::memset(frame + row.rec_offset, 0, row.rec_bytes);
+            _rec_dir->write(
+                frame, row.dir_row,
+                row.idle_seq0 + (int64_t)r * row.epl_shape.hops_per_record * row.fft_len, true);
+        } else {
+            const int64_t wstart = row.chain.assemble_record(r, (float*)(frame + row.rec_offset));
+            emit_cube_window(i);
+            if (_rec_dir)
+                _rec_dir->write(frame, row.dir_row, wstart);
+            else if (out_buf->metadata_pool) {
+                out_buf->allocate_new_metadata_object(row.out_id);
+                get_gnss_chan_metadata(out_buf, row.out_id)->sample_seq = wstart;
+            }
         }
         if (row.marks)
             out_buf->mark_frame_full(row.producer, row.out_id);
@@ -291,12 +353,14 @@ void GnssGpuRecordAssemble::read_gpu_row(Config& config, const gnss::HostRow& hr
     if (hr.name != "/" + g.name + "_n2assemble")
         FATAL_ERROR("{:s}: gnss_row {:s} is another chain's row", hr.name, g.name);
     gnss_gpu::EplShape& sh = row.epl_shape;
-    if ((int)g.channels.size() != sh.n_chan || g.n_prn != sh.n_prn || g.lanes != sh.num_synth
+    // A row of a band is sized for max_chan; the comb names its channels.
+    const bool chans_ok = g.band == !row.chain.band().empty() && g.max_chan == sh.n_chan;
+    if (!chans_ok || g.n_prn != sh.n_prn || g.lanes != sh.num_synth
         || g.ctl_bytes != gnss_gpu::ctl_bytes(sh.n_prn, sh.n_chan))
         FATAL_ERROR("{:s}: gnss_row {:s} is {:d} channels x {:d} PRN on {:d} lanes with {:d} "
                     "control bytes, this row {:d} x {:d} on {:d} with {:d}",
-                    hr.name, g.name, g.channels.size(), g.n_prn, g.lanes, g.ctl_bytes, sh.n_chan,
-                    sh.n_prn, sh.num_synth, gnss_gpu::ctl_bytes(sh.n_prn, sh.n_chan));
+                    hr.name, g.name, g.max_chan, g.n_prn, g.lanes, g.ctl_bytes, sh.n_chan, sh.n_prn,
+                    sh.num_synth, gnss_gpu::ctl_bytes(sh.n_prn, sh.n_chan));
     if (g.ctl_offset + g.ctl_bytes > row.ctl_buf->frame_size)
         FATAL_ERROR("{:s}: control block bytes [{:d}, {:d}) are not inside ctl_buf's {:d}", hr.name,
                     g.ctl_offset, g.ctl_offset + g.ctl_bytes, row.ctl_buf->frame_size);
@@ -304,6 +368,8 @@ void GnssGpuRecordAssemble::read_gpu_row(Config& config, const gnss::HostRow& hr
     sh.fg_offset = g.fg_offset;
     row.ctl_offset = g.ctl_offset;
     row.tag = g.tag();
+    row.chain_name = g.chain;
+    row.gpu = g;
 }
 
 bool GnssGpuRecordAssemble::assemble_frames(const gnss::HostWorker& w, size_t pos) {
@@ -314,11 +380,36 @@ bool GnssGpuRecordAssemble::assemble_frames(const gnss::HostWorker& w, size_t po
     const uint8_t* ctl = ctl_buf->wait_for_full_frame(w.name, ctl_id);
     if (ctl == nullptr)
         return false;
+    const int32_t* tiles = (const int32_t*)tiles_buf->wait_for_full_frame(w.name, tiles_id);
+    if (tiles == nullptr)
+        return false;
+    // cudaOutputData fills both from one GPU frame, the tiles with the correlator's metadata: its
+    // first hop must be each control block's, and its channels are the comb a band's rows plan
+    // from.
+    const std::shared_ptr<chordMetadata> meta = get_chord_metadata(tiles_buf, tiles_id);
+    std::vector<int> coarse_freq;
+    for (size_t p = pos; p < w.rows.size(); ++p) {
+        Row& row = _rows[w.rows[p]];
+        if (row.tiles_buf != tiles_buf || row.chain.band().empty())
+            continue;
+        const std::string& name = _host_rows[w.rows[p]].name;
+        if (coarse_freq.empty()) {
+            if (!meta || !meta->has_coarse_freq())
+                FATAL_ERROR("{:s}: tiles frame {:d} carries no CHORD metadata with the channels "
+                            "(coarse_freq) to plan its band on",
+                            name, tiles_id);
+            coarse_freq = meta->get_coarse_freq();
+        }
+        if (!row.watch.planned())
+            plan_row(w.rows[p], coarse_freq);
+        else if (row.watch.changed(coarse_freq))
+            FATAL_ERROR("{:s}", row.watch.change_message(name, coarse_freq));
+    }
     // In a GPU half's shared array each block must be its row's: shape checks cannot tell two
-    // rows of one shape apart.
+    // rows of one shape apart. A row without channels has no block.
     for (size_t p = pos; p < w.rows.size(); ++p) {
         const Row& row = _rows[w.rows[p]];
-        if (row.tiles_buf != tiles_buf)
+        if (row.tiles_buf != tiles_buf || row.idle)
             continue;
         const int64_t tag = ((const gnss_gpu::FrameHdr*)(ctl + row.ctl_offset))->_pad1;
         if (tag != row.tag)
@@ -326,34 +417,71 @@ bool GnssGpuRecordAssemble::assemble_frames(const gnss::HostWorker& w, size_t po
                         "this row expects {:#x} (magic, chain id, row, fg_offset, 16 bits each)",
                         _host_rows[w.rows[p]].name, row.ctl_offset, tag, row.tag);
     }
-    const int32_t* tiles = (const int32_t*)tiles_buf->wait_for_full_frame(w.name, tiles_id);
-    if (tiles == nullptr)
-        return false;
-    // cudaOutputData fills both from one GPU frame, the tiles with the correlator's metadata: its
-    // first hop must be each control block's.
-    const std::shared_ptr<chordMetadata> meta = get_chord_metadata(tiles_buf, tiles_id);
     for (; pos < w.rows.size(); ++pos) {
         Row& row = _rows[w.rows[pos]];
         if (row.tiles_buf != tiles_buf)
             continue;
+        row.assembled = true;
+        row.ctl_id = (ctl_id + 1) % ctl_buf->num_frames;
+        row.tiles_id = (tiles_id + 1) % tiles_buf->num_frames;
         const std::string& name = _host_rows[w.rows[pos]].name;
-        const uint8_t* block = ctl + row.ctl_offset;
         if (!meta || !meta->has_fpga_seq_num())
             FATAL_ERROR("{:s}: tiles frame {:d} carries no CHORD metadata with a sequence number",
                         name, tiles_id);
+        // An empty record keeps the frame's time.
+        if (row.idle) {
+            row.idle_seq0 = meta->get_fpga_seq_num() * row.fft_len;
+            continue;
+        }
+        const uint8_t* block = ctl + row.ctl_offset;
         const int64_t seq0 = ((const gnss_gpu::FrameHdr*)block)->seq0;
         if (meta->get_fpga_seq_num() * row.fft_len != seq0)
             FATAL_ERROR("{:s}: the tiles frame starts at hop {:d}, its control block at sample "
                         "{:d} (hop {:d} at fft_len {:d}): the two buffers are out of step",
                         name, meta->get_fpga_seq_num(), seq0, seq0 / row.fft_len, row.fft_len);
         row.epl_shape.assemble(name, block, tiles, row.epl.get(), row.epl_bytes);
-        row.assembled = true;
-        row.ctl_id = (ctl_id + 1) % ctl_buf->num_frames;
-        row.tiles_id = (tiles_id + 1) % tiles_buf->num_frames;
     }
     ctl_buf->mark_frame_empty(w.name, ctl_id);
     tiles_buf->mark_frame_empty(w.name, tiles_id);
     return true;
+}
+
+void GnssGpuRecordAssemble::plan_row(size_t i, const std::vector<int>& coarse_freq) {
+    Row& row = _rows[i];
+    const std::string& name = _host_rows[i].name;
+    std::string err;
+    const gnss::ChainComb comb =
+        row.real_input
+            ? gnss::plan_real_comb(row.chain.band(), coarse_freq, err, row.chain.max_chan(),
+                                   row.fft_len)
+            : gnss::plan_chain_comb(row.chain.band(), coarse_freq, err, row.chain.max_chan());
+    if (!err.empty())
+        FATAL_ERROR("{:s}: {:s}", name, err);
+    // The local channels and their order the correlator packs (gnss_gpu::plan_row).
+    gnss_gpu::plan_row(row.gpu, coarse_freq);
+    if (std::vector<int32_t>(comb.local.begin(), comb.local.end()) != row.gpu.channels)
+        FATAL_ERROR("{:s}: band_freq_ids put the comb on local channels {}, gnss_row on {}", name,
+                    comb.local, row.gpu.channels);
+    {
+        std::lock_guard<std::mutex> lk(_comb_mtx);
+        row.watch.plan(coarse_freq);
+        row.comb = comb;
+    }
+    if (_rec_dir)
+        gnss::set_rec_comb(_rec_buf->buffer_name, coarse_freq, _rec_dir->row(row.dir_row).chain_id,
+                           comb);
+    row.idle = comb.empty();
+    if (row.idle) {
+        INFO("{:s}: the comb carries none of its band: no records", name);
+        return;
+    }
+    // The injector packs the comb's channels first, in this order (gnssCombPlan.hpp).
+    row.epl_shape.n_chan = comb.n();
+    if (row.real_input)
+        row.epl_shape.conj_mask = second_zone(comb.freq_ids, row.fft_len);
+    row.chain.set_channels(comb.freq_ids, coarse_freq);
+    INFO("{:s}: {:s} (second-Nyquist-zone mask {:#x})", name, gnss::to_json(comb).dump(),
+         (unsigned long long)row.epl_shape.conj_mask);
 }
 
 void GnssGpuRecordAssemble::emit_cube_window(size_t i) {

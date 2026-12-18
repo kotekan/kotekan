@@ -2,9 +2,11 @@
 
 #include "GnssChanMetadata.hpp"
 #include "StageFactory.hpp"
+#include "gnssCombPlan.hpp" // for ChainComb, CombWatch, comb_reply
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 #include <sys/syscall.h> // for SYS_gettid
 #include <unistd.h>      // for syscall
@@ -32,6 +34,15 @@ std::vector<std::string> GnssTelemPack::row_keys(Config& config, const std::stri
         std::replace(keys.begin(), keys.end(), std::string("in_buf"), std::string("rec_row"));
     if (!config.exists(unique_name, "out_buf"))
         keys.push_back("out_buf");
+    // Rows that name their band, not their channels, all do.
+    if (config.exists(unique_name, "chains"))
+        for (const auto& row : config.get_value(unique_name, "chains"))
+            if (row.is_object() && row.contains("band_freq_ids")) {
+                keys.erase(std::remove(keys.begin(), keys.end(), std::string("n_chan")),
+                           keys.end());
+                std::replace(keys.begin(), keys.end(), std::string("channel_ids"),
+                             std::string("band_freq_ids"));
+            }
     return keys;
 }
 
@@ -73,6 +84,10 @@ GnssTelemPack::GnssTelemPack(Config& config, const std::string& unique_name,
         } else if (config.exists(hr.cfg_path, "rec_row")) {
             FATAL_ERROR("{:s}: rec_row is set, but the host block sets no in_buf for its rows",
                         hr.name);
+        } else if (!row.chain.band().empty()) {
+            FATAL_ERROR("{:s}: band_freq_ids needs a GPU half's record buffer, whose records host "
+                        "plans the comb",
+                        hr.name);
         }
         if (!senders.insert({row.chain.chain(), row.chain.inst()}).second)
             FATAL_ERROR("{:s}: two rows send chain {:s} inst {:s}; the gather would merge their "
@@ -101,6 +116,12 @@ GnssTelemPack::GnssTelemPack(Config& config, const std::string& unique_name,
     for (Row& row : _rows)
         chains.push_back(row.chain.chain());
     gnss::rest_register_chains(unique_name, _host_rows, chains, _rest_paths);
+    if (_rec_dir && std::any_of(_rows.begin(), _rows.end(), [](const Row& r) {
+            return !r.chain.band().empty();
+        }))
+        gnss::rest_register_unique(
+            unique_name + "/comb", [this](kotekan::connectionInstance& conn) { get_comb(conn); },
+            _rest_paths);
 }
 
 GnssTelemPack::~GnssTelemPack() {
@@ -198,9 +219,12 @@ void GnssTelemPack::run_frames(const gnss::HostWorker& w) {
             return;
         _rec_dir->check(consumer, id, f);
         for (size_t i : w.rows) {
-            const Row& row = _rows[i];
-            if (!add_record(i, (const float*)(f + row.rec_offset),
-                            _rec_dir->wstart(f, row.dir_row)))
+            Row& row = _rows[i];
+            if (!row.planned && !row.chain.band().empty())
+                plan_row(i, consumer);
+            row.planned = true;
+            const int64_t wstart = _rec_dir->wstart(f, row.dir_row);
+            if (!add_record(i, (const float*)(f + row.rec_offset), wstart))
                 return;
         }
         _rec_buf->mark_frame_empty(consumer, id);
@@ -208,6 +232,32 @@ void GnssTelemPack::run_frames(const gnss::HostWorker& w) {
             if (!flush_full(i))
                 return;
     }
+}
+
+void GnssTelemPack::plan_row(size_t i, const std::string& consumer) {
+    Row& row = _rows[i];
+    std::vector<int> coarse_freq;
+    const gnss::ChainComb comb = gnss::rec_comb(consumer, _rec_buf->buffer_name,
+                                                _rec_dir->row(row.dir_row).chain_id, coarse_freq);
+    if (comb.max_chan != row.chain.max_chan())
+        FATAL_ERROR("{:s}: the records host sized this chain for {:d} channels, this row {:d}",
+                    _host_rows[i].name, comb.max_chan, row.chain.max_chan());
+    row.chain.set_channels(comb.freq_ids);
+    std::lock_guard<std::mutex> lk(_comb_mtx);
+    row.comb = comb;
+    _watch.plan(coarse_freq);
+}
+
+void GnssTelemPack::get_comb(kotekan::connectionInstance& conn) {
+    std::lock_guard<std::mutex> lk(_comb_mtx);
+    std::map<std::string, gnss::ChainComb> combs;
+    std::vector<std::string> chains;
+    for (const Row& row : _rows) {
+        chains.push_back(row.chain.chain());
+        if (row.comb.max_chan > 0)
+            combs[row.chain.chain()] = row.comb;
+    }
+    gnss::reply_comb(conn, unique_name + "/comb", _watch, combs, chains);
 }
 
 bool GnssTelemPack::take_record(size_t i, const std::string& consumer) {
