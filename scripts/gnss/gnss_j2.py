@@ -122,6 +122,25 @@ def mask_live(cfg):
     return c
 
 
+def stock_live(cfg, stock):
+    """A copy of cfg whose live leaves hold the stock template's initial values.
+
+    A restated updatable_config (the GNSS stages' own gnss_bad_inputs block sits beside choco's)
+    must not freeze a pushed bad_inputs list into the template: the node starts from the stock
+    initial values, as it does today, and choco's next push replaces them."""
+    import copy
+
+    c = copy.deepcopy(cfg)
+    for p in LIVE:
+        d, s = c, stock
+        for k in p[:-1]:
+            d = d.get(k, {}) if isinstance(d, dict) else {}
+            s = s.get(k, {}) if isinstance(s, dict) else {}
+        if isinstance(d, dict) and isinstance(s, dict) and p[-1] in s:
+            d[p[-1]] = copy.deepcopy(s[p[-1]])
+    return c
+
+
 # --- the template builder --------------------------------------------------------------------
 
 
@@ -303,7 +322,12 @@ class Builder:
                     for v in vals.values()
                 ):
                     continue  # stock, from the include (live leaves from choco's pushes)
-                assert k not in ("earth_rotation_data", "updatable_config"), k
+                assert k != "earth_rotation_data", k
+                if k == "updatable_config":
+                    vals = {
+                        n: v if v is ABSENT else stock_live({k: v}, stock)[k]
+                        for n, v in vals.items()
+                    }
                 restated += self.mapping_key(k, vals, 0, (k,)) + [""]
             else:
                 gnss += self.mapping_key(k, vals, 0, (k,)) + [""]
