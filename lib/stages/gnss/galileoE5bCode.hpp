@@ -14,8 +14,7 @@
  *          satellite), one period per 4 ms I/NAV symbol.
  *
  * Taps and start values are from PocketSDR's transcription of the ICD, converted to the LFSR
- * convention of galileoE5aCode.cpp. python/scripts/gnss/e5b_code_check.py keeps a copy of them
- * that must match, and reads CS100_HEX and CS100_E5BQ_HEX from the .cpp files by name.
+ * convention of galileoE5aCode.cpp; test_gnss_codes checks them.
  */
 #include <array>
 #include <cstdint>
@@ -31,8 +30,7 @@ std::array<int8_t, E5B_CODE_LENGTH> generate_e5bq_code(int prn);
 std::array<int8_t, 100> e5bq_secondary(int prn);
 
 /// E5b-I (data) primary code, PRN 1..50, as +-1 chips. Same X1 as E5b-Q, with its own X2 tap
-/// and start values. Carries I/NAV, the same message as E1-B, which
-/// python/scripts/gnss/inav_predictor.py decodes for both.
+/// and start values. Carries I/NAV, the same message as E1-B.
 std::array<int8_t, E5B_CODE_LENGTH> generate_e5bi_code(int prn);
 
 /// E5b-I CS4 secondary overlay (4 chips = 4 ms = one I/NAV symbol), the same for every

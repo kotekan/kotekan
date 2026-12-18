@@ -3,6 +3,37 @@ project(kotekan_libs)
 set(HDF5_CONDITION
     $<AND:$<BOOL:${HDF5_FOUND}>,$<BOOL:${HighFive_FOUND}>,$<BOOL:${HDF5Plugin_PLUGIN_DIR}>>)
 
+# GNSS signals: the code generators, the signal descriptors, the overlays and the band plan.
+# Standard C++ only.
+add_library(
+    kotekan_gnss_signals
+    gnss/beidou3sCode.cpp
+    gnss/beidouB1CCode.cpp
+    gnss/beidouB1ICode.cpp
+    gnss/beidouB2aCode.cpp
+    gnss/beidouB2bCode.cpp
+    gnss/beidouB3ICode.cpp
+    gnss/galileoE1Code.cpp
+    gnss/galileoE5aCode.cpp
+    gnss/galileoE5bCode.cpp
+    gnss/galileoE6Code.cpp
+    gnss/glonassCACode.cpp
+    gnss/glonassL2OCCode.cpp
+    gnss/glonassL3OCCode.cpp
+    gnss/glonassPCode.cpp
+    gnss/gpsCACode.cpp
+    gnss/gpsL1CCode.cpp
+    gnss/gpsL2CCode.cpp
+    gnss/gpsL5Code.cpp
+    gnss/gpsPCode.cpp
+    gnss/guowang1202Code.cpp
+    gnss/guowang1202Nav.cpp
+    gnss/qzssL6Code.cpp
+    gnss/gnssSignal.cpp
+    gnss/gnssOverlay.cpp
+    gnss/gnssBandPlan.cpp)
+target_include_directories(kotekan_gnss_signals PUBLIC gnss)
+
 add_library(
     kotekan_stages
     beamformingPostProcess.cpp
@@ -43,29 +74,6 @@ add_library(
     simpleAutocorr.cpp
     SampleAutocorr.cpp
     SimpleCrosscorr.cpp
-    gnss/gpsCACode.cpp
-    gnss/beidouB1CCode.cpp
-    gnss/galileoE1Code.cpp
-    gnss/galileoE5aCode.cpp
-    gnss/gpsL1CCode.cpp
-    gnss/gpsL2CCode.cpp
-    gnss/qzssL6Code.cpp
-    gnss/gpsPCode.cpp
-    gnss/gpsL5Code.cpp
-    gnss/beidouB2aCode.cpp
-    gnss/beidou3sCode.cpp
-    gnss/beidouB2bCode.cpp
-    gnss/galileoE5bCode.cpp
-    gnss/galileoE6Code.cpp
-    gnss/beidouB1ICode.cpp
-    gnss/beidouB3ICode.cpp
-    gnss/glonassL3OCCode.cpp
-    gnss/glonassCACode.cpp
-    gnss/glonassL2OCCode.cpp
-    gnss/glonassPCode.cpp
-    gnss/guowang1202Code.cpp
-    gnss/guowang1202Nav.cpp
-    gnss/gnssOverlay.cpp
     gnss/gnssChannelizedDespread.cpp
     gnss/GnssQuantize44.cpp
     gnss/GnssCoherentCombiner.cpp
@@ -94,9 +102,8 @@ add_library(
     gnss/GnssFleetPlanSend.cpp
     # The beam-cube archiver's writer runs on the archive host, with no FFTW either.
     gnss/GnssCubeWrite.cpp
-    # The gnss interface document (with the band edges it lists) is served by every binary.
+    # The gnss interface document is served by every binary.
     gnss/gnssInterface.cpp
-    gnss/gnssBandPlan.cpp
     freqSplit.cpp
     FreqSubset.cpp
     prodSubset.cpp
@@ -184,6 +191,7 @@ add_library(
     # Julia
     $<$<BOOL:${Julia_FOUND}>:juliaHelloWorld.cpp>)
 
+target_link_libraries(kotekan_stages PUBLIC kotekan_gnss_signals)
 target_include_directories(kotekan_stages PRIVATE . gnss)
 
 if(LIBAIRSPY_FOUND)

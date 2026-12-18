@@ -25,33 +25,39 @@ target_link_libraries(test_incoherent_search PRIVATE kotekan_libs kotekan_utils)
 add_executable(test_synchronized_queue test_synchronized_queue.cpp)
 target_link_libraries(test_synchronized_queue PRIVATE pthread kotekan_libs kotekan_utils)
 
-# Pure C/A code generator: compile the source directly so the test pulls in no FFTW dependency
-# from kotekan_stages.
-add_executable(test_gps_ca_code test_gps_ca_code.cpp ../../lib/stages/gnss/gpsCACode.cpp)
+# Pure C/A code generator: the signals library only, no FFTW.
+add_executable(test_gps_ca_code test_gps_ca_code.cpp)
+target_link_libraries(test_gps_ca_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gps_ca_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
-add_executable(test_gps_l2c_code test_gps_l2c_code.cpp ../../lib/stages/gnss/gpsL2CCode.cpp)
+add_executable(test_gps_l2c_code test_gps_l2c_code.cpp)
+target_link_libraries(test_gps_l2c_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gps_l2c_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
-add_executable(test_qzss_l6_code test_qzss_l6_code.cpp ../../lib/stages/gnss/qzssL6Code.cpp)
+add_executable(test_qzss_l6_code test_qzss_l6_code.cpp)
+target_link_libraries(test_qzss_l6_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_qzss_l6_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
-add_executable(test_gps_l5_code test_gps_l5_code.cpp ../../lib/stages/gnss/gpsL5Code.cpp)
+add_executable(test_gps_l5_code test_gps_l5_code.cpp)
+target_link_libraries(test_gps_l5_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gps_l5_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
-add_executable(test_gps_l1c_code test_gps_l1c_code.cpp ../../lib/stages/gnss/gpsL1CCode.cpp)
+add_executable(test_gps_l1c_code test_gps_l1c_code.cpp)
+target_link_libraries(test_gps_l1c_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gps_l1c_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # Galileo E1/E6 memory codes: pure table decoders, no FFTW.
-add_executable(test_galileo_codes test_galileo_codes.cpp ../../lib/stages/gnss/galileoE1Code.cpp
-                                  ../../lib/stages/gnss/galileoE6Code.cpp)
+add_executable(test_galileo_codes test_galileo_codes.cpp)
+target_link_libraries(test_galileo_codes PRIVATE kotekan_gnss_signals)
 target_include_directories(test_galileo_codes PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # BeiDou B3I: two LFSRs with the ICD's G1 truncation, no FFTW.
-add_executable(test_beidou_b3i_code test_beidou_b3i_code.cpp ../../lib/stages/gnss/beidouB3ICode.cpp)
+add_executable(test_beidou_b3i_code test_beidou_b3i_code.cpp)
+target_link_libraries(test_beidou_b3i_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_beidou_b3i_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # GPS P (10.23 Mcps, one week): the ICD's first chips per PRN
-add_executable(test_gps_p_code test_gps_p_code.cpp ../../lib/stages/gnss/gpsPCode.cpp)
+add_executable(test_gps_p_code test_gps_p_code.cpp)
+target_link_libraries(test_gps_p_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gps_p_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # A projection lane's satellite and the one-lane-per-satellite rule
@@ -59,26 +65,36 @@ add_executable(test_gnss_lane_sat test_gnss_lane_sat.cpp)
 target_include_directories(test_gnss_lane_sat PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # The semi-codeless P(Y) replica's chips: P times the measured W dumps
-add_executable(test_gnss_pw_code test_gnss_pw_code.cpp ../../lib/stages/gnss/gpsPCode.cpp)
+add_executable(test_gnss_pw_code test_gnss_pw_code.cpp)
+target_link_libraries(test_gnss_pw_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gnss_pw_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # GLONASS P (5.11 Mcps, 1 s): chips pinned from the sequence that correlated on the sky
-add_executable(test_glonass_p_code test_glonass_p_code.cpp ../../lib/stages/gnss/glonassPCode.cpp)
+add_executable(test_glonass_p_code test_glonass_p_code.cpp)
+target_link_libraries(test_glonass_p_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_glonass_p_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # GuoWang 1202.025 MHz code (#227): the codes read off the sky, the family, the frame replica
-add_executable(test_guowang_1202_code test_guowang_1202_code.cpp
-                                      ../../lib/stages/gnss/guowang1202Code.cpp)
+add_executable(test_guowang_1202_code test_guowang_1202_code.cpp)
+target_link_libraries(test_guowang_1202_code PRIVATE kotekan_gnss_signals)
 target_include_directories(test_guowang_1202_code PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # GuoWang 1202.025 MHz data signs predicted from time and the message pages: CRC-24Q, the
 # convolutional encoder and the frame mapping against the sky's own subframes
-add_executable(test_guowang_1202_nav test_guowang_1202_nav.cpp
-                                     ../../lib/stages/gnss/guowang1202Nav.cpp)
+add_executable(test_guowang_1202_nav test_guowang_1202_nav.cpp)
+target_link_libraries(test_guowang_1202_nav PRIVATE kotekan_gnss_signals)
 target_include_directories(test_guowang_1202_nav PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
-# Pure band-plan logic: compile the source directly, no Telescope/FFTW needed.
-add_executable(test_gnss_band_plan test_gnss_band_plan.cpp ../../lib/stages/gnss/gnssBandPlan.cpp)
+# The signal descriptors (ids, names, PRN ranges, code functions) and the code generators against
+# published chips and their code properties.
+foreach(test_name test_gnss_signal test_gnss_codes)
+    add_executable(${test_name} ${test_name}.cpp)
+    target_link_libraries(${test_name} PRIVATE kotekan_gnss_signals)
+endforeach()
+
+# Pure band-plan logic: the signals library only, no Telescope/FFTW needed.
+add_executable(test_gnss_band_plan test_gnss_band_plan.cpp)
+target_link_libraries(test_gnss_band_plan PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gnss_band_plan PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # assemble_epl with the tiles inside a wider gather: compile the source directly.
@@ -88,8 +104,8 @@ target_include_directories(test_gnss_epl_assemble PRIVATE ../../lib/stages ../..
 target_link_libraries(test_gnss_epl_assemble PRIVATE libexternal kotekan_core kotekan_utils)
 
 # The gnss interface document against its golden and the GNSS headers; no FFTW or CUDA.
-add_executable(test_gnss_interface test_gnss_interface.cpp ../../lib/stages/gnss/gnssInterface.cpp
-                                   ../../lib/stages/gnss/gnssBandPlan.cpp)
+add_executable(test_gnss_interface test_gnss_interface.cpp ../../lib/stages/gnss/gnssInterface.cpp)
+target_link_libraries(test_gnss_interface PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gnss_interface PRIVATE ../../lib/stages ../../lib/stages/gnss)
 target_link_libraries(test_gnss_interface PRIVATE libexternal kotekan_metadata kotekan_core
                                                   kotekan_utils)
@@ -116,9 +132,9 @@ add_executable(test_gnss_mirror_feed test_gnss_mirror_feed.cpp
 target_include_directories(test_gnss_mirror_feed PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # A mirror row's frame plan, pack and control block, through assemble_epl.
-add_executable(test_gnss_mirror_pack test_gnss_mirror_pack.cpp
-                                     ../../lib/stages/gnss/gnssMirrorRecord.cpp
-                                     ../../lib/stages/gnss/gnssEplAssemble.cpp)
+add_executable(
+    test_gnss_mirror_pack test_gnss_mirror_pack.cpp ../../lib/stages/gnss/gnssMirrorRecord.cpp
+                          ../../lib/stages/gnss/gnssEplAssemble.cpp)
 target_include_directories(test_gnss_mirror_pack PRIVATE ../../lib/stages ../../lib/stages/gnss)
 target_link_libraries(test_gnss_mirror_pack PRIVATE libexternal kotekan_core kotekan_utils)
 
@@ -153,8 +169,8 @@ add_executable(test_gnss_n2project_math test_gnss_n2project_math.cpp)
 target_include_directories(test_gnss_n2project_math PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
 # GnssN2Project lane_inchannel / lane_protect arithmetic against the offline reference on real
-# lane-dump channels (testdata/lane_inchannel): header-only.
-# The combiner's per-record ADR across records of zeros.
+# lane-dump channels (testdata/lane_inchannel): header-only. The combiner's per-record ADR across
+# records of zeros.
 add_executable(test_gnss_combiner_adr test_gnss_combiner_adr.cpp)
 target_link_libraries(test_gnss_combiner_adr PRIVATE libexternal kotekan_stages kotekan_libs
                                                      kotekan_utils kotekan_core kotekan_metadata)
@@ -202,11 +218,9 @@ target_include_directories(test_gnss_telem_chain PRIVATE ../../lib/stages ../../
 # checked against the full-band matched filter. No FFTW.
 add_executable(
     test_gnss_channelized_despread
-    test_gnss_channelized_despread.cpp
-    ../../lib/stages/gnss/gnssChannelizedDespread.cpp
-    ../../lib/stages/gnss/gnssSimSignal.cpp
-    ../../lib/stages/dspPfbPrototype.cpp
-    ../../lib/stages/gnss/gpsCACode.cpp)
+    test_gnss_channelized_despread.cpp ../../lib/stages/gnss/gnssChannelizedDespread.cpp
+    ../../lib/stages/gnss/gnssSimSignal.cpp ../../lib/stages/dspPfbPrototype.cpp)
+target_link_libraries(test_gnss_channelized_despread PRIVATE kotekan_gnss_signals)
 target_include_directories(test_gnss_channelized_despread PRIVATE ../../lib/stages
                                                                   ../../lib/stages/gnss)
 
@@ -221,73 +235,27 @@ if(FFTW_FOUND)
         test_gnss_channelized_acquire.cpp
         ../../lib/stages/gnss/gnssChannelizedAcquire.cpp
         ../../lib/stages/dspPfbPrototype.cpp
-        ../../lib/stages/gnss/gpsCACode.cpp
         # The L2C cases drive the real ChannelizedReplicaBank (time-multiplexed combined code),
         # so they exercise the production replica and acquire path.
         ../../lib/stages/gnss/gnssChannelizedReplica.cpp
-        ../../lib/stages/gnss/gnssBandPlan.cpp
         ../../lib/stages/gnss/gnssChannelizedDespread.cpp
-        ../../lib/stages/gnss/gnssSeedTransport.cpp # detection_phase (CPU only without GNSS_CUDA)
-        ../../lib/stages/gnss/gpsL2CCode.cpp
-        ../../lib/stages/gnss/gpsL5Code.cpp
-        ../../lib/stages/gnss/gpsL1CCode.cpp # replica signal_code() dispatches GPS_L1C_P
-        ../../lib/stages/gnss/galileoE1Code.cpp # + GAL_E1B/E1C memory codes
-        ../../lib/stages/gnss/beidouB1CCode.cpp # + BDS B1C Weil codes
-        ../../lib/stages/gnss/beidouB2aCode.cpp
-        ../../lib/stages/gnss/galileoE5aCode.cpp # + the L5-band siblings B2a/E5a
-        ../../lib/stages/gnss/galileoE5bCode.cpp
-        ../../lib/stages/gnss/galileoE6Code.cpp
-        ../../lib/stages/gnss/beidouB1ICode.cpp
-        ../../lib/stages/gnss/beidou3sCode.cpp
-        ../../lib/stages/gnss/beidouB2bCode.cpp
-        ../../lib/stages/gnss/beidouB3ICode.cpp
-        ../../lib/stages/gnss/glonassL3OCCode.cpp
-        ../../lib/stages/gnss/glonassL2OCCode.cpp
-        ../../lib/stages/gnss/glonassPCode.cpp
-        ../../lib/stages/gnss/guowang1202Code.cpp
-        ../../lib/stages/gnss/qzssL6Code.cpp
-        ../../lib/stages/gnss/glonassCACode.cpp)
+        ../../lib/stages/gnss/gnssSeedTransport.cpp) # detection_phase (CPU only without GNSS_CUDA)
+    target_link_libraries(test_gnss_channelized_acquire PRIVATE kotekan_gnss_signals)
     target_include_directories(test_gnss_channelized_acquire PRIVATE ../../lib/stages
                                                                      ../../lib/stages/gnss)
     target_include_directories(test_gnss_channelized_acquire SYSTEM PRIVATE ${FFTW_INCLUDES})
     target_link_libraries(test_gnss_channelized_acquire PRIVATE ${FFTW_LIBRARY} ${FFTWF_LIBRARY})
 
-    # Both targets compile gnssChannelizedReplica.cpp, whose signal_code() dispatch references
-    # every code module, so both source lists must name all of them whether or not the test uses
-    # that signal. Add a code module here when you add it to the dispatch.
     # Channelized replica bank: per-signal code dispatch (L1 C/A, L5 I/Q, L2C), checked by self /
     # cross-PRN / cross-signal despread. Needs FFTW (r2c replica).
     add_executable(
         test_gnss_channelized_replica
-        test_gnss_channelized_replica.cpp
-        ../../lib/stages/gnss/gnssChannelizedReplica.cpp
-        ../../lib/stages/gnss/gnssChannelizedDespread.cpp
-        ../../lib/stages/gnss/gnssBandPlan.cpp
-        ../../lib/stages/dspPfbPrototype.cpp
-        ../../lib/utils/pfbPrototype.cpp
-        ../../lib/stages/gnss/gpsCACode.cpp
-        ../../lib/stages/gnss/gpsL1CCode.cpp
-        ../../lib/stages/gnss/gpsL2CCode.cpp
-        ../../lib/stages/gnss/gpsL5Code.cpp
-        ../../lib/stages/gnss/galileoE1Code.cpp
-        ../../lib/stages/gnss/beidouB1CCode.cpp
-        ../../lib/stages/gnss/beidouB2aCode.cpp
-        ../../lib/stages/gnss/galileoE5aCode.cpp
-        ../../lib/stages/gnss/glonassCACode.cpp # + GLONASS L2OF (the FDMA per-PRN carrier cases)
-        ../../lib/stages/gnss/galileoE5bCode.cpp
-        ../../lib/stages/gnss/galileoE6Code.cpp
-        ../../lib/stages/gnss/beidouB1ICode.cpp
-        ../../lib/stages/gnss/beidou3sCode.cpp
-        ../../lib/stages/gnss/beidouB2bCode.cpp
-        ../../lib/stages/gnss/beidouB3ICode.cpp
-        ../../lib/stages/gnss/glonassL3OCCode.cpp
-        ../../lib/stages/gnss/glonassL2OCCode.cpp
-        ../../lib/stages/gnss/glonassPCode.cpp
-        ../../lib/stages/gnss/guowang1202Code.cpp
-        ../../lib/stages/gnss/qzssL6Code.cpp)
-    target_include_directories(test_gnss_channelized_replica PRIVATE ../../lib/stages
-                                                                     ../../lib/stages/gnss
-                                                                     ../../lib/utils)
+        test_gnss_channelized_replica.cpp ../../lib/stages/gnss/gnssChannelizedReplica.cpp
+        ../../lib/stages/gnss/gnssChannelizedDespread.cpp ../../lib/stages/dspPfbPrototype.cpp
+        ../../lib/utils/pfbPrototype.cpp)
+    target_link_libraries(test_gnss_channelized_replica PRIVATE kotekan_gnss_signals)
+    target_include_directories(test_gnss_channelized_replica
+                               PRIVATE ../../lib/stages ../../lib/stages/gnss ../../lib/utils)
     target_include_directories(test_gnss_channelized_replica SYSTEM PRIVATE ${FFTW_INCLUDES})
     target_link_libraries(test_gnss_channelized_replica PRIVATE ${FFTW_LIBRARY} ${FFTWF_LIBRARY})
 
@@ -324,11 +292,12 @@ if(FFTW_FOUND)
     target_include_directories(gnss_chain_replay PRIVATE ../../lib/stages ../../lib/stages/gnss)
     target_compile_definitions(gnss_chain_replay PRIVATE REPLAY_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
 
-    # The row contract of the GNSS host stages and their REST registration.
-    # GnssMirrorLanes on a GPU half's shared tiles and control arrays.
+    # The row contract of the GNSS host stages and their REST registration. GnssMirrorLanes on a GPU
+    # half's shared tiles and control arrays.
     add_executable(test_gnss_mirror_lanes test_gnss_mirror_lanes.cpp)
-    target_link_libraries(test_gnss_mirror_lanes PRIVATE libexternal kotekan_stages kotekan_libs
-                                                         kotekan_utils kotekan_core kotekan_metadata)
+    target_link_libraries(
+        test_gnss_mirror_lanes PRIVATE libexternal kotekan_stages kotekan_libs kotekan_utils
+                                       kotekan_core kotekan_metadata)
     target_include_directories(test_gnss_mirror_lanes PRIVATE ../../lib/stages
                                                               ../../lib/stages/gnss)
 
@@ -346,11 +315,11 @@ if(FFTW_FOUND)
 
     # GnssChanAlignMerge when one input's sample_seq, or every input's, goes backwards.
     add_executable(test_gnss_chan_align_merge test_gnss_chan_align_merge.cpp)
-    target_link_libraries(test_gnss_chan_align_merge PRIVATE libexternal kotekan_stages kotekan_libs
-                                                             kotekan_utils kotekan_core
-                                                             kotekan_metadata)
+    target_link_libraries(
+        test_gnss_chan_align_merge PRIVATE libexternal kotekan_stages kotekan_libs kotekan_utils
+                                           kotekan_core kotekan_metadata)
     target_include_directories(test_gnss_chan_align_merge PRIVATE ../../lib/stages
-                                                                   ../../lib/stages/gnss)
+                                                                  ../../lib/stages/gnss)
 endif()
 
 # frameID / modulo<int>: reduce-on-write, the 2^32 wrap that skips buffer slots

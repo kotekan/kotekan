@@ -28,7 +28,7 @@
  *
  * Sign convention: inherited from generate_l3ocp_code() (logic 0 -> +1, PocketSDR's CHIP); the
  * [0, 0, 1, -1] multipliers introduce no inversion. Reference: PocketSDR sdr_code.py
- * gen_code_G2OCP and G2OCP_OC2; l2oc_code_check.py checks the code and overlay chip for chip.
+ * gen_code_G2OCP and G2OCP_OC2; test_gnss_codes checks the code and overlay chip for chip.
  */
 namespace glonass {
 

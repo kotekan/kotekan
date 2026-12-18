@@ -1,27 +1,18 @@
 #include "gnssChannelizedReplica.hpp"
 
-#include "beidou3sCode.hpp"
-#include "beidouB1CCode.hpp"
+#include "beidouB1CCode.hpp" // for generate_b1cp_secondary
 #include "beidouB1ICode.hpp"
 #include "beidouB2aCode.hpp"
-#include "beidouB2bCode.hpp"
 #include "beidouB3ICode.hpp"
 #include "fftwPlannerLock.hpp" // for fftw_planner_mutex
 #include "galileoE1Code.hpp"
 #include "galileoE5aCode.hpp"
 #include "galileoE5bCode.hpp"
 #include "galileoE6Code.hpp"
-#include "glonassCACode.hpp"
-#include "glonassL2OCCode.hpp"
 #include "glonassL3OCCode.hpp"
-#include "glonassPCode.hpp"
 #include "gnssBandPlan.hpp" // for ChannelBand, covering_channels
-#include "gpsCACode.hpp"    // for generate_ca_code
-#include "gpsL1CCode.hpp"   // for generate_l1cp_code
-#include "gpsL2CCode.hpp"   // for generate_l2cm_code, generate_l2cl_code
-#include "gpsL5Code.hpp"    // for generate_l5i_code, generate_l5q_code
-#include "guowang1202Code.hpp"
-#include "qzssL6Code.hpp" // for generate_l6_code
+#include "gpsL1CCode.hpp"   // for generate_l1co_code
+#include "gpsL5Code.hpp"    // for L5_NH10, L5_NH20
 
 #include <algorithm> // for fill, max
 #include <cassert>   // for assert (FDMA filter/PRN pairing)
@@ -34,294 +25,6 @@
 namespace gnss {
 
 using cf = std::complex<float>;
-
-namespace {
-// Primary code tiled by a per-PRN secondary code (E5a-Q CS100, B2a-P Weil-1021), with
-// overlay_sign()'s sign convention (chip * secondary[period]). A code phase in the tiled space
-// is primary cp + primary_length * (period index mod overlay_length).
-template<typename Prim, typename Sec>
-std::vector<int8_t> bake_secondary(const Prim& a, const Sec& s) {
-    std::vector<int8_t> tiled;
-    tiled.reserve(a.size() * s.size());
-    for (size_t k = 0; k < s.size(); ++k)
-        for (size_t i = 0; i < a.size(); ++i)
-            tiled.push_back((int8_t)(a[i] * s[k]));
-    return tiled;
-}
-
-// The BeiDou-3S code for a signal it has one on, with the ICD overlays (beidou3sCode.hpp);
-// empty for the other signals, which keep their own codes.
-std::vector<int8_t> bds3s_code(const std::string& name, int prn) {
-    if (name == "BDS_B2A_P") {
-        auto a = beidou::generate_b2ap_3s_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B2A_P_CS")
-        return bake_secondary(beidou::generate_b2ap_3s_code(prn), beidou::b2ap_secondary(prn));
-    if (name == "BDS_B2A_D") {
-        auto a = beidou::generate_b2ad_3s_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B2A_D_CS")
-        return bake_secondary(beidou::generate_b2ad_3s_code(prn), beidou::b2ad_secondary());
-    if (name == "BDS_B2B_I") {
-        auto a = beidou::generate_b2bp_3s_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B3I") {
-        auto a = beidou::generate_b3i_code(prn, false);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B3I_NH")
-        return bake_secondary(beidou::generate_b3i_code(prn, false), beidou::B3I_NH20);
-    return {};
-}
-
-// The primary spreading code for a signal name, at its component chip rate (L2C CM is 10230
-// chips at 511.5 kcps). The constructor expands it onto the combined stream for TDM and BOC
-// signals. Shared secondary overlays are applied per period by overlay_sign(); the *_NH and
-// *_CS signals return the code with the overlay already tiled in. @p bds3s selects the
-// BeiDou-3S code where the signal has one.
-std::vector<int8_t> signal_code(const std::string& name, int prn, bool bds3s) {
-    if (bds3s) {
-        auto c = bds3s_code(name, prn);
-        if (!c.empty())
-            return c;
-    }
-    if (name == "GPS_L1C_P") {
-        auto a = gps::generate_l1cp_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GPS_L1C_D") {
-        auto a = gps::generate_l1cd_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GPS_L5_I") {
-        auto a = gps::generate_l5i_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GPS_L5_Q" || name == "QZSS_L5_Q") { // QZSS: PRN 193..202 of the same table
-        auto a = gps::generate_l5q_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GPS_L5_Q_NH" || name == "QZSS_L5_Q_NH") {
-        // Q5 primary tiled by the NH20 overlay, with overlay_sign()'s sign convention: a code
-        // phase in this 204600-chip space is primary cp + 10230 * (period index mod 20).
-        auto a = gps::generate_l5q_code(prn);
-        std::vector<int8_t> tiled;
-        tiled.reserve((size_t)gps::L5_CODE_LENGTH * gps::L5_NH20_LENGTH);
-        for (int k = 0; k < gps::L5_NH20_LENGTH; ++k)
-            for (int i = 0; i < gps::L5_CODE_LENGTH; ++i)
-                tiled.push_back((int8_t)(a[(size_t)i] * gps::L5_NH20[(size_t)k]));
-        return tiled;
-    }
-    if (name == "GPS_L5_I_NH") {
-        // I5 primary tiled by the NH10 overlay, as GPS_L5_Q_NH tiles NH20: a code phase in this
-        // 102300-chip space is primary cp + 10230 * (period index mod 10).
-        auto a = gps::generate_l5i_code(prn);
-        std::vector<int8_t> tiled;
-        tiled.reserve((size_t)gps::L5_CODE_LENGTH * gps::L5_NH10_LENGTH);
-        for (int k = 0; k < gps::L5_NH10_LENGTH; ++k)
-            for (int i = 0; i < gps::L5_CODE_LENGTH; ++i)
-                tiled.push_back((int8_t)(a[(size_t)i] * gps::L5_NH10[(size_t)k]));
-        return tiled;
-    }
-    if (name == "SBAS_L5_I") {
-        auto a = gps::generate_l5i_code(prn); // PRN 120..158: the SBAS rows of the L5 table
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "SBAS_L5_I_MC") {
-        // I5 primary tiled by the 2-chip Manchester pair (+1, -1), as GPS_L5_Q_NH tiles NH20:
-        // a code phase in this 20460-chip space is primary cp + 10230 * (period index mod 2).
-        auto a = gps::generate_l5i_code(prn);
-        std::vector<int8_t> tiled;
-        tiled.reserve((size_t)gps::L5_CODE_LENGTH * 2);
-        for (int k = 0; k < 2; ++k)
-            for (int i = 0; i < gps::L5_CODE_LENGTH; ++i)
-                tiled.push_back((int8_t)(a[(size_t)i] * (k == 0 ? 1 : -1)));
-        return tiled;
-    }
-    if (name == "GAL_E1C") {
-        auto a = galileo::generate_e1c_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E1C_CS") // the shared CS25 baked in, as the *_CS codes are per PRN
-        return bake_secondary(galileo::generate_e1c_code(prn), galileo::E1C_CS25);
-    if (name == "GAL_E1B") {
-        auto a = galileo::generate_e1b_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B1C_P") {
-        auto a = beidou::generate_b1cp_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B1C_D") {
-        auto a = beidou::generate_b1cd_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B1I") {
-        auto a = beidou::generate_b1i_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B1I_NH") // the D1 NH20 baked in, as BDS_B3I_NH below
-        return bake_secondary(beidou::generate_b1i_code(prn), beidou::B1I_NH20);
-    if (name == "GW_1202")
-        return guowang::generate_gw1202_frame(prn);
-    if (name == "CS_1176") { // PRN = G2 shift + 1 (gnssSignal.hpp CS_1176)
-        auto a = beidou::generate_b1i_g2shift_code(prn - 1);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B2I") {
-        // B2I uses B1I's ranging code: the ICD defines one generator for C_B1I and C_B2I.
-        // Only the carrier and the broadcasting satellites differ.
-        auto a = beidou::generate_b1i_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B3I") {
-        auto a = beidou::generate_b3i_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B3I_NH") {
-        // B3I primary tiled by the D1 NH20, as GPS_L5_Q_NH above: a code phase in this
-        // 204600-chip space is primary cp + 10230 * (period index mod 20).
-        auto a = beidou::generate_b3i_code(prn);
-        std::vector<int8_t> tiled;
-        tiled.reserve((size_t)beidou::B3I_CODE_LENGTH * beidou::B3I_NH_LENGTH);
-        for (int k = 0; k < beidou::B3I_NH_LENGTH; ++k)
-            for (int i = 0; i < beidou::B3I_CODE_LENGTH; ++i)
-                tiled.push_back((int8_t)(a[(size_t)i] * beidou::B3I_NH20[(size_t)k]));
-        return tiled;
-    }
-    if (name == "GLO_L2OF" || name == "GLO_L1OF") {
-        // No PRN: FDMA satellites share one code and are separated by carrier, which is
-        // set_prn_freq_offsets()'s job.
-        (void)prn;
-        const auto& a = glonass::ca_code();
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GLO_L2OF_MC" || name == "GLO_L1OF_MC") {
-        // The shared C/A code tiled by the Manchester halves of a 20 ms bit (ten +1 periods,
-        // ten -1): a code phase in this 10220-chip space is cp + 511 * (period index mod 20).
-        (void)prn;
-        const auto& a = glonass::ca_code();
-        std::vector<int8_t> tiled;
-        tiled.reserve(a.size() * 20);
-        for (int k = 0; k < 20; ++k)
-            for (int8_t c : a)
-                tiled.push_back((int8_t)(c * (k < 10 ? 1 : -1)));
-        return tiled;
-    }
-    if (name == "GLO_L2P") {
-        (void)prn; // shared by every satellite, as GLO_L2OF
-        return glonass::p_code();
-    }
-    if (name == "GLO_L2P_MS") {
-        // The first millisecond of the shared P code: glo_l2p's primary (gnssSignal.hpp).
-        (void)prn;
-        const auto& a = glonass::p_code();
-        return std::vector<int8_t>(a.begin(), a.begin() + 5110);
-    }
-    if (name == "GLO_L2OC_P")
-        return glonass::generate_l2ocp_code(prn); // already a vector (zeros = TDM'd data slots)
-    // L2OC-p with the shared OC2 baked in: 50 periods of 40920 chips, 1 s (a code phase in this
-    // space is primary cp + 40920 * (period index mod 50)).
-    if (name == "GLO_L2OC_P_OC")
-        return bake_secondary(glonass::generate_l2ocp_code(prn), glonass::L2OC_OC2);
-    if (name == "GLO_L3OC_P") {
-        auto a = glonass::generate_l3ocp_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GLO_L3OC_P_NH") {
-        // L3OC-p tiled by the shared NH10, as GPS_L5_Q_NH and BDS_B3I_NH above: a code phase in
-        // this 102300-chip space is primary cp + 10230 * (period index mod 10).
-        auto a = glonass::generate_l3ocp_code(prn);
-        std::vector<int8_t> tiled;
-        tiled.reserve((size_t)glonass::L3OC_CODE_LENGTH * glonass::L3OC_NH_LENGTH);
-        for (int k = 0; k < glonass::L3OC_NH_LENGTH; ++k)
-            for (int i = 0; i < glonass::L3OC_CODE_LENGTH; ++i)
-                tiled.push_back((int8_t)(a[(size_t)i] * glonass::L3OC_NH10[(size_t)k]));
-        return tiled;
-    }
-    if (name == "GLO_L3OC_D") {
-        auto a = glonass::generate_l3ocd_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E6_C") {
-        auto a = galileo::generate_e6c_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E6_B") {
-        auto a = galileo::generate_e6b_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E6_C_CS") // per-PRN CS100 baked in, exactly as GAL_E5A_Q_CS below
-        return bake_secondary(galileo::generate_e6c_code(prn),
-                              galileo::generate_e6c_secondary(prn));
-    if (name == "GAL_E5A_Q") {
-        auto a = galileo::generate_e5aq_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E5A_Q_CS") // per-PRN CS100 baked in (see bake_secondary above)
-        return bake_secondary(galileo::generate_e5aq_code(prn), galileo::e5aq_secondary(prn));
-    if (name == "GAL_E5A_I") {
-        auto a = galileo::generate_e5ai_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E5A_I_CS") // the shared CS20 baked in: one F/NAV symbol
-        return bake_secondary(galileo::generate_e5ai_code(prn), galileo::e5ai_secondary());
-    if (name == "BDS_B2A_P") {
-        auto a = beidou::generate_b2ap_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B2A_P_CS") // per-PRN Weil-1021 secondary baked in
-        return bake_secondary(beidou::generate_b2ap_code(prn), beidou::b2ap_secondary(prn));
-    if (name == "BDS_B2A_D") {
-        auto a = beidou::generate_b2ad_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "BDS_B2A_D_CS") // the shared 5-chip secondary baked in: one B-CNAV2 symbol
-        return bake_secondary(beidou::generate_b2ad_code(prn), beidou::b2ad_secondary());
-    if (name == "BDS_B2B_I") {
-        auto a = beidou::generate_b2bi_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E5B_Q") {
-        auto a = galileo::generate_e5bq_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E5B_Q_CS") // per-PRN CS100 baked in, exactly as GAL_E5A_Q_CS above
-        return bake_secondary(galileo::generate_e5bq_code(prn), galileo::e5bq_secondary(prn));
-    if (name == "GAL_E5B_I") {
-        auto a = galileo::generate_e5bi_code(prn);
-        return std::vector<int8_t>(a.begin(), a.end());
-    }
-    if (name == "GAL_E5B_I_CS") // the shared CS4 baked in: one I/NAV symbol
-        return bake_secondary(galileo::generate_e5bi_code(prn), galileo::e5bi_secondary());
-    if (name == "GPS_L2C_CM" || name == "QZSS_L2C_CM") // QZSS: PRN 193..202 of the same tables
-        return gps::generate_l2cm_code(prn);
-    if (name == "GPS_L2C_CL" || name == "QZSS_L2C_CL")
-        return gps::generate_l2cl_code(prn);
-    if (name == "QZSS_L6D" || name == "QZSS_L6E") {
-        // L6D's PRNs are 193..202 and L6E's 203..212: the other component's code is not this one.
-        if ((name == "QZSS_L6D") != (prn < qzss::L6E_PRN_MIN))
-            throw std::out_of_range(name + ": PRN " + std::to_string(prn) + " is the other code's");
-        return qzss::generate_l6_code(prn);
-    }
-    if (name == "GPS_L2PW" || name == "GPS_L2PW_SEG") {
-        // P times the measured W: written per record (gnssPwCode.hpp), nothing until then.
-        if (prn < 1 || prn > 37)
-            throw std::out_of_range(name + ": PRN " + std::to_string(prn) + " has no P code here");
-        return std::vector<int8_t>(
-            (size_t)(name == "GPS_L2PW" ? GPS_L2PW : GPS_L2PW_SEG).code_length, 0);
-    }
-    if (name == "GPS_L1CA_BIT") // twenty identical periods, one 20 ms LNAV bit
-        return bake_secondary(gps::generate_ca_code(prn), std::vector<int8_t>(20, 1));
-    if (name == "SBAS_L1_SYM") // two identical periods, one 2 ms SBAS symbol
-        return bake_secondary(gps::generate_ca_code(prn), std::vector<int8_t>(2, 1));
-    auto a = gps::generate_ca_code(prn); // default: GPS_L1CA and SBAS_L1 (PRN 120..158)
-    return std::vector<int8_t>(a.begin(), a.end());
-}
-} // namespace
 
 std::vector<int8_t> prn_secondary(const std::string& name, int prn) {
     if (name == "GAL_E5A_Q") {
@@ -450,7 +153,8 @@ ChannelizedReplicaBank::ChannelizedReplicaBank(const SignalDescriptor& sig,
 
 std::vector<int8_t> ChannelizedReplicaBank::build_full_code(int prn) const {
     const bool bds3s = std::find(_bds3s_prns.begin(), _bds3s_prns.end(), prn) != _bds3s_prns.end();
-    auto comp = signal_code(_sig.name, prn, bds3s); // bare component code, code_length
+    // bare component code, code_length
+    auto comp = bds3s && _sig.bds3s_code ? _sig.bds3s_code(prn) : _sig.code(prn);
     if (_comb_mult == 1)
         return comp;
     if (_sig.time_multiplexed) {
@@ -485,7 +189,7 @@ bool ChannelizedReplicaBank::set_prn(int p, int prn) {
     } catch (const std::exception&) {
         return false; // no code for this PRN on this signal -- refuse rather than despread zeros
     }
-    // A table of the wrong length (a short component from signal_code) would let the gather
+    // A table of the wrong length (a short component from the code function) would let the gather
     // read past the end of the slot.
     if ((long)code.size() != _eff_code_length)
         return false;

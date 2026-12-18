@@ -148,10 +148,12 @@ json signals() {
     json out = json::object();
     for (const SignalDescriptor* s : ALL_SIGNALS) {
         // Binds the members by position only to count them: a member added to SignalDescriptor
-        // fails to compile here until it is listed below too.
-        [[maybe_unused]] const auto& [name, carrier_hz, chip_rate_hz, code_length, code_period_s,
-                                      mod, boc_m, boc_n, secondary_length, time_multiplexed,
-                                      tdm_phase] = *s;
+        // fails to compile here until it is listed below too. The id, PRN range and code
+        // functions are not part of the document.
+        [[maybe_unused]] const auto& [id, name, carrier_hz, chip_rate_hz, code_length,
+                                      code_period_s, mod, boc_m, boc_n, secondary_length,
+                                      time_multiplexed, tdm_phase, min_prn, max_prn, code,
+                                      bds3s_code] = *s;
         const BandSpan band = occupied_band(*s, 0.0);
         out[s->name] = {{"carrier_hz", canonical_double(s->carrier_hz)},
                         {"chip_rate_hz", canonical_double(s->chip_rate_hz)},

@@ -32,8 +32,8 @@
  * bit-identical to that reference.
  *
  * Reference: PocketSDR sdr_code.py (gen_code_G3OCD, gen_code_G3OCP, gen_code_G3OC_DC1), which
- * follows the GLONASS L3OC ICD. python/scripts/gnss/l3oc_code_check.py reimplements the
- * construction independently and compares chip for chip.
+ * follows the GLONASS L3OC ICD. test_gnss_codes reimplements the construction independently and
+ * compares chip for chip.
  */
 namespace glonass {
 

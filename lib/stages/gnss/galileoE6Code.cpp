@@ -8,7 +8,7 @@ namespace galileo {
 // E6B_HEX and E6C_HEX: 1279 chars per PRN, MSB-first. The 5115 chips are all four bits of
 // chars 0..1277 plus the top three of char 1278, whose low bit is padding; decode() reads
 // hex[i/4] for i < 5115, which consumes exactly those bits. Every code then has 2558 chips of
-// +1 and 2557 of -1 (python/scripts/gnss/e6_code_check.py). Logic 0 -> chip +1, 1 -> chip -1.
+// +1 and 2557 of -1 (test_gnss_codes). Logic 0 -> chip +1, 1 -> chip -1.
 
 static const char* const E6B_HEX[50] = {
     "E6648AA5EFF0907A170377FB20CEDEE1E8D253DAC2496831010336B444276BAAB17E599548B1A79C"

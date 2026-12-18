@@ -15,9 +15,9 @@
  *
  * 511 chips (2^9 - 1) at 511 kcps, 1 ms period, from a single 9-stage LFSR: an m-sequence, not a
  * Gold code. Its periodic autocorrelation is exactly -1 at every non-zero shift (-54.2 dB below
- * the 511 peak) and its chips sum to -1 (255 of +1, 256 of -1). glonass_ca_code_check.py asserts
- * both, but they hold for any primitive tap set and any output stage (a phase shift), so the
- * script also checks the LFSR constants and a chip fingerprint.
+ * the 511 peak) and its chips sum to -1 (255 of +1, 256 of -1). Both hold for any primitive tap
+ * set and any output stage (a phase shift), so test_gnss_codes also checks the LFSR constants
+ * and a chip fingerprint.
  *
  * Data only (no pilot). The 50 bps navigation message is Manchester encoded to 100 symbols/s: a
  * symbol is 10 ms (ten code periods) and each 20 ms bit is a +-/-+ symbol pair. There is no

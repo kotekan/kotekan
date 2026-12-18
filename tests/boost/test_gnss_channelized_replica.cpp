@@ -934,9 +934,9 @@ BOOST_AUTO_TEST_CASE(set_prns_takes_the_sbas_prns_on_sbas_signals_only) {
         const std::string name(s->name);
         if (name.rfind("SBAS_", 0) == 0 || name.rfind("QZSS_", 0) == 0)
             continue;
-        BOOST_CHECK_MESSAGE(gnss::min_prn(*s) == 1, name);
+        BOOST_CHECK_MESSAGE(s->min_prn == 1, name);
         const bool by_shift = name == "GW_1202" || name == "CS_1176";
-        BOOST_CHECK_MESSAGE(gnss::max_prn(*s) == (by_shift ? 2047 : 63), name);
+        BOOST_CHECK_MESSAGE(s->max_prn == (by_shift ? 2047 : 63), name);
     }
     // A map is refused whole: one PRN out of range, or one PRN in two slots.
     const gnss::SignalDescriptor& l5 = *gnss::signal_by_name("SBAS_L5_I_MC");
@@ -1107,7 +1107,7 @@ BOOST_AUTO_TEST_CASE(cs1176_is_the_b1i_family_by_g2_shift) {
     BOOST_CHECK_EQUAL(found, 63);
     const auto* sig = gnss::signal_by_name("CS_1176");
     BOOST_REQUIRE(sig != nullptr);
-    BOOST_CHECK_EQUAL(gnss::max_prn(*sig), 2047);
+    BOOST_CHECK_EQUAL(sig->max_prn, 2047);
     BOOST_CHECK_EQUAL(sig->code_length, 2046);
     for (int prn : {53, 1368, 239, 1696, 1437, 226}) {
         auto b = make_bank("CS_1176", {prn});

@@ -13,8 +13,8 @@
  * symbols wiped. B-CNAV3 is 1000 sps, one symbol per 1 ms code period, so there is no
  * secondary code. BDS-3 only.
  *
- * Tables from PocketSDR's sdr_code.py. python/scripts/gnss/b2b_code_check.py mirrors this
- * generator and checks it against PocketSDR fingerprints for PRN 1/19/20/30/45/63.
+ * Tables from PocketSDR's sdr_code.py. test_gnss_codes checks the generator against PocketSDR
+ * fingerprints.
  */
 #include <array>
 #include <cstdint>
