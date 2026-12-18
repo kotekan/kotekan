@@ -233,6 +233,19 @@ std::string named_inputs() {
     return out + "fatal:" + m.fatal();
 }
 
+/// Input 0's sender reconnects into input 2: its names leave input 0.
+std::string sender_moves() {
+    Merge m({3, 19, 4, 20});
+    m.put(0, BASE, 0.0f, {3, 19});
+    m.put(1, BASE, 0.0f, {4});
+    m.put(2, BASE, 0.0f, {});
+    std::string out = m.names() + " ";
+    m.put(0, BASE + STEP, 1.0f, {});
+    m.put(1, BASE + STEP, 1.0f, {4});
+    m.put(2, BASE + STEP, 1.0f, {3, 19});
+    return out + m.names();
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_CASE(metadata_names_round_trip) {
@@ -287,4 +300,8 @@ BOOST_AUTO_TEST_CASE(all_inputs_backwards_is_fatal) {
     const std::string msg = in_child(all_inputs_reset);
     BOOST_TEST_MESSAGE(msg);
     BOOST_CHECK_NE(msg.find("BACKWARDS"), std::string::npos);
+}
+
+BOOST_AUTO_TEST_CASE(sender_moves_input) {
+    BOOST_CHECK_EQUAL(in_child(sender_moves), "3,19,4,-1,-1,-1 -1,-1,4,-1,3,19");
 }

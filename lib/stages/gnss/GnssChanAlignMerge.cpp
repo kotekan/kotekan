@@ -82,6 +82,12 @@ void GnssChanAlignMerge::take_names(int i, const std::vector<int>& freq_ids) {
     if (nm != _names[i]) {
         INFO("GnssChanAlignMerge[{:s}]: input {:d} carries freq_ids {}", unique_name, i,
              fmt::join(freq_ids, ","));
+        // A sender that reconnects into another input leaves its names on the old one. Drop
+        // them there, so the merged output names each channel once.
+        for (size_t j = 0; j < _names.size(); ++j)
+            for (int& f : _names[j])
+                if (j != (size_t)i && f >= 0 && std::find(nm.begin(), nm.end(), f) != nm.end())
+                    f = -1;
         _names[i] = std::move(nm);
     }
 }

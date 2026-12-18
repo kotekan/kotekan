@@ -279,8 +279,16 @@ void bufferRecv::internal_accept_connection(evutil_socket_t listener, short even
 
         const int slot = acquire_slot(ip_str, port);
         if (slot < 0) {
-            ERROR("Refusing connection from {:s}:{:d}: all {:d} slots are in use", ip_str, port,
-                  out_bufs.size());
+            // A refused sender reconnects at once, so log at most one refusal a minute.
+            refused_unlogged++;
+            const double now = current_time();
+            if (now - refused_logged_at >= 60.0) {
+                ERROR("Refusing connection from {:s}:{:d}: all {:d} slots are in use ({:d} "
+                      "refused since the last report)",
+                      ip_str, port, out_bufs.size(), refused_unlogged);
+                refused_logged_at = now;
+                refused_unlogged = 0;
+            }
             close(fd);
             return;
         }

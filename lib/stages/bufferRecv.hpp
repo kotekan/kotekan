@@ -164,6 +164,10 @@ private:
     /// Lock for @c slot_in_use
     std::mutex slot_lock;
 
+    /// Refused connections since the last refusal was logged, and when that was
+    uint64_t refused_unlogged = 0;
+    double refused_logged_at = 0.0;
+
     /// The port to listen for new connections on
     uint32_t listen_port;
 
