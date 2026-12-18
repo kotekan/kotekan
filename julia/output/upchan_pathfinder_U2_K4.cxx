@@ -544,19 +544,20 @@ cudaUpchannelizer_pathfinder_U2_K4::execute(cudaPipelineState& /*pipestate*/,
                             G_coarse_freq.at(freq), freq, Ebar_coarse_freq.at(freq));
 
         // The buffers must be large enough for the frequencies we are about to read and write.
-        if (E_meta->dim[E_rank - 1 - E_index_F] != E_nfreq)
+        if (E_buffer.get_ndarray().extent(E_rank - 1 - E_index_F) != E_nfreq)
             FATAL_ERROR("Input buffer E reports {:d} frequencies, but its frequency dimension has "
                         "extent {:d}",
-                        E_nfreq, E_meta->dim[E_rank - 1 - E_index_F]);
-        if (G_meta->dim[G_rank - 1 - G_index_Fbar] < G_nfreq)
+                        E_nfreq, E_buffer.get_ndarray().extent(E_rank - 1 - E_index_F));
+        if (G_buffer.get_ndarray().extent(G_rank - 1 - G_index_Fbar) < G_nfreq)
             FATAL_ERROR("Gain buffer G holds {:d} frequencies, but its frequency dimension has "
                         "extent {:d}",
-                        G_nfreq, G_meta->dim[G_rank - 1 - G_index_Fbar]);
-        if (Ebar_meta->dim[Ebar_rank - 1 - Ebar_index_Fbar] < Ebar_nfreq)
+                        G_nfreq, G_buffer.get_ndarray().extent(G_rank - 1 - G_index_Fbar));
+        if (Ebar_buffer.get_ndarray().extent(Ebar_rank - 1 - Ebar_index_Fbar) < Ebar_nfreq)
             FATAL_ERROR("Kernel Upchannelizer_pathfinder_U2_K4 produces {:d} frequencies, but the "
                         "frequency "
                         "dimension of its output buffer Ebar has extent {:d}",
-                        Ebar_nfreq, Ebar_meta->dim[Ebar_rank - 1 - Ebar_index_Fbar]);
+                        Ebar_nfreq,
+                        Ebar_buffer.get_ndarray().extent(Ebar_rank - 1 - Ebar_index_Fbar));
 
         // Output sample `tbar` begins at input sample `T_offset + U * tbar` (see
         // `wait_on_precondition`). We set the metadata only once since we use a ring buffer.
