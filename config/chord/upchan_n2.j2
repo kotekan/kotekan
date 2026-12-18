@@ -13,6 +13,10 @@
   Not here: second-stage RFI excision, the bad feed mask and the gains record.
 -#}
 {% set U = 8 %}
+{#- The U = 8 row of config/fengine/include/upchan_noise_gain.j2 (tools/upchan_noise_gain.py),
+    which choco's config library does not hold.  It equalizes the output noise across the fine
+    channels of a coarse channel, whose response drops to 1/2 at its edges; 1 at the centre. -#}
+{% set upchan_noise_gain = [1.3585, 1.1579, 1.0358, 1.0000, 1.0000, 1.0358, 1.1579, 1.3585] %}
 
 upchan_n2_min_channel: {{ upchan_n2_min_channel }}
 upchan_n2_max_channel: {{ upchan_n2_max_channel }}
@@ -154,7 +158,7 @@ set_upchan_n2_gain:
         upchannelization_schedule_name: /upchan_n2_schedule
         upchan_factor: {{ U }}
         upchan_max_num_channels: upchan_n2_max_channel - upchan_n2_min_channel
-        upchan_gain: [{{ ([(0.8 * U ** 0.5) | round(4)] * U) | join(', ') }}]
+        upchan_gain: [{% for g in upchan_noise_gain %}{{ (0.8 * U ** 0.5 * g) | round(4) }}{{ ", " if not loop.last }}{% endfor %}]
         upchan_gain_buffer: host_upchan_n2_gain_buffer{{ n.sfx }}
         metadata_source: host_voltage_buffer_{{ n.id }}
 {% endfor %}
