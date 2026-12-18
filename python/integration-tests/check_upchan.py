@@ -139,12 +139,20 @@ def offset(variant, k):
 
 def adjacent_channels(config):
     """Consecutive coarse channels in place of those of each range of `upchan_channel_ranges`,
-    as many as the range has, centred on the configured ones."""
+    as many as the range has, centred on the configured ones. On the pathfinder the U=8 N2
+    chain (`n2k_U8_schedule`) splits a range where it starts, so that it keeps its channels.
+    """
     channels = value(config, "frequency_channels")
+    ranges = sorted(config["frb_output_schedule"]["upchan_channel_ranges"].values())
+    if "n2k_U8_schedule" in config:
+        ((start, _),) = config["n2k_U8_schedule"]["upchan_channel_ranges"].values()
+        ranges = sorted(
+            part
+            for lo, hi in ranges
+            for part in ([[lo, start], [start, hi]] if lo < start < hi else [[lo, hi]])
+        )
     result = []
-    for lo, hi in sorted(
-        config["frb_output_schedule"]["upchan_channel_ranges"].values()
-    ):
+    for lo, hi in ranges:
         band = [c for c in channels if lo <= c < hi]
         if band:
             start = (band[0] + band[-1] + 1 - len(band)) // 2

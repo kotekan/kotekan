@@ -7,7 +7,7 @@
 
 #include <algorithm> // for find
 #include <array>     // for array
-#include <cmath>     // for ldexp
+#include <cmath>     // for ldexp, M_PI
 #include <complex>   // for complex
 #include <cstddef>   // for ptrdiff_t
 #include <cstdint>   // for int64_t, uint64_t
@@ -220,6 +220,44 @@ private:
  * gives the covariance between inputs. Noise sources and tracks need `noise_period_frames: 0`;
  * noise sources need FFTW.
  *
+ * A noise source's `spectrum` multiplies `E|a|^2` in each bin by the relative power
+ *
+ *     S(ν) = S_0 (ν / ν_0)^α + Σ_l S_l exp(-(ν - ν_l)^2 / (2 σ_l^2))
+ *
+ * at its sky frequency (default `S = 1`). With `unpolarized` the two polarizations carry
+ * independent fields of equal power (times `w_p^2`); otherwise one field, times `w_0` and `w_1
+ * exp(i z_s pol_phase)`, so that `pol_phase` is the phase of polarization 1 on the sky. A
+ * source with `track` moves as a drifting tone does; its direction is taken at the centre of
+ * each block. `channels` restricts the lines that emit, as for tones. The sources are summed per
+ * input before the inverse FFT of each block, and the spectra of sources with the same
+ * direction and polarization before their delays are applied.
+ *
+ * **Pulses.** A pulse is complex Gaussian sky noise like a noise source, modulated in time and
+ * dispersed. Each line `c = f + j` emits white noise `x_c(s)`, a hash of (pulse, line, FPGA
+ * sample), times `sqrt(I(s - s_p))` with the Gaussian intensity `I(u) = exp(-4 ln 2 (u /
+ * fwhm)^2)`, zero for `|u| > 4 fwhm`. A line `c` arrives with the dispersion delay
+ *
+ *     Δt(ν) = K_DM dm (ν^-2 - ν_ref^-2)
+ *
+ * (`K_DM`, as in `basebandApiManager`) at every sky frequency `ν` within it. The delay at the line
+ * centre is an integer shift `k_c` of the emitted samples plus a fractional delay `ε_c`. The
+ * rest is the residual chirp: in bin `δ` (channel widths) the phase `Φ_c(δ) = 2π z_s K_DM dm
+ * (-x^2 / (ν_c^2 (ν_c + x)))` with `x = δ Δν` (Δν negative in even zones), whose group delay is
+ * `Δt(ν_c + x) - Δt(ν_c)`. Channel f holds
+ *
+ *     Y_d[k] = Σ_j H(δ_k + j) X_{f+j}[k] exp(-i Φ_{f+j}(δ_k) - 2πi δ_k ε_{f+j})
+ *              exp(-2πi ν_{f+j}(δ_k) τ_d),   |j| <= 2,
+ *
+ * computed by overlap-save in blocks of `N_p` samples (a power of 2, at least 4096) whose first
+ * and last samples are discarded: the largest residual delay before and after the line centre
+ * over all configured channels, each plus `pulse_margin` = 2048 samples for the tails of the
+ * band edges. So delays longer than a block carry over and nothing wraps around. Block `b`
+ * outputs the samples `[b V, (b + 1) V)` relative to `first_fpga_seq_num`, `V = N_p` minus the
+ * discarded samples. `snr` is the power at the peak relative to the receiver noise, with the
+ * spectrum of the receiver noise. python/integration-tests/kit.py (`pulse_response`) gives
+ * the expected power. `pulse_block_size` sets a larger block. Pulses need
+ * `noise_period_frames: 0` and FFTW.
+ *
  * @conf sources              List of objects, each with `amplitude` (LSB), `direction`
  *                            ([n_x, n_y]) or `track` (list of [seq, n_x, n_y], increasing
  *                            seq), `tone_cycles_per_frame` (integer), optional `phase`
@@ -228,9 +266,22 @@ private:
  *                            on), optional `active_inputs` (as below; default: all inputs) and
  *                            optional `channels` (coarse channels; default: all)
  * @conf noise_sources        List of objects, each with `snr` (power relative to the receiver
- *                            noise), `direction` ([n_x, n_y]), optional `pol` ([w_0, w_1],
- *                            default [1, 1]) and optional `active_inputs`. Default: none.
- * @conf noise_rms            Float. Default 0.
+ *                            noise), `direction` ([n_x, n_y]) or `track` (as for `sources`),
+ *                            optional `pol` ([w_0, w_1], default [1, 1]), optional `pol_phase`
+ *                            (radians, default 0), optional `unpolarized` (bool, default
+ *                            false), optional `spectrum` ({`continuum`: [S_0, ν_0 (Hz), α],
+ *                            `lines`: list of [S_l, ν_l (Hz), σ_l (Hz)]}, each optional),
+ *                            optional `active_inputs` and optional `channels`. Default: none.
+ * @conf pulses               List of objects, each with `snr` (peak power relative to the
+ *                            receiver noise), `direction` ([n_x, n_y]), `peak_seq` (FPGA
+ *                            sample of the peak at `reference_frequency`), `fwhm_samples`
+ *                            (intensity), optional `dm` (pc cm^-3, default 0), optional
+ *                            `reference_frequency` (Hz, default 715e6), optional `pol`,
+ *                            optional `active_inputs` and optional `channels` (coarse
+ *                            channels whose lines emit, as for `sources`). Default: none.
+ * @conf pulse_block_size     Int. The overlap-save block of the pulses, a power of 2 at least
+ *                            the size chosen from the delays. Default: that size.
+ * @conf noise_rms           Float. Default 0.
  * @conf seed                 Int. Noise seed. Default 1.
  * @conf noise_period_frames  Int. 0: the noise does not repeat. Default 4.
  * @conf fengine_num_taps     Int. Taps of the F-engine PFB; 0: no channel shape. Default 0.
@@ -259,9 +310,33 @@ public:
     struct NoiseSource {
         float amplitude; // of the line amplitudes a per component
         double n_x, n_y;
+        std::vector<std::array<double, 3>> track; // [seq, n_x, n_y]; empty: fixed direction
         float pol[2];
-        std::vector<bool> active; // [P][D]; empty: all inputs
+        double pol_phase;
+        bool unpolarized;
+        std::vector<bool> active;                 // [P][D]; empty: all inputs
+        std::vector<int> channels;                // the lines that emit; empty: all
+        bool flat;                                // no spectrum: S = 1
+        double continuum[3];                      // S_0, ν_0, α
+        std::vector<std::array<double, 3>> lines; // S_l, ν_l, σ_l
     };
+
+    struct Pulse {
+        float amplitude; // of the emitted samples per component
+        double n_x, n_y;
+        float pol[2];
+        std::vector<bool> active;   // [P][D]; empty: all inputs
+        std::int64_t peak;          // relative to first_fpga_seq_num
+        double fwhm;                // [samples]
+        double dm;                  // [pc cm^-3]
+        double reference_frequency; // [Hz]
+        std::vector<int> channels;  // the lines that emit; empty: all
+    };
+
+    /// The dispersion constant [Hz^2 s / (pc cm^-3)], as `basebandApiManager::K_DM`
+    static constexpr double K_DM = 1.6021766208e-19 * 1.6021766208e-19 / 2 / M_PI / 4 / M_PI
+                                   / 8.854187817620389e-12 / 9.10938356e-31 / 299792458.0
+                                   * (3.0856775813057292e+16 / (1e-2 * 1e-2 * 1e-2));
 
     testSkySignal(const kotekan::Config& config, const std::string& unique_name,
                   const int num_times, const std::vector<int>& frequency_channels,
@@ -302,13 +377,24 @@ private:
     std::complex<float> tone_coefficient(const Source& src, std::ptrdiff_t f, int p, int d,
                                          double n_x, double n_y) const;
 
-    // The direction of a tracked source at FPGA sample `seq`
-    std::array<double, 2> track_direction(const Source& src, std::int64_t seq) const;
+    // The direction along `track` at FPGA sample `seq`
+    static std::array<double, 2> track_direction(const std::vector<std::array<double, 3>>& track,
+                                                 double seq);
+
+    // The relative power S(ν) of noise source `src` at sky frequency `nu`
+    static double noise_spectrum(const NoiseSource& src, double nu);
 
     // The noise sources in channel f and dishes [d0, d1) for `num_rows` samples from `rel0`
     // (relative to first_fpga_seq_num), into `scratch.rows` [P][d - d0][row]
     void noise_source_rows(std::ptrdiff_t f, int d0, int d1, std::int64_t rel0, int num_rows,
                            WolaScratch& scratch) const;
+
+    // The dispersion delay of pulse `pulse` at sky frequency `nu`, in samples
+    double dispersion_delay(const Pulse& pulse, double nu) const;
+
+    // The pulses in channel f and dishes [d0, d1), added to `scratch.rows` as above
+    void pulse_rows(std::ptrdiff_t f, int d0, int d1, std::int64_t rel0, int num_rows,
+                    WolaScratch& scratch) const;
 
     const int num_times;
     const std::vector<int> frequency_channels;
@@ -331,11 +417,21 @@ private:
     std::vector<Source> sources;
     std::vector<std::complex<float>> geometry; // [source][F][P][D]; 0 for tracked sources
     std::vector<NoiseSource> noise_sources;
+    // The noise sources with the same direction and polarization
+    std::vector<std::vector<std::size_t>> noise_groups;
     // For noise sources: H(δ_k + j) [j][k] and the window w[n]
     std::vector<float> wola_response;
     std::vector<float> wola_window;
 #ifdef WITH_FFTW
     fftwf_plan wola_plan = nullptr; // in-place inverse FFT of N_b samples
+#endif
+    std::vector<Pulse> pulses;
+    // For pulses: the overlap-save block, the samples discarded before and after the valid
+    // outputs, H(δ_k + j) [j][k] on its bins, and the inverse and forward FFT plans
+    int pulse_size = 0, pulse_before = 0, pulse_after = 0;
+    std::vector<float> pulse_response;
+#ifdef WITH_FFTW
+    fftwf_plan pulse_backward = nullptr, pulse_forward = nullptr;
 #endif
     std::vector<bool> has_noise; // [F][P][D]
     // For table-based noise: the FIR applied to white noise, noise_rms q (one tap: white), and

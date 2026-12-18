@@ -36,7 +36,9 @@
 #                   (default: none); the BB kernel forms bb_num_beams beams, so bb_beam_layout
 #                   must then give that many fewer fixed beams
 #     n2_num_subintegrations_per_bin
-#                   N2 integration length in frames, even (default: 24, about 1 s)
+#                   N2 integration length in frames, even (default: 24, about 1 s), of both N2
+#                   outputs: n2_vis and n2_U8_vis, the channels from 1300 MHz upchannelized by 8
+#                   (include/n2k_upchan_pathfinder.j2)
 #     fringestop_rest
 #                   N2Accumulate takes do_fringestop from POSTs to /fringestop_enabled
 #                   (`fringestop_updatable_config`), starting as do_fringestop (default: false)
@@ -58,6 +60,7 @@ prefix_host_rank: false
 {% include "include/n2k_pathfinder.j2" %}
 {% include "include/bb_pathfinder.j2" %}
 {% include "include/upchan_pathfinder.j2" %}
+{% include "include/n2k_upchan_pathfinder.j2" %}
 {% include "include/frb_pathfinder.j2" %}
 
 {% include "include/input_test_chord.j2" %}
