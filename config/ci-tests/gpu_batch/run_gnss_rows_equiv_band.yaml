@@ -144,7 +144,6 @@ gen_data_voltage:
   array_shape: [8192, 8, 2, 64]
   dim_name: [T, F, P, D]
   dim_scaling: [1, 1, 1, 1]
-  num_local_freq: num_local_freq
   # Comb 9.
   manual_freq_ids: [5977, 5993, 6009, 6025, 6041, 6057, 6073, 6105]
   num_frames: 8
