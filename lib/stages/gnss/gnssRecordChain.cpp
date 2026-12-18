@@ -2400,7 +2400,8 @@ void RecordChain::bad_inputs_apply(const gnss::BadInputs& u) {
     for (const auto& f : _g_fleet_ref)
         if (f == 0.0)
             ++n_ref_zero;
-    INFO("bad_inputs: update '{:s}' applied: {:d} of {:d} elements flagged, {:d} inputs out with "
+    // WARN: production logs at WARN, and a mask change should be visible there.
+    WARN("bad_inputs: update '{:s}' applied: {:d} of {:d} elements flagged, {:d} inputs out with "
          "manual_bad_inputs; channel noise over {:d} inputs, {:d} reference entries at 0",
          u.update_id, n_flagged, _n_elements, _bad_inputs.size(), _chan_norm_elems.size(),
          n_ref_zero);

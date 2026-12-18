@@ -281,6 +281,11 @@ if(FFTW_FOUND)
                                                         -Wl,--no-whole-archive)
     endif()
 
+    # A chain's channels on one comb, learned from the frames (gnssCombPlan.hpp).
+    add_executable(test_gnss_comb_plan test_gnss_comb_plan.cpp)
+    target_link_libraries(test_gnss_comb_plan PRIVATE libexternal kotekan_utils)
+    target_include_directories(test_gnss_comb_plan PRIVATE ../../lib/stages/gnss)
+
     # A record chain following the node's bad-input list (gnssBadInputs.hpp).
     add_executable(test_gnss_bad_inputs test_gnss_bad_inputs.cpp)
     target_link_libraries(test_gnss_bad_inputs PRIVATE libexternal kotekan_stages kotekan_libs

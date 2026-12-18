@@ -90,6 +90,8 @@
  *                        subspaces, lane_rank_min_rel's subspace and the lane memory; the noise
  *                        model of a station unmasked again is reseeded from its block. An update
  *                        flagging more than half the stations is an outage and is ignored.
+ *                        GET <unique_name>/get_bad_inputs serves the mask in force (update_id,
+ *                        seq, the masked stations' inputs).
  * @conf mode             String, default live, and live is the only value accepted.
  * @conf tau_s            Double. Covariance EMA time constant, s (0.5).
  * @conf k_max            Int. Rank cap (3).
@@ -754,6 +756,7 @@ private:
     std::vector<int> masked_at;        ///< the masked stations' positions
     std::vector<char> unmasked_now;    ///< per station: unmasked by this frame's update (reseeded)
     std::vector<int> others;           ///< the inputs written as outside the stations
+    nlohmann::json bi_pub;             ///< the mask in force, for /get_bad_inputs (bi_mtx)
     /// Take the newest pending update due at frame @p seq and, if its mask differs, apply it.
     void take_bad_inputs(int64_t seq);
     /// Zero the masked stations' rows and columns of the block @p V.
@@ -761,6 +764,7 @@ private:
     void take_fleet(double now_s);
     void build_fleet(double t_utc);
     void get_lanes_callback(kotekan::connectionInstance& conn);
+    void get_bad_inputs_callback(kotekan::connectionInstance& conn);
     void set_lanes_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
 
     // In-channel lanes

@@ -532,6 +532,10 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     // up the tree, where the root's updatable_config holds the block itself.
     if (config.exists(unique_name, "updatable_config/bad_inputs")) {
         using namespace std::placeholders;
+        bi_pub = {{"update_id", nullptr}, {"seq", -1}, {"masked", nlohmann::json::array()}};
+        kotekan::restServer::instance().register_get_callback(
+            unique_name + "/get_bad_inputs",
+            std::bind(&GnssN2Project::get_bad_inputs_callback, this, _1));
         kotekan::configUpdater::instance().subscribe(
             config.get<std::string>(unique_name, "updatable_config/bad_inputs"),
             std::bind(&GnssN2Project::bad_inputs_callback, this, _1));
@@ -674,8 +678,24 @@ void GnssN2Project::take_bad_inputs(int64_t seq) {
             if (masked[nm_pairs[2 * p]] || masked[nm_pairs[2 * p + 1]])
                 nm_s[(size_t)f * nm_n + p] = 0.0;
     }
-    INFO("GnssN2Project: bad inputs '{:s}' from seq {:d}: {:d} of the {:d} stations masked",
+    // WARN: production logs at WARN, and a mask change should be visible there.
+    WARN("GnssN2Project: bad inputs '{:s}' from seq {:d}: {:d} of the {:d} stations masked",
          u.update_id, seq, (int)masked_at.size(), n);
+    std::vector<int> el;
+    for (const int a : masked_at)
+        el.push_back(stations[a]);
+    std::lock_guard<std::mutex> lk(bi_mtx);
+    bi_pub = {{"update_id", u.update_id}, {"seq", seq}, {"masked", el}, {"n_stations", n}};
+}
+
+void GnssN2Project::get_bad_inputs_callback(kotekan::connectionInstance& conn) {
+    // The mask main_thread applied last: update_id null until the first.
+    nlohmann::json out;
+    {
+        std::lock_guard<std::mutex> lk(bi_mtx);
+        out = bi_pub;
+    }
+    conn.send_json_reply(out);
 }
 
 void GnssN2Project::zero_masked(cd* V) const {
