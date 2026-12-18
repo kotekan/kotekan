@@ -1,6 +1,23 @@
 # T19. H I emission-line spectroscopy in N2
 
-**Planned for the pathfinder, CHORD and CHIME.** Recover the flux, centre and width
+**Partly implemented** in python/integration-tests/check_hi.py: the redshifted and Galactic
+lines (`place_0` to `place_2`) and the velocity gradient (`gradient`, pathfinder) with output
+checks 1 and 2. The production cadence, packet loss (check 3) and the written files (check 4)
+are not implemented yet. Each place runs three times with the same seed: with the lines, with
+the redshifted line 10 % wider at the same flux and the 3 km/s Galactic line, and with the
+continuum only. The continuum is a source of its own, listed first, so all three runs share
+its noise and the receiver noise. The point is 0.3° from zenith, so a conjugation shows.
+The runs use 16 bins of 8 frames, and the checks use the same dishes as
+[T23](T23-sky-structure.md).
+
+The coarse model is T23's. The fine model rounds the covariance of the inputs at every coarse
+lag, passes it through the U=8 PFB with its gains, and rounds it again. Its errors include the
+fine-sample lags that the PFB windows overlap. Each fit uses, per channel, the cross power in
+the phase of the model. It follows the source power along the quadratic through models with
+the sources scaled by 0, 1 and 2, starting from the run's own model. The fits run per bin from
+a perturbed start; their errors come from the scatter over the 16 bins.
+
+Planned for the pathfinder, CHORD and CHIME. Recover the flux, centre and width
 of a single line. On the pathfinder compare coarse N2 with the additional U=8
 correlator in [#1980](https://github.com/kotekan/kotekan/pull/1980), then measure
 the velocity gradient of a cloud. [T23](T23-sky-structure.md) tests extended

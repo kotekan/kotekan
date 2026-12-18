@@ -72,8 +72,8 @@ and the Boost `sky_tone_phase` case passed.
 
 ## Level 4. Planned astronomy tests
 
-These tests are proposals for review. The T0 pulse variants, T16 and T23 have runner entries;
-the other tests have none yet.
+These tests are proposals for review. The T0 pulse variants, T16, T23 and part of T19 have
+runner entries; the other tests have none yet.
 Level 3 is reserved for RFI excision: the false-flag rate of the spectral kurtosis on
 Gaussian noise, and whether a bright noise-like source is flagged. It has no plan yet.
 
@@ -184,6 +184,66 @@ the common fluctuation of a point source does not change.
 Watch items: the CHIME Gaussian flux (3.9σ), the pathfinder's V/I (−3.2σ), and channel 3068's
 longest quarter in the pathfinder foreground runs (−3.3σ and −3.1σ, which share the continuum
 within each pair). All three are within their thresholds.
+
+### 2026-12-18
+
+[T19](T19-hi-emission.md) `place_0` to `place_2` ran on all three telescopes, and `gradient` on
+the pathfinder, on the same tree. Each place has three runs with 16 bins each. The fitted
+parameters agree with the injected ones within 2.9σ, except one centre on CHIME (below). The
+redshifted line has F = 0.37599 MHz (peak snr 0.3) and σ = 500 kHz, and the 12 km/s Galactic
+line F = 0.018156 MHz and σ = 24.14 kHz.
+
+- Pathfinder: the residuals are within 3.3σ in the coarse and 4.0σ in the fine channels (4040
+  values per place, threshold 5.0σ). The scatter over bins is 0.98 to 1.00 of the model
+  variance. Redshifted F is 0.3760 to 0.3763 MHz and σ 499.5 to 500.1 kHz. The Galactic F is
+  0.01816 to 0.01821 MHz in the coarse fits and 0.01818 to 0.01820 MHz in the fine fits, with
+  fine σ 24.17 to 24.21 kHz. The coarse Galactic channels follow from the fine fits within
+  2.7σ. The line scale is a = 1 within 0.0012 (errors 0.0006 to 0.0019) for the redshifted,
+  Galactic coarse and Galactic fine lines, and a = 0 fails at 530σ or more. This is the first
+  check of the U=8 N2 amplitudes; T16 `n2` checked their phases only.
+- `gradient`: the offset along the cloud changes by +32.54 and +32.56 mdeg per km/s, before and
+  after transit, against the model's +32.53 and +32.57 (errors 0.035). The reversed gradient
+  (−30.3) fails at about 1800σ. The fluxes of the cloud and of the offset component are those
+  of the model within 0.12 % (errors 0.07 to 0.11 %).
+- CHORD: the residuals are within 4.25σ (750 values, threshold 4.62σ). Redshifted F is 0.37592
+  to 0.37614 MHz and Galactic coarse F 0.01815 to 0.01820 MHz. The line scale is 0.9991 to
+  1.0005.
+- CHIME: the residuals are within 3.1σ (829 values, threshold 4.65σ). Redshifted F is 0.37595
+  to 0.37609 MHz and σ 499.7 to 500.4 kHz. The line scale is 0.9998 to 1.0002 (errors 0.0003
+  to 0.0004).
+- On every telescope the 10 % wider line differs from the other one by 490σ to 1300σ at the
+  same flux. The continuum-only runs fit no line flux. Conjugated visibilities and swapped
+  neighbouring planes (coarse and fine) fail, and a missing channel at the band edge and fine
+  bins one frame late are refused.
+
+Problems in the test code, all fixed:
+- The Isserlis term E[δs²] in check_sky.statistic_variance used conj(C_a'b) where C_a'b
+  belongs. This splits the error between the real and imaginary parts wrongly when the
+  products are complex; the total was right.
+- One Bonferroni count over all values put the threshold for the per-bin fits at 16.7σ (7 dof).
+  Thresholds now count only the values with the same degrees of freedom; T19 uses 16 bins.
+  T23 passes again with both changes on all three telescopes, its scatter ratios are 0.91 to
+  1.06, and its thresholds for 7 dof are now 5.1σ to 6.2σ instead of 9.7σ to 11.3σ.
+- The first fits mapped the source power to the statistic along one quadratic from a power of 0
+  to twice that of the line run. For the continuum runs, far from that run, this misfit the line
+  flux by −6.4σ and the line scale by +7.8σ (scatter errors). Each fit now starts from its own
+  run's model and uses the quadratic only for the change.
+- A swap of 3072 and 3073 cannot show with the line on their common edge, so the swapped pair
+  is now the neighbouring pair whose models differ most.
+- testSkySignal handed out its work items (channels × blocks of 64 dishes) in contiguous chunks,
+  so one thread generated every channel in which the sources emit. With dynamic scheduling the
+  gradient runs take 0.89 instead of 4.7 s per frame, and the output is bit-identical. T0 (all
+  variants), T14 and T16 `n2` and `pulse` pass on the pathfinder with this build.
+
+No problem in kotekan was found. Watch items: in CHIME `place_1` the redshifted line centre is
+−0.51 ± 0.14 kHz from the injected one (−3.7σ, threshold 4.9σ), in the line and the
+wider-line runs, which share their noise; the other two places give −0.003 and +0.15 kHz. The
+Galactic continuum-only fits give a positive
+line flux in all three places on the pathfinder (fine +1.3σ to +2.1σ, coarse +0.4σ to +1.7σ)
+and on CHORD (+0.4σ to +1.6σ), up to 0.3 % of the 12 km/s line. In CHORD `place_1` the
+cross-polarization of the unpolarized line in 3072 is +4.25σ, which the line and the wider-line
+runs share. The CHIME scatter ratios are 0.87 to 0.95. The `gradient` check takes about 45
+minutes; the sky model of 33 sources costs 1.6 s per channel and bin boundary.
 
 ### Coverage
 
