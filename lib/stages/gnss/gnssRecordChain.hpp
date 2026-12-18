@@ -3,6 +3,7 @@
 
 #include "Config.hpp"
 #include "buffer.hpp"
+#include "gnssBadInputs.hpp"
 #include "gnssChanPower.hpp"
 #include "gnssElemCal.hpp"
 #include "gnssElemSteer.hpp"
@@ -164,7 +165,7 @@ private:
     // Per-channel noise weights for the cross-channel sums (gnssChanPower.hpp).
     bool _chan_norm = false;           ///< config chan_noise_norm
     std::vector<int> _chan_norm_elems; ///< config chan_noise_norm_elems: the frame inputs the
-                                       ///< power is averaged over
+                                       ///< power is averaged over, less _bad_inputs
     std::vector<double> _chan_w;       ///< [n_chan] this frame's weights (1 when off or unknown)
     std::vector<double> _chan_pw;      ///< [n_chan] scratch: the looked-up power
     std::vector<double> _chan_w_pub;   ///< the last applied weights, for /get_elem_cal
@@ -230,6 +231,21 @@ private:
     double _pending_fleet_slew_deg_s = -1.0;
     int64_t _pending_fleet_ref_frame0 = -1;
     void fleet_ref_apply_pending();
+    /// Bad inputs (gnssBadInputs.hpp): frame inputs out of the channel-noise average and F. The
+    /// static config manual_bad_inputs, plus the node's bad-input list (config
+    /// updatable_config/bad_inputs), followed at frame boundaries.
+    std::vector<int> _elem_inputs; ///< [n_elem] config elem_inputs: each element's frame input
+    std::vector<int> _manual_bad_inputs;               ///< sorted
+    std::vector<int> _bad_inputs;                      ///< sorted: manual plus the update in force
+    std::vector<int> _chan_norm_elems_cfg;             ///< chan_noise_norm_elems as configured
+    std::vector<std::complex<double>> _g_fleet_ref_in; ///< F as configured or posted
+    std::string _bad_inputs_path;                      ///< the block followed; empty = none
+    gnss::BadInputsQueue _bad_inputs_queue;
+    nlohmann::json _bad_inputs_pub; ///< for /get_elem_cal, under _chan_w_mtx
+    bool bad_inputs_callback(nlohmann::json& update);
+    void bad_inputs_apply(const gnss::BadInputs& u);
+    /// _g_fleet_ref = _g_fleet_ref_in with the entries of _bad_inputs at 0.
+    void fleet_ref_mask();
     /// The weights in force for every PRN (each pol scaled by the PRN's _pol weight): the model,
     /// blended toward F's shape in shape mode by _shape_mix, which ramps over _shape_ramp_s.
     std::vector<std::complex<double>> _g_apply;

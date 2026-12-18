@@ -1,5 +1,6 @@
 #include "gnssRecordChain.hpp"
 
+#include "configUpdater.hpp" // for configUpdater
 #include "gnssRecord.hpp"
 #include "gnssSharedPin.hpp" // for ref_offset, pin_rotation
 
@@ -9,6 +10,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <functional> // for bind
+#include <iterator>   // for back_inserter
 #include <stdexcept>
 #include <string>
 #include <unistd.h> // for gethostname
@@ -78,11 +81,25 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     _elem_pol_tau_s.store(_elem_pol_tau_cfg_s);
     _elem_shared_freeze_deg =
         config.get_default<double>(cfg_path, "elem_sum_shared_freeze_deg", 6.0);
+    // Each element's frame input (default: element e is input e), and the inputs out for
+    // hardware reasons. The node's bad-input list adds to them at run time (bad_inputs_apply).
+    _elem_inputs = config.get_default<std::vector<int>>(cfg_path, "elem_inputs", {});
+    if (_elem_inputs.empty())
+        for (int e = 0; e < _n_elements; ++e)
+            _elem_inputs.push_back(e);
+    if ((int)_elem_inputs.size() != _n_elements) {
+        FATAL_ERROR("GnssGpuRecordAssemble[{:s}]: elem_inputs has {:d} values, n_elements is {:d}",
+                    _name, _elem_inputs.size(), _n_elements);
+        return;
+    }
+    _manual_bad_inputs = config.get_default<std::vector<int>>(cfg_path, "manual_bad_inputs", {});
+    std::sort(_manual_bad_inputs.begin(), _manual_bad_inputs.end());
+    _bad_inputs = _manual_bad_inputs;
     _chan_norm = config.get_default<bool>(cfg_path, "chan_noise_norm", false);
     if (_chan_norm) {
         // The frame inputs that are this stage's elements.
-        _chan_norm_elems = config.get<std::vector<int>>(cfg_path, "chan_noise_norm_elems");
-        if (_chan_norm_elems.empty()) {
+        _chan_norm_elems_cfg = config.get<std::vector<int>>(cfg_path, "chan_noise_norm_elems");
+        if (_chan_norm_elems_cfg.empty()) {
             FATAL_ERROR("GnssGpuRecordAssemble[{:s}]: chan_noise_norm needs a non-empty "
                         "chan_noise_norm_elems",
                         _name);
@@ -91,8 +108,11 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         INFO("GnssGpuRecordAssemble[{:s}]: chan_noise_norm ON -- channels weighted by 1/rms of "
              "their measured power over {:d} frame inputs ({:d}..{:d}; GnssChordVoltageTap "
              "band-power pass)",
-             _name, (int)_chan_norm_elems.size(), _chan_norm_elems.front(),
-             _chan_norm_elems.back());
+             _name, (int)_chan_norm_elems_cfg.size(), _chan_norm_elems_cfg.front(),
+             _chan_norm_elems_cfg.back());
+        for (int in : _chan_norm_elems_cfg)
+            if (!std::binary_search(_bad_inputs.begin(), _bad_inputs.end(), in))
+                _chan_norm_elems.push_back(in);
     }
     if (_elem_shared) {
         _elem_adapt = false;
@@ -115,11 +135,11 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
                             _name, flat.size(), 2 * _n_elements);
                 return;
             }
-            _g_fleet_ref.resize((size_t)_n_elements);
+            _g_fleet_ref_in.resize((size_t)_n_elements);
             for (int e = 0; e < _n_elements; ++e)
-                _g_fleet_ref[(size_t)e] =
+                _g_fleet_ref_in[(size_t)e] =
                     std::complex<double>(flat[(size_t)2 * e], flat[(size_t)2 * e + 1]);
-            _fleet_ref_present = true;
+            fleet_ref_mask();
             _fleet_ref_frame0 =
                 config.get_default<int64_t>(cfg_path, "elem_sum_shared_ref_frame0", 0);
         }
@@ -502,6 +522,17 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
              "channel_ids (no frequency axis) -- the cube is OFF.",
              _name);
     }
+    // Last: the subscription stages the block's initial list at once. The key is read as JSON
+    // because the lookup walks up the tree, where a node config's /updatable_config/bad_inputs
+    // is the block itself.
+    const nlohmann::json bi =
+        config.get_default<nlohmann::json>(cfg_path, "updatable_config/bad_inputs", nullptr);
+    if (bi.is_string()) {
+        _bad_inputs_path = bi.get<std::string>();
+        kotekan::configUpdater::instance().subscribe(
+            _bad_inputs_path,
+            std::bind(&RecordChain::bad_inputs_callback, this, std::placeholders::_1));
+    }
 }
 
 void RecordChain::check_out_buf(const Buffer* out_buf) {
@@ -757,6 +788,13 @@ int RecordChain::begin_frame(const uint8_t* in) {
     if (hdr.n_prn != n_prn) {
         FATAL_ERROR("GnssGpuRecordAssemble: frame n_prn {:d} != config {:d}", hdr.n_prn, n_prn);
         return 0;
+    }
+    // A bad-input update applies from the first frame starting at or after its start_time.
+    {
+        gnss::BadInputs u;
+        if (hdr.utc0 > 0.0
+            && _bad_inputs_queue.take_due(hdr.utc0 + (double)hdr.seq0 / _sample_rate, u))
+            bad_inputs_apply(u);
     }
     // Reference-element swap, applied at the frame boundary so every record in a frame
     // sees one reference. The cals are rebuilt cold: every learned gain and any injected
@@ -2286,8 +2324,8 @@ void RecordChain::fleet_ref_apply_pending() {
         return;
     const int was = _fleet_mode.load();
     if (ref_set) {
-        _g_fleet_ref.swap(ref);
-        _fleet_ref_present = !_g_fleet_ref.empty();
+        _g_fleet_ref_in.swap(ref);
+        fleet_ref_mask();
         _fleet_ref_frame0 = std::max<int64_t>(frame0, 0); // a reference posted without one: unknown
     } else if (frame0 >= 0)
         _fleet_ref_frame0 = frame0;
@@ -2308,6 +2346,69 @@ void RecordChain::fleet_ref_apply_pending() {
          ref_set ? (_g_fleet_ref.empty() ? " (reference CLEARED: own pin)" : " (new reference)")
                  : "",
          _fleet_slew_rad_s * 180.0 / M_PI);
+}
+
+void RecordChain::fleet_ref_mask() {
+    // A zero entry weighs nothing in the pin's scale-free offset (gnssSharedPin.hpp).
+    _g_fleet_ref = _g_fleet_ref_in;
+    for (size_t e = 0; e < _g_fleet_ref.size(); ++e)
+        if (std::binary_search(_bad_inputs.begin(), _bad_inputs.end(), _elem_inputs[e]))
+            _g_fleet_ref[e] = 0.0;
+    _fleet_ref_present = !_g_fleet_ref.empty();
+}
+
+bool RecordChain::bad_inputs_callback(nlohmann::json& update) {
+    // Always true: false would stop kotekan. An update this chain cannot use is logged and
+    // ignored, and the stock bufferBadInputs still gets it.
+    gnss::BadInputs u;
+    const std::string err = gnss::parse_bad_inputs(update, u);
+    if (!err.empty()) {
+        WARN("bad_inputs: ignoring an update that does not parse: {:s}", err);
+        return true;
+    }
+    const std::string id = u.update_id;
+    const double t = u.start_time;
+    if (!_bad_inputs_queue.stage(std::move(u)))
+        WARN("bad_inputs: ignoring update '{:s}': its start time {:f} precedes a queued update's",
+             id, t);
+    return true;
+}
+
+void RecordChain::bad_inputs_apply(const gnss::BadInputs& u) {
+    // Main thread, at a frame boundary.
+    int n_flagged = 0;
+    for (int in : _elem_inputs)
+        if (std::binary_search(u.inputs.begin(), u.inputs.end(), in))
+            ++n_flagged;
+    // Flags on most elements are an outage (no data), not bad feeds; applied, they would empty
+    // the noise average and F until the next update.
+    if (2 * n_flagged > _n_elements) {
+        WARN("bad_inputs: ignoring update '{:s}': it flags {:d} of {:d} elements, an outage "
+             "rather than bad feeds; keeping {:d} inputs out",
+             u.update_id, n_flagged, _n_elements, _bad_inputs.size());
+        return;
+    }
+    _bad_inputs.clear();
+    std::set_union(u.inputs.begin(), u.inputs.end(), _manual_bad_inputs.begin(),
+                   _manual_bad_inputs.end(), std::back_inserter(_bad_inputs));
+    _chan_norm_elems.clear();
+    for (int in : _chan_norm_elems_cfg)
+        if (!std::binary_search(_bad_inputs.begin(), _bad_inputs.end(), in))
+            _chan_norm_elems.push_back(in);
+    fleet_ref_mask();
+    int n_ref_zero = 0;
+    for (const auto& f : _g_fleet_ref)
+        if (f == 0.0)
+            ++n_ref_zero;
+    INFO("bad_inputs: update '{:s}' applied: {:d} of {:d} elements flagged, {:d} inputs out with "
+         "manual_bad_inputs; channel noise over {:d} inputs, {:d} reference entries at 0",
+         u.update_id, n_flagged, _n_elements, _bad_inputs.size(), _chan_norm_elems.size(),
+         n_ref_zero);
+    std::lock_guard<std::mutex> lk(_chan_w_mtx);
+    _bad_inputs_pub = {{"update_id", u.update_id},
+                       {"inputs", _bad_inputs},
+                       {"chan_norm_elems", _chan_norm_elems.size()},
+                       {"ref_zero", n_ref_zero}};
 }
 
 void RecordChain::set_elem_sum_shared_ref_callback(kotekan::connectionInstance& conn,
@@ -2498,6 +2599,10 @@ nlohmann::json RecordChain::get_elem_cal() {
                             {"applied", _chan_norm_applied.load()},
                             {"miss", _chan_norm_miss.load()},
                             {"w", _chan_w_pub}};
+        if (!_bad_inputs_path.empty()) {
+            out["bad_inputs"] = _bad_inputs_pub;
+            out["bad_inputs"]["config"] = _bad_inputs_path;
+        }
     }
     out["fleet_ref"] = {
         {"mode", fleet_mode_name(_fleet_mode.load())},

@@ -281,6 +281,12 @@ if(FFTW_FOUND)
                                                         -Wl,--no-whole-archive)
     endif()
 
+    # A record chain following the node's bad-input list (gnssBadInputs.hpp).
+    add_executable(test_gnss_bad_inputs test_gnss_bad_inputs.cpp)
+    target_link_libraries(test_gnss_bad_inputs PRIVATE libexternal kotekan_stages kotekan_libs
+                                                       kotekan_utils kotekan_core kotekan_metadata)
+    target_include_directories(test_gnss_bad_inputs PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
     # The host stages of three GNSS chains replayed from synthetic control blocks and tiles,
     # digested for determinism, liveness and mutation controls. GnssGpuRecordAssemble builds under
     # FFTW_FOUND. Not named test_*, so run_boost_tests.sh (and with it CI) skips it: in a Test build
