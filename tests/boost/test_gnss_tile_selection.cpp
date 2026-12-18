@@ -13,7 +13,10 @@
 // config's gnss<g>_n2dual block; without it that case is skipped.
 
 #include "Config.hpp"            // for Config
-#include "gnssTileSelection.hpp" // for build_tile_selection
+#include "gnssCombPlan.hpp"      // for plan_chain_comb
+#include "gnssGpuChain.hpp"      // for ctl_bytes
+#include "gnssGpuRows.hpp"       // for GpuRow, gpu_rows, plan_row
+#include "gnssTileSelection.hpp" // for build_tile_selection, build_rows_selection
 
 #include "json.hpp" // for json
 
@@ -227,4 +230,128 @@ BOOST_AUTO_TEST_CASE(production_rows, *boost::unit_test::precondition(rows_confi
     std::ifstream in(path);
     BOOST_REQUIRE_MESSAGE(in, "cannot read " << path);
     check_rows(json::parse(in));
+}
+
+namespace {
+
+/// Every 16th freq_id from @p lo on comb @p r, @p n local channels, the first two swapped so that
+/// local order is not freq_id order.
+std::vector<int> comb_cf(int r, int lo, int n) {
+    std::vector<int> cf;
+    for (int f = lo; (int)cf.size() < n; ++f)
+        if (f % 16 == r)
+            cf.push_back(f);
+    std::swap(cf[0], cf[1]);
+    return cf;
+}
+
+/// A half's rows given by their bands (channels are freq_ids, with max_chan): two chains on band
+/// [100, 140) (3 channels on any comb) at lanes 0 and 64, and one on freq_id 205 alone (comb 13),
+/// which every other comb leaves idle.
+json band_rows() {
+    std::vector<int> wide;
+    for (int f = 100; f < 140; ++f)
+        wide.push_back(f);
+    json rows = json::array();
+    int fg = 0;
+    size_t ctl = 0;
+    const std::vector<std::vector<int>> bands{wide, wide, {205}};
+    const int lane_base[] = {0, 64, 0};
+    for (int i = 0; i < 3; ++i) {
+        const int max_chan = gnss::comb_max_chan(bands[i]);
+        const size_t bytes = gnss_gpu::ctl_bytes(4, max_chan);
+        rows.push_back({{"name", "gnss0_c" + std::to_string(i)},
+                        {"chain", "c" + std::to_string(i)},
+                        {"chain_id", i + 1},
+                        {"row", i},
+                        {"channels", bands[i]},
+                        {"max_chan", max_chan},
+                        {"lane_base", lane_base[i]},
+                        {"lanes", 64},
+                        {"fg_offset", fg},
+                        {"ctl_offset", ctl},
+                        {"ctl_bytes", bytes},
+                        {"n_prn", 4}});
+        fg += max_chan;
+        ctl += bytes;
+    }
+    return rows;
+}
+
+/// The rows planned on @p cf, and their gather: every present channel's tiles at its row's
+/// places, the rest of the [Fg_total][Tile] slice untouched. Returns the places written.
+std::vector<int> check_band_plan(const std::vector<int>& cf, std::vector<int> n_want) {
+    kotekan::Config config;
+    config.update_config({{"gnss0_n2dual", {{"gnss_rows", band_rows()}}}});
+    std::vector<gnss_gpu::GpuRow> rows = gnss_gpu::gpu_rows(config, "/gnss0_n2dual");
+    std::vector<int> all_bands;
+    for (const gnss_gpu::GpuRow& r : rows) {
+        BOOST_CHECK(r.channels.empty());
+        all_bands.insert(all_bands.end(), r.band_freq_ids.begin(), r.band_freq_ids.end());
+    }
+    BOOST_CHECK_EQUAL(rows[0].max_chan, 3);
+    BOOST_CHECK_EQUAL(rows[2].max_chan, 1);
+    std::string err;
+    const gnss::ChainComb c = gnss::plan_chain_comb(all_bands, cf, err, 4);
+    BOOST_REQUIRE(err.empty());
+    const std::vector<std::int32_t> comb(c.local.begin(), c.local.end());
+    for (size_t i = 0; i < rows.size(); ++i) {
+        gnss_gpu::plan_row(rows[i], cf);
+        BOOST_CHECK_EQUAL((int)rows[i].channels.size(), n_want[i]);
+        for (size_t k = 1; k < rows[i].channels.size(); ++k)
+            BOOST_CHECK_LT(cf[rows[i].channels[k - 1]], cf[rows[i].channels[k]]);
+    }
+    const std::vector<int> live_cols{0, 1, 2, 3, 4, 5, 6, 7};
+    const int tiles = 8 * 64 / 16;
+    std::vector<std::int32_t> out;
+    const std::vector<Sel> sel = build_rows_selection<Sel>(comb, rows, 128, live_cols, out);
+    BOOST_REQUIRE_EQUAL(sel.size(), out.size());
+    // Each row's tiles are those of its own gather, at its first places.
+    size_t k = 0;
+    for (const gnss_gpu::GpuRow& r : rows) {
+        const std::vector<Sel> own = build_tile_selection<Sel>(comb, r.channels, 128, live_cols,
+                                                               r.lane_base, r.lanes, false, false);
+        for (size_t j = 0; j < own.size(); ++j, ++k) {
+            BOOST_CHECK(sel[k] == own[j]);
+            BOOST_CHECK_EQUAL(out[k], r.fg_offset * tiles + (int)j);
+        }
+    }
+    return std::vector<int>(out.begin(), out.end());
+}
+
+} // namespace
+
+// Comb 4 carries three of the wide band's channels and not freq_id 205: the third row gathers
+// nothing and its place stays unwritten.
+BOOST_AUTO_TEST_CASE(band_rows_on_a_comb) {
+    const std::vector<int> out = check_band_plan(comb_cf(4, 0, 32), {3, 3, 0});
+    BOOST_CHECK_EQUAL(out.size(), 6u * 32);
+    for (int o : out)
+        BOOST_CHECK_LT(o, 6 * 32);
+}
+
+// Comb 13 carries two of the wide band's channels and freq_id 205: the wide rows leave their
+// third place unwritten.
+BOOST_AUTO_TEST_CASE(band_rows_on_another_comb) {
+    const std::vector<int> out = check_band_plan(comb_cf(13, 0, 32), {2, 2, 1});
+    BOOST_CHECK_EQUAL(out.size(), 5u * 32);
+    for (int o : out)
+        BOOST_CHECK(!(o >= 2 * 32 && o < 3 * 32) && !(o >= 5 * 32 && o < 6 * 32));
+}
+
+// Rows given by their channels fill every place in order, as one gather over the rows did.
+BOOST_AUTO_TEST_CASE(channel_rows_fill_in_order) {
+    gnss_gpu::GpuRow a, b;
+    a.channels = {10, 11, 12};
+    a.lanes = b.lanes = 64;
+    b.channels = {20};
+    b.lane_base = 64;
+    b.fg_offset = 3;
+    std::vector<std::int32_t> out;
+    const std::vector<Sel> sel = build_rows_selection<Sel>(
+        {10, 11, 12, 20}, std::vector<gnss_gpu::GpuRow>{a, b}, 128, {0, 4}, out);
+    BOOST_REQUIRE_EQUAL(out.size(), 4u * 8);
+    for (size_t k = 0; k < out.size(); ++k)
+        BOOST_CHECK_EQUAL(out[k], (int)k);
+    BOOST_CHECK_EQUAL(sel.size(), out.size());
 }

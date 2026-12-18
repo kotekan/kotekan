@@ -74,4 +74,26 @@ std::vector<Sel> build_tile_selection(const std::vector<std::int32_t>& comb,
     return sel;
 }
 
+// One gather over a GPU half's rows (gnssGpuRows.hpp; any Row with channels, lane_base, lanes
+// and fg_offset): each row's mixed tiles for the channels it has, and in `out` each tile's place
+// in a [Fg_total][Tile] slice, a row's channel k at fg_offset + k. A row's places past its
+// channels get no tile. Every row must have the same lanes.
+template<class Sel, class Row>
+std::vector<Sel> build_rows_selection(const std::vector<std::int32_t>& comb,
+                                      const std::vector<Row>& rows, int num_elements,
+                                      const std::vector<int>& live_cols,
+                                      std::vector<std::int32_t>& out) {
+    std::vector<Sel> sel;
+    out.clear();
+    for (const Row& r : rows) {
+        const std::vector<Sel> s = build_tile_selection<Sel>(
+            comb, r.channels, num_elements, live_cols, r.lane_base, r.lanes, false, false);
+        const std::int32_t first = r.fg_offset * (std::int32_t)live_cols.size() * (r.lanes / 16);
+        for (size_t k = 0; k < s.size(); k++)
+            out.push_back(first + (std::int32_t)k);
+        sel.insert(sel.end(), s.begin(), s.end());
+    }
+    return sel;
+}
+
 #endif // GNSS_TILE_SELECTION_HPP
