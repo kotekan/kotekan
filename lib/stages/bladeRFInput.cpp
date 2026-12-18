@@ -145,11 +145,11 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
 
     if (_sample_rate == 0 || bandwidth < 0 || bandwidth > UINT32_MAX / 1e6 || _buffer_size <= 0
         || _num_transfers <= 0 || _num_transfers >= _num_buffers || _timeout_ms <= 0
-        || _adcstat_timeout_ms <= 0) {
+        || _buffer_size % 1024 != 0 || _adcstat_timeout_ms <= 0) {
         FATAL_ERROR(
             "bladeRFInput: sample_bw, buffer_size, num_transfers, timeout_ms and "
-            "adcstat_timeout_ms must be positive, bandwidth not negative or above 4294 MHz, and "
-            "num_transfers less than num_buffers.");
+            "adcstat_timeout_ms must be positive, buffer_size a multiple of 1024, bandwidth not "
+            "negative or above 4294 MHz, and num_transfers less than num_buffers.");
         return;
     }
     // Forcing the filter open was measured from the filter libbladeRF tunes for 56 MHz.
@@ -634,8 +634,9 @@ void bladeRFInput::report_dropouts() {
         if (kept + zeroed > 0)
             WARN("The bladeRF timestamp went back after {:d} dropouts (by {:d} samples the latest "
                  "time): {:d} repeated the read before, which was kept, and {:d} differed from it, "
-                 "which was written as zeros.",
-                 kept + zeroed, d.last_back, kept, zeroed);
+                 "which was written as zeros ({:d} samples).",
+                 kept + zeroed, d.last_back, kept, zeroed,
+                 d.zeroed_samples - logged.zeroed_samples);
         logged = d;
         if (done)
             return;
@@ -646,6 +647,8 @@ void bladeRFInput::report_dropouts() {
 void bladeRFInput::stream() {
     auto& dropped_metric =
         Metrics::instance().add_counter("kotekan_bladerfinput_dropped_samples_total", unique_name);
+    auto& zeroed_metric =
+        Metrics::instance().add_counter("kotekan_bladerfinput_zeroed_samples_total", unique_name);
     auto& discont_metric =
         Metrics::instance().add_counter("kotekan_bladerfinput_discontinuities_total", unique_name);
     auto& restart_metric =
@@ -755,9 +758,9 @@ void bladeRFInput::stream() {
             } else {
                 if (!write_samples(nullptr, n_held - back))
                     return;
-                dropped_metric.inc(n_held - back);
+                zeroed_metric.inc(n_held - back);
                 std::lock_guard<std::mutex> lock(drop_mutex);
-                dropouts.samples += n_held - back;
+                dropouts.zeroed_samples += n_held - back;
             }
             n_held = 0;
         }

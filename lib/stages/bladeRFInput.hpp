@@ -86,7 +86,8 @@
  *                         stops kotekan if it does not lock at startup or loses the lock
  *                         later. 0 turns the PLL off, so the VCTCXO runs free.
  * @conf   num_buffers     Int (default 64). libbladeRF sync-interface buffers.
- * @conf   buffer_size     Int (default 32768). Samples per libbladeRF buffer, and per read.
+ * @conf   buffer_size     Int (default 32768). Samples per libbladeRF buffer, and per read; a
+ *                         multiple of 1024.
  * @conf   num_transfers   Int (default 32). USB transfers in flight; less than
  *                         @c num_buffers.
  * @conf   timeout_ms      Int (default 1000). How long a read may wait for samples.
@@ -112,6 +113,9 @@
  * @par Metrics
  * @metric kotekan_bladerfinput_dropped_samples_total
  *         Samples the device dropped, which the stage replaced with zeros.
+ * @metric kotekan_bladerfinput_zeroed_samples_total
+ *         Samples the device delivered after a dropout but the stage wrote as zeros, because
+ *         the next read did not confirm their timestamp.
  * @metric kotekan_bladerfinput_discontinuities_total
  *         Number of separate dropouts.
  * @metric kotekan_bladerfinput_stream_restarts_total
@@ -230,10 +234,12 @@ private:
     bool adcstat_ready = false;
     float adc_mean_i = 0, adc_mean_q = 0, adc_rms_i = 0, adc_rms_q = 0, adc_railfrac = 0;
 
-    /// The dropouts so far, counted by @c stream() under @c drop_mutex: samples written as
-    /// zeros, gaps, and steps back after a dropout whose read was kept or written as zeros.
+    /// The dropouts so far, counted by @c stream() under @c drop_mutex: samples dropped, gaps,
+    /// steps back after a dropout whose read was kept or written as zeros, and the samples of
+    /// those reads written as zeros.
     struct Dropouts {
-        uint64_t samples = 0, gaps = 0, back_kept = 0, back_zeroed = 0, last_back = 0;
+        uint64_t samples = 0, gaps = 0, back_kept = 0, back_zeroed = 0, last_back = 0,
+                 zeroed_samples = 0;
     };
     std::mutex drop_mutex;
     std::condition_variable drop_cv;
