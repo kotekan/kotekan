@@ -86,3 +86,20 @@ BOOST_AUTO_TEST_CASE(watch_sees_a_rewire) {
     const std::string m = w.change_message("gnss0_gps_l5", b);
     BOOST_CHECK(m.find("[6] -> [9]") != std::string::npos);
 }
+
+BOOST_AUTO_TEST_CASE(comb_reply_names_the_residue_and_channels) {
+    gnss::CombWatch w;
+    BOOST_CHECK(gnss::comb_reply(w, {})["residue"].empty());
+    const std::vector<int> cf = comb(6, 5000, 400);
+    w.plan(cf);
+    std::string err;
+    const auto j =
+        gnss::comb_reply(w, {{"gps_l5", gnss::plan_chain_comb(range(5974, 6080), cf, err)},
+                             {"gps_l1ca", gnss::plan_chain_comb({8071}, cf, err)}});
+    BOOST_CHECK(j["planned"].get<bool>());
+    BOOST_CHECK((j["residue"].get<std::vector<int>>() == std::vector<int>{6}));
+    BOOST_CHECK_EQUAL(j["chains"]["gps_l5"]["n"].get<int>(), 7);
+    BOOST_CHECK_EQUAL(j["chains"]["gps_l5"]["local_channels"].size(), 7u);
+    BOOST_CHECK_EQUAL(j["chains"]["gps_l1ca"]["n"].get<int>(), 0);
+    BOOST_CHECK_EQUAL(j["chains"]["gps_l1ca"]["max_chan"].get<int>(), 1);
+}
