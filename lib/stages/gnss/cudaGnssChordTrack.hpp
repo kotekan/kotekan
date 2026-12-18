@@ -11,11 +11,14 @@
 #include "bufferContainer.hpp"     // for bufferContainer
 #include "cudaCommand.hpp"         // for cudaCommandState
 #include "cudaDeviceInterface.hpp" // for cudaDeviceInterface
+#include "gnssCombPlan.hpp"        // for CombWatch, ChainComb
 #include "gnssGpuRows.hpp"         // for GpuRow
 #include "gnssHostRows.hpp"        // for HostRow
 #include "gnssTrackChain.hpp"      // for TrackChain
 
+#include <map>    // for map
 #include <memory> // for unique_ptr
+#include <mutex>  // for mutex
 #include <string> // for string
 #include <vector> // for vector
 
@@ -42,6 +45,13 @@
  * row order, while each request is checked as its own path checks it and, if none is refused,
  * applied; otherwise nothing is applied. The reply is its own path's, or a refusal naming each
  * chain refused, or each chain no row has.
+ *
+ * Rows given by their bands (gnss_rows entries with max_chan, gnssGpuRows.hpp) take their
+ * channels from the frames: each chain's channel_ids is its whole band and n_channels its
+ * max_chan, and plan_comb plans every row from the first frame's coarse_freq. A row whose band
+ * misses the comb has no channels and does nothing. GET `<unique_name>/comb` (with
+ * `?chain=<chain>` for one chain) and each row's `<name>/comb` serve the plan
+ * (gnss::comb_reply).
  */
 class cudaGnssChordTrackState : public cudaCommandState {
 public:
@@ -63,9 +73,27 @@ public:
     bool hosted() const {
         return !rows[0].host.key.empty();
     }
+    /// True when the rows are given by their bands.
+    bool band() const {
+        return rows[0].gpu.band;
+    }
+
+    /// Rows given by their bands: plan every row from @p coarse_freq the first time, setting
+    /// each row's gpu.channels (gnss_gpu::plan_row) and its chain's despread
+    /// (gnss::TrackChain::plan_comb); FATAL for @p who if a later frame's differs. The GPU
+    /// thread only.
+    void plan_comb(const std::string& who, const std::vector<int>& coarse_freq);
+    /// The coarse_freq the rows were planned from.
+    const gnss::CombWatch& watch() const {
+        return _watch;
+    }
 
 private:
     std::vector<std::string> _rest_paths;
+    /// The plan, by broker chain; _comb_mtx guards both against the REST thread.
+    std::mutex _comb_mtx;
+    gnss::CombWatch _watch;
+    std::map<std::string, gnss::ChainComb> _combs;
 };
 
 #endif // CUDA_GNSS_CHORD_TRACK_HPP

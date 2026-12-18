@@ -4,6 +4,7 @@
 #include "cudaGnssDespreadKernel.hpp" // for DespreadJob
 #include "cudaGnssPsiSynth.hpp"       // for PsiJob (the Psi path's per-record slots)
 #include "cudaUtils.hpp"              // for CHECK_CUDA_ERROR
+#include "gnssCombPlan.hpp"           // for plan_chain_comb
 #include "gnssGpuChain.hpp"           // for max_specs
 #include "gnssPwBoard.hpp"            // for Board (GPS_L2PW rows)
 #include "gnssSeedTransport.hpp"      // for propagate_seed
@@ -41,8 +42,19 @@ cudaGnssInject::cudaGnssInject(Config& config, const std::string& unique_name,
             std::array<std::string, 4>{"T", "F", "P", "D"},
             std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this) {
     _gps_utc_s = config.get_default<int>(unique_name, "gps_utc_leap_s", 18);
-    // The synth array's channel axis is the correlator's comb (gnss_synth_compact).
-    _synth_n_chan = (int)_gnss_synth_channels.size();
+    // The synth array's channel axis is the correlator's comb (gnss_synth_compact). With rows
+    // given by their bands, gnss_synth_channels names the comb's freq_ids on any comb and the
+    // axis is planned from the frames (plan_channels).
+    if (st()->band() != config.exists(unique_name, "gnss_synth_channels_max"))
+        FATAL_ERROR("cudaGnssInject: gnss_synth_channels_max must be set with gnss_rows given by "
+                    "their bands, and only then");
+    if (st()->band()) {
+        _synth_max = config.get<int>(unique_name, "gnss_synth_channels_max");
+    } else {
+        _synth_local = _gnss_synth_channels;
+        _synth_n_chan = (int)_gnss_synth_channels.size();
+        _synth_max = _synth_n_chan;
+    }
 
     size_t slot2spec_ints = 0;
     for (cudaGnssChordTrackState::Row& sr : st()->rows) {
@@ -81,7 +93,7 @@ cudaGnssInject::cudaGnssInject(Config& config, const std::string& unique_name,
             FATAL_ERROR("cudaGnssInject: {:s}{:d}*n_prn ({:d}) exceeds num_synth ({:d}) -- "
                         "shrink the PRN list or widen the synth axis.",
                         row.label, row.lanes_per_slot, row.lanes_per_slot * S.n_prn, row.num_synth);
-        if ((int)row.local_channels.size() != S.n_chan)
+        if (!g.band && (int)row.local_channels.size() != S.n_chan)
             FATAL_ERROR("cudaGnssInject: {:s}gnss_local_channels has {:d} entries but "
                         "n_channels is {:d} -- one LOCAL frame index per covering channel, in "
                         "local order.",
@@ -102,16 +114,8 @@ cudaGnssInject::cudaGnssInject(Config& config, const std::string& unique_name,
                         "{:d} on 16-lane tile rows (synth_lane_base / synth_lane_pitch / "
                         "num_synth)",
                         row.label, row.lane_base, row.lane_base + row.num_synth, _synth_lane_pitch);
-        // Each covering channel maps to its index on the synth array's channel axis.
-        for (std::int32_t f : row.local_channels) {
-            const auto it = std::find(_gnss_synth_channels.begin(), _gnss_synth_channels.end(), f);
-            if (it == _gnss_synth_channels.end())
-                FATAL_ERROR("cudaGnssInject: {:s}covering channel {:d} is not on the synth "
-                            "array's channel axis (gnss_synth_channels) -- the correlator would "
-                            "never read this chain's replica there",
-                            row.label, f);
-            row.chan_map.push_back((int)(it - _gnss_synth_channels.begin()));
-        }
+        if (!g.band)
+            map_channels(row);
 
         // Control block: the epl layout without corr (see the header), sized for every PRN
         // active in every record (gnss_gpu::max_jobs).
@@ -172,7 +176,7 @@ cudaGnssInject::cudaGnssInject(Config& config, const std::string& unique_name,
 
         INFO("cudaGnssInject: {:s}{:d} PRN slots x {:d} lanes into '{:s}' [{:d}][{:d}][{:d}] at "
              "lanes [{:d}, {:d}), {:d} records/frame, channels {:d}; synthesis: {:s}",
-             row.label, S.n_prn, row.lanes_per_slot, _gnss_synth_name, _num_times, _synth_n_chan,
+             row.label, S.n_prn, row.lanes_per_slot, _gnss_synth_name, _num_times, _synth_max,
              _synth_lane_pitch, row.lane_base, row.lane_base + row.num_synth, n_rec, S.n_chan,
              S.psi_synth ? "Psi code-phase tables, fused with the pack (launch_psi_pack)"
                          : "Phi chip walk (launch_waveform + launch_pack44)");
@@ -206,6 +210,40 @@ cudaGnssChordTrackState* cudaGnssInject::st() {
     return static_cast<cudaGnssChordTrackState*>(command_state.get());
 }
 
+void cudaGnssInject::map_channels(Row& row) {
+    // Each covering channel maps to its index on the synth array's channel axis.
+    row.chan_map.clear();
+    for (std::int32_t f : row.local_channels) {
+        const auto it = std::find(_synth_local.begin(), _synth_local.end(), f);
+        if (it == _synth_local.end())
+            FATAL_ERROR("cudaGnssInject: {:s}covering channel {:d} is not on the synth "
+                        "array's channel axis (gnss_synth_channels) -- the correlator would "
+                        "never read this chain's replica there",
+                        row.label, f);
+        row.chan_map.push_back((int)(it - _synth_local.begin()));
+    }
+}
+
+void cudaGnssInject::plan_channels(const std::vector<int>& coarse_freq) {
+    std::string err;
+    const gnss::ChainComb synth =
+        gnss::plan_chain_comb(_gnss_synth_channels, coarse_freq, err, _synth_max);
+    if (!err.empty())
+        FATAL_ERROR("cudaGnssInject: gnss_synth_channels: {:s}", err);
+    _synth_local.assign(synth.local.begin(), synth.local.end());
+    _synth_n_chan = synth.n();
+    for (size_t i = 0; i < _rows.size(); ++i) {
+        Row& row = _rows[i];
+        row.gpu = st()->rows[i].gpu;
+        row.local_channels = row.gpu.channels;
+        map_channels(row);
+        if (get_instance_num() == 0)
+            INFO("cudaGnssInject: {:s}{:d} of at most {:d} channels on this comb{:s}", row.label,
+                 row.chain->n_chan, row.gpu.max_chan, row.chain->n_chan ? "" : ": idle");
+    }
+    _planned = true;
+}
+
 int cudaGnssInject::wait_on_precondition() {
     // The claim is the time reference: this command produces the synth window for exactly the
     // voltage window the correlator (a sibling consumer of the same ring) will process.
@@ -215,7 +253,19 @@ int cudaGnssInject::wait_on_precondition() {
         else
             return read_descriptor_t{.claimed = _num_times, .read = _num_times};
     });
-    return errcode < 0 ? errcode : 0;
+    if (errcode < 0)
+        return errcode;
+    if (st()->band()) {
+        const std::shared_ptr<const chordMetadata> meta = voltage.get_metadata();
+        if (!meta->has_coarse_freq())
+            FATAL_ERROR("cudaGnssInject: the voltage ring carries no coarse_freq, which gnss_rows "
+                        "given by their bands need");
+        const std::vector<int> coarse_freq = meta->get_coarse_freq();
+        st()->plan_comb(unique_name, coarse_freq);
+        if (!_planned)
+            plan_channels(coarse_freq);
+    }
+    return 0;
 }
 
 cudaEvent_t cudaGnssInject::execute(cudaPipelineState& pipestate, const std::vector<cudaEvent_t>&) {
@@ -239,7 +289,7 @@ cudaEvent_t cudaGnssInject::execute(cudaPipelineState& pipestate, const std::vec
     auto* d_ctl = (char*)device.get_gpu_memory_array(_mem_ctl, pipestate.gpu_frame_id,
                                                      _gpu_buffer_depth, _ctl_array_bytes);
 
-    const size_t synth_len = (size_t)_num_times * _synth_n_chan * _synth_lane_pitch;
+    const size_t synth_len = (size_t)_num_times * _synth_max * _synth_lane_pitch;
     auto* d_synth = (unsigned char*)device.get_gpu_memory_array(
         _gnss_synth_name, pipestate.gpu_frame_id, _gpu_buffer_depth, synth_len);
 
@@ -344,6 +394,37 @@ void cudaGnssInject::enqueue_row(Row& row, const cudaPipelineState& pipestate, l
     gnss::TrackChain& S = *row.chain;
     const int n_rec = S.n_hops_frame / S.hops_per_record;
 
+    // Slot swaps (docs/CHORD_LIVE_PRN_RECONFIG.md) are applied here, at the frame boundary,
+    // before any job is built. note_frame_hop must come first: it is the clock the scheduled
+    // deadline is tested on. apply_prn_swaps resets the state's per-slot seeds and trims; the
+    // fold history of a swapped slot is reset below, through slot_gen, so the new satellite's
+    // arc does not continue the old one's.
+    S.begin_frame(hop0_frame, (void*)stream);
+    // This row's control block in the stage, zeroed by execute().
+    char* ctl_stage = _stage + (row.ctl_offset - _ctl_begin);
+    auto* hdr = (gnss_gpu::FrameHdr*)ctl_stage;
+    auto* winstart = (int64_t*)(ctl_stage + gnss_gpu::off_winstart());
+    auto* pctl = (gnss_gpu::PrnCtl*)(ctl_stage + gnss_gpu::off_prnctl());
+    hdr->n_rec = n_rec;
+    hdr->n_prn = S.n_prn;
+    hdr->n_chan = S.n_chan;
+    hdr->n_rows_spec = gnss_gpu::ROWS_PLAIN;
+    hdr->lanes_per_slot = row.lanes_per_slot;
+    hdr->seq0 = hop0_frame * (long long)S.fft_len;
+    hdr->utc0 = S.frame0_utc;
+    if (!row.gpu.name.empty())
+        hdr->_pad1 = row.gpu.tag();
+    row.n_jobs = 0;
+
+    // A comb without the chain's band: no jobs and no lanes.
+    if (S.n_chan == 0) {
+        if (_hosted && profiling && &row != &_rows.back()) {
+            CHECK_CUDA_ERROR(cudaEventCreate(&row.end_event));
+            CHECK_CUDA_ERROR(cudaEventRecord(row.end_event, stream));
+        }
+        return;
+    }
+
     // Device buffers. jobs, the Psi path's pjobs and theta, and slot2spec are per frame slot
     // (frames pipeline); wave, energy and energy0 are shared scratch, which is safe because
     // every frame's work is enqueued on the same stream. The Psi path writes the lanes straight
@@ -386,27 +467,6 @@ void cudaGnssInject::enqueue_row(Row& row, const cudaPipelineState& pipestate, l
                                          stream));
         row.uploaded_static = true;
     }
-
-    // Slot swaps (docs/CHORD_LIVE_PRN_RECONFIG.md) are applied here, at the frame boundary,
-    // before any job is built. note_frame_hop must come first: it is the clock the scheduled
-    // deadline is tested on. apply_prn_swaps resets the state's per-slot seeds and trims; the
-    // fold history of a swapped slot is reset below, through slot_gen, so the new satellite's
-    // arc does not continue the old one's.
-    S.begin_frame(hop0_frame, (void*)stream);
-    // This row's control block in the stage, zeroed by execute().
-    char* ctl_stage = _stage + (row.ctl_offset - _ctl_begin);
-    auto* hdr = (gnss_gpu::FrameHdr*)ctl_stage;
-    auto* winstart = (int64_t*)(ctl_stage + gnss_gpu::off_winstart());
-    auto* pctl = (gnss_gpu::PrnCtl*)(ctl_stage + gnss_gpu::off_prnctl());
-    hdr->n_rec = n_rec;
-    hdr->n_prn = S.n_prn;
-    hdr->n_chan = S.n_chan;
-    hdr->n_rows_spec = gnss_gpu::ROWS_PLAIN;
-    hdr->lanes_per_slot = row.lanes_per_slot;
-    hdr->seq0 = hop0_frame * (long long)S.fft_len;
-    hdr->utc0 = S.frame0_utc;
-    if (!row.gpu.name.empty())
-        hdr->_pad1 = row.gpu.tag();
 
     std::vector<int> expired;
     const std::vector<gnss::TrackChain::Seed> seeds = S.snapshot_seeds(expired);

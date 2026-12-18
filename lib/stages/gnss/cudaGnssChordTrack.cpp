@@ -4,9 +4,10 @@
 
 #include "fmt.hpp" // for format
 
-#include <algorithm>  // for min
-#include <functional> // for bind
-#include <mutex>      // for mutex, unique_lock
+#include <algorithm>    // for min
+#include <fmt/ranges.h> // for vector formatting
+#include <functional>   // for bind
+#include <mutex>        // for mutex, unique_lock
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -144,7 +145,7 @@ cudaGnssChordTrackState::cudaGnssChordTrackState(Config& config, const std::stri
         }
     }
     for (Row& r : rows)
-        r.chain = std::make_unique<gnss::TrackChain>(config, r.host.cfg_path);
+        r.chain = std::make_unique<gnss::TrackChain>(config, r.host.cfg_path, r.gpu.band);
     std::vector<gnss::HostRow> row_hosts;
     std::vector<std::string> chains;
     std::vector<std::vector<gnss::RestVerb>> verbs;
@@ -179,6 +180,50 @@ cudaGnssChordTrackState::cudaGnssChordTrackState(Config& config, const std::stri
     gnss::rest_register_rows(
         host_path.empty() ? unique_name : host_path, row_hosts, chains, verbs, _rest_paths,
         {{"set_trim", std::bind(set_trim_rows, _1, _2, host_path + "/set_trim", engines)}});
+    if (!band())
+        return;
+    gnss::rest_register_unique(
+        unique_name + "/comb",
+        [this, chains, path = unique_name + "/comb"](connectionInstance& conn) {
+            std::lock_guard<std::mutex> lk(_comb_mtx);
+            gnss::reply_comb(conn, path, _watch, _combs, chains);
+        },
+        _rest_paths);
+    // Each row's own, under the name its chain's endpoints share.
+    for (const Row& r : rows)
+        if (r.host.name != unique_name)
+            gnss::rest_register_unique(
+                r.host.name + "/comb",
+                [this, chain = r.gpu.chain](connectionInstance& conn) {
+                    std::lock_guard<std::mutex> lk(_comb_mtx);
+                    std::map<std::string, gnss::ChainComb> one;
+                    if (_watch.planned())
+                        one[chain] = _combs.at(chain);
+                    conn.send_json_reply(gnss::comb_reply(_watch, one));
+                },
+                _rest_paths);
+}
+
+void cudaGnssChordTrackState::plan_comb(const std::string& who,
+                                        const std::vector<int>& coarse_freq) {
+    if (_watch.planned()) {
+        if (_watch.changed(coarse_freq))
+            FATAL_ERROR("{:s}", _watch.change_message(who, coarse_freq));
+        return;
+    }
+    std::map<std::string, gnss::ChainComb> combs;
+    for (Row& r : rows) {
+        gnss_gpu::plan_row(r.gpu, coarse_freq);
+        const gnss::ChainComb c = r.chain->plan_comb(coarse_freq);
+        // The record host reads the row's places in gnss_gpu::plan_row's order.
+        if (std::vector<int32_t>(c.local.begin(), c.local.end()) != r.gpu.channels)
+            FATAL_ERROR("{:s}: channel_ids put {:s} on local channels {}, gnss_row {:s} on {}", who,
+                        r.gpu.chain, c.local, r.gpu.name, r.gpu.channels);
+        combs[r.gpu.chain] = c;
+    }
+    std::lock_guard<std::mutex> lk(_comb_mtx);
+    _watch.plan(coarse_freq);
+    _combs = std::move(combs);
 }
 
 cudaGnssChordTrackState::~cudaGnssChordTrackState() {

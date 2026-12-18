@@ -1,0 +1,337 @@
+---
+##########################################
+#
+# run_gnss_rows_equiv_band.yaml
+#
+# The band-mode variant of run_gnss_rows_equiv.yaml: one GPU half's injector -> cudaCorrelatorDual
+# rows -> record host, configured as on every node (comb-worst-case): the rows name their whole
+# bands (gnss_rows entries with max_chan, channels as freq_ids), every channel list holds the
+# whole band beside its _max, and each stage plans its channels from the voltage frames'
+# coarse_freq. The frames carry comb 9 (freq_id mod 16), eight channels: GPS L5's seven
+# (5977 ... 6073) and 6105, which no row's band holds. So
+#   - gps_l5 is on the comb: 7 of its at most 7 channels;
+#   - glo_l2oc is absent: comb 9 could carry 6393 of its band, these frames do not, and it idles;
+#   - gps_l1ca is a zero-channel chain: no comb 9 freq_id is in its band (max_chan 1), it idles.
+# An idle row writes a control block with n_chan 0 and no lanes, and the record host writes it
+# an empty record (n_chan 0 in the record directory). The tiles, control blocks and records are
+# written to /tmp by rawFileWrite, one frame per file; with no seeds every slot is dark, so this
+# run checks that the half plans its comb, builds and runs, and the files show the layout.
+# GET /gnss0_n2dual/commands/0/comb, /gnss0_<chain>_inject/comb and /gnss0_records/comb serve
+# the plan.
+#
+##########################################
+type: config
+log_level: INFO
+buffer_depth: 4
+samples_per_data_set: 8192
+num_times: samples_per_data_set
+num_polarizations: 2
+num_dishes: 64
+num_elements: num_polarizations * 64
+num_local_freq: 8
+frame_arrival_period: 5.12e-6 * 8192
+cpu_affinity: [2, 3, 4, 5, 8, 9, 10, 11]
+telescope:
+  sampling_rate: 3200.0
+  fft_length: 16384
+  nyquist_zone: 1
+gnss_pool:
+  kotekan_metadata_pool: GnssChanMetadata
+  num_metadata_objects: 120
+main_pool:
+  kotekan_metadata_pool: chordMetadata
+  num_metadata_objects: 15 * buffer_depth
+# The bands, on every comb.
+bands:
+  gps_l5: &l5_band [5971, 5972, 5973, 5974, 5975, 5976, 5977, 5978, 5979, 5980, 5981, 5982, 5983, 5984, 5985, 5986,
+    5987, 5988, 5989, 5990, 5991, 5992, 5993, 5994, 5995, 5996, 5997, 5998, 5999, 6000, 6001, 6002,
+    6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6013, 6014, 6015, 6016, 6017, 6018,
+    6019, 6020, 6021, 6022, 6023, 6024, 6025, 6026, 6027, 6028, 6029, 6030, 6031, 6032, 6033, 6034,
+    6035, 6036, 6037, 6038, 6039, 6040, 6041, 6042, 6043, 6044, 6045, 6046, 6047, 6048, 6049, 6050,
+    6051, 6052, 6053, 6054, 6055, 6056, 6057, 6058, 6059, 6060, 6061, 6062, 6063, 6064, 6065, 6066,
+    6067, 6068, 6069, 6070, 6071, 6072, 6073, 6074, 6075, 6076]
+  glo_l2oc: &l2oc_band [6380, 6381, 6382, 6383, 6384, 6385, 6386, 6387, 6388, 6389, 6390, 6391, 6392, 6393, 6394, 6395,
+    6396, 6397, 6398, 6399, 6400, 6401]
+  gps_l1ca: &l1ca_band [8061, 8062, 8063, 8064, 8065, 8066, 8067, 8068, 8069, 8070, 8071]
+  # Every row's band: the synth array's and the correlator's channel axis.
+  synth: &synth_band [5971, 5972, 5973, 5974, 5975, 5976, 5977, 5978, 5979, 5980, 5981, 5982, 5983, 5984, 5985, 5986,
+    5987, 5988, 5989, 5990, 5991, 5992, 5993, 5994, 5995, 5996, 5997, 5998, 5999, 6000, 6001, 6002,
+    6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6013, 6014, 6015, 6016, 6017, 6018,
+    6019, 6020, 6021, 6022, 6023, 6024, 6025, 6026, 6027, 6028, 6029, 6030, 6031, 6032, 6033, 6034,
+    6035, 6036, 6037, 6038, 6039, 6040, 6041, 6042, 6043, 6044, 6045, 6046, 6047, 6048, 6049, 6050,
+    6051, 6052, 6053, 6054, 6055, 6056, 6057, 6058, 6059, 6060, 6061, 6062, 6063, 6064, 6065, 6066,
+    6067, 6068, 6069, 6070, 6071, 6072, 6073, 6074, 6075, 6076, 6380, 6381, 6382, 6383, 6384, 6385,
+    6386, 6387, 6388, 6389, 6390, 6391, 6392, 6393, 6394, 6395, 6396, 6397, 6398, 6399, 6400, 6401,
+    8061, 8062, 8063, 8064, 8065, 8066, 8067, 8068, 8069, 8070, 8071]
+# The half's rows: [Tc][fg_total 10][Tile][16][16][2] tiles, the control blocks one after
+# another, ctl_bytes(n_prn, max_chan) each.
+rows:
+  gps_l5: &row_l5
+    name: gnss0_gps_l5
+    chain: gps_l5
+    chain_id: 1
+    row: 0
+    channels: *l5_band
+    max_chan: 7
+    lane_base: 0
+    lanes: 64
+    fg_offset: 0
+    ctl_offset: 0
+    ctl_bytes: 172208
+    n_prn: 32
+  glo_l2oc: &row_l2oc
+    name: gnss0_glo_l2oc
+    chain: glo_l2oc
+    chain_id: 12
+    row: 1
+    channels: *l2oc_band
+    max_chan: 2
+    lane_base: 64
+    lanes: 64
+    fg_offset: 7
+    ctl_offset: 172208
+    ctl_bytes: 39600
+    n_prn: 14
+  gps_l1ca: &row_l1ca
+    name: gnss0_gps_l1ca
+    chain: gps_l1ca
+    chain_id: 15
+    row: 2
+    channels: *l1ca_band
+    max_chan: 1
+    lane_base: 128
+    lanes: 64
+    fg_offset: 9
+    ctl_offset: 211808
+    ctl_bytes: 73904
+    n_prn: 32
+host_voltage_buffer:
+  kotekan_buffer: ndarray
+  num_frames: buffer_depth
+  value_type: int4x2_swapped_withoffset
+  extents: [samples_per_data_set, num_local_freq, num_polarizations, num_dishes]
+  metadata_pool: main_pool
+host_voltage_ringbuffer_0:
+  kotekan_buffer: ring
+  metadata_pool: main_pool
+  ring_buffer_size: buffer_depth * samples_per_data_set * num_elements * num_local_freq
+# 4 records x 10 channels x 32 tiles (8 live tile columns x 4 lane tiles) x 512 int32
+gnss0_rows_tiles_buf:
+  frame_size: 2621440
+  kotekan_buffer: standard
+  metadata_pool: gnss_pool
+  num_frames: 4
+  numa_node: 0
+gnss0_rows_ctl_buf:
+  frame_size: 285712
+  kotekan_buffer: standard
+  metadata_pool: gnss_pool
+  num_frames: 4
+  numa_node: 0
+# The record directory (192 bytes with alignment), then the rows' blocks at their rec_row offsets.
+gnss0_rec_buf:
+  frame_size: 499648
+  kotekan_buffer: standard
+  num_frames: 4
+  numa_node: 0
+gen_data_voltage:
+  kotekan_stage: testDataGen
+  type: random_signed_offset
+  value: 120
+  reuse_random: true
+  out_buf: host_voltage_buffer
+  name: E
+  array_shape: [8192, 8, 2, 64]
+  dim_name: [T, F, P, D]
+  dim_scaling: [1, 1, 1, 1]
+  num_local_freq: num_local_freq
+  # Comb 9.
+  manual_freq_ids: [5977, 5993, 6009, 6025, 6041, 6057, 6073, 6105]
+  num_frames: 8
+run_send_voltage:
+  gpu_0:
+    kotekan_stage: cudaProcess
+    gpu_id: 0
+    in_buffers:
+      host_voltage_buffer_in: host_voltage_buffer
+    out_buffers:
+      host_voltage_ringbuffer_out: host_voltage_ringbuffer_0
+    commands:
+    - name: cudaCopyToRingbuffer
+      input_size: samples_per_data_set * num_local_freq * num_elements
+      ring_buffer_size: buffer_depth * input_size
+      in_buf: host_voltage_buffer_in
+      signal_buf: host_voltage_ringbuffer_out
+      gpu_mem_output: voltage_buffer
+gnss0_n2dual:
+  kotekan_stage: cudaProcess
+  gpu_id: 0
+  cuda_stream_base: 2
+  num_cuda_streams: 9
+  gnss_rows: [*row_l5, *row_l2oc, *row_l1ca]
+  gnss_rows_ctl_name: gnss0_rows_ctl
+  gnss_rows_tiles_name: gnss0_rows_tiles
+  in_buffers:
+    host_voltage_ringbuffer: host_voltage_ringbuffer_0
+  out_buffers:
+    host_gnss0_rows_tiles: gnss0_rows_tiles_buf
+    host_gnss0_rows_ctl: gnss0_rows_ctl_buf
+  commands:
+  - name: cudaGnssInject
+    conjugate: true
+    despread_chips_centered: true
+    despread_max_chips: 80
+    epl_from_prompt: true
+    fft_length: 16384
+    gnss_synth_channels: *synth_band
+    gnss_synth_channels_max: 9
+    gnss_synth_name: gnss0_synth
+    hops_per_record: 2048
+    n_elements: 1
+    phi_fp16: true
+    sample_rate: 3200000000.0
+    synth_lane_pitch: 384
+    trim_ttl_s: 4.0
+    voltage_name: voltage
+    chains:
+      gnss0_gps_l5:
+        gnss_row: gnss0_gps_l5
+        signal: GPS_L5_Q_NH
+        f_offset_hz: 1176450000.0
+        dll_spacing: 0.5
+        lanes_per_slot: 2
+        psi_synth: true
+        n_channels: 7
+        channel_ids: *l5_band
+        prns: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+          24, 25, 26, 27, 28, 29, 30, 31, 32]
+        seed_endpoint: /gnss0_gps_l5_inject/set_seeds
+        set_trim_endpoint: /gnss0_gps_l5_inject/set_trim
+        get_prns_endpoint: /gnss0_gps_l5_inject/get_prns
+        set_prns_endpoint: /gnss0_gps_l5_inject/set_prns
+      gnss0_glo_l2oc:
+        gnss_row: gnss0_glo_l2oc
+        signal: GLO_L2OC_P_OC
+        f_offset_hz: 1248060000.0
+        dll_spacing: 0.4
+        lanes_per_slot: 2
+        psi_synth: true
+        n_channels: 2
+        channel_ids: *l2oc_band
+        prns: [4, 5, 6, 8, 9, 11, 12, 16, 19, 20, 21, 22, 23, 24]
+        seed_endpoint: /gnss0_glo_l2oc_inject/set_seeds
+        set_trim_endpoint: /gnss0_glo_l2oc_inject/set_trim
+        get_prns_endpoint: /gnss0_glo_l2oc_inject/get_prns
+        set_prns_endpoint: /gnss0_glo_l2oc_inject/set_prns
+      gnss0_gps_l1ca:
+        gnss_row: gnss0_gps_l1ca
+        signal: GPS_L1CA_BIT
+        f_offset_hz: 1575420000.0
+        dll_spacing: 0.5
+        lanes_per_slot: 2
+        psi_synth: true
+        n_channels: 1
+        channel_ids: *l1ca_band
+        prns: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+          24, 25, 26, 27, 28, 29, 30, 31, 32]
+        seed_endpoint: /gnss0_gps_l1ca_inject/set_seeds
+        set_trim_endpoint: /gnss0_gps_l1ca_inject/set_trim
+        get_prns_endpoint: /gnss0_gps_l1ca_inject/get_prns
+        set_prns_endpoint: /gnss0_gps_l1ca_inject/set_prns
+  - name: cudaCorrelatorDual
+    gnss_freq_map: true
+    gnss_local_channels: *synth_band
+    gnss_local_channels_max: 9
+    gnss_synth_compact: true
+    gnss_synth_name: gnss0_synth
+    gnss_tiles_name: gnss0_gps_l5_tiles
+    live_element_tiles: [0, 1, 2, 3, 4, 5, 6, 7]
+    n2k_correlation_name: gnss0_gps_l5_n2corr
+    num_live_elements: 128
+    num_synth: 384
+    rfi_RFImask_name: rfi_RFImask
+    rfi_all_pass: true
+    sub_integration_ntime: 2048
+    voltage_name: voltage
+  - name: cudaSyncOutput
+  - name: cudaOutputData
+    gpu_mem: gnss0_rows_tiles_buffer
+    out_buf: host_gnss0_rows_tiles
+  - name: cudaOutputData
+    gpu_mem: gnss0_rows_ctl
+    out_buf: host_gnss0_rows_ctl
+gnss0_records:
+  kotekan_stage: GnssGpuRecordAssemble
+  n_elements: 128
+  num_elements: 128
+  num_synth: 64
+  lanes_per_slot: 2
+  hops_per_record: 2048
+  fft_len: 16384
+  sample_rate: 3200000000.0
+  spectrum_window_samples: 3355443200
+  chan_export: true
+  out_buf: gnss0_rec_buf
+  chains:
+    gnss0_gps_l5:
+      tiles_buf: gnss0_rows_tiles_buf
+      ctl_buf: gnss0_rows_ctl_buf
+      prns: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+        24, 25, 26, 27, 28, 29, 30, 31, 32]
+      band_freq_ids: *l5_band
+      channel_ids: *l5_band
+      max_chan: 7
+      fg_total: 10
+      gnss_row: *row_l5
+      rec_row: {chain_id: 1, n_prn: 32, n_chan: 7, offset: 192, bytes: 208768}
+    gnss0_glo_l2oc:
+      tiles_buf: gnss0_rows_tiles_buf
+      ctl_buf: gnss0_rows_ctl_buf
+      prns: [4, 5, 6, 8, 9, 11, 12, 16, 19, 20, 21, 22, 23, 24]
+      band_freq_ids: *l2oc_band
+      channel_ids: *l2oc_band
+      max_chan: 2
+      fg_total: 10
+      gnss_row: *row_l2oc
+      rec_row: {chain_id: 12, n_prn: 14, n_chan: 2, offset: 208960, bytes: 88816}
+    gnss0_gps_l1ca:
+      tiles_buf: gnss0_rows_tiles_buf
+      ctl_buf: gnss0_rows_ctl_buf
+      prns: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+        24, 25, 26, 27, 28, 29, 30, 31, 32]
+      band_freq_ids: *l1ca_band
+      channel_ids: *l1ca_band
+      max_chan: 1
+      fg_total: 10
+      gnss_row: *row_l1ca
+      rec_row: {chain_id: 15, n_prn: 32, n_chan: 1, offset: 297792, bytes: 201856}
+gnss0_rows_tiles_buf_sink:
+  kotekan_stage: rawFileWrite
+  in_buf: gnss0_rows_tiles_buf
+  base_dir: /tmp/kotekan_gnss_rows_equiv_band
+  file_name: gnss0_rows_tiles_buf
+  file_ext: raw
+  prefix_hostname: false
+  num_frames_per_file: 1
+  allow_ndarray: true
+  create_base_dir: true
+gnss0_rows_ctl_buf_sink:
+  kotekan_stage: rawFileWrite
+  in_buf: gnss0_rows_ctl_buf
+  base_dir: /tmp/kotekan_gnss_rows_equiv_band
+  file_name: gnss0_rows_ctl_buf
+  file_ext: raw
+  prefix_hostname: false
+  num_frames_per_file: 1
+  allow_ndarray: true
+  create_base_dir: true
+gnss0_rec_buf_sink:
+  kotekan_stage: rawFileWrite
+  in_buf: gnss0_rec_buf
+  base_dir: /tmp/kotekan_gnss_rows_equiv_band
+  file_name: gnss0_rec_buf
+  file_ext: raw
+  prefix_hostname: false
+  num_frames_per_file: 1
+  create_base_dir: true
+  exit_after_n_files: 8

@@ -14,6 +14,7 @@
 #include "gnssGpuRows.hpp"       // for GpuRow
 
 #include <cstdint> // for int32_t, int64_t, uint8_t
+#include <mutex>   // for mutex
 #include <string>  // for string
 #include <vector>  // for vector
 
@@ -38,9 +39,17 @@
  * @conf gnss_row          The row's gnss_rows entry; gnss_rows the half's list.
  * @conf gnss_synth_name   String. The synthetic-input array (cudaCorrelatorDual's).
  * @conf synth_lane_pitch  Int. Its lane axis.
- * @conf gnss_synth_channels Int list. Its channel axis as local channels.
+ * @conf gnss_synth_channels Int list. Its channel axis as local channels; with a gnss_row given by
+ *                         its band (gnssGpuRows.hpp), freq_ids on any comb, the axis those the
+ *                         frames' coarse_freq carries in ascending freq_id.
+ * @conf gnss_synth_channels_max Int, with a gnss_row given by its band and only then: the most
+ *                         channels of gnss_synth_channels a comb carries, the array's size.
  * @conf gnss_rows_ctl_name String. The half's control array.
- * @conf channel_ids       Int list. The row's channels' freq_ids, in its order.
+ * @conf channel_ids       Int list. The row's channels' freq_ids, in its order. Not read for a
+ *                         row given by its band: its channels are those of its band the first
+ *                         frame's coarse_freq carries (gnss_gpu::plan_row), served at GET
+ *                         <unique_name>/comb. With none the command does nothing, and a later
+ *                         frame on other channels is FATAL.
  * @conf hops_per_record   Int.
  * @conf fft_length        Int. Samples per hop (the control block's sample counts).
  * @conf max_model_age_s   Double (default 2). Models further from the frame are not used.
@@ -59,12 +68,18 @@ public:
     void finalize_frame() override;
 
 private:
+    /// _chan_map: each of the row's channels' index in @p synth_local, the synth axis.
+    void map_channels(const std::vector<std::int32_t>& synth_local);
+    /// A row given by its band: its channels and the synth axis on the comb of @p coarse_freq.
+    void plan_comb(const std::vector<int>& coarse_freq);
+
     const std::int32_t _buffer_depth, _num_times, _num_elements, _num_local_freq;
     const std::string _voltage_name, _synth_name, _ctl_name;
     const std::int32_t _lane_pitch;
     gnss_gpu::GpuRow _row;
     std::vector<int> _fids, _chan_map;
-    int _synth_n_chan, _hops_per_record, _n_rec;
+    std::vector<std::int32_t> _synth_channels;
+    int _synth_n_chan = 0, _synth_max = 0, _hops_per_record, _n_rec;
     int64_t _fft_len;
     size_t _ctl_array_bytes;
     double _max_age_s, _min_present;
@@ -77,6 +92,11 @@ private:
     double _log_next = 0;
 
     NDArrayRingBuffer<kotekan::int4x2_swapped_withoffset_t, 4> voltage;
+
+    /// The plan of a row given by its band; _comb_mtx guards both against the REST thread.
+    std::mutex _comb_mtx;
+    gnss::CombWatch _watch;
+    gnss::ChainComb _comb;
 };
 
 #endif // CUDA_GNSS_MIRROR_INJECT_HPP

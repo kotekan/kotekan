@@ -11,6 +11,7 @@
 #include "Config.hpp"                 // for Config
 #include "GnssCudaDespread.hpp"       // for GnssCudaDespread
 #include "gnssChannelizedReplica.hpp" // for ChannelizedReplicaBank
+#include "gnssCombPlan.hpp"           // for ChainComb
 #include "gnssGpuChain.hpp"           // for PrnCtl
 #include "gnssHostRows.hpp"           // for RestVerb
 #include "gnssNavMask.hpp"            // for NavMask
@@ -37,8 +38,11 @@ namespace gnss {
  * @conf signal          String. Signal descriptor name (gnssSignal.hpp).
  * @conf prn_freq_offset_hz List of Double (optional). Per-slot FDMA carrier offsets from the
  *                       descriptor's carrier, Hz (GLONASS L2OF: k * 437.5 kHz). Empty for CDMA.
- * @conf n_channels      Int. Covering channels.
- * @conf channel_ids     List of Int. Global PFB bin of each covering channel, in local order.
+ * @conf n_channels      Int. Covering channels; for a chain given by its band, the most its
+ *                       comb can carry (max_chan).
+ * @conf channel_ids     List of Int. Global PFB bin of each covering channel, in local order;
+ *                       for a chain given by its band, every bin of the band (second-zone ids
+ *                       for a carrier above the Nyquist frequency), on any comb.
  * @conf n_elements      Int. Required, but only logged.
  * @conf samples_per_data_set Int. Hops per frame.
  * @conf hops_per_record Int. Hops per record; must divide samples_per_data_set.
@@ -133,8 +137,16 @@ namespace gnss {
  */
 class TrackChain : public kotekan::kotekanLogging {
 public:
-    /// Reads its config at @p cfg_path.
-    TrackChain(kotekan::Config& config, const std::string& cfg_path);
+    /// Reads its config at @p cfg_path. With @p band the chain is given by its band, and has
+    /// no channels, and no despread, until plan_comb.
+    TrackChain(kotekan::Config& config, const std::string& cfg_path, bool band = false);
+
+    /// A chain given by its band: its channels on the comb whose frames carry @p coarse_freq,
+    /// in the order of their frame channels (gnss::plan_real_comb, so a second-zone id matches
+    /// its frame channel), and the despread for them. With none the chain has no despread and
+    /// does nothing. FATAL if the comb carries more than n_channels of the band. Call once,
+    /// before the first frame.
+    gnss::ChainComb plan_comb(const std::vector<int>& coarse_freq);
 
     /// The endpoints its config names, for its owner to register: set_seeds, set_trim, get_prns
     /// and set_prns.
@@ -352,6 +364,8 @@ public:
 
 
     std::unique_ptr<gnss::ChannelizedReplicaBank> replica;
+    /// Null for a chain given by its band until plan_comb, and after it if the comb carries
+    /// none of the band.
     std::unique_ptr<GnssCudaDespread> despread;
     std::vector<int> covering; ///< local channel indices this signal occupies (0..n_chan-1)
     /// FDMA only (empty for CDMA): per slot, the local channels of its own lobe and their bit
@@ -360,6 +374,16 @@ public:
     std::vector<uint64_t> slot_chan_mask;
 
 private:
+    /// Set the covering channels to the bins @p channel_ids, and make their despread.
+    void set_channels(const std::vector<int>& channel_ids);
+
+    /// channel_ids as configured, and whether it is the band (plan_comb).
+    std::vector<int> _channel_ids;
+    bool _band = false;
+    /// The despread's settings, for set_channels.
+    double _psi_refresh_hz = 30.0;
+    bool _psi_fp16 = true, _psi_sync_build = false;
+
     /// The paths of its endpoints, from its config; the nav mask's beside _set_nav_ep.
     std::string _seed_ep, _set_trim_ep, _get_prns_ep, _set_prns_ep, _set_nav_ep;
     std::string _set_nav_mask_ep, _get_nav_mask_ep;

@@ -81,14 +81,24 @@
  *                             Global freq_ids do not go here.
  * @conf  gnss_synth_channels  List of Int. The synth array's channel axis as local frame
  *                             channels (the correlator's comb, for gnss_synth_compact); must
- *                             contain every gnss_local_channels entry.
+ *                             contain every gnss_local_channels entry. With gnss_rows given by
+ *                             their bands, freq_ids on any comb: the axis is those the frames'
+ *                             coarse_freq carries, in ascending freq_id, as the correlator's.
+ * @conf  gnss_synth_channels_max Int, with gnss_rows given by their bands and only then: the
+ *                             most channels of gnss_synth_channels a comb carries, the synth
+ *                             array's size.
  * @conf  gnss_ctl_name        String. Named GPU array for the control block.
  * @conf  gnss_row             String, instead of num_synth, synth_lane_base,
  *                             gnss_local_channels and gnss_ctl_name: this chain's row name in
  *                             the half's gnss_rows (gnssGpuRows.hpp), which gives its lanes and
  *                             channels. The control block goes at the row's ctl_offset in the
  *                             half's shared array @c gnss_rows_ctl_name, with the row tag in
- *                             FrameHdr::_pad1.
+ *                             FrameHdr::_pad1. A row given by its band (gnssGpuRows.hpp)
+ *                             takes its channels from the first frame's coarse_freq
+ *                             (cudaGnssChordTrackState::plan_comb), and its control block's
+ *                             n_chan is the number the comb carries: 0, with no jobs and no
+ *                             lanes written, for a comb without the band. A later frame on
+ *                             other channels is FATAL.
  * @conf  gps_utc_leap_s       Int (default 18). GPS less UTC, s: a GPS_L2PW row's X1 epoch
  *                             comes from the frame's time in the GPS week.
  * @conf  chains               Map, optional. The rows this command hosts, each with its chain's
@@ -152,6 +162,11 @@ private:
     /// _stage.
     void enqueue_row(Row& row, const cudaPipelineState& pipestate, long long hop0_frame,
                      unsigned char* d_synth, cudaStream_t stream);
+    /// @p row's chan_map, from its local channels and the synth axis.
+    void map_channels(Row& row);
+    /// Rows given by their bands: the synth axis and each row's channels on the comb of
+    /// @p coarse_freq, once the state has planned it.
+    void plan_channels(const std::vector<int>& coarse_freq);
     /// A GPS_L2PW row's record @p r: the chips @p specs' replicas will read, P times the W dumps
     /// held now, into the despread's code table on @p stream, before the record's synthesis.
     void enqueue_pw_fill(Row& row, const std::vector<GnssCudaDespread::Spec>& specs,
@@ -176,7 +191,11 @@ private:
     static constexpr int PW_REACH = 1024;
     static constexpr double GPS_EPOCH_UNIX_S = 315964800.0;
     std::vector<std::int32_t> _gnss_synth_channels;
-    std::int32_t _synth_n_chan; ///< the synth array's channel axis
+    /// The synth array's channel axis as local channels, its length, and the most it can have
+    /// (the array's size).
+    std::vector<std::int32_t> _synth_local;
+    std::int32_t _synth_n_chan = 0, _synth_max = 0;
+    bool _planned = false; ///< plan_channels has run
 
     NDArrayRingBuffer<kotekan::int4x2_swapped_withoffset_t, 4> voltage;
 
