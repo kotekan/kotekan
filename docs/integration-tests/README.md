@@ -72,8 +72,8 @@ and the Boost `sky_tone_phase` case passed.
 
 ## Level 4. Planned astronomy tests
 
-These tests are proposals for review. The T0 pulse variants and T16 have runner entries; the
-other tests have none yet.
+These tests are proposals for review. The T0 pulse variants, T16 and T23 have runner entries;
+the other tests have none yet.
 Level 3 is reserved for RFI excision: the false-flag rate of the spectral kurtosis on
 Gaussian noise, and whether a bright noise-like source is flagged. It has no plan yet.
 
@@ -151,6 +151,39 @@ samples. CHIME `pulse_hfb`: eight HFB bins tile each of the 256 FRB bins; HFB1 n
 ratios are 1 within 0.03 % (errors 0.02 %), fluence over the model within 1.8 % (errors 0.5 %),
 arrival times within 0.02 frames; HFB2 noise level ratios within 0.03 %. All deliberate errors
 fail.
+
+[T23](T23-sky-structure.md) ran on the same tree with the extended noise sources. With the new
+generator, T0 (all variants), T14, and T16 `n2` and `pulse` pass again on the pathfinder.
+
+- `gaussian`: 112 Gauss–Hermite nodes on the pathfinder and CHORD, 136 on CHIME. On the
+  pathfinder and CHORD the fitted flux, centre, widths and angle agree with the source within
+  1.8σ (flux 0.5001, angle 30.00° and 29.98°). On CHIME the flux is 0.032 % ± 0.008 % high
+  (3.9σ from the scatter over eight bins), and the other parameters are within 1.5σ.
+- `polarized`: Q/I, U/I and V/I on the sky are 0.6128, 0.5143, 0.5992 (pathfinder), 0.6122,
+  0.5141, 0.6002 (CHORD) and 0.6126, 0.5141, 0.6000 (CHIME); the source has 0.6128, 0.5142 and
+  0.6000. The pathfinder's V/I is 3.2σ low against the scatter over eight bins. CHIME recovers
+  V through the conjugation of the second Nyquist zone.
+- `multiple`: the residuals of both intervals and both seeds are within 4.4σ on the
+  pathfinder and CHORD (232 values) and within 4.6σ on CHIME (612 values). This includes the
+  baselines on which the two brightest points nearly cancel (130 and 448) or add. A conjugated
+  cross product, two swapped neighbouring planes and a 1 % gain step above 600 MHz all fail.
+- `foreground`: the line scale from the eight pair differences is a = 0.9988 ± 0.0012
+  (pathfinder), 1.0000 ± 0.0009 (CHORD) and 1.0004 ± 0.0006 (CHIME). The continuum runs
+  alone give a = −0.003 ± 0.005, −0.002 ± 0.004 and 0.003 ± 0.002. The prediction without
+  lines fails at 815σ, 1076σ and 1768σ. About 2 % of the input components reach ±7.
+
+The first version took the errors of the residuals from a jackknife over inputs, as T16 `n2`
+does. On CHORD the cross-polarization products of the unpolarized Gaussian on the shortest
+baselines then failed at 5.8σ (3.1σ on the pathfinder). On those baselines every product
+shares the fluctuations of the same two sky fields, and leaving out one input does not remove
+them.
+The errors now follow from the rounded covariance of the inputs. The scatter over bins agrees
+with them to within 9 % in every variant on every telescope. T16 `n2` compares phases, which
+the common fluctuation of a point source does not change.
+
+Watch items: the CHIME Gaussian flux (3.9σ), the pathfinder's V/I (−3.2σ), and channel 3068's
+longest quarter in the pathfinder foreground runs (−3.3σ and −3.1σ, which share the continuum
+within each pair). All three are within their thresholds.
 
 ### Coverage
 

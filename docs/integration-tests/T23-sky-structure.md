@@ -1,6 +1,42 @@
 # T23. Sky structure and foregrounds in N2
 
-**Planned for the pathfinder, CHORD and CHIME.** Resolve an extended source,
+**Implemented** in python/integration-tests/check_sky.py: `gaussian`, `polarized`, `multiple`
+(runs 60 s before and after transit with seeds 1 and 2) and `foreground` (eight pairs). The
+sources are noise sources of lib/testing/testSkySignal.hpp with `spectrum`, `unpolarized`,
+`pol_phase`, `track` and `channels`, and they emit only in the test channels. All checks use
+about 60 dishes with baselines up to 75 m: grid x < 7 and y < 8, or on CHIME every 8th feed
+below 120 on all four cylinders. The Gaussian consists of Gauss–Hermite nodes on its principal
+axes, 14 × 8 on the pathfinder and CHORD and 17 × 8 on CHIME. These are the lowest orders that
+reproduce the analytic visibility within 1e-4 S on those baselines. The nodes emit only in
+those dishes.
+
+The model sums the channel shape and the spectra over the generator's 4096 bins in groups of
+16. It applies int4 rounding to the covariance of every correlation frame. With fringe stopping
+it rotates and averages the frames and adds the truncation of the int32 sums, as in
+[T15](T15-fringe-stop.md). The check compares the residuals of each channel in quarters of
+baseline length, for the same-polarization and the cross-polarization products, and for the
+autocorrelations. Their errors follow from the rounded covariance of the inputs (Isserlis) and
+the F-engine lag correlation. These errors include the fluctuations of the sky that all
+products share, which a jackknife over inputs misses. The check reports the ratio of the
+scatter over bins to them. The fits use the scatter over bins or pairs. `multiple` adds the
+baselines on which its two brightest points cancel or add.
+
+Sky convention: polarization 0 lies along the grid x axis (east) and 1 along y (north). The
+position angle runs from north through east. V = 2 Im(X conj(Y)) is positive for right-handed
+(IEEE) circular polarization. `pol_phase` is the phase of polarization 1 on the sky. In even
+Nyquist zones (CHIME) the voltages are its complex conjugate.
+
+Generation time per frame on cx67 with 24 threads, for the full arrays (the T23 runs use fewer
+nodes per dish):
+
+| Sky | Pathfinder | CHORD | CHIME (2048 inputs) |
+| --- | --- | --- | --- |
+| Receiver noise only | 0.23 s | 0.19 s | 0.26 s |
+| 16 points in the test channels | 0.73 s | 1.39 s | 2.72 s |
+| 128 nodes in one channel, all dishes | 1.76 s | 5.28 s | 6.46 s |
+| 16 positions × (continuum + line) | 0.84 s | 1.39 s | 2.87 s |
+
+Resolve an extended source,
 then recover weak H I emission in the presence of a bright, smooth continuum.
 [T19](T19-hi-emission.md) measures individual line profiles. Here the spectra
 are known and the observables are the complex visibilities and their variation
