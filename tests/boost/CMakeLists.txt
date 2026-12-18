@@ -825,6 +825,21 @@ endif()
 target_include_directories(test_TransposeBasebandArray PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages
                                                                ${KOTEKAN_SOURCE_DIR}/lib/utils)
 
+# test_gnss_n2project_mask - GnssN2Project's run-time bad-input mask
+add_executable(test_gnss_n2project_mask test_gnss_n2project_mask.cpp)
+target_link_libraries(
+    test_gnss_n2project_mask
+    PRIVATE libexternal
+            kotekan_stages
+            kotekan_libs
+            kotekan_utils
+            kotekan_core
+            -Wl,--whole-archive
+            kotekan_metadata
+            -Wl,--no-whole-archive)
+target_include_directories(test_gnss_n2project_mask PRIVATE ../../lib/stages ../../lib/stages/gnss
+                                                            ../../lib/utils)
+
 # test_bufferBadInputs - tests for bufferBadInputs stage
 add_executable(test_bufferBadInputs test_bufferBadInputs.cpp)
 if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")

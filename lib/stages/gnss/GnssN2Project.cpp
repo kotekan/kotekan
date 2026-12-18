@@ -4,8 +4,9 @@
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "Telescope.hpp"         // for Telescope
 #include "chordMetadata.hpp"     // for chordMetadata
+#include "configUpdater.hpp"     // for configUpdater
 #include "gnssLaneSat.hpp"       // for lane_sat, one_lane_per_sat
-#include "kotekanLogging.hpp"    // for INFO, WARN, FATAL_ERROR
+#include "kotekanLogging.hpp"    // for INFO, WARN, ERROR, FATAL_ERROR
 #include "prometheusMetrics.hpp" // for Metrics
 
 #include <algorithm>
@@ -503,6 +504,14 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         INFO("GnssN2Project: model sources measured on each channel every {:d} frames",
              lane_model_measure_every);
     xtab = gnss_n2proj::extract_table(layout, stations);
+    e2a_all = e2a;
+    masked.assign((size_t)n, 0);
+    unmasked_now.assign((size_t)n, 0);
+    // The inputs outside the stations: their products with the stations are projected on the
+    // station side, so the frame stays the projection of the station voltages.
+    for (int i = 0; i < num_elements; ++i)
+        if (!std::binary_search(stations.begin(), stations.end(), i))
+            others.push_back(i);
     work.resize((size_t)num_workers);
     for (Scratch& w : work) {
         if (use_lanes)
@@ -519,6 +528,161 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
          "{:d} frames, {:d} workers -> {:s}",
          mode, n, num_elements, k_max, tau_s, frac_first_min, lambda_min_rel, pr_min, solve_every,
          num_workers, gpu ? basis_buf->buffer_name + " (the GPU projects)" : out_buf->buffer_name);
+    // Last: the subscription stages the block's initial value at once. exists() does not look
+    // up the tree, where the root's updatable_config holds the block itself.
+    if (config.exists(unique_name, "updatable_config/bad_inputs")) {
+        using namespace std::placeholders;
+        kotekan::configUpdater::instance().subscribe(
+            config.get<std::string>(unique_name, "updatable_config/bad_inputs"),
+            std::bind(&GnssN2Project::bad_inputs_callback, this, _1));
+    }
+    bi_initialised = true;
+}
+
+bool GnssN2Project::bad_inputs_callback(nlohmann::json& json) {
+    // Returning false stops kotekan, and the block is shared with bufferBadInputs: only a
+    // malformed initial block is fatal, a bad update is logged and ignored.
+    const int n = (int)stations.size();
+    std::vector<int> bad;
+    std::string id;
+    int64_t start_ns = 0;
+    try {
+        bad = json.at("bad_inputs").get<std::vector<int>>();
+        if (json.contains("update_id"))
+            id = json.at("update_id").get<std::string>();
+        if (json.contains("start_time")) {
+            if (!(json.at("start_time").get<double>() >= 0.0))
+                throw std::invalid_argument("negative start_time " + json.at("start_time").dump());
+            // Whole seconds apart, as double_to_ts
+            const double t = json.at("start_time").get<double>();
+            start_ns =
+                (int64_t)std::floor(t) * 1000000000 + std::llround((t - std::floor(t)) * 1e9);
+        }
+    } catch (std::exception const& e) {
+        ERROR("GnssN2Project: failed to parse a bad input update, ignoring it: {:s}", e.what());
+        return bi_initialised;
+    }
+    MaskUpdate u{-1, std::vector<char>((size_t)n, 0), id};
+    int n_bad = 0;
+    for (const int el : bad) {
+        if (el < 0 || el >= num_elements) {
+            ERROR("GnssN2Project: bad input update '{:s}' holds input {:d} (num_elements {:d}), "
+                  "ignoring it",
+                  id, el, num_elements);
+            return bi_initialised;
+        }
+        const auto it = std::lower_bound(stations.begin(), stations.end(), el);
+        if (it != stations.end() && *it == el && !u.mask[it - stations.begin()]) {
+            u.mask[it - stations.begin()] = 1;
+            ++n_bad;
+        }
+    }
+    if (2 * n_bad > n) {
+        WARN("GnssN2Project: bad input update '{:s}' flags {:d} of the {:d} stations: an outage, "
+             "not bad feeds; ignoring it",
+             id, n_bad, n);
+        return true;
+    }
+    // The first frame starting at or after start_time, as bufferBadInputs; a start_time at or
+    // before FPGA sample 0 (or no GPS time) means the next frame.
+    const Telescope& tel = Telescope::instance();
+    if (tel.gps_time_enabled() && start_ns > tel.to_time_ns(0)) {
+        u.seq = (int64_t)tel.to_seq(start_ns);
+        if (start_ns > tel.to_time_ns((uint64_t)u.seq))
+            ++u.seq;
+    }
+    std::lock_guard<std::mutex> lk(bi_mtx);
+    if (u.seq < 0)
+        u.seq = bi_seq < INT64_MAX ? bi_seq + 1 : bi_seq;
+    if (!bi_pending.empty() && bi_pending.back().seq > u.seq) {
+        WARN("GnssN2Project: ignoring out-of-order bad input update '{:s}': seq {:d} precedes "
+             "the newest pending update's {:d}",
+             id, u.seq, bi_pending.back().seq);
+        return true;
+    }
+    INFO("GnssN2Project: bad input update '{:s}': {:d} of the {:d} stations masked from seq {:d}",
+         id, n_bad, n, u.seq);
+    bi_pending.push_back(std::move(u));
+    return true;
+}
+
+void GnssN2Project::take_bad_inputs(int64_t seq) {
+    MaskUpdate u{-1, {}, ""};
+    {
+        std::lock_guard<std::mutex> lk(bi_mtx);
+        while (!bi_pending.empty() && bi_pending.front().seq <= seq) {
+            u = std::move(bi_pending.front());
+            bi_pending.pop_front();
+        }
+        bi_seq = seq;
+    }
+    if (u.seq < 0 || u.mask == masked)
+        return;
+    const int n = (int)stations.size();
+    masked_at.clear();
+    for (int a = 0; a < n; ++a) {
+        unmasked_now[a] = masked[a] && !u.mask[a];
+        if (u.mask[a])
+            masked_at.push_back(a);
+    }
+    masked.swap(u.mask);
+    // A masked station is an input outside the stations: in no lane direction, and written as
+    // the other inputs are.
+    for (size_t e = 0; e < e2a.size(); ++e)
+        e2a[e] = e2a_all[e] >= 0 && masked[e2a_all[e]] ? -1 : e2a_all[e];
+    others.clear();
+    for (int i = 0; i < num_elements; ++i) {
+        const auto it = std::lower_bound(stations.begin(), stations.end(), i);
+        if (it == stations.end() || *it != i || masked[it - stations.begin()])
+            others.push_back(i);
+    }
+    for (Scratch& w : work)
+        w.X.assign((size_t)n * others.size(), cd(0.0, 0.0));
+    // The lanes evaluated before the change: masked entries out now. The relay's are evaluated
+    // again on this frame, the plan's with the next plan.
+    for (auto* vs : {&fleet_v, &protect_v, &model_v})
+        for (auto& vf : *vs)
+            for (std::vector<cd>& v : vf)
+                for (const int a : masked_at)
+                    if (!v.empty())
+                        v[a] = 0.0;
+    for (auto& pvs : plan_v)
+        for (PlanVec& pv : pvs)
+            for (const int a : masked_at)
+                pv.v[a] = 0.0;
+    fleet_t_built = 0.0;
+    // History estimated with the old mask
+    sub.reset();
+    nul.reset();
+    std::fill(k_cur.begin(), k_cur.end(), 0);
+    std::fill(on.begin(), on.end(), 0);
+    if (lane_rank_min_rel > 0.0)
+        for (int f = 0; f < num_local_freq; ++f) {
+            cd* r = &rank_un[(size_t)LANE_RANK_MODES * n * f];
+            for (int j = 0; j < LANE_RANK_MODES; ++j)
+                for (int i = 0; i < n; ++i)
+                    r[(size_t)j * n + i] = gnss_n2proj::rank_seed(j, i);
+            gnss_n2proj::rank_orth(n, LANE_RANK_MODES, r);
+        }
+    for (gnss_n2proj::XhandBlocks& b : mem_blocks)
+        b.xyr.clear();
+    // The noise model holds nothing of a masked station; an unmasked one is reseeded.
+    for (int f = 0; f < num_local_freq && nm_n >= 0; ++f) {
+        for (const int a : masked_at)
+            nm_d[(size_t)f * n + a] = 0.0;
+        for (int p = 0; p < nm_n; ++p)
+            if (masked[nm_pairs[2 * p]] || masked[nm_pairs[2 * p + 1]])
+                nm_s[(size_t)f * nm_n + p] = 0.0;
+    }
+    INFO("GnssN2Project: bad inputs '{:s}' from seq {:d}: {:d} of the {:d} stations masked",
+         u.update_id, seq, (int)masked_at.size(), n);
+}
+
+void GnssN2Project::zero_masked(cd* V) const {
+    const size_t n = stations.size();
+    for (const int a : masked_at)
+        for (size_t b = 0; b < n; ++b)
+            V[a * n + b] = V[b * n + a] = 0.0;
 }
 
 int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, double now_s,
@@ -1731,17 +1895,10 @@ void GnssN2Project::main_thread() {
     const int n = (int)stations.size();
     const size_t per_freq = layout.per_freq();
     const size_t per_int = per_freq * (size_t)num_local_freq; // words per integration
-    // The inputs outside the stations: their products with the stations are projected on the
-    // station side, so the frame stays the projection of the station voltages.
-    std::vector<int> others;
-    for (int i = 0; i < num_elements; ++i)
-        if (!std::binary_search(stations.begin(), stations.end(), i))
-            others.push_back(i);
-    const int n_o = (int)others.size();
     for (Scratch& w : work) {
         w.V.assign((size_t)n * n, cd(0.0, 0.0));
         w.q.assign((size_t)k_max * n, cd(0.0, 0.0));
-        w.X.assign((size_t)n * n_o, cd(0.0, 0.0));
+        w.X.assign((size_t)n * others.size(), cd(0.0, 0.0));
     }
     freq_ids.assign((size_t)num_local_freq, 0);
     for (int f = 0; f < num_local_freq; ++f)
@@ -1839,6 +1996,8 @@ void GnssN2Project::main_thread() {
         Metrics::instance().add_gauge("kotekan_gnss_n2project_frame_ms", unique_name);
     auto& g_phase =
         Metrics::instance().add_gauge("kotekan_gnss_n2project_phase_ms", unique_name, {"phase"});
+    auto& g_masked =
+        Metrics::instance().add_gauge("kotekan_gnss_n2project_masked_stations", unique_name);
     auto& c_basis_drop =
         Metrics::instance().add_counter("kotekan_gnss_n2project_basis_dropped_total", unique_name);
     if (gpu)
@@ -1921,6 +2080,15 @@ void GnssN2Project::main_thread() {
                 labelled = true;
             }
         }
+        // The mask of the frame this one's basis is applied to: with gpu, the next.
+        if (meta)
+            take_bad_inputs(meta->get_fpga_seq_num() + (gpu ? samples_per_data_set : 0));
+        else
+            take_bad_inputs(INT64_MAX); // no clock: every update at once
+        g_masked.set((double)masked_at.size());
+        // mean_auto over the stations not masked (their rows are zero)
+        const double auto_scale = (double)n / (n - (int)masked_at.size());
+        const bool reseed = std::count(unmasked_now.begin(), unmasked_now.end(), 1) > 0;
         if (!live_ch_resolved) {
             // Absolute ids need the labels, so the first frame must carry them.
             if (!labelled)
@@ -2154,7 +2322,8 @@ void GnssN2Project::main_thread() {
                     continue;
                 const int32_t* fin = in + off;
                 gnss_n2proj::extract(xtab.data(), fin, n, w.V.data());
-                mean_auto[f] = gnss_n2proj::mean_auto(n, w.V.data());
+                zero_masked(w.V.data());
+                mean_auto[f] = gnss_n2proj::mean_auto(n, w.V.data()) * auto_scale;
                 auto_raw[f] = mean_auto[f];
                 // The noise model as applied this frame: seeded from the first raw block, and
                 // rounded to the record's precision so the record holds what is applied.
@@ -2168,6 +2337,15 @@ void GnssN2Project::main_thread() {
                     for (int p = 0; p < nm_n; ++p)
                         ns[p] = w.V[(size_t)nm_pairs[2 * p] * n + nm_pairs[2 * p + 1]];
                     nm_set[f] = 1;
+                } else if (nm && reseed && t == 0) {
+                    for (int a = 0; a < n; ++a)
+                        if (unmasked_now[a])
+                            nd[a] = w.V[(size_t)a * n + a].real();
+                    for (int p = 0; p < nm_n; ++p) {
+                        const int a = nm_pairs[2 * p], b = nm_pairs[2 * p + 1];
+                        if ((unmasked_now[a] || unmasked_now[b]) && !masked[a] && !masked[b])
+                            ns[p] = w.V[(size_t)a * n + b];
+                    }
                 }
                 if (nm) {
                     w.nd.resize(n);
@@ -2290,9 +2468,12 @@ void GnssN2Project::main_thread() {
                 lap(w, PH_RECORD);
                 // With gpu, the GPU's projected block, projected with the basis it applied.
                 const bool projected = gpu ? k_app[f] > 0 : (k > 0 || kl > 0);
-                if (gpu && projected)
+                if (gpu && projected) {
                     gnss_n2proj::extract(xtab.data(), proj + off, n, w.V.data());
-                auto_proj[f] = projected ? gnss_n2proj::mean_auto(n, w.V.data()) : auto_raw[f];
+                    zero_masked(w.V.data());
+                }
+                auto_proj[f] =
+                    projected ? gnss_n2proj::mean_auto(n, w.V.data()) * auto_scale : auto_raw[f];
                 // The model learns from the block it was applied to. With gpu that block was
                 // projected with the previous frame's basis; this frame's stands in for it in
                 // the step size only.
@@ -2331,6 +2512,7 @@ void GnssN2Project::main_thread() {
                     if (live_ch[f] && !gpu) {
                         int32_t* fout = out + off;
                         gnss_n2proj::writeback(layout, fout, stations, w.V.data());
+                        const int n_o = (int)others.size();
                         if (n_o > 0) {
                             gnss_n2proj::extract_cross(layout, fin, stations, others, w.X.data());
                             gnss_n2proj::project_cross(n, n_o, kl, w.lanes.q.data(), w.X.data(),
@@ -2349,6 +2531,8 @@ void GnssN2Project::main_thread() {
             w.cpu_s += thread_cpu_s() - cpu0;
         }
         loop_s += steady_s() - t_loop;
+        if (reseed)
+            std::fill(unmasked_now.begin(), unmasked_now.end(), 0);
         for (Scratch& w : work) {
             lane_used += w.lane_used;
             lane_dup += w.lane_dup;

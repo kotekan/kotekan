@@ -23,6 +23,7 @@
 #include <atomic>
 #include <complex>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <set>
@@ -77,6 +78,18 @@
  *
  * @conf num_elements, num_local_freq, samples_per_data_set, sub_integration_ntime  as the N^2
  * @conf stations         Int list. Live station indices (correlator order).
+ * @conf updatable_config/bad_inputs String, optional. The updatable bad-input block bufferBadInputs
+ *                        reads (bad_inputs, start_time, update_id). Its bad_inputs index the same
+ *                        flat input axis as the stations. From the first frame at or after
+ *                        start_time (with gpu, the first frame the basis is applied to; no
+ *                        start_time: the next frame) a flagged station is masked: its rows and
+ *                        columns of the live block are zeroed before anything is estimated, it is
+ *                        left out of every lane direction and of the noise model, and the frame
+ *                        is written as for an input outside the stations. The stations axis and
+ *                        every record keep their size. A change of mask restarts the eigen
+ *                        subspaces, lane_rank_min_rel's subspace and the lane memory; the noise
+ *                        model of a station unmasked again is reseeded from its block. An update
+ *                        flagging more than half the stations is an outage and is ignored.
  * @conf mode             String, default live, and live is the only value accepted.
  * @conf tau_s            Double. Covariance EMA time constant, s (0.5).
  * @conf k_max            Int. Rank cap (3).
@@ -427,6 +440,8 @@ public:
                   kotekan::bufferContainer& buffer_container);
     ~GnssN2Project() override = default;
     void main_thread() override;
+    /// The updatable_config/bad_inputs callback: stages the update for main_thread.
+    bool bad_inputs_callback(nlohmann::json& json);
 
 private:
     using cd = std::complex<double>;
@@ -723,6 +738,26 @@ private:
     const cd* inst_u_at(int fid, std::vector<cd>& scratch) const;
     /// inst_u's row for @p fid, added if missing. main_thread only.
     const cd* inst_u_row(int fid);
+
+    // Bad inputs (updatable_config/bad_inputs)
+    struct MaskUpdate {
+        int64_t seq;            ///< the first frame it applies to
+        std::vector<char> mask; ///< per station: 1 masked
+        std::string update_id;
+    };
+    bool bi_initialised = false;       ///< the initial block has been taken
+    std::mutex bi_mtx;                 ///< guards bi_pending and bi_seq
+    std::deque<MaskUpdate> bi_pending; ///< updates not yet applied, by seq
+    int64_t bi_seq = -1;               ///< the last frame the mask was looked up for
+    std::vector<int> e2a_all;          ///< e2a with no station masked
+    std::vector<char> masked;          ///< per station: masked now (main_thread's)
+    std::vector<int> masked_at;        ///< the masked stations' positions
+    std::vector<char> unmasked_now;    ///< per station: unmasked by this frame's update (reseeded)
+    std::vector<int> others;           ///< the inputs written as outside the stations
+    /// Take the newest pending update due at frame @p seq and, if its mask differs, apply it.
+    void take_bad_inputs(int64_t seq);
+    /// Zero the masked stations' rows and columns of the block @p V.
+    void zero_masked(cd* V) const;
     void take_fleet(double now_s);
     void build_fleet(double t_utc);
     void get_lanes_callback(kotekan::connectionInstance& conn);
