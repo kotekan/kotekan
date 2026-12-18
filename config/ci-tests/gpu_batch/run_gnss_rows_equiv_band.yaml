@@ -192,6 +192,8 @@ gnss0_n2dual:
     synth_lane_pitch: 384
     trim_ttl_s: 4.0
     voltage_name: voltage
+    # No GPS time in this test: the record assembler needs the epoch from the tracker.
+    frame0_utc: 1797614717.0
     chains:
       gnss0_gps_l5:
         gnss_row: gnss0_gps_l5
