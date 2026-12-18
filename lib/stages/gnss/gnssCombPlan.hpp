@@ -90,7 +90,10 @@ inline ChainComb plan_chain_comb(const std::vector<int>& band, const std::vector
 }
 
 inline nlohmann::json to_json(const ChainComb& c) {
-    return {{"freq_ids", c.freq_ids}, {"local", c.local}, {"n", c.n()}, {"max_chan", c.max_chan}};
+    return {{"freq_ids", c.freq_ids},
+            {"local_channels", c.local},
+            {"n", c.n()},
+            {"max_chan", c.max_chan}};
 }
 
 /// The coarse_freq a stage planned from, and whether a later frame's differs (a rewire).
@@ -141,6 +144,19 @@ private:
     std::vector<int> _cf;
     bool _planned = false;
 };
+
+/// The reply to a stage's GET <unique_name>/comb: the combs its frames carry ("residue",
+/// empty until planned) and each of its chains' channels on them.
+inline nlohmann::json comb_reply(const CombWatch& w,
+                                 const std::map<std::string, ChainComb>& chains) {
+    nlohmann::json j = {
+        {"planned", w.planned()},
+        {"residue", w.planned() ? CombWatch::combs(w.coarse_freq()) : std::vector<int>()},
+        {"chains", nlohmann::json::object()}};
+    for (const auto& c : chains)
+        j["chains"][c.first] = to_json(c.second);
+    return j;
+}
 
 } // namespace gnss
 
