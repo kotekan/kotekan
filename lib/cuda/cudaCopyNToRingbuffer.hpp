@@ -9,6 +9,7 @@
 #include "driver_types.h"          // for cudaEvent_t
 #include "ringbuffer.hpp"          // for RingBuffer
 
+#include <cstddef>  // for ptrdiff_t
 #include <stddef.h> // for size_t
 #include <string>   // for string, basic_string
 #include <vector>   // for vector
@@ -44,6 +45,9 @@ private:
 
     /// The size of all combined input buffer frames
     size_t total_input_size;
+
+    /// The number of time samples in each input frame
+    std::ptrdiff_t num_times;
 
     /// The name of the gpu output memory region
     std::string _gpu_mem_output;

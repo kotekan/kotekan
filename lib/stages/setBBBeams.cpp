@@ -6,7 +6,7 @@
 #include "beamUtil.hpp"        // for FixedBBBeam, TrackingBBBeam
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, CHORD_META_MAX_DIM, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata
 #include "configUpdater.hpp"   // for configUpdater
 #include "kotekanLogging.hpp"  // for FATAL_ERROR, DEBUG, INFO, WARN
 #include "restServer.hpp"      // for restServer, connectionInstance
@@ -299,29 +299,19 @@ void setBBBeams::main_thread() {
         const std::shared_ptr<chordMetadata> pos_meta =
             get_chord_metadata(out_pos_buf, pos_frame_id);
 
-        // Set ndarray sizes and timing
-        pos_meta->set_from_frame_desc(out_pos_buf->get_frame_desc<kotekan::GenericNDArray>());
         pos_meta->set_fpga_seq_num(seq_num);
         pos_meta->set_time_downsampling_fpga(time_downsampling_fpga);
         if (!coarse_freq.empty())
             pos_meta->set_coarse_freq(coarse_freq);
 
-        // Check consistency just in case
-        pos_meta->check_frame_desc(out_pos_buf->get_frame_desc<kotekan::GenericNDArray>());
-
         // Set id metadata
         out_id_buf->allocate_new_metadata_object(id_frame_id);
         const std::shared_ptr<chordMetadata> id_meta = get_chord_metadata(out_id_buf, id_frame_id);
 
-        // Check consistency just in case
-        id_meta->set_from_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());
         id_meta->set_fpga_seq_num(seq_num);
         id_meta->set_time_downsampling_fpga(time_downsampling_fpga);
         if (!coarse_freq.empty())
             id_meta->set_coarse_freq(coarse_freq);
-
-        // Check consistency just in case
-        id_meta->check_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Record the pointings from the first frame they apply to. The values are compared as
         // bytes, since NaN is not equal to itself.
@@ -350,8 +340,6 @@ void setBBBeams::main_thread() {
                 out_pointing_buf->allocate_new_metadata_object(pointing_frame_id);
                 const std::shared_ptr<chordMetadata> pointing_meta =
                     get_chord_metadata(out_pointing_buf, pointing_frame_id);
-                pointing_meta->set_from_frame_desc(
-                    out_pointing_buf->get_frame_desc<kotekan::GenericNDArray>());
                 pointing_meta->set_fpga_seq_num(record_seq_num);
                 out_pointing_buf->mark_frame_full(unique_name, pointing_frame_id);
                 pointing_frame_id = (pointing_frame_id + 1) % out_pointing_buf->num_frames;

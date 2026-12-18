@@ -264,14 +264,12 @@ public:
             frb1_phase_buffer->allocate_new_metadata_object(frame_id);
             const auto& frb1_phase_meta =
                 get_chord_metadata(frb1_phase_buffer->get_metadata(frame_id));
-            frb1_phase_meta->set_from_frame_desc(frame_desc);
             frb1_phase_meta->set_fpga_seq_num(*seq0 + output_offset
                                               + frame_index * frb1_phase_lifetime_in_samples);
             frb1_phase_meta->set_time_downsampling_fpga(frb1_phase_lifetime_in_samples);
             frb1_phase_meta->set_coarse_freq(coarse_freq);
             frb1_phase_meta->set_freq_upchan_factor(freq_upchan_factor);
             frb1_phase_meta->set_freq_upchan_index(freq_upchan_index);
-            frb1_phase_meta->check_frame_desc(frame_desc);
 
             // Set buffer
             std::copy(weights.begin(), weights.end(), frb1_phase_frame);

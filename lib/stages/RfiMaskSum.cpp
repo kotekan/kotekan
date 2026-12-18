@@ -192,11 +192,8 @@ void RfiMaskSum::main_thread() {
         const std::shared_ptr<chordMetadata> out_meta = get_chord_metadata(out_buf, out_frame_id);
 
         out_meta->deepCopy(in_meta);
-        out_meta->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
         out_meta->set_time_downsampling_fpga(
             div_noremainder(in_meta->get_time_downsampling_fpga(), 1024) * _sub_integration_ntime);
-
-        out_meta->check_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Advance to the next frame
         in_buf->mark_frame_empty(unique_name, in_frame_id++);

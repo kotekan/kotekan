@@ -7,6 +7,7 @@
 #include <NDArray.hpp>             // for GenericNDArray
 #include <Stage.hpp>               // for Stage
 #include <StageFactory.hpp>        // for REGISTER_KOTEKAN_STAGE
+#include <Symbol.hpp>              // for Symbol
 #include <Telescope.hpp>           // for Telescope
 #include <array>                   // for array
 #include <asdf/asdf.hxx>           // for asdf
@@ -196,7 +197,8 @@ public:
                     frame_copy.resize(size * typesize);
                     if (!(frame_desc->get_stride(frame_desc->get_rank() - 1) == 1)) {
                         const auto extents = frame_desc->get_extents(); // cannot be formatted
-                        ERROR("name={} type={} dims={} laststride={}", meta->get_name(),
+                        ERROR("name={} type={} dims={} laststride={}",
+                              frame_desc->get_quantity_name(),
                               type_to_string(frame_desc->get_value_datatype()),
                               fmt::join(extents, ", "),
                               frame_desc->get_stride(frame_desc->get_rank() - 1));
@@ -333,23 +335,27 @@ public:
                             std::make_shared<ASDF::int_entry>(chord_metadata_version.at(n)));
                     group->emplace("chord_metadata_version", chord_metadata_version_attribute);
 
-                    auto name = std::make_shared<ASDF::string_entry>(meta->get_name());
+                    const kotekan::Symbol quantity_name = frame_desc->get_quantity_name();
+                    auto name = std::make_shared<ASDF::string_entry>(
+                        quantity_name.valid() ? quantity_name.get_string() : std::string());
                     group->emplace("name", name);
 
-                    auto type_attribute =
-                        std::make_shared<ASDF::string_entry>(type_to_string(meta->type));
+                    auto type_attribute = std::make_shared<ASDF::string_entry>(
+                        type_to_string(frame_desc->get_value_datatype()));
                     group->emplace("type", type_attribute);
 
                     auto dim_names = std::make_shared<ASDF::sequence>();
-                    for (ssize_t d = 0; d < ndims; ++d)
-                        dim_names->push_back(
-                            std::make_shared<ASDF::string_entry>(meta->get_dimension_name(d)));
+                    for (ssize_t d = 0; d < ndims; ++d) {
+                        const kotekan::Symbol dimname = frame_desc->get_dimname(d);
+                        dim_names->push_back(std::make_shared<ASDF::string_entry>(
+                            dimname.valid() ? dimname.get_string() : std::string()));
+                    }
                     group->emplace("dim_names", dim_names);
 
                     auto dim_scalings = std::make_shared<ASDF::sequence>();
                     for (ssize_t d = 0; d < ndims; ++d)
                         dim_scalings->push_back(
-                            std::make_shared<ASDF::int_entry>(meta->dim_scaling[d]));
+                            std::make_shared<ASDF::int_entry>(frame_desc->get_dimscaling(d)));
                     group->emplace("dim_scalings", dim_scalings);
 
                 } else if (metadata_is_N2(mc)) {

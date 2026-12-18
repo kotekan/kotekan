@@ -36,6 +36,9 @@ cudaInputData::cudaInputData(Config& config, const std::string& unique_name,
         // Taken in execute(); attribute it to this stage now so a conflict is refused at
         // construction, where --dry-run can see it (see gpuMemoryClaims.hpp).
         device.register_gpu_memory_name(_gpu_mem);
+        // The GPU memory has the host buffer's layout, which the kernels reading it must share
+        if (const auto desc = in_buf->get_frame_desc())
+            device.ensure_gpu_memory_desc(_gpu_mem, desc);
     } else {
         _gpu_mem = "";
     }
@@ -87,6 +90,11 @@ cudaEvent_t cudaInputData::execute(cudaPipelineState&, const std::vector<cudaEve
         device.async_copy_host_to_gpu(gpu_memory_frame, host_memory_frame, input_frame_len,
                                       cuda_stream_id, pre_events[cuda_stream_id], &start_event,
                                       &end_event);
+
+        // A layout the host buffer's producer attaches only at run time
+        if (gpu_frame_id == 0)
+            if (const auto desc = in_buf->get_frame_desc())
+                device.ensure_gpu_memory_desc(_gpu_mem, desc);
 
         // Copy (reference to) metadata also
         std::shared_ptr<metadataObject> meta = in_buf->metadata[buf_index];

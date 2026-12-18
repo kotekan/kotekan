@@ -134,11 +134,12 @@ struct MaskPipeline {
                 continue;
             BOOST_REQUIRE(b->wait_for_empty_frame("test", slot));
             b->allocate_new_metadata_object(slot);
+            // A producer attaches the layout when the config does not declare it
+            if (b == &dtv)
+                b->ensure_frame_desc(dtv_desc);
+            else if (b == &support)
+                b->ensure_frame_desc(support_desc);
             auto meta = get_chord_metadata(b, slot);
-            meta->set_from_frame_desc(b == &dtv ? dtv_desc
-                                      : b == &support
-                                          ? support_desc
-                                          : b->get_frame_desc<kotekan::GenericNDArray>());
             meta->set_fpga_seq_num((int64_t(1) << 34) + int64_t(index) * samples * 4);
             meta->set_time_downsampling_fpga(b == &rfi ? 4096 : samples * 4);
             meta->set_coarse_freq({10, 11, 12, 13});
@@ -195,7 +196,7 @@ BOOST_AUTO_TEST_CASE(mask_and_metadata_across_wrap) {
 
 BOOST_AUTO_TEST_CASE(reject_malformed_input) {
     for (bool time_axis : {false, true})
-        for (int fault = 0; fault < (time_axis ? 10 : 6); ++fault) {
+        for (int fault = 0; fault < 6; ++fault) {
             MaskPipeline p(8192, true, time_axis);
             p.fill(0);
             switch (fault) {
@@ -217,18 +218,6 @@ BOOST_AUTO_TEST_CASE(reject_malformed_input) {
                     break;
                 case 5:
                     get_chord_metadata(&p.support, 0)->set_time_downsampling_fpga(1);
-                    break;
-                case 6:
-                    get_chord_metadata(&p.dtv, 0)->dim[0] = 2;
-                    break;
-                case 7:
-                    get_chord_metadata(&p.support, 0)->set_dimension_name(0, "F");
-                    break;
-                case 8:
-                    get_chord_metadata(&p.dtv, 0)->dim_scaling[0] = 1;
-                    break;
-                case 9:
-                    get_chord_metadata(&p.support, 0)->dim_scaling[0] = 1;
                     break;
             }
             BOOST_CHECK_THROW(p.stage->main_thread(), FatalError);
@@ -366,7 +355,10 @@ struct V3Pipeline {
     // As the templates wire it: fine support beside the statistic, (-1,-1) on every v3 row.
     // With enabled false, the mask starts switched off through enabled_updatable_config.
     explicit V3Pipeline(bool mask_control, bool with_stat = true, std::vector<int> permanent = {},
-                        uint64_t power_limit_word = 4 * 65536, bool enabled = true) :
+                        uint64_t power_limit_word = 4 * 65536, bool enabled = true,
+                        std::shared_ptr<const kotekan::FrameDesc> stat_desc =
+                            kotekan::GenericNDArray::describe(kotekan::uint64, "dtv_stat", {F, 2},
+                                                              {"F", "S"}, {1, 1})) :
         pool(metadataPool::create(32, sizeof(chordMetadata), "pool", "chordMetadata")),
         rfi(2, samples / 8 * F, pool, "rfi", "standard", 0, false, false, std::vector<int>{}, true),
         dtv(2, F, pool, "dtv", "standard", 0, false, false, std::vector<int>{}, true),
@@ -409,8 +401,7 @@ struct V3Pipeline {
             kotekan::GenericNDArray::describe(kotekan::int8, "dtv_mask", {F}, {"F"}, {1}));
         support.ensure_frame_desc(kotekan::GenericNDArray::describe(
             kotekan::int32, "dtv_fine_support", {F, 2}, {"F", "S"}, {1, 1}));
-        stat.ensure_frame_desc(kotekan::GenericNDArray::describe(kotekan::uint64, "dtv_stat",
-                                                                 {F, 2}, {"F", "S"}, {1, 1}));
+        stat.ensure_frame_desc(stat_desc);
         for (auto* b : {&rfi, &dtv, &support, &stat, &output})
             buffers.add_buffer(b->buffer_name, b);
         for (auto* b : {&rfi, &dtv, &support, &stat})
@@ -434,7 +425,6 @@ struct V3Pipeline {
             BOOST_REQUIRE(b->wait_for_empty_frame("test", slot));
             b->allocate_new_metadata_object(slot);
             auto meta = get_chord_metadata(b, slot);
-            meta->set_from_frame_desc(b->get_frame_desc<kotekan::GenericNDArray>());
             meta->set_fpga_seq_num((int64_t(1) << 34) + int64_t(index) * samples * 4);
             meta->set_time_downsampling_fpga(b == &rfi ? 4096 : samples * 4);
             meta->set_coarse_freq({10, 11, 12, 13});
@@ -612,22 +602,12 @@ BOOST_AUTO_TEST_CASE(v3_permanent_channel_needs_no_test) {
 }
 
 BOOST_AUTO_TEST_CASE(v3_reject_statistic_descriptor) {
-    // a statistic frame whose metadata does not describe uint64 [F, S] pairs named dtv_stat
-    for (int fault = 0; fault < 3; ++fault) {
-        V3Pipeline p(false);
-        p.fill(0, {3, 2, 3, 1, 0, 0, 0, 1});
-        auto meta = get_chord_metadata(&p.stat, 0);
-        switch (fault) {
-            case 0:
-                meta->type = kotekan::int32;
-                break;
-            case 1:
-                meta->set_dimension_name(1, "W");
-                break;
-            case 2:
-                meta->set_name("dtv_powers");
-                break;
-        }
-        BOOST_CHECK_THROW(p.stage->main_thread(), FatalError);
-    }
+    // a statistic buffer whose layout is not uint64 [F, S] pairs named dtv_stat
+    using kotekan::GenericNDArray;
+    const int F = V3Pipeline::F;
+    for (const auto& desc :
+         {GenericNDArray::describe(kotekan::int64, "dtv_stat", {F, 2}, {"F", "S"}, {1, 1}),
+          GenericNDArray::describe(kotekan::uint64, "dtv_stat", {F, 2}, {"F", "W"}, {1, 1}),
+          GenericNDArray::describe(kotekan::uint64, "dtv_powers", {F, 2}, {"F", "S"}, {1, 1})})
+        BOOST_CHECK_THROW(V3Pipeline(false, true, {}, 4 * 65536, true, desc), FatalError);
 }

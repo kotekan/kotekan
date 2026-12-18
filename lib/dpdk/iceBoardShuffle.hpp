@@ -478,33 +478,12 @@ inline bool iceBoardShuffle::advance_frames(uint64_t new_seq, bool first_time) {
         get_chord_metadata(out_bufs[i], out_buf_frame_ids[i])->set_lost_timesamples(0);
         get_chord_metadata(out_bufs[i], out_buf_frame_ids[i])->set_rfi_flagged_samples(0);
 
-        auto meta = get_chord_metadata(out_bufs[i], out_buf_frame_ids[i]);
-
-        // The dimensions are time (T) and "element" (E) which is the "correlator ordered"
-        // feed and polarization.  Note that off the F-engine polarization is _not_ a defined
-        // axis.
-        /* old style array description */
-        meta->set_dimension_name(0, "F");
-        meta->set_dimension_name(1, "T");
-        meta->set_dimension_name(2, "E");
-        meta->dims = 3;
-        meta->type = kotekan::int4x2_swapped_withoffset;
-        // Somewhat confusingly E in this context is the electric field...
-        meta->set_name("E");
-        meta->dim[0] = 1;
-        meta->dim[1] = out_bufs[i]->frame_size / sample_size;
-        meta->dim[2] = sample_size;
-        meta->dim_scaling[0] = 1;
-        meta->dim_scaling[1] = 1;
-        meta->dim_scaling[2] = 1;
-        meta->set_strides_simple();
-        // frame_desc set in constructor
-        /* test that things are consistent */
-        meta->check_frame_desc(out_bufs[i]->get_frame_desc<kotekan::GenericNDArray>());
+        // The frame descriptor is set in the constructor
 
         // Print out the chordMetadata
-        DEBUG("chordMetadata: seq: {:d} freq_id: {:d} dim[0]: {:d} dim[1]: {:d}",
-              meta->get_fpga_seq_num(), meta->get_coarse_freq()[0], meta->dim[0], meta->dim[1]);
+        auto meta = get_chord_metadata(out_bufs[i], out_buf_frame_ids[i]);
+        DEBUG("chordMetadata: seq: {:d} freq_id: {:d}", meta->get_fpga_seq_num(),
+              meta->get_coarse_freq()[0]);
     }
 
     if (!first_time) {
@@ -542,22 +521,10 @@ inline bool iceBoardShuffle::advance_frames(uint64_t new_seq, bool first_time) {
     }
     get_chord_metadata(lost_samples_buf, lost_samples_frame_id)->set_coarse_freq(coarse_freq);
 
-    auto meta = get_chord_metadata(lost_samples_buf, lost_samples_frame_id);
-
-    meta->type = kotekan::uint8;
-
-    meta->set_dimension_name(0, "T");
-    meta->dim[0] = lost_samples_buf->frame_size; // One byte per time sample
-    meta->dim_scaling[0] = 1;
-    meta->dims = 1;
-    meta->set_name("lost_samples");
-    meta->set_strides_simple();
-    /* new style array description */
+    // One byte per time sample
     lost_samples_buf->ensure_frame_desc(
         kotekan::NDArray<kotekan::GetType<kotekan::uint8>::type, 1>::describe(
             "lost_samples", {ptrdiff_t(lost_samples_buf->frame_size)}, {"T"}, {1}));
-    /* test that things are consistent */
-    meta->check_frame_desc(lost_samples_buf->get_frame_desc<kotekan::GenericNDArray>());
 
 
     return true;

@@ -341,24 +341,20 @@ public:
             // Set A metadata
             A_buffer->allocate_new_metadata_object(A_frame_id);
             const auto& A_meta = get_chord_metadata(A_buffer->get_metadata(A_frame_id));
-            A_meta->set_from_frame_desc(A_buffer->get_frame_desc<kotekan::GenericNDArray>());
             A_meta->set_fpga_seq_num(seq_num);
             A_meta->set_time_downsampling_fpga(bb_phase_lifetime_in_samples);
             A_meta->set_coarse_freq(frequency_channels);
             A_meta->set_freq_upchan_factor(freq_upchan_factor);
             A_meta->set_freq_upchan_index(freq_upchan_index);
-            A_meta->check_frame_desc(A_buffer->get_frame_desc<kotekan::GenericNDArray>());
 
             // Set S metadata
             S_buffer->allocate_new_metadata_object(S_frame_id);
             const auto& S_meta = get_chord_metadata(S_buffer->get_metadata(S_frame_id));
-            S_meta->set_from_frame_desc(S_buffer->get_frame_desc<kotekan::GenericNDArray>());
             S_meta->set_fpga_seq_num(seq_num);
             S_meta->set_time_downsampling_fpga(bb_phase_lifetime_in_samples);
             S_meta->set_coarse_freq(frequency_channels);
             S_meta->set_freq_upchan_factor(freq_upchan_factor);
             S_meta->set_freq_upchan_index(freq_upchan_index);
-            S_meta->check_frame_desc(S_buffer->get_frame_desc<kotekan::GenericNDArray>());
 
             // The geometric delay of each element for each beam, [B][E] in seconds
             std::vector<float> delays(std::size_t(bb_num_beams) * num_elements);

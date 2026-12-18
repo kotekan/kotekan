@@ -1,5 +1,6 @@
 #include "Config.hpp"                // for Config
 #include "DataType.hpp"              // for float16_t, int4x2_swapped_withoffset_t
+#include "NDArray.hpp"               // for GenericNDArray
 #include "Stage.hpp"                 // for Stage
 #include "StageFactory.hpp"          // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"                // for Buffer
@@ -197,7 +198,8 @@ private:
             stream.freq_upchan_factor = meta->get_freq_upchan_factor();
         }
         const std::int64_t seq0 = meta->get_fpga_seq_num();
-        const int ntimes = meta->dim[0];
+        const auto desc = buffer->require_frame_desc<kotekan::GenericNDArray>();
+        const int ntimes = desc->get_extent(0);
         const std::ptrdiff_t time_stride = buffer->frame_size / ntimes;
         if (stream.frame_index == 0 && !(seq0 <= box_begin - margin))
             FATAL_ERROR("Buffer {:s} starts at fpga_seq_num={:d}, after the region to check "
@@ -211,7 +213,7 @@ private:
         if (stream.kind == kind_t::frb1_beams) {
             // [Ttilde][Fbar][beamQ][beamP]
             stream.tds = meta->get_time_downsampling_fpga();
-            const int nfreqs = meta->dim[1];
+            const int nfreqs = desc->get_extent(1);
             const std::ptrdiff_t freq_stride = time_stride / nfreqs;
             const std::vector<int> freq_upchan_factor = meta->get_freq_upchan_factor();
             for (int t = 0; t < ntimes; ++t) {
@@ -233,7 +235,7 @@ private:
         } else if (stream.kind == kind_t::frb1_pl_mask) {
             // [Ttilde][Fbar], one byte per sample, 1 = valid
             stream.tds = meta->get_time_downsampling_fpga();
-            const int nfreqs = meta->dim[1];
+            const int nfreqs = desc->get_extent(1);
             const std::vector<int> freq_upchan_factor = meta->get_freq_upchan_factor();
             for (int t = 0; t < ntimes; ++t) {
                 const std::int64_t seq = seq0 + std::int64_t(t) * stream.tds;
@@ -264,7 +266,7 @@ private:
             // [Tbar][Fbar][P][D]; only the first `get_nfreq()` frequencies are written
             stream.tds = meta->get_time_downsampling_fpga();
             const std::ptrdiff_t nbytes =
-                std::ptrdiff_t(meta->get_nfreq()) * meta->dim[2] * meta->dim[3];
+                std::ptrdiff_t(meta->get_nfreq()) * desc->get_extent(2) * desc->get_extent(3);
             for (int t = 0; t < ntimes; ++t) {
                 const std::int64_t seq = seq0 + std::int64_t(t) * stream.tds;
                 if (!in_range(seq))
@@ -284,7 +286,8 @@ private:
             if (meta->get_time_downsampling_fpga() != 64 * U)
                 FATAL_ERROR("Buffer {:s} has time_downsampling_fpga={:d}, expected {:d}",
                             buffer->buffer_name, meta->get_time_downsampling_fpga(), 64 * U);
-            const int nwords = meta->get_nfreq() * meta->dim[2] * meta->dim[3]; // F * P * D8
+            const int nwords =
+                meta->get_nfreq() * desc->get_extent(2) * desc->get_extent(3); // F * P * D8
             for (int t = 0; t < ntimes; ++t) {
                 for (int bit = 0; bit < 64; ++bit) {
                     const std::int64_t seq = seq0 + (std::int64_t(t) * 64 + bit) * U;

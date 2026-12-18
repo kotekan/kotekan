@@ -293,7 +293,6 @@ public:
                     type, kotekan::Symbol(name), new_dims, new_dim_names, new_dim_scalings));
                 buffer->allocate_new_metadata_object(frame_id);
                 const auto& meta = get_chord_metadata(buffer->get_metadata(frame_id));
-                meta->set_from_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
 
                 meta->set_coarse_freq(frequency_channels);
                 meta->set_freq_upchan_factor(new_freq_upchan_factor);

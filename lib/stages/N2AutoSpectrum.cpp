@@ -139,7 +139,6 @@ void N2AutoSpectrum::main_thread() {
             out_buf->allocate_new_metadata_object(out_frame_id);
             const std::shared_ptr<chordMetadata> out_meta =
                 get_chord_metadata(out_buf, out_frame_id);
-            out_meta->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
             out_meta->set_fpga_seq_num(input_vis.fpga_start_tick);
 
             pending.push_back({bin, (int)out_frame_id, data});

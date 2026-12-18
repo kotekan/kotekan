@@ -70,8 +70,6 @@ public:
         scatter_indices_buffer->allocate_new_metadata_object(frame_id);
         const auto& scatter_indices_meta =
             get_chord_metadata(scatter_indices_buffer->get_metadata(frame_id));
-        scatter_indices_meta->set_from_frame_desc(
-            scatter_indices_buffer->get_frame_desc<kotekan::GenericNDArray>());
         // scatter_indices_meta->set_fpga_seq_num(0);           // ???
         // scatter_indices_meta->set_time_downsampling_fpga(1); // ???
 

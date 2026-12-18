@@ -140,8 +140,6 @@ void testLostSamplesToPLMask::main_thread() {
         pl_mask_buf->allocate_new_metadata_object(frame_id);
         auto pl_mask_meta = get_chord_metadata(pl_mask_buf, frame_id);
 
-        pl_mask_meta->set_from_frame_desc(pl_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
-
         // physics metadata
         // TODO: add more that dpdk adds
         pl_mask_meta->set_fpga_seq_num(seq_num);
@@ -157,8 +155,6 @@ void testLostSamplesToPLMask::main_thread() {
         const std::vector<int> freq_upchan_index(num_freq_bins * PL_MASK_FREQS_PER_BIN, 0);
         pl_mask_meta->set_freq_upchan_factor(freq_upchan_factor);
         pl_mask_meta->set_freq_upchan_index(freq_upchan_index);
-
-        pl_mask_meta->check_frame_desc(pl_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // done
         pl_mask_buf->mark_frame_full(unique_name, frame_id);
@@ -176,8 +172,6 @@ void testLostSamplesToPLMask::main_thread() {
 
             lost_samples_buf->allocate_new_metadata_object(frame_id);
             auto lost_samples_meta = get_chord_metadata(lost_samples_buf, frame_id);
-            lost_samples_meta->set_from_frame_desc(
-                lost_samples_buf->get_frame_desc<kotekan::GenericNDArray>());
 
             // physics metadata
             // TODO: add more that dpdk adds
@@ -189,9 +183,6 @@ void testLostSamplesToPLMask::main_thread() {
             lost_samples_meta->set_coarse_freq(
                 std::vector<int>(coarse_freq.data() + fbin * PL_MASK_FREQS_PER_BIN,
                                  coarse_freq.data() + (fbin + 1) * PL_MASK_FREQS_PER_BIN));
-
-            lost_samples_meta->check_frame_desc(
-                lost_samples_buf->get_frame_desc<kotekan::GenericNDArray>());
 
             // done
             lost_samples_buf->mark_frame_full(unique_name, frame_id);

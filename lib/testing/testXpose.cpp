@@ -122,10 +122,6 @@ void testXpose::main_thread() {
     scatter_indices_buf->allocate_new_metadata_object(scatter_indices_id);
     auto scatter_indices_meta = get_chord_metadata(scatter_indices_buf, scatter_indices_id);
     scatter_indices_meta->set_fpga_seq_num(0);
-    scatter_indices_meta->set_from_frame_desc(
-        scatter_indices_buf->get_frame_desc<kotekan::GenericNDArray>());
-    scatter_indices_meta->check_frame_desc(
-        scatter_indices_buf->get_frame_desc<kotekan::GenericNDArray>());
     scatter_indices_buf->mark_frame_full(unique_name, scatter_indices_id);
 
     // for each time
@@ -193,10 +189,6 @@ void testXpose::main_thread() {
             std::vector<int> coarse_freq(num_frequencies);
             std::iota(coarse_freq.begin(), coarse_freq.end(), buf_num * num_frequencies);
             out_meta->set_coarse_freq(coarse_freq);
-            out_meta->set_from_frame_desc(
-                out_bufs.at(buf_num)->get_frame_desc<kotekan::GenericNDArray>());
-            out_meta->check_frame_desc(
-                out_bufs.at(buf_num)->get_frame_desc<kotekan::GenericNDArray>());
             out_bufs.at(buf_num)->mark_frame_full(unique_name, out_id);
         }
 
@@ -209,10 +201,6 @@ void testXpose::main_thread() {
         std::vector<int> coarse_freq(num_xposed_frequencies);
         std::iota(coarse_freq.begin(), coarse_freq.end(), 0);
         out_xposed_meta->set_coarse_freq(coarse_freq);
-        out_xposed_meta->set_from_frame_desc(
-            out_xposed_buf->get_frame_desc<kotekan::GenericNDArray>());
-        out_xposed_meta->check_frame_desc(
-            out_xposed_buf->get_frame_desc<kotekan::GenericNDArray>());
         out_xposed_buf->mark_frame_full(unique_name, out_xposed_id);
 
         out_xposed_id += 1;

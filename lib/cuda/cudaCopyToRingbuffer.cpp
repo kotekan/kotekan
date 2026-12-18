@@ -173,20 +173,11 @@ cudaEvent_t cudaCopyToRingbuffer::execute(cudaPipelineState& pipestate,
                 auto out_meta = std::make_shared<chordMetadata>();
                 out_meta->deepCopy(in_meta);
 
-                assert(output_cursor % out_meta->sample_bytes() == 0);
-                out_meta->set_fpga_seq_num(in_meta->get_fpga_seq_num()
-                                           - in_meta->get_time_downsampling_fpga()
-                                                 * (output_cursor / in_meta->sample_bytes()));
+                // Instance 0 writes the first frame at the ring's origin, so the ring starts at
+                // the input's FPGA sequence number
                 assert(output_cursor == 0);
                 initial_fpga_seq_num = in_meta->get_fpga_seq_num();
-
                 assert(out_meta->get_time_downsampling_fpga() > 0);
-                assert(output_cursor * out_meta->get_time_downsampling_fpga()
-                           % out_meta->sample_bytes()
-                       == 0);
-                assert(out_meta->dims > 0);
-                assert(_input_size % in_meta->sample_bytes() == 0);
-                assert(out_meta->dim[0] == std::ptrdiff_t(_input_size / in_meta->sample_bytes()));
 
                 signal_buffer->set_metadata(0, out_meta);
             } else { // handle one of the later frames, frame 0 handler has set metadata

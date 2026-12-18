@@ -124,8 +124,8 @@ Available metadata types:
   coarse frequency list.
 - ``BasebandMetadata`` – baseband capture; event IDs, frequency and sequence ranges, timestamps per
   event, and input count.
-- ``chordMetadata`` – generalized ND-array metadata for CHORD/PFB paths; includes dataset IDs when
-  present along with array layout, time/frequency information, and telescope geometry.
+- ``chordMetadata`` – metadata for CHORD/PFB paths: time and frequency information, and dataset
+  IDs when present. The array layout is the buffer's frame descriptor, not part of the metadata.
 - ``oneHotMetadata`` – lightweight metadata for synthetic one-hot tests (frame counter and indices).
 
 Dataset IDs are stored by most science metadata types above and are managed by the dataset manager,

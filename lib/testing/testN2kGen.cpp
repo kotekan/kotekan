@@ -6,7 +6,7 @@
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, CHORD_META_MAX_DIM, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHOR...
 #include "div.hpp"             // for div_ceil, num_triangle_blocks
 #include "kotekanLogging.hpp"  // for FATAL_ERROR, DEBUG, INFO
 #include "metadata.hpp"        // for metadataObject
@@ -290,14 +290,10 @@ void testN2kGen::main_thread() {
             get_new_metadata(count_buf, count_frame_id);
 
         // fill metadata
-        corr_meta->set_from_frame_desc(corr_buf->get_frame_desc<kotekan::GenericNDArray>());
-        count_meta->set_from_frame_desc(count_buf->get_frame_desc<kotekan::GenericNDArray>());
         set_shared_metadata(corr_meta, seq_num);
         set_shared_metadata(count_meta, seq_num);
 
         // check frame descriptors match metadata
-        corr_meta->check_frame_desc(corr_buf->get_frame_desc<kotekan::GenericNDArray>());
-        count_meta->check_frame_desc(count_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // If we're not repeating, or we're in the first num_frames, generate data
         if (repeat_count <= 0 || (num_frames > 0 && num_frames_generated < num_frames)) {

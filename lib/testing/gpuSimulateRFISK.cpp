@@ -6,7 +6,7 @@
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata
 #include "kotekanLogging.hpp"  // for FATAL_ERROR, INFO
 #include "metadata.hpp"        // for metadataObject
 #include "n2k_sk_globals.hpp"  // for n2k_globals
@@ -364,7 +364,6 @@ void gpuSimulateRFISK::main_thread() {
 
         // The mask frame must describe the array this stage requires. This is what catches a
         // producer whose `dim_scaling[0]` disagrees with `bf_mask_lifetime_in_samples`.
-        meta_bf_mask->check_frame_desc(in_bf_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // The getters below throw when the metadata item is absent, so look for it first.
         if (!meta_in->has_fpga_seq_num() || !meta_in->has_time_downsampling_fpga()) {
@@ -614,19 +613,6 @@ void gpuSimulateRFISK::main_thread() {
         meta_sk->deepCopy(meta_in);
         meta_sktilde->deepCopy(meta_in);
         meta_rfi_mask->deepCopy(meta_in);
-
-        meta_sk->set_from_frame_desc(out_rfi_sk_buf->get_frame_desc<kotekan::GenericNDArray>());
-        meta_sktilde->set_from_frame_desc(
-            out_rfi_sktilde_buf->get_frame_desc<kotekan::GenericNDArray>());
-        meta_rfi_mask->set_from_frame_desc(
-            out_rfi_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
-
-        // test that things are consistent
-        meta_sk->check_frame_desc(out_rfi_sk_buf->get_frame_desc<kotekan::GenericNDArray>());
-        meta_sktilde->check_frame_desc(
-            out_rfi_sktilde_buf->get_frame_desc<kotekan::GenericNDArray>());
-        meta_rfi_mask->check_frame_desc(
-            out_rfi_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Set non-NDArray things.
         meta_rfi_mask->set_time_downsampling_fpga(1024 * meta_in->get_time_downsampling_fpga()

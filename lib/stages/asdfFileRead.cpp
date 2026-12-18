@@ -149,23 +149,6 @@ public:
                 assert(minor <= chord_metadata_version.at(1));
             }
 
-            {
-                DEBUG("[{:s}/{:d}] group0->at(\"name\")", buffer->buffer_name, frame_counter);
-                const std::string name = group->at("name")->get_maybe_string().value();
-                meta->set_name(name);
-                DEBUG("[{:s}/{:d}] meta->name={}", buffer->buffer_name, frame_counter,
-                      meta->get_name());
-            }
-
-            {
-                DEBUG("[{:s}/{:d}] group0->at(\"type\")", buffer->buffer_name, frame_counter);
-                const std::string type = group->at("type")->get_maybe_string().value();
-                meta->type = kotekan::string_to_type(type);
-                DEBUG("[{:s}/{:d}] meta->type={}", buffer->buffer_name, frame_counter,
-                      type_to_string(meta->type));
-                assert(meta->type != kotekan::unknown_type);
-            }
-
             // Read buffer
             DEBUG("[{:s}/{:d}] Filling buffer...", buffer->buffer_name, frame_counter);
 
@@ -177,32 +160,19 @@ public:
                 assert(ndarray);
 
                 const auto dimensions = ndarray->get_shape();
-                meta->dims = dimensions.size();
-                assert(meta->dims <= CHORD_META_MAX_DIM);
-                for (int d = 0; d < meta->dims; ++d) {
-                    meta->dim[d] = dimensions.at(d);
-                    assert(meta->dim[d] >= 0);
-                }
 
                 const auto datatype = ndarray->get_datatype();
                 // TODO: Check datatype
                 const auto datatype_size = datatype->type_size();
 
-                const auto strides = ndarray->get_strides();
-                assert(std::ptrdiff_t(strides.size()) == meta->dims);
-                for (int d = 0; d < meta->dims; ++d) {
-                    assert(strides.at(d) % datatype_size == 0);
-                    meta->stride[d] = strides.at(d) / datatype_size;
-                }
-
-                const auto offset = ndarray->get_offset();
-                assert(offset % datatype_size == 0);
-                meta->offset = offset / datatype_size;
-
+                // The data must be contiguous
+                [[maybe_unused]] const auto strides = ndarray->get_strides();
+                assert(strides.size() == dimensions.size());
+                assert(ndarray->get_offset() % datatype_size == 0);
                 std::ptrdiff_t npoints = 1;
-                for (int d = meta->dims - 1; d >= 0; --d) {
-                    assert(meta->stride[d] == npoints);
-                    npoints *= meta->dim[d];
+                for (int d = int(dimensions.size()) - 1; d >= 0; --d) {
+                    assert(strides.at(d) == npoints * std::ptrdiff_t(datatype_size));
+                    npoints *= dimensions.at(d);
                 }
 
                 {
@@ -214,7 +184,7 @@ public:
                           type_to_string(value_type));
                     assert(value_type != kotekan::unknown_type);
                     const std::string name = group->at("name")->get_maybe_string().value();
-                    DEBUG("[{:s}/{:d}] meta->name={}", buffer->buffer_name, frame_counter, name);
+                    DEBUG("[{:s}/{:d}] name={}", buffer->buffer_name, frame_counter, name);
 
                     DEBUG("[{:s}/{:d}] group0->at(\"dim_names\")", buffer->buffer_name,
                           frame_counter);
@@ -237,33 +207,18 @@ public:
                     }
                     buffer->require_frame_desc(kotekan::GenericNDArray::describe(
                         value_type, name, dimensions, dimnames, dimscalings));
-                    /* test that things are consistent */
-                    meta->check_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
                 }
 
                 const std::ptrdiff_t data_size = npoints * datatype_size;
-                DEBUG("[{:s}/{:d}] data_size={} datatype->type_size={} meta->stride[0]={} "
-                      "meta->dim[0]={} buffer->frame_size={}",
+                DEBUG("[{:s}/{:d}] data_size={} datatype->type_size={} buffer->frame_size={}",
                       buffer->buffer_name, frame_counter, data_size, datatype->type_size(),
-                      meta->stride[0], meta->dim[0], buffer->frame_size);
+                      buffer->frame_size);
                 assert(data_size == std::ptrdiff_t(buffer->frame_size));
 
                 assert(std::ptrdiff_t(buffer->frame_size) == data_size);
                 const auto data = ndarray->get_data();
                 assert(std::ptrdiff_t(data->nbytes()) == data_size);
                 std::memcpy(frame, data->ptr(), buffer->frame_size);
-            }
-
-            {
-                DEBUG("[{:s}/{:d}] group0->at(\"dim_names\")", buffer->buffer_name, frame_counter);
-                const auto dim_names = group->at("dim_names")->get_maybe_sequence();
-                assert(dim_names);
-                meta->dims = dim_names->size();
-                assert(meta->dims <= CHORD_META_MAX_DIM);
-                for (int d = 0; d < meta->dims; ++d) {
-                    const std::string dim_name = dim_names->at(d)->get_maybe_string().value();
-                    meta->set_dimension_name(d, dim_name);
-                }
             }
 
             // Read metadata (attributes), part 2

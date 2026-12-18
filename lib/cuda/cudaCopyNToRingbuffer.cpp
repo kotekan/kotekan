@@ -1,14 +1,14 @@
 // Copyright (c) 2025 Kotekan Project
 #include "cudaCopyNToRingbuffer.hpp"
 
-#include "DataType.hpp"       // for DataType
+#include "NDArray.hpp"        // for GenericNDArray
 #include "chordMetadata.hpp"  // for chordMetadata
 #include "cudaUtils.hpp"      // for CHECK_CUDA_ERROR
 #include "cuda_runtime_api.h" // for cudaHostGetFlags, cudaHostUnregister
 #include "gpuCommand.hpp"     // for gpuCommandType
 #include "kotekanLogging.hpp" // for DEBUG, ERROR, INFO
 
-#include "fmt.hpp" // for compile_string_to_view, join
+#include "fmt.hpp" // for compile_string_to_view, format, join
 
 #include <cassert>     // for assert
 #include <memory>      // for shared_ptr, __shared_ptr_access, dynamic_pointer_cast, mak...
@@ -37,6 +37,8 @@ cudaCopyNToRingbuffer::cudaCopyNToRingbuffer(Config& config, const std::string& 
         throw std::runtime_error("cudaCopyNToRingbuffer: in_bufs must be set and non-empty");
 
     total_input_size = 0;
+    num_times = -1;
+    std::shared_ptr<const kotekan::GenericNDArray> in_desc;
     first_time = true;
     for (const auto& bufname : in_buf_names) {
         Buffer* buf = host_buffers.get_buffer(bufname);
@@ -44,6 +46,17 @@ cudaCopyNToRingbuffer::cudaCopyNToRingbuffer(Config& config, const std::string& 
             throw std::runtime_error("cudaCopyNToRingbuffer: could not find buffer " + bufname);
         in_buffers.push_back(buf);
         total_input_size += buf->frame_size;
+        // Each input frame holds one frequency: (F=1, T_sample, E)
+        const auto desc = buf->require_frame_desc<kotekan::GenericNDArray>();
+        if (desc->get_rank() != 3 || desc->get_extent(0) != 1
+            || (in_desc
+                && (desc->get_value_datatype() != in_desc->get_value_datatype()
+                    || desc->get_extents() != in_desc->get_extents())))
+            FATAL_ERROR("cudaCopyNToRingbuffer: input buffer {:s} must have the layout (F=1, "
+                        "T_sample, E), with the same type, T_sample and E for all inputs",
+                        bufname);
+        in_desc = desc;
+        num_times = desc->get_extent(1);
         if (instance_num == 0) {
             buf->register_consumer(unique_name);
         }
@@ -65,11 +78,25 @@ cudaCopyNToRingbuffer::cudaCopyNToRingbuffer(Config& config, const std::string& 
     if (instance_num == 0)
         signal_buffer->register_producer(unique_name);
 
+    // The ring holds the input frames side by side in frequency: (T_frame, F, T_sample, E)
+    if (signal_buffer->size % total_input_size != 0)
+        FATAL_ERROR("cudaCopyNToRingbuffer: ring buffer {:s} holds {:d} bytes, which is not a "
+                    "multiple of the {:d} bytes of one frame of all inputs",
+                    signal_buffer->buffer_name, signal_buffer->size, total_input_size);
+    const auto ring_desc = kotekan::GenericNDArray::describe(
+        in_desc->get_value_datatype(), "E",
+        {std::ptrdiff_t(signal_buffer->size / total_input_size), std::ptrdiff_t(in_buffers.size()),
+         num_times, in_desc->get_extent(2)},
+        {fmt::format("Thi{:d}", num_times), "F", fmt::format("Tlo{:d}", num_times), "E"},
+        {num_times, 1, 1, 1});
+    signal_buffer->ensure_frame_desc(ring_desc);
+
     set_command_type(gpuCommandType::COPY_IN);
     register_gpu_buffer_user({.name = _gpu_mem_output,
                               .is_array = false,
                               .does_read = false,
                               .does_write = true,
+                              .frame_desc = ring_desc,
                               .signal_buffer = signal_buffer->buffer_name});
 }
 
@@ -158,30 +185,6 @@ cudaEvent_t cudaCopyNToRingbuffer::execute(cudaPipelineState& /*pipestate*/,
         // Pull most of the metadata from the first input buffer.
         // TODO: Check metadata matches on all subsequent buffers.
 
-        // Set the quantity
-        meta_ring->set_name("E");
-
-        // Set the shape of the array
-        assert(meta_in0->dims == 3);
-        assert(meta_in0->get_dimension_name(0) == "F");
-        assert(meta_in0->dim[0] == 1);
-        assert(meta_in0->dim_scaling[0] == 1);
-        assert(meta_in0->get_dimension_name(1) == "T");
-        assert(meta_in0->dim[1] == 16384);
-        assert(meta_in0->dim_scaling[1] == 1);
-        assert(meta_in0->get_dimension_name(2) == "E");
-        // assert(meta_in0->dim[2] == ...);
-        assert(meta_in0->dim_scaling[2] == 1);
-        meta_ring->dims = 4;
-        meta_ring->set_array_dimension(0, _gpu_buffer_depth, "Thi16384", 16384);
-        meta_ring->set_array_dimension(1, in_buffers.size(), "F", 1);
-        meta_ring->set_array_dimension(2, meta_in0->dim[1], "Tlo16384", 1);
-        meta_ring->set_array_dimension(3, meta_in0->dim[2], "E", 1);
-        meta_ring->set_strides_simple();
-
-        // Set the data type
-        meta_ring->type = kotekan::int4x2_swapped_withoffset;
-
         // Set the FPGA seq number of the first sample
         assert(output_cursor == 0);
         meta_ring->set_fpga_seq_num(meta_in0->get_fpga_seq_num());
@@ -257,7 +260,7 @@ cudaEvent_t cudaCopyNToRingbuffer::execute(cudaPipelineState& /*pipestate*/,
         // Check that the fpga_seq_num + the output_cursor matches the input frame fpga_seq_num
         // This ensures that the time in the ring buffer metadata matches the data we just copied
         if (meta_ring->get_fpga_seq_num()
-                + (int64_t)output_cursor / (meta_ring->dim[1] * meta_ring->dim[3])
+                + (int64_t)output_cursor / int64_t(total_input_size / num_times)
             != meta_in->get_fpga_seq_num()) {
             ERROR("cudaCopyNToRingbuffer: Mismatch in fpga_seq_num for input buffer {}: "
                   "metadata has {}, frame has {} (output_cursor {})",

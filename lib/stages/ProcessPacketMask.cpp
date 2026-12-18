@@ -425,17 +425,6 @@ void ProcessPacketMask::main_thread() {
 
         pl_mask_meta->set_fpga_seq_num(
             get_chord_metadata(voltage_buf, voltage_frame_id)->get_fpga_seq_num());
-        pl_mask_meta->type = kotekan::uint1x8;
-        pl_mask_meta->dims = 5;
-        pl_mask_meta->set_array_dimension(0, time_long * time_short / 64, "Thi64", 64);
-        pl_mask_meta->set_array_dimension(1, num_frequency, "F", 1);
-        pl_mask_meta->set_array_dimension(2, 2, "P", 1);
-        pl_mask_meta->set_array_dimension(3, E_DIV_8 / 2, "D8", 8);
-        pl_mask_meta->set_array_dimension(4, 8, "Tlo64", 8);
-        pl_mask_meta->set_name("pl_mask_exp");
-
-        pl_mask_meta->set_strides_simple();
-
         pl_mask_meta->set_coarse_freq(
             get_chord_metadata(voltage_buf, voltage_frame_id)->get_coarse_freq());
         pl_mask_meta->set_freq_upchan_factor(
@@ -449,15 +438,6 @@ void ProcessPacketMask::main_thread() {
 
             rfi_mask_meta->set_fpga_seq_num(
                 get_chord_metadata(voltage_buf, voltage_frame_id)->get_fpga_seq_num());
-            rfi_mask_meta->type = kotekan::uint1x8;
-            rfi_mask_meta->dims = 3;
-            rfi_mask_meta->set_array_dimension(0, time_long * time_short / 1024, "T8hi128", 1024);
-            rfi_mask_meta->set_array_dimension(1, num_frequency, "F", 1);
-            rfi_mask_meta->set_array_dimension(2, 128, "T8lo128", 8);
-            rfi_mask_meta->set_name("RFImask");
-
-            rfi_mask_meta->set_strides_simple();
-
             rfi_mask_meta->set_coarse_freq(
                 get_chord_metadata(voltage_buf, voltage_frame_id)->get_coarse_freq());
             rfi_mask_meta->set_freq_upchan_factor(

@@ -376,8 +376,6 @@ void RfiFrameMask::main_thread() {
 
         // Start with a copy
         out_meta->deepCopy(in_meta);
-        // Set the array shape stuff from the frame descriptor.
-        out_meta->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Set other metadata we changed or added.
         out_meta->set_time_downsampling_fpga(
@@ -390,9 +388,6 @@ void RfiFrameMask::main_thread() {
 
         out_meta->set_rfi_frame_excision_enabled(_enabled);
         out_meta->set_rfi_frame_excision_thresholds(meta_thresholds);
-
-        // Check we're consistent with the frame desc, just in case!
-        out_meta->check_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Advance to the next frame
         in_buf->mark_frame_empty(unique_name, in_frame_id++);

@@ -1,21 +1,16 @@
 #ifndef CHORD_METADATA
 #define CHORD_METADATA
 
-#include "DataType.hpp"  // for type_to_string, type_total_bytes, DataType
-#include "NDArray.hpp"   // for GenericNDArray
 #include "Telescope.hpp" // for Telescope, stream_t
 #include "buffer.hpp"    // for Buffer
 
 #include <array>      // for array
 #include <cassert>    // for assert
-#include <cstddef>    // for size_t, ptrdiff_t
+#include <cstddef>    // for size_t
 #include <cstdint>    // for int32_t, uint32_t, int64_t, uint64_t
-#include <limits>     // for numeric_limits
 #include <memory>     // for shared_ptr, __shared_ptr_access, allocator, static_pointer...
 #include <mutex>      // for mutex, lock_guard
-#include <sstream>    // for basic_ostream, operator<<, basic_ostringstream, basic_ostr...
 #include <stdexcept>  // for runtime_error
-#include <string.h>   // for strnlen
 #include <string>     // for basic_string, char_traits, operator==, string, operator<<
 #include <sys/time.h> // for timeval
 #include <time.h>     // for timespec
@@ -41,25 +36,6 @@ const int CHORD_META_COARSE_FREQ_UNSET = -1;
 // array that starts with CHORD_META_COARSE_FREQ_UNSET is not after it has been serialized.
 const int CHORD_META_COARSE_FREQ_UNUSED = -2;
 
-// Maximum number of dimensions for arrays
-const int CHORD_META_MAX_DIM = 10;
-static_assert(CHORD_META_MAX_DIM == int(kotekan::GenericNDArray::max_rank),
-              "CHORD_META_MAX_DIM must match GenericNDArray::max_rank");
-
-// Maximum length of array names and of dimension names.
-//
-// These names are stored in fixed-size char arrays that are NOT NUL-terminated:
-// a name that uses the full length fills its field completely. The fields are
-// NUL-padded, so shorter names do end in a NUL, but no code may rely on that.
-// Read them via get_name() and get_dimension_name(), which bound the length with
-// strnlen; never pass them to strlen, strcpy, printf("%s") or fmt, all of which
-// read until they find a NUL.
-//
-// The two limits are independent, even though they currently have the same
-// value.
-const int CHORD_META_MAX_NAME = 24;
-const int CHORD_META_MAX_DIMNAME = 24;
-
 // Maximum number of stream IDs in metadata array
 const int CHORD_META_MAX_STREAM_IDS = 128;
 
@@ -70,14 +46,6 @@ class chordMetadata : public metadataObject {
 public:
     chordMetadata();
     bool operator==(const chordMetadata& other) const;
-
-    /// Validates that this metadata's array structure (name, type, dimensions, strides) matches
-    /// the given frame descriptor, issuing a non-fatal error for any inconsistencies.
-    void check_frame_desc(const std::shared_ptr<const kotekan::GenericNDArray>& frame_desc) const;
-
-    /// Copies array structure information (name, type, dimensions, dimension names, extents,
-    /// strides) from the given frame descriptor into this metadata object.
-    void set_from_frame_desc(const std::shared_ptr<const kotekan::GenericNDArray>& frame_desc);
 
     /// copy object
     void deepCopy(std::shared_ptr<const metadataObject> other) override;
@@ -107,93 +75,6 @@ public:
             return *this;
         }
     } lock;
-
-    // TODO: Replace by NDArray
-    kotekan::DataType type;
-
-    int dims;
-    int dim[CHORD_META_MAX_DIM];
-    int64_t dim_scaling[CHORD_META_MAX_DIM];
-    // The stride counts elements, not bytes
-    int64_t stride[CHORD_META_MAX_DIM];
-    // The offset counts elements, not bytes
-    int64_t offset;
-
-    size_t sample_bytes() const {
-        // The number of bytes per sample is the number of bytes needed to store one array slice.
-        if (dims < 1)
-            FATAL_ERROR("sample_bytes: the array description is not set (dims={:d})", dims);
-        if (stride[0] < 0)
-            FATAL_ERROR("sample_bytes: stride[0] is not set (stride[0]={:d})", stride[0]);
-        return type_total_bytes(type) * stride[0];
-    }
-
-    std::string get_dimension_name(size_t i) const {
-        if (i >= size_t(CHORD_META_MAX_DIM))
-            FATAL_ERROR("get_dimension_name: dimension {:d} is out of range [0, {:d})", i,
-                        CHORD_META_MAX_DIM);
-        return std::string(dim_name[i], strnlen(dim_name[i], CHORD_META_MAX_DIMNAME));
-    }
-
-    std::string get_type_string() const {
-        return type_to_string(type);
-    }
-
-    std::string get_dimensions_string() const {
-        std::ostringstream s;
-        for (int i = 0; i < this->dims; i++) {
-            if (i)
-                s << " x ";
-            s << get_dimension_name(i) << "(" << dim[i] << ")";
-        }
-        return s.str();
-    }
-
-    void set_array_dimension(int dim, std::ptrdiff_t size, const std::string& name,
-                             int64_t scaling) {
-        set_dimension_name(dim, name); // checks the range of `dim` before we index anything
-        if (size < 0 || size > std::numeric_limits<int>::max())
-            FATAL_ERROR("set_array_dimension: extent {:d} of dimension {:d} ({:s}) is out of "
-                        "range [0, {:d}]",
-                        size, dim, name, std::numeric_limits<int>::max());
-        this->dim[dim] = int(size);
-        this->dim_scaling[dim] = scaling;
-    }
-
-    /// Sets the name of dimension @p dim, truncating it (with a warning) to
-    /// CHORD_META_MAX_DIMNAME characters.
-    void set_dimension_name(int dim, const std::string& name) {
-        if (dim < 0 || dim >= CHORD_META_MAX_DIM)
-            FATAL_ERROR("set_dimension_name: dimension {:d} is out of range [0, {:d})", dim,
-                        CHORD_META_MAX_DIM);
-        set_string_field(this->dim_name[dim], name, "dimension name");
-    }
-
-    void set_strides_simple() {
-        // Compute the strides from the set dims assuming simple contiguous
-        // access.
-        assert(this->dims >= 0);
-        std::ptrdiff_t np = 1;
-        for (int d = this->dims - 1; d >= 0; --d) {
-            this->stride[d] = np;
-            assert(this->dim[d] >= 0);
-            np *= this->dim[d];
-        }
-    }
-
-    bool has_name() const {
-        return (strnlen(this->name, CHORD_META_MAX_NAME) > 0);
-    }
-
-    /// Sets the name of the array, truncating it (with a warning) to
-    /// CHORD_META_MAX_NAME characters.
-    void set_name(const std::string& name) {
-        set_string_field(this->name, name, "array name");
-    }
-
-    std::string get_name() const {
-        return std::string(name, strnlen(name, CHORD_META_MAX_NAME));
-    }
 
     // science metadata
     using beamCoord = jsonMetadata::beamCoord;
@@ -249,7 +130,8 @@ public:
     }
 
     // Time downsampling -- the number of FPGA samples spanned by one
-    // step along dimension 0, i.e. `dim_scaling[0]`.
+    // step along dimension 0, i.e. the dimension scaling of dimension 0
+    // in the buffer's frame descriptor.
     //
     // Dimension 0 is the buffer's slowest (outermost) axis, and for a
     // buffer that carries time it is a time axis. Together with
@@ -259,7 +141,7 @@ public:
     //     fpga_seq_num(i) = fpga_seq_num + i * time_downsampling_fpga
     //
     // where `i` indexes dimension 0. A frame therefore spans
-    // `dim[0] * time_downsampling_fpga` FPGA samples. Ring buffer
+    // `extent(0) * time_downsampling_fpga` FPGA samples. Ring buffer
     // cursors also count dimension-0 elements, so the same expression
     // converts a cursor into an FPGA sequence number.
     //
@@ -273,7 +155,7 @@ public:
     // FRB2 beams). `time_downsampling_fpga` always refers to the
     // *outer* axis and hence includes the inner axis' factor; it is
     // not the spacing of individual time samples. The spacing of
-    // individual samples is `dim_scaling` of the innermost time axis,
+    // individual samples is the dimension scaling of the innermost time axis,
     // and the two are equal only when the time axis is not split.
     void set_time_downsampling_fpga(const int64_t time_downsampling_fpga) {
         std::lock_guard<std::mutex> lock(this->lock);
@@ -581,32 +463,6 @@ public:
     }
 
 private:
-    /// The name of the array, e.g. "E", "J", "I". NUL-padded but not
-    /// NUL-terminated when the name uses all CHORD_META_MAX_NAME characters, so
-    /// it is private: read and write it through has_name(), get_name() and
-    /// set_name(), which bound the length correctly.
-    char name[CHORD_META_MAX_NAME];
-
-    /// The names of the dimensions, e.g. "F", "T", "D". NUL-padded but not
-    /// NUL-terminated when a name uses all CHORD_META_MAX_DIMNAME characters, so
-    /// these are private: read and write them through get_dimension_name(),
-    /// set_dimension_name() and set_array_dimension().
-    char dim_name[CHORD_META_MAX_DIM][CHORD_META_MAX_DIMNAME];
-
-    /// Copies @p str into a fixed-size name field of @p field_size characters,
-    /// padding it with NULs and truncating (with a warning naming @p what) if it
-    /// does not fit. A name that fills the field leaves it without a terminating
-    /// NUL; see CHORD_META_MAX_NAME and CHORD_META_MAX_DIMNAME.
-    void set_string_field(char* field, std::size_t field_size, const std::string& str,
-                          const char* what);
-
-    /// Takes the field size from the field itself; the `name` and `dim_name`
-    /// fields have separate size limits.
-    template<std::size_t field_size>
-    void set_string_field(char (&field)[field_size], const std::string& str, const char* what) {
-        set_string_field(field, field_size, str, what);
-    }
-
     jsonMetadata::metadata metadata;
 
     // these are not thread safe

@@ -432,15 +432,6 @@ void TransposeBasebandArray::main_thread() {
         auto out_meta = get_chord_metadata(out_buf, out_frame_id);
 
         // Set the metadata of the output buffer
-        out_meta->type = kotekan::int4x2_swapped_withoffset;
-        out_meta->dims = 4;
-        out_meta->set_name("E");
-        out_meta->set_array_dimension(0, timesamples_per_frame, "T", 1);
-        out_meta->set_array_dimension(1, num_local_freq, "F", 1);
-        out_meta->set_array_dimension(2, 2, "P", 1);
-        out_meta->set_array_dimension(3, NUM_ELEMENTS / 2, "D", 1);
-
-        out_meta->set_strides_simple();
         out_meta->set_coarse_freq(in_meta->get_coarse_freq());
         out_meta->set_freq_upchan_factor(in_meta->get_freq_upchan_factor());
 

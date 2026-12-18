@@ -102,9 +102,6 @@ void parseReorderDefault::main_thread() {
 
         chordmeta->set_frame_counter(0); // these do not actually change with time
 
-        chordmeta->set_from_frame_desc(_out_buf->get_frame_desc<kotekan::GenericNDArray>());
-        chordmeta->check_frame_desc(_out_buf->get_frame_desc<kotekan::GenericNDArray>());
-
         _out_buf->mark_frame_full(unique_name, frame_id);
 
         abs_frame_id += 1;

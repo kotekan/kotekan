@@ -4,7 +4,7 @@
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, CHORD_META_MAX_DIM, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHOR...
 #include "kotekanLogging.hpp"  // for FATAL_ERROR, DEBUG, INFO
 #include "metadata.hpp"        // for metadataObject
 #include "visUtil.hpp"         // for frameID, modulo
@@ -196,8 +196,6 @@ std::shared_ptr<chordMetadata> testRFIS012Gen::get_new_metadata(frameID frame_id
 }
 
 void testRFIS012Gen::set_metadata(const std::shared_ptr<chordMetadata>& meta, uint64_t seq_num) {
-    meta->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
-
     meta->set_fpga_seq_num(seq_num);
     meta->set_time_downsampling_fpga(downsampling_factor);
 
@@ -243,7 +241,6 @@ void testRFIS012Gen::main_thread() {
         set_metadata(meta, seq_num);
 
         // check frame descriptors match metadata
-        meta->check_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Access Strides into s012
         int64_t ds = num_elements;

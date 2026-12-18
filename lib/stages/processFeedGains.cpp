@@ -248,8 +248,6 @@ void processFeedGains::main_thread() {
         // Set metadata from the frame desc, and other metadata
         out_buf->allocate_new_metadata_object(out_buf_frame_id);
         auto meta = get_chord_metadata(out_buf, out_buf_frame_id);
-        meta->set_from_frame_desc(out_frame_desc);
-        meta->set_name("W");
         // This frame begins where the consumer's data begin, `fpga_seq_num_offset` after the
         // first mask frame, plus `k` lifetimes
         meta->set_fpga_seq_num(mask_fpga_seq_num - num_skipped_masks * mask_lifetime
@@ -259,8 +257,6 @@ void processFeedGains::main_thread() {
         meta->set_freq_upchan_factor(freq_upchan_factor);
         meta->set_freq_upchan_index(freq_upchan_index);
         meta->set_coarse_freq(coarse_freq);
-        // Verify that frame desc and metadata match
-        meta->check_frame_desc(out_frame_desc);
 
         // copy from permanent buffer to output buffer
         // NB: this needs to happen every time, since the mask and gain buffers

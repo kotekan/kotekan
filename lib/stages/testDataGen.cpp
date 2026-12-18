@@ -44,6 +44,38 @@ using kotekan::restServer;
 
 REGISTER_KOTEKAN_STAGE(testDataGen);
 
+namespace {
+
+/// The element type of the data that a testDataGen `type` generates
+kotekan::DataType generated_value_type(const std::string& type) {
+    if (type == "const" || type == "random_signed" || type == "square")
+        return kotekan::int4x2;
+    if (type == "const_offset" || type == "random_signed_offset")
+        return kotekan::int4x2_swapped_withoffset;
+    if (type == "const8" || type == "random8")
+        return kotekan::int8;
+    if (type == "constu8" || type == "ramp" || type == "onehot")
+        return kotekan::uint8;
+    if (type == "const1x8" || type == "random1x8" || type == "tpluse" || type == "tpluseplusf"
+        || type == "tpluseplusfprime")
+        return kotekan::uint1x8;
+    if (type == "const16")
+        return kotekan::int16;
+    if (type == "const32" || type == "random32")
+        return kotekan::int32;
+    if (type == "constf16")
+        return kotekan::float16;
+    if (type == "constu64" || type == "randomu64")
+        return kotekan::uint64;
+    if (type == "const64" || type == "random64")
+        return kotekan::int64;
+    if (type == "random")
+        return kotekan::uint4x2;
+    throw std::runtime_error("unexpected type: " + type);
+}
+
+} // namespace
+
 testDataGen::testDataGen(Config& config, const std::string& unique_name,
                          bufferContainer& buffer_container) :
     Stage(config, unique_name, buffer_container, std::bind(&testDataGen::main_thread, this)) {
@@ -121,6 +153,11 @@ testDataGen::testDataGen(Config& config, const std::string& unique_name,
         throw std::invalid_argument("testDataGen: 'array_shape' and 'dim_scaling' config "
                                     "settings must be the same length!");
     }
+    const std::vector<std::ptrdiff_t> extents(_array_shape.begin(), _array_shape.end());
+    const std::vector<kotekan::Symbol> dimnames(_dim_name.begin(), _dim_name.end());
+    const std::vector<std::ptrdiff_t> dimscalings(_dim_scaling.begin(), _dim_scaling.end());
+    buf->ensure_frame_desc(kotekan::GenericNDArray::describe(generated_value_type(type), _name,
+                                                             extents, dimnames, dimscalings));
 
     samples_per_data_set = config.get_default<int>(unique_name, "samples_per_data_set", 32768);
     stream_id.id = config.get_default<uint64_t>(unique_name, "stream_id", 0);
@@ -239,11 +276,6 @@ void testDataGen::main_thread() {
         gettimeofday(&now, nullptr);
         chordmeta->set_first_packet_recv_time(now);
 
-        chordmeta->set_name(_name);
-        chordmeta->dims = (int)_array_shape.size();
-        for (int d = 0; d < chordmeta->dims; ++d)
-            chordmeta->set_array_dimension(d, _array_shape[d], _dim_name[d], _dim_scaling[d]);
-        chordmeta->set_strides_simple();
         // frame_desc is set only after "type" has been decoded below
 
         // Set frequency channel metadata
@@ -276,101 +308,49 @@ void testDataGen::main_thread() {
         if (type == "const") {
             n_to_set /= sizeof(int8_t);
             frame8 = (int8_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::int4x2;
         } else if (type == "const_offset") {
             n_to_set /= sizeof(int8_t);
             frame8 = (int8_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::int4x2_swapped_withoffset;
         } else if (type == "const8" || type == "random8") {
             n_to_set /= sizeof(int8_t);
             frame8 = (int8_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::int8;
         } else if (type == "constu8") {
             n_to_set /= sizeof(uint8_t);
             frameu8 = (uint8_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::uint8;
         } else if (type == "const1x8") {
             n_to_set /= sizeof(int8_t);
             frame8 = (int8_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::uint1x8;
         } else if (type == "const16") {
             n_to_set /= sizeof(int16_t);
             frame16 = (int16_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::int16;
         } else if (type == "const32" || type == "random32") {
             n_to_set /= sizeof(int32_t);
             frame32 = (int32_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::int32;
 #if KOTEKAN_FLOAT16
         } else if (type == "constf16") {
             n_to_set /= sizeof(float16_t);
             framef16 = (float16_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::float16;
 #endif
         } else if (type == "constu64" || type == "randomu64") {
             n_to_set /= sizeof(uint64_t);
             frameu64 = (uint64_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::uint64;
         } else if (type == "const64" || type == "random64") {
             n_to_set /= sizeof(int64_t);
             frame64 = (int64_t*)frame;
-            if (chordmeta)
-                chordmeta->type = kotekan::int64;
         } else if (type == "random") {
-            if (chordmeta)
-                chordmeta->type = kotekan::uint4x2;
         } else if (type == "random_signed") {
-            if (chordmeta)
-                chordmeta->type = kotekan::int4x2;
         } else if (type == "random_signed_offset") {
-            if (chordmeta)
-                chordmeta->type = kotekan::int4x2_swapped_withoffset;
         } else if (type == "random1x8") {
-            if (chordmeta)
-                chordmeta->type = kotekan::uint1x8;
         } else if (type == "ramp") {
-            if (chordmeta)
-                chordmeta->type = kotekan::uint8;
         } else if (type == "tpluse") {
-            if (chordmeta)
-                chordmeta->type = kotekan::uint1x8;
         } else if (type == "tpluseplusf") {
-            if (chordmeta)
-                chordmeta->type = kotekan::uint1x8;
         } else if (type == "tpluseplusfprime") {
-            if (chordmeta)
-                chordmeta->type = kotekan::uint1x8;
         } else if (type == "square") {
-            if (chordmeta)
-                chordmeta->type = kotekan::int4x2;
         } else if (type == "onehot") {
-            if (chordmeta)
-                chordmeta->type = kotekan::uint8;
         } else {
             ERROR("unexpected type: {:s}", type);
             throw std::runtime_error("unexpected type: " + type);
         }
-
-        // this needs the decoded type
-        // could be moved into constructor, but need the bit of code above
-        /* new style array description */
-        const std::vector<std::ptrdiff_t> extents(_array_shape.begin(), _array_shape.end());
-        const std::vector<kotekan::Symbol> dimnames(_dim_name.begin(), _dim_name.end());
-        const std::vector<std::ptrdiff_t> dimscalings(_dim_scaling.begin(), _dim_scaling.end());
-
-        buf->ensure_frame_desc(kotekan::GenericNDArray::describe(chordmeta->type, _name, extents,
-                                                                 dimnames, dimscalings));
-        /* test that things are consistent */
-        chordmeta->check_frame_desc(buf->get_frame_desc<kotekan::GenericNDArray>());
 
         if (type == "onehot") {
             int val = value;

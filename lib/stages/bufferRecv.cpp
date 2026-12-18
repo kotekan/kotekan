@@ -1,13 +1,11 @@
 #include "bufferRecv.hpp"
 
 #include "Config.hpp"            // for Config
-#include "NDArray.hpp"           // for GenericNDArray, Config
+#include "FrameDesc.hpp"         // for FrameDesc
 #include "PipelineGraph.hpp"     // for PipelineGraph, GraphNode
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
-#include "Symbol.hpp"            // for Symbol
 #include "buffer.hpp"            // for Buffer, buffer_free, buffer_malloc
 #include "bufferContainer.hpp"   // for bufferContainer
-#include "chordMetadata.hpp"     // for chordMetadata
 #include "configTracker.hpp"     // for ConfigTracker
 #include "metadata.hpp"          // for metadataObject, metadataPool
 #include "prometheusMetrics.hpp" // for Gauge, Metrics, Counter, MetricFamily
@@ -24,12 +22,11 @@
 #include <errno.h>         // for errno
 #include <event2/thread.h> // for evthread_use_pthreads
 #include <functional>      // for bind, ref, function, placeholders
-#include <memory>          // for shared_ptr, __shared_ptr_access, dynamic_pointer_cast
+#include <memory>          // for shared_ptr, __shared_ptr_access
 #include <netinet/in.h>    // for sockaddr_in, in_addr
 #include <pthread.h>       // for pthread_setaffinity_np, pthread_setname_np
 #include <queue>           // for queue
 #include <sched.h>         // for cpu_set_t, CPU_SET, CPU_ZERO
-#include <stddef.h>        // for ptrdiff_t
 #include <stdexcept>       // for runtime_error
 #include <stdlib.h>        // for free, malloc
 #include <string>          // for basic_string, allocator, string, operator<, char_traits
@@ -113,12 +110,11 @@ bufferRecv::bufferRecv(Config& config, const std::string& unique_name,
     buf = get_buffer("buf");
     buf->register_producer(unique_name);
 
-    // A frame descriptor, declared in config or received with use_frame_desc, and the shape in
-    // chordMetadata all describe a full frame, so they would mislabel or refuse a short one.
-    if (allow_short_frames
-        && (use_frame_desc || buf->get_frame_desc() || metadata_is_chord(buf, 0)))
-        FATAL_ERROR("allow_short_frames cannot be used with use_frame_desc, chordMetadata, or a "
-                    "buffer with a frame descriptor");
+    // A frame descriptor, declared in config or received with use_frame_desc, describes a full
+    // frame, so it would mislabel or refuse a short one.
+    if (allow_short_frames && (use_frame_desc || buf->get_frame_desc()))
+        FATAL_ERROR("allow_short_frames cannot be used with use_frame_desc or a buffer with a "
+                    "frame descriptor");
 }
 
 bufferRecv::~bufferRecv() {}
@@ -731,31 +727,6 @@ void connInstance::internal_read_callback() {
                 std::shared_ptr<metadataObject> metadata = buf->get_metadata(frame_id);
                 if (metadata)
                     metadata->set_from_bytes((char*)metadata_space, buf_frame_header.metadata_size);
-
-                // Reconstruct a descriptor from the received chordMetadata on every
-                // frame, complementing the once-per-connection wire descriptor read
-                // when use_frame_desc is set (which also covers metadata types, like
-                // N2, that carry no structural fields).
-                auto chord = std::dynamic_pointer_cast<chordMetadata>(metadata);
-                if (chord) {
-                    /* new style array description */
-                    std::vector<std::ptrdiff_t> dimensions(chord->dim, chord->dim + chord->dims);
-                    std::vector<kotekan::Symbol> dimnames(chord->dims);
-                    for (size_t d = 0; d < dimnames.size(); ++d) {
-                        dimnames.at(d) = chord->get_dimension_name(d);
-                    }
-                    std::vector<std::ptrdiff_t> dimscalings(chord->dim_scaling,
-                                                            chord->dim_scaling + chord->dims);
-
-                    // The frame descriptor is discovered from the received frame,
-                    // so ensure_frame_desc: attach it when the receive buffer is
-                    // undeclared (e.g. `standard`), or validate the received shape
-                    // against the buffer's declared descriptor when it has one.
-                    buf->ensure_frame_desc(kotekan::GenericNDArray::describe(
-                        chord->type, chord->get_name(), dimensions, dimnames, dimscalings));
-                    /* test that things are consistent */
-                    chord->check_frame_desc(buf->get_frame_desc<kotekan::GenericNDArray>());
-                }
 
                 buf->mark_frame_full(producer_name, frame_id);
 

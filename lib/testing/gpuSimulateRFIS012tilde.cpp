@@ -7,7 +7,7 @@
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata
 #include "kotekanLogging.hpp"  // for FATAL_ERROR, INFO
 #include "metadata.hpp"        // for metadataObject
 
@@ -131,7 +131,6 @@ void gpuSimulateRFIS012tilde::main_thread() {
 
         // The mask frame must describe the array this stage requires. This is what catches a
         // producer whose `dim_scaling[0]` disagrees with `bf_mask_lifetime_in_samples`.
-        meta_bf_mask->check_frame_desc(in_bf_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // The getters below throw when the metadata item is absent, so look for it first.
         if (!meta_in->has_fpga_seq_num() || !meta_in->has_time_downsampling_fpga()) {
@@ -198,13 +197,6 @@ void gpuSimulateRFIS012tilde::main_thread() {
 
         // Start with a copy
         meta_out->deepCopy(meta_in);
-
-        meta_out->set_from_frame_desc(
-            out_rfi_s012tilde_buf->get_frame_desc<kotekan::GenericNDArray>());
-
-        // test that things are consistent
-        meta_out->check_frame_desc(
-            out_rfi_s012tilde_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Set non-NDArray things.
         meta_out->set_fpga_seq_num(meta_in->get_fpga_seq_num());

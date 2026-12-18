@@ -306,7 +306,6 @@ void bufferBadInputs::main_thread() {
         // Set metadata and release
         out_buf->allocate_new_metadata_object(frame_id);
         const std::shared_ptr<chordMetadata> meta = get_chord_metadata(out_buf, frame_id);
-        meta->set_from_frame_desc(frame_desc);
         // Each frame is one bad feed mask sample, and each sample is valid for
         // `bf_mask_lifetime_in_samples` FPGA samples.
         meta->set_fpga_seq_num(fpga_seq_num);

@@ -209,43 +209,12 @@ public:
         return metadata;
     }
 
-    // Check that the metadata published for this buffer describes the array we are about to
-    // index. A mismatch is not an internal invariant but a disagreement between two stages;
-    // in a release build it would silently make the kernel read the buffer with the wrong
-    // layout, so these checks must not be compiled out.
+    // Check that the producer published metadata for this buffer. The array layout needs no
+    // check here: every command that uses the buffer recorded its layout on the device, where
+    // they had to agree (see gpuDeviceInterface::ensure_gpu_memory_desc).
     void check_metadata() const {
-        const std::shared_ptr<const chordMetadata> metadata = get_metadata();
-        if (!metadata)
+        if (!get_metadata())
             FATAL_ERROR("buffer name: {:s} has no CHORD metadata", buffer_name);
-        if (!(metadata->get_name() == ndarray.quantity_name()))
-            FATAL_ERROR("buffer name: {:s}, metadata name: {:s}, quantity_name: {:s}", buffer_name,
-                        metadata->get_name(), ndarray.quantity_name());
-        if (!(metadata->type == ndarray.value_datatype))
-            FATAL_ERROR("buffer name: {:s}, metadata type: {:s}, ndarray type: {:s}", buffer_name,
-                        kotekan::type_to_string(metadata->type),
-                        kotekan::type_to_string(ndarray.value_datatype));
-        if (!(metadata->dims == int(ndarray.rank)))
-            FATAL_ERROR("buffer name: {:s}, metadata rank: {:d}, ndarray rank: {:d}", buffer_name,
-                        metadata->dims, int(ndarray.rank));
-        for (std::size_t d = 0; d < ndarray.rank; ++d) {
-            if (!(metadata->get_dimension_name(d) == ndarray.dimname(d)))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata dimension name: {:s}, "
-                            "ndarray dimname: {:s}",
-                            buffer_name, d, metadata->get_dimension_name(d),
-                            std::string(ndarray.dimname(d)));
-            if (!(metadata->dim_scaling[d] == ndarray.dimscaling(d)))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata dim_scaling: {:d}, "
-                            "ndarray dimscaling: {:d}",
-                            buffer_name, d, metadata->dim_scaling[d], ndarray.dimscaling(d));
-            if (!(metadata->dim[d] == int(ndarray.extent(d))))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata extent: {:d}, ndarray "
-                            "extent: {:d}",
-                            buffer_name, d, metadata->dim[d], int(ndarray.extent(d)));
-            if (!(metadata->stride[d] == ndarray.stride(d)))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata stride: {:d}, ndarray "
-                            "stride: {:d}",
-                            buffer_name, d, metadata->stride[d], ndarray.stride(d));
-        }
     }
 
     void set_metadata(const std::shared_ptr<const chordMetadata>& other_metadata) const {
@@ -254,14 +223,6 @@ public:
                 buffer_name_device, get_instance_num(), other_metadata->parent_pool);
         const std::shared_ptr<chordMetadata> metadata = get_chord_metadata(mc);
         metadata->deepCopy(other_metadata);
-        metadata->set_name(ndarray.quantity_name());
-        metadata->type = ndarray.value_datatype;
-        metadata->dims = ndarray.rank;
-        for (std::size_t d = 0; d < ndarray.rank; ++d) {
-            metadata->set_array_dimension(d, ndarray.extent(d), std::string(ndarray.dimname(d)),
-                                          ndarray.dimscaling(d));
-            metadata->stride[d] = ndarray.stride(d);
-        }
     }
 
     // Poison

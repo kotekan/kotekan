@@ -83,8 +83,6 @@ void testDataGenFewHot::main_thread() {
         gettimeofday(&now, nullptr);
         chordmeta->set_first_packet_recv_time(now);
 
-        chordmeta->set_from_frame_desc(buf->get_frame_desc<kotekan::GenericNDArray>());
-
         std::vector<int> coarse_freq(num_freq);
         std::vector<int> freq_upchan_factor(num_freq);
         std::vector<int> freq_upchan_index(num_freq);

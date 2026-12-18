@@ -2,6 +2,7 @@
 #define GPU_DEVICE_INTERFACE_H
 
 #include "Config.hpp"         // for Config
+#include "FrameDesc.hpp"      // for FrameDesc
 #include "kotekanLogging.hpp" // for kotekanLogging
 #include "metadata.hpp"       // for metadataObject, metadataPool
 #include "restServer.hpp"     // for connectionInstance
@@ -34,8 +35,6 @@ struct gpuMemoryInfo {
     size_t len;
     /// Number of elements: an array's buffer depth, 1 for a single region.
     size_t depth;
-    /// Metadata attached to the first element that has any, or null.
-    std::shared_ptr<metadataObject> metadata;
 };
 
 /**
@@ -45,8 +44,9 @@ struct gpuMemoryInfo {
  *
  * @par REST Endpoints
  * @endpoint /gpu_memory/gpu_\<gpu_id\> ``[GET]`` Lists the named GPU memory regions on this
- *           device: size in bytes, depth, view source, and the metadata (e.g. array name,
- *           type and shape) attached to each array element, or null where none is attached.
+ *           device: size in bytes, depth, view source, the frame descriptor (array name, type
+ *           and shape) or null, and the metadata attached to each array element, or null where
+ *           none is attached.
  *
  * @author Keith Vanderlinde
  */
@@ -157,10 +157,24 @@ public:
      * while the pipeline is still starting.
      *
      * @param name  The region name as given to get_gpu_memory or _array.
-     * @return Its size, depth and metadata (a same-size view reports its
-     *         source's metadata), or nullopt when no region of that name exists.
+     * @return Its size and depth, or nullopt when no region of that name exists.
      */
     std::optional<gpuMemoryInfo> get_gpu_memory_info(const std::string& name);
+
+    /**
+     * @brief Record the layout of one element of the named region.
+     *
+     * Every command that registers a descriptor for a region must agree with the
+     * others, as for @c GenericBuffer::ensure_frame_desc: an unset label is filled
+     * in, and any other difference is fatal. Commands call this from their
+     * constructors (see gpuCommand::register_gpu_buffer_user), so a disagreement
+     * between two commands is refused at construction.
+     */
+    void ensure_gpu_memory_desc(const std::string& name,
+                                std::shared_ptr<const kotekan::FrameDesc> desc);
+
+    /// The layout recorded for the named region, or null if no command recorded one.
+    std::shared_ptr<const kotekan::FrameDesc> get_gpu_memory_desc(const std::string& name);
 
     /**
      * @brief Allocates a new metadata object (from the given pool)
@@ -281,6 +295,9 @@ private:
     void check_memory_claim(const std::string& name);
 
     std::map<std::string, gpuMemoryBlock> gpu_memory;
+
+    /// The layout of one element of each named region; see ensure_gpu_memory_desc.
+    std::map<std::string, std::shared_ptr<const kotekan::FrameDesc>> gpu_memory_desc;
 
     // Mutex to protect gpu_memory variable
     std::recursive_mutex gpu_memory_mutex;

@@ -61,10 +61,10 @@ def test_incorrect_frame_timing_is_rejected(product, field):
 
 def raw_frame(sequence=557056, downsampling=4, payload=b"abcd"):
     # layout of the chordMetadata.cpp serializer, with the complete metadata tail
-    metadata = bytearray(148888)
-    struct.pack_into("<7i", metadata, 0, 10, 24, 24, 12288, 128, 8, 17)
-    struct.pack_into("<q", metadata, 32, sequence)
-    struct.pack_into("<q", metadata, 40, downsampling)
+    metadata = bytearray(148400)
+    struct.pack_into("<4i", metadata, 0, 12288, 128, 8, 17)
+    struct.pack_into("<q", metadata, 24, sequence)
+    struct.pack_into("<q", metadata, 32, downsampling)
     return struct.pack("<I", len(metadata)) + metadata + payload
 
 
@@ -86,7 +86,7 @@ def test_reads_full_width_sequence(tmp_path):
     assert frame.time_downsampling_fpga == 32768
 
 
-@pytest.mark.parametrize("field", range(6))
+@pytest.mark.parametrize("field", range(3))
 def test_incompatible_metadata_limits_are_rejected(tmp_path, field):
     data = bytearray(raw_frame())
     struct.pack_into("<i", data, 4 + 4 * field, -1)
@@ -96,9 +96,9 @@ def test_incompatible_metadata_limits_are_rejected(tmp_path, field):
         verifier.read_raw_frames(str(path), 4)
 
 
-@pytest.mark.parametrize("size", [28, 44, 148887, 148889])
+@pytest.mark.parametrize("size", [20, 36, 148399, 148401])
 def test_incompatible_metadata_size_is_rejected(tmp_path, size):
-    prefix = raw_frame()[4:48]
+    prefix = raw_frame()[4:44]
     metadata = (prefix + bytes(size))[:size]
     path = tmp_path / "voltage_0000000.raw"
     path.write_bytes(struct.pack("<I", size) + metadata + b"abcd")
@@ -110,7 +110,7 @@ def test_incompatible_metadata_size_is_rejected(tmp_path, size):
     "data",
     [
         b"x",
-        struct.pack("<I", 148888),
+        struct.pack("<I", 148400),
         raw_frame()[:-10],
         raw_frame()[:-1],
         raw_frame(-1),

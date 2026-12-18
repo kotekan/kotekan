@@ -188,7 +188,6 @@ public:
                 buffer->allocate_new_metadata_object(frame_id);
                 const auto& meta = get_chord_metadata(buffer->get_metadata(frame_id));
                 meta->set_fpga_seq_num(frame_index * num_times);
-                meta->set_from_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
                 meta->set_time_downsampling_fpga(1);
 
                 // Set frequency information
@@ -275,7 +274,6 @@ public:
                 buffer->allocate_new_metadata_object(frame_id);
                 const auto& meta = get_chord_metadata(buffer->get_metadata(frame_id));
                 meta->set_fpga_seq_num(frame_index * num_times);
-                meta->set_from_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
                 meta->set_time_downsampling_fpga(1);
                 const auto first = frequency_channels.begin() + frequencies_per_link_group * group;
                 meta->set_coarse_freq(std::vector<int>(first, first + frequencies_per_link_group));

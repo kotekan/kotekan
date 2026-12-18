@@ -6,7 +6,7 @@
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHOR...
 #include "div.hpp"             // for div_ceil, num_triangle_blocks
 #include "kotekanLogging.hpp"  // for FATAL_ERROR, INFO, DEBUG
 #include "metadata.hpp"        // for metadataObject
@@ -253,25 +253,7 @@ void gpuSimulateN2kCorr::main_thread() {
         // Start out with a copy
         meta_out->deepCopy(meta_in);
 
-        // Assign changes
-        meta_out->set_name("n2k_correlation");
-        meta_out->type = kotekan::int32;
-        meta_out->dims = 6;
-        assert(meta_out->dims <= CHORD_META_MAX_DIM);
-        meta_out->set_array_dimension(
-            0, nt_outer, "Tc", meta_in->get_time_downsampling_fpga() * _sub_integration_ntime);
-        meta_out->set_array_dimension(1, _num_local_freq, "F", 1);
-        meta_out->set_array_dimension(2, num_triangle_blocks(_num_elements, _corr_blocksize),
-                                      "DPhi", 16);
-        meta_out->set_array_dimension(3, 16, "DPlo1", 1);
-        meta_out->set_array_dimension(4, 16, "DPlo2", 1);
-        meta_out->set_array_dimension(5, 2, "C", 1);
-        meta_out->set_strides_simple();
-
-        // frame_desc set in constructor
-        /* test that things are consistent */
-        meta_out->check_frame_desc(output_buf->get_frame_desc<kotekan::GenericNDArray>());
-
+        // The frame descriptor is set in the constructor
         meta_out->set_fpga_seq_num(meta_in->get_fpga_seq_num());
         meta_out->set_time_downsampling_fpga(meta_in->get_time_downsampling_fpga()
                                              * _sub_integration_ntime);

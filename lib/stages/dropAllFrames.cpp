@@ -1,14 +1,13 @@
 #include "dropAllFrames.hpp"
 
-#include "Config.hpp"          // for Config
-#include "DataType.hpp"        // for DataType
-#include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
-#include "buffer.hpp"          // for Buffer
-#include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, CHORD_META_MAX_DIM, CHO...
-#include "kotekanLogging.hpp"  // for FATAL_ERROR, DEBUG, INFO
-#include "metadata.hpp"        // for metadataObject
-#include "visUtil.hpp"         // for frameID, modulo
+#include "Config.hpp"              // for Config
+#include "DataType.hpp"            // for DataType
+#include "StageFactory.hpp"        // for REGISTER_KOTEKAN_STAGE
+#include "buffer.hpp"              // for Buffer
+#include "bufferContainer.hpp"     // for bufferContainer
+#include "kotekanLogging.hpp"      // for FATAL_ERROR, DEBUG, INFO
+#include "metadata.hpp"            // for metadataObject
+#include "visUtil.hpp"             // for frameID, modulo
 #include "waitingForMaxFrames.hpp" // for waiting_for_max_frames
 
 #include "fmt.hpp" // for compile_string_to_view

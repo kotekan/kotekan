@@ -286,7 +286,6 @@ public:
                 FATAL_ERROR("Frame {}: the power has {} FPGA samples per bin, expected {}, or not "
                             "the frequencies of the beams",
                             frame, power_meta->get_time_downsampling_fpga(), num_times_per_output);
-            power_meta->check_frame_desc(power_buffer->get_frame_desc<kotekan::GenericNDArray>());
 
             cpu_bb_power(want.data(), J, mask, num_beams, num_frequencies, num_times,
                          num_times_per_output, num_rows, 0);

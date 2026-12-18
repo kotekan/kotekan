@@ -6,7 +6,6 @@
 #include "NDArray.hpp"            // for GenericNDArray
 #include "PipelineGraph.hpp"      // for PipelineGraph, GraphNode
 #include "Symbol.hpp"             // for Symbol
-#include "chordMetadata.hpp"      // for chordMetadata
 #include "gpuCommand.hpp"         // for gpuCommand, gpuCommandType
 #include "gpuDeviceInterface.hpp" // for gpuDeviceInterface
 #include "gpuEventContainer.hpp"  // for gpuEventContainer
@@ -485,14 +484,11 @@ void gpuProcess::add_graph_details(kotekan::PipelineGraph& graph) const {
             continue;
         node.add_line(buffer_name);
 
-        // The layout: from the descriptor a command registered for it (the
-        // NDArray wrappers do), else from the metadata on the memory itself,
-        // which hand-written kernels attach instead. Then its size, from the
-        // device, which knows whether it is one region or an array of them.
-        std::shared_ptr<const kotekan::FrameDesc> desc;
-        for (auto& command : commands)
-            if ((desc = command[0]->get_gpu_buffer_desc(buffer_name)))
-                break;
+        // The layout, from the descriptor the commands recorded on the device
+        // (the NDArray wrappers do). Then its size, from the device, which knows
+        // whether it is one region or an array of them.
+        const std::shared_ptr<const kotekan::FrameDesc> desc =
+            dev->get_gpu_memory_desc(buffer_name);
         const std::optional<gpuMemoryInfo> info = dev->get_gpu_memory_info(buffer_name);
         if (auto array = std::dynamic_pointer_cast<const kotekan::GenericNDArray>(desc)) {
             std::vector<std::string> dimnames;
@@ -500,17 +496,6 @@ void gpuProcess::add_graph_details(kotekan::PipelineGraph& graph) const {
                 dimnames.push_back(dimname ? dimname.get_string() : std::string());
             node.add_line(kotekan::array_layout_line(type_to_string(array->get_value_datatype()),
                                                      array->get_extents(), dimnames));
-        } else if (info) {
-            if (auto chord = std::dynamic_pointer_cast<chordMetadata>(info->metadata)) {
-                std::vector<std::ptrdiff_t> extents;
-                std::vector<std::string> dimnames;
-                for (int d = 0; d < chord->dims; d++) {
-                    extents.push_back(chord->dim[d]);
-                    dimnames.push_back(chord->get_dimension_name(d));
-                }
-                node.add_line(
-                    kotekan::array_layout_line(type_to_string(chord->type), extents, dimnames));
-            }
         }
         if (info) {
             if (info->depth > 1)
