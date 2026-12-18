@@ -238,7 +238,7 @@ std::string named_inputs() {
 BOOST_AUTO_TEST_CASE(metadata_names_round_trip) {
     GnssChanMetadata a, b;
     a.sample_seq = 123456789012;
-    a.freq_ids = {3, 19, 51, 307};
+    a.freq_ids = {3, 19, 51, 275};
     std::vector<char> w(a.get_serialized_size());
     a.serialize(w.data());
     BOOST_CHECK_EQUAL(w.size(), 12u);
@@ -247,12 +247,20 @@ BOOST_AUTO_TEST_CASE(metadata_names_round_trip) {
     BOOST_CHECK(b.freq_ids == a.freq_ids);
     // two combs, descending, or a freq_id out of range: sent unnamed
     for (const std::vector<int>& f : {std::vector<int>{3, 4}, std::vector<int>{19, 3},
-                                      std::vector<int>{3, 3 + 16 * 20}, std::vector<int>{2048}}) {
+                                      std::vector<int>{3, 3 + 16 * 18}, std::vector<int>{8192}}) {
         BOOST_CHECK(!gnss_chan_nameable(f));
         a.freq_ids = f;
         a.serialize(w.data());
         b.set_from_bytes(w.data(), w.size());
         BOOST_CHECK(b.freq_ids.empty());
+    }
+    // the highest CHORD freq_ids, as the L1 search taps carry them
+    for (const std::vector<int>& f : {std::vector<int>{8175, 8191}, std::vector<int>{5974, 6070}}) {
+        BOOST_CHECK(gnss_chan_nameable(f));
+        a.freq_ids = f;
+        a.serialize(w.data());
+        b.set_from_bytes(w.data(), w.size());
+        BOOST_CHECK(b.freq_ids == f);
     }
     // an old sender's word: unnamed
     std::fill(w.begin() + 8, w.end(), 0);

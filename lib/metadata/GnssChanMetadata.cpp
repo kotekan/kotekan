@@ -18,10 +18,10 @@ void GnssChanMetadata::deepCopy(std::shared_ptr<const metadataObject> other) {
 namespace {
 constexpr uint32_t NAMED = 1u << 31; ///< the word names the channels
 constexpr int COMB_STEP = 16;        ///< freq_id step between one comb's channels
-constexpr int MASK_BITS = 20;        ///< comb places the mask covers
-constexpr int FIRST_MAX = 1 << 11;   ///< freq_ids below this fit
+constexpr int MASK_BITS = 18;        ///< comb places the mask covers
+constexpr int FIRST_MAX = 1 << 13;   ///< freq_ids below this fit (CHORD: < 8192)
 
-/// The word naming @p f: bit 31 set, f[0] in bits 20-30, and bit k for f[0] + 16 k in f. 0 (the
+/// The word naming @p f: bit 31 set, f[0] in bits 18-30, and bit k for f[0] + 16 k in f. 0 (the
 /// channels are unnamed) when f does not fit.
 uint32_t name_word(const std::vector<int>& f) {
     if (f.empty() || f[0] < 0 || f[0] >= FIRST_MAX)

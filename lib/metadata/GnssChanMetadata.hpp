@@ -41,8 +41,8 @@ public:
     std::vector<int> freq_ids;
 };
 
-/// True if @p freq_ids fits the wire: ascending on one comb (freq_id mod 16), below 2048 and
-/// within 20 comb places of the first.
+/// True if @p freq_ids fits the wire: ascending on one comb (freq_id mod 16), below 8192 and
+/// within 18 comb places of the first.
 bool gnss_chan_nameable(const std::vector<int>& freq_ids);
 
 /// The GnssChanMetadata of a frame, or nullptr if it has none.
