@@ -371,7 +371,8 @@ upchan_n2_accumulate:
 {% for n in numa_halves %}
     accum_{{ n.id }}:
         kotekan_stage: N2Accumulate
-        cpu_affinity: [{{ n.subset_cpu }}]
+        # Not subset_cpu: the GNSS nodes run a GnssN2Project worker there (11, 29).
+        cpu_affinity: [{{ n.eigen_cpu }}]
         in_buf: host_upchan_n2_correlation_buffer{{ n.sfx }}
         in_counts_buf: host_upchan_n2_counts_buffer{{ n.sfx }}
         in_rficounts_buf: host_upchan_n2_RFImask_counts_buffer{{ n.sfx }}
