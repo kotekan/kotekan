@@ -13,6 +13,7 @@
 #include "bufferContainer.hpp"
 
 #include <string>
+#include <vector>
 
 /**
  * @class GnssChordDequantize
@@ -40,7 +41,12 @@
  * @conf samples_per_data_set  hops per frame
  * @conf conjugate     Bool (default true). False for a stream of second-Nyquist-zone channels.
  *
- * Both buffers carry GnssChanMetadata; each frame's sample_seq is copied to its output.
+ * @conf band_freq_ids Int list, optional. The feed's band over every comb: each frame names its
+ *                     channels (GnssChanMetadata::freq_ids), which must be in it.
+ * @conf max_chan      Int, with band_freq_ids: n_channels, the most channels one comb has.
+ *
+ * Both buffers carry GnssChanMetadata; each frame's sample_seq and channel names are copied to
+ * its output.
  */
 class GnssChordDequantize : public kotekan::Stage {
 public:
@@ -55,6 +61,7 @@ private:
     int _n_chan;
     int _n_hops;
     bool _conjugate;
+    std::vector<int> _band; ///< band_freq_ids, sorted; empty without
 };
 
 #endif // GNSS_CHORD_DEQUANTIZE_HPP

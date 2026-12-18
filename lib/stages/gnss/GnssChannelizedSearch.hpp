@@ -53,6 +53,11 @@
  * @conf channel_ids      Array<Int>. Global index of each local channel (a strided comb or a
  *                        contiguous run).
  * @conf n_channels       Int. Channels owned by this subband.
+ * @conf channel_ids_max  Int, optional. With it channel_ids lists the channels over every comb
+ *                        (n_channels of them) and a frame holds channel_ids_max columns, which
+ *                        its GnssChanMetadata::freq_ids names (-1 or unnamed: none). A snapshot
+ *                        uses the names of its first frame and restarts when they change; new
+ *                        names rebuild the replica bank.
  * @conf prns             Array<Int>. PRN in each slot.
  * @conf doppler_min/max/step  Double (default -6000/6000/500). Blind Doppler grid, Hz. A
  *                        top-level /clock_profile block overrides min/max.
@@ -174,10 +179,14 @@ private:
     int _fft_len;
     int _chan_offset;
     int _n_chan;
-    std::vector<int> _chan_ids; ///< global index per local channel
-    int _hops_per_record;       ///< hops per integration window
-    int _acquire_windows;       ///< windows accumulated per snapshot
-    int _hold_snapshots;        ///< keep a detection valid this many non-detecting snapshots
+    std::vector<int> _chan_ids; ///< global index per local channel (-1: none)
+    /// channel_ids_max given: _chan_ids is the current snapshot's column names, from the frames,
+    /// and _band_ids channel_ids (sorted)
+    bool _band_map = false;
+    std::vector<int> _band_ids;
+    int _hops_per_record; ///< hops per integration window
+    int _acquire_windows; ///< windows accumulated per snapshot
+    int _hold_snapshots;  ///< keep a detection valid this many non-detecting snapshots
     double _sample_rate;
     double _doppler_margin_hz;
     double _acquire_snr;

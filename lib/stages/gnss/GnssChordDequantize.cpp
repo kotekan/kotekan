@@ -6,6 +6,7 @@
 #include "kotekanLogging.hpp"
 #include "visUtil.hpp" // for frameID
 
+#include <algorithm> // for sort, binary_search
 #include <complex>
 #include <functional>
 
@@ -27,6 +28,15 @@ GnssChordDequantize::GnssChordDequantize(Config& config, const std::string& uniq
     _n_chan = config.get<int>(unique_name, "n_channels");
     _n_hops = config.get<int>(unique_name, "samples_per_data_set");
     _conjugate = config.get_default<bool>(unique_name, "conjugate", true);
+    // With band_freq_ids each frame names its channels (a node's tap on its comb), at most
+    // max_chan of them, padded to n_channels = max_chan.
+    if (config.exists(unique_name, "band_freq_ids")) {
+        _band = config.get<std::vector<int>>(unique_name, "band_freq_ids");
+        std::sort(_band.begin(), _band.end());
+        if (config.get<int>(unique_name, "max_chan") != _n_chan)
+            FATAL_ERROR("GnssChordDequantize[{:s}]: max_chan must be n_channels ({:d})",
+                        unique_name, _n_chan);
+    }
     // Only the single-element decode exists; refuse a config asking for another.
     if (config.get_default<int>(unique_name, "n_elements", 1) != 1
         || config.get_default<int>(unique_name, "element", 0) != 0) {
@@ -76,10 +86,21 @@ void GnssChordDequantize::main_thread() {
         }
 
         // The search anchors its code phases to the absolute sample index, so sample_seq must
-        // ride along.
+        // ride along, with the channels' names.
+        const GnssChanMetadata* in_md = get_gnss_chan_metadata(in_buf, in_id);
+        if (!_band.empty()) {
+            bool ok = (int)in_md->freq_ids.size() <= _n_chan;
+            for (int f : in_md->freq_ids)
+                ok = ok && (f < 0 || std::binary_search(_band.begin(), _band.end(), f));
+            if (!ok)
+                FATAL_ERROR("GnssChordDequantize[{:s}]: a frame names channels {} outside "
+                            "band_freq_ids or more than max_chan {:d}",
+                            unique_name, fmt::join(in_md->freq_ids, ","), _n_chan);
+        }
         out_buf->allocate_new_metadata_object(out_id);
-        get_gnss_chan_metadata(out_buf, out_id)->sample_seq =
-            get_gnss_chan_metadata(in_buf, in_id)->sample_seq;
+        GnssChanMetadata* out_md = get_gnss_chan_metadata(out_buf, out_id);
+        out_md->sample_seq = in_md->sample_seq;
+        out_md->freq_ids = in_md->freq_ids;
 
         in_buf->mark_frame_empty(unique_name, in_id++);
         out_buf->mark_frame_full(unique_name, out_id++);

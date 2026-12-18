@@ -12,6 +12,7 @@
 #include "NDArrayRingBuffer.hpp" // for NDArrayRingBuffer
 #include "cudaCommand.hpp"
 #include "cudaGnssBeamDumpKernel.hpp" // for BeamDumpLayout
+#include "gnssCombPlan.hpp"           // for CombWatch, ChainComb
 #include "gnssElemSteer.hpp"          // for gnss::ElemSteer
 #include "gnssProjSubspace.hpp"       // for gnss::ProjEntry
 
@@ -66,6 +67,14 @@
  * @conf  beam_local_channels   List of Int. Local frame channel of each selected channel.
  * @conf  beam_freq_ids         List of Int. Their global freq_ids, same order; checked against
  *                              the ring metadata's coarse frequencies on the first frame.
+ * @conf  beam_freq_ids_max     Int, optional. With it (and beam_local_channels_max, equal),
+ *                              both lists name freq_ids over the whole band, the same on every
+ *                              node: the channels are those of the first frame's coarse
+ *                              frequencies, in ascending freq_id, and a later frame with other
+ *                              ones is FATAL. The frame and the scratch are sized for this many;
+ *                              the header's n_chan gives the channels written, the rest of the
+ *                              frame is zero, and a comb with none writes the header alone. GET
+ *                              <unique_name>/comb serves the plan (gnss::comb_reply).
  * @conf  beam_ref_input        Int. The phase-reference input (a live, unflagged input).
  * @conf  beam_eig_iters        Int, default 4. Power iterations per frame per component.
  * @conf  beam_lane_owner       String, default "". The assembler whose lanes are the targets
@@ -124,6 +133,9 @@ public:
         bool warned_gate = false;
         uint64_t computed = 0; ///< frames with the eigen beam
         uint64_t skipped = 0;  ///< frames without
+        /// With beam_freq_ids_max, instance 0's plan, for GET <unique_name>/comb.
+        gnss::CombWatch watch;
+        gnss::ChainComb comb;
     };
 
 private:
@@ -139,6 +151,11 @@ private:
     void choose_targets(const std::map<int, double>& score, double now_s);
     /// Fill _tgt_stage (the target records and weights) for the frame starting at @p seq0.
     void build_targets(long long seq0);
+    /// The selected channels (local, freq_ids) and what depends on them: layout, header, targets.
+    void set_channels(const std::vector<std::int32_t>& local,
+                      const std::vector<std::int32_t>& freq_ids);
+    /// With beam_freq_ids_max: the channels from the first frame's @p coarse_freq.
+    void plan_comb(const std::vector<int>& coarse_freq, cudaStream_t stream);
 
     const int _buffer_depth;
     const int _num_times;
@@ -146,13 +163,21 @@ private:
     const int _num_local_freq;
     const std::string _voltage_name;
     const std::string _beam_name;
-    const std::vector<std::int32_t> _local_channels;
-    const std::vector<std::int32_t> _freq_ids;
+    /// beam_freq_ids_max given: the lists name the band's freq_ids, the comb's channels are
+    /// planned from the first frame, and the output and scratch hold _n_max channels.
+    const bool _band;
+    const std::vector<std::int32_t> _cfg_local, _cfg_freq_ids;
+    const int _n_max;
+    /// The selected channels: local channel and freq_id each (set_channels)
+    std::vector<std::int32_t> _local_channels;
+    std::vector<std::int32_t> _freq_ids;
     const int _ref_input;
     const int _eig_iters;
     const std::string _lane_owner;
     const int _n_targets;
-    const gnss_cuda::BeamDumpLayout _layout;
+    const gnss_cuda::BeamDumpLayout _layout_max; ///< the output frame, for _n_max channels
+    gnss_cuda::BeamDumpLayout _layout{};         ///< the frame's sections for the channels
+    gnss::CombWatch _watch;
     const std::string _eig_gate;
     const int _eig_resume_iters;
     std::shared_ptr<Shared> _eig;
@@ -174,6 +199,8 @@ private:
     bool _lane_conj = false;
     double _frame0_offset_s = 0.0; ///< config frame0_utc minus the telescope's epoch (0 = none)
     bool _time_ok = false;         ///< a record epoch exists (frame0_utc or the GPS time0)
+    std::vector<double> _elem_pos; ///< elem_positions_enu
+    double _elem_sign = 1.0;       ///< elem_steer_sign
     gnss::ElemSteer _geo;
     std::vector<int> _target_prn;   ///< [n_targets]; 0 = empty slot
     int _challenger_prn = 0;        ///< the outsider out-powering the weakest target

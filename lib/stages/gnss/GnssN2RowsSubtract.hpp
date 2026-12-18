@@ -10,6 +10,7 @@
 #include "Config.hpp"
 #include "Stage.hpp"
 #include "bufferContainer.hpp"
+#include "gnssCombPlan.hpp"      // for CombWatch, ChainComb
 #include "gnssGpuRows.hpp"       // for GpuRow
 #include "gnssN2ProjectMath.hpp" // for Layout
 #include "prometheusMetrics.hpp"
@@ -18,6 +19,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -54,10 +56,14 @@
  *
  * @conf live_buf, basis_buf, rows_tiles_buf, rows_ctl_buf, out_buf  String. Buffers.
  * @conf rows_path       String. The config path of the half's gnss_rows (its n2dual block).
- * @conf row_freq_ids    List of int lists. Per row of gnss_rows, its channels' freq_ids.
+ * @conf row_freq_ids    List of int lists. Per row of gnss_rows, its channels' freq_ids. Not
+ *                       read with rows given by their bands (gnssGpuRows.hpp): their channels
+ *                       come from the first tiles frame's coarse_freq, a later frame with other
+ *                       ones is FATAL, and GET <unique_name>/comb serves the plan.
  * @conf stations        Int list. GnssN2Project's stations (ascending).
  * @conf num_elements    Int. Correlator inputs (128).
- * @conf num_local_freq  Int. Live slots per frame (GnssN2Project's, gpu mode).
+ * @conf num_local_freq  Int. The most live slots per frame (GnssN2Project's, gpu mode); the
+ *                       output frame holds this many, its header the slots written.
  * @conf n_live          Int. Live antennas the tiles cover (128).
  * @conf hops_per_record Int. Hops per tracker record (2048).
  * @conf samples_per_data_set Int. Hops per frame (8192).
@@ -70,7 +76,7 @@ class GnssN2RowsSubtract : public kotekan::Stage {
 public:
     GnssN2RowsSubtract(kotekan::Config& config, const std::string& unique_name,
                        kotekan::bufferContainer& buffer_container);
-    ~GnssN2RowsSubtract() override = default;
+    ~GnssN2RowsSubtract() override;
     void main_thread() override;
 
 private:
@@ -94,6 +100,8 @@ private:
     void live_reader();
     void basis_reader();
     void rows_reader();
+    /// Rows given by their bands: their channels and freq_ids from the tiles' @p coarse_freq.
+    void plan_rows(const std::vector<int>& coarse_freq);
     /// Add one matched frame to the bin.
     void add_frame(const LiveEntry& L, const BasisEntry& B, const RowsEntry& R);
     /// Write the bin's sums to out_buf and clear them.
@@ -106,6 +114,12 @@ private:
     Buffer* out_buf;
     std::vector<gnss_gpu::GpuRow> rows;
     std::vector<std::vector<int32_t>> row_fids;
+    /// Rows given by their bands: planned from the first tiles frame (rows_reader); the plan for
+    /// GET <unique_name>/comb under comb_mtx.
+    bool band = false;
+    std::mutex comb_mtx;
+    gnss::CombWatch watch;
+    std::map<std::string, gnss::ChainComb> combs;
     std::vector<int> stations;
     int n;
     size_t ntri;

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <numeric>
 #include <stdexcept>
 
 using kotekan::bufferContainer;
@@ -62,6 +63,25 @@ bool all_equal_windows(const std::vector<std::int32_t>& lags) {
         if (lags[q] != lags[0] || lags[q + 1] != lags[1])
             return false;
     return true;
+}
+
+/// The output frame's bytes: the table's layout, or with @p band the largest of one comb's
+/// (freq_id mod 16).
+size_t out_bytes(bool band, const std::vector<std::int32_t>& fids,
+                 const std::vector<std::int32_t>& lags, const std::vector<int>& src) {
+    size_t m = 0;
+    for (int r = 0; r < (band ? 16 : 1); r++) {
+        std::vector<std::int32_t> l, k;
+        for (size_t c = 0; c < fids.size() && c < src.size(); c++)
+            if (!band || fids[c] % 16 == r) {
+                l.insert(l.end(), {lags[2 * c], lags[2 * c + 1]});
+                k.push_back(src[c]);
+            }
+        m = std::max(m, dtv_out_layout((int)k.size(), max_every(k, 0, 1), max_every(l, 1, 2),
+                                       !all_equal_windows(l))
+                            .bytes);
+    }
+    return m;
 }
 
 /// g[n_lag][DTV_INPUTS] times e^{sign i psi_i}.
@@ -124,19 +144,20 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
     _num_times(config.get<int>(unique_name, "samples_per_data_set")),
     _num_elements(config.get<int>(unique_name, "num_elements")),
     _num_local_freq(config.get<int>(unique_name, "num_local_freq")),
-    _local_channels(config.get<std::vector<std::int32_t>>(unique_name, "dtv_local_channels")),
-    _freq_ids(config.get<std::vector<std::int32_t>>(unique_name, "dtv_freq_ids")),
+    _band(config.exists(unique_name, "dtv_freq_ids_max")),
+    _cfg_local(config.get<std::vector<std::int32_t>>(unique_name, "dtv_local_channels")),
+    _cfg_freq_ids(config.get<std::vector<std::int32_t>>(unique_name, "dtv_freq_ids")),
     _out_name(config.get<std::string>(unique_name, "dtv_out_name")),
-    _lags(lag_windows(config, unique_name, _local_channels.size())),
-    _src(per_channel(config, unique_name, "dtv_sources", 1, _local_channels.size())),
-    _n_lag(max_every(_lags, 1, 2)), _n_src(max_every(_src, 0, 1)),
-    _uniform_lags(all_equal_windows(_lags)),
+    _cfg_lags(lag_windows(config, unique_name, _cfg_local.size())),
+    _cfg_src(per_channel(config, unique_name, "dtv_sources", 1, _cfg_local.size())),
+    _n_max(_band ? config.get<int>(unique_name, "dtv_freq_ids_max") : (int)_cfg_local.size()),
+    _src_max(max_every(_cfg_src, 0, 1)), _lag_max(max_every(_cfg_lags, 1, 2)),
     _eig_iters(config.get_default<int>(unique_name, "dtv_eig_iters", 24)),
-    _layout(dtv_out_layout((int)_local_channels.size(), _n_src, _n_lag, !_uniform_lags)),
-    out(_out_name, "dtv_out", std::array<std::ptrdiff_t, 2>{1, (std::ptrdiff_t)_layout.bytes},
+    _out_bytes(out_bytes(_band, _cfg_freq_ids, _cfg_lags, _cfg_src)),
+    out(_out_name, "dtv_out", std::array<std::ptrdiff_t, 2>{1, (std::ptrdiff_t)_out_bytes},
         std::array<std::string, 2>{"B", "X"}, std::array<std::ptrdiff_t, 2>{1, 1}, *this),
     _sh(shared_for(unique_name)), _owner(instance_num == 0) {
-    const int n = (int)_local_channels.size();
+    const int n = (int)_cfg_local.size();
     if (!_ring)
         FATAL_ERROR("cudaDtvSubtract: signal_buf {:s} is not a ring buffer",
                     config.get<std::string>(unique_name, "signal_buf"));
@@ -160,106 +181,208 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
         FATAL_ERROR("cudaDtvSubtract: input_size {:d} != samples_per_data_set x num_local_freq x "
                     "num_elements ({:d})",
                     _input_size, (size_t)_num_times * _num_local_freq * _num_elements);
-    if (n == 0 || _local_channels.size() != _freq_ids.size())
+    if (n == 0 || _cfg_local.size() != _cfg_freq_ids.size())
         FATAL_ERROR("cudaDtvSubtract: dtv_local_channels ({:d}) and dtv_freq_ids ({:d}) must be "
                     "non-empty and the same length",
-                    n, (int)_freq_ids.size());
-    for (std::int32_t f : _local_channels)
-        if (f < 0 || f >= _num_local_freq)
+                    n, (int)_cfg_freq_ids.size());
+    if (_band && (_cfg_local != _cfg_freq_ids || _n_max < 1))
+        FATAL_ERROR("cudaDtvSubtract: with dtv_freq_ids_max ({:d}, >= 1) dtv_local_channels "
+                    "must be dtv_freq_ids",
+                    _n_max);
+    for (std::int32_t f : _cfg_local)
+        if (!_band && (f < 0 || f >= _num_local_freq))
             FATAL_ERROR("cudaDtvSubtract: dtv_local_channels entry {:d} outside [0, {:d}) -- "
                         "LOCAL indices, not freq_ids",
                         f, _num_local_freq);
-    if (_lags.size() != (size_t)2 * n || _src.size() != (size_t)n)
+    if (_cfg_lags.size() != (size_t)2 * n || _cfg_src.size() != (size_t)n)
         FATAL_ERROR("cudaDtvSubtract: dtv_lag_min, dtv_n_lag and dtv_sources must be an Int or a "
                     "List with one entry per channel ({:d})",
                     n);
     for (int c = 0; c < n; c++) {
-        const int lo = _lags[(size_t)2 * c], nl = _lags[(size_t)2 * c + 1];
+        const int lo = _cfg_lags[(size_t)2 * c], nl = _cfg_lags[(size_t)2 * c + 1];
         if (nl < 1 || nl > DTV_MAX_LAGS || lo < -16 || lo + nl - 1 > DTV_HIST - 1)
             FATAL_ERROR("cudaDtvSubtract: freq_id {:d}: lags {:d}..{:d} outside [-16, {:d}] or "
                         "more than {:d}",
-                        _freq_ids[(size_t)c], lo, lo + nl - 1, DTV_HIST - 1, DTV_MAX_LAGS);
-        if (_src[(size_t)c] < 1 || _src[(size_t)c] > DTV_MAX_SRC)
+                        _cfg_freq_ids[(size_t)c], lo, lo + nl - 1, DTV_HIST - 1, DTV_MAX_LAGS);
+        if (_cfg_src[(size_t)c] < 1 || _cfg_src[(size_t)c] > DTV_MAX_SRC)
             FATAL_ERROR("cudaDtvSubtract: freq_id {:d}: dtv_sources {:d} outside [1, {:d}]",
-                        _freq_ids[(size_t)c], _src[(size_t)c], DTV_MAX_SRC);
+                        _cfg_freq_ids[(size_t)c], _cfg_src[(size_t)c], DTV_MAX_SRC);
     }
     if (_eig_iters < 1 || _eig_iters > 256)
         FATAL_ERROR("cudaDtvSubtract: dtv_eig_iters {:d} outside [1, 256]", _eig_iters);
-    std::vector<double> roll_tau = config.get_default<std::vector<double>>(
-        unique_name, "dtv_roll_tau_s", {1.5, 4.0, 8.0, 8.0});
-    const int roll_interval = config.get_default<int>(unique_name, "dtv_roll_interval", 24);
-    const double roll_min_explained =
-        config.get_default<double>(unique_name, "dtv_roll_min_explained", 0.05);
-    const double roll_max_power =
-        config.get_default<double>(unique_name, "dtv_roll_max_power", 2.0);
-    if (roll_tau.empty())
+    _roll_tau = config.get_default<std::vector<double>>(unique_name, "dtv_roll_tau_s",
+                                                        {1.5, 4.0, 8.0, 8.0});
+    _roll_interval = config.get_default<int>(unique_name, "dtv_roll_interval", 24);
+    _roll_min_explained = config.get_default<double>(unique_name, "dtv_roll_min_explained", 0.05);
+    _roll_max_power = config.get_default<double>(unique_name, "dtv_roll_max_power", 2.0);
+    if (_roll_tau.empty())
         FATAL_ERROR("cudaDtvSubtract: dtv_roll_tau_s is empty");
-    roll_tau.resize((size_t)_n_src, roll_tau.back());
-    for (double t : roll_tau)
+    _roll_tau.resize((size_t)_src_max, _roll_tau.back());
+    for (double t : _roll_tau)
         if (!(t > 0.0 && t <= 3600.0))
             FATAL_ERROR("cudaDtvSubtract: dtv_roll_tau_s entry {:g} outside (0, 3600] s", t);
-    if (roll_interval < 1 || roll_interval > 10000)
-        FATAL_ERROR("cudaDtvSubtract: dtv_roll_interval {:d} outside [1, 10000]", roll_interval);
+    if (_roll_interval < 1 || _roll_interval > 10000)
+        FATAL_ERROR("cudaDtvSubtract: dtv_roll_interval {:d} outside [1, 10000]", _roll_interval);
 
     gpu_buffers_used.push_back(std::make_tuple(_out_name, true, false, true));
 
-    // Shared device state, named here so --dry-run sees it; instance 0 initialises it.
-    const size_t x_bytes = (size_t)n * 2 * _num_times * DTV_INPUTS * sizeof(float);
-    const size_t s_bytes = (size_t)n * _n_src * (DTV_HIST + _num_times) * sizeof(float2);
-    const size_t w_bytes = (size_t)n * _n_src * DTV_INPUTS * sizeof(float2);
+    // Device state shared by the instances, named here so --dry-run sees it, and sized for the
+    // most channels, sources and lags.
+    const size_t N = _n_max, S = _src_max, L = _lag_max, I = DTV_INPUTS;
+    const size_t w_max = N * S * I * sizeof(float2),
+                 gs_max = N * S * 2 * dtv_l16(L) * I * sizeof(float),
+                 q_max = N * I * sizeof(float2);
+    _dev = {{"_x", N * 2 * _num_times * I * sizeof(float)},
+            {"_s", N * S * (DTV_HIST + _num_times) * sizeof(float2)},
+            {"_w", w_max},
+            {"_g", gs_max},
+            {"_w_anchor", w_max},
+            {"_g_anchor", gs_max},
+            {"_psi", N * S * I * sizeof(float)},
+            {"_act", N * S * sizeof(int)},
+            {"_sel", N * sizeof(int)},
+            {"_lags", N * 2 * sizeof(int)},
+            {"_cov", N * I * I * sizeof(float2)},
+            {"_q1", q_max},
+            {"_q2", q_max},
+            {"_wtmp", q_max},
+            {"_pwtmp", N * I * sizeof(float)},
+            {"_lam", N * 4 * sizeof(float)},
+            {"_ref", N * sizeof(int)},
+            {"_acc_rxs", N * S * L * I * sizeof(float2)},
+            {"_acc_rss", N * S * L * sizeof(float2)},
+            {"_acc_pw", 3 * N * sizeof(float)}};
+    for (const auto& d : _dev)
+        device.get_gpu_memory(unique_name + d.first, d.second);
+    CHECK_CUDA_ERROR(cudaEventCreateWithFlags(&_lam_event, cudaEventDisableTiming));
+
+    if (!_band) {
+        std::vector<int> idx((size_t)n);
+        std::iota(idx.begin(), idx.end(), 0);
+        set_channels(_cfg_local, idx);
+        if (_owner)
+            start_shared();
+    } else if (_owner) {
+        auto sh = _sh;
+        kotekan::restServer::instance().register_get_callback(
+            unique_name + "/comb", [sh](kotekan::connectionInstance& conn) {
+                std::lock_guard<std::mutex> lk(sh->mtx);
+                conn.send_json_reply(gnss::comb_reply(sh->watch, {{"dtv_freq_ids", sh->comb}}));
+            });
+    }
+}
+
+void* cudaDtvSubtract::dev(const std::string& name) {
+    return device.get_gpu_memory(unique_name + name, _dev.at(name));
+}
+
+void cudaDtvSubtract::set_channels(const std::vector<std::int32_t>& local,
+                                   const std::vector<int>& idx) {
+    const int n = (int)idx.size();
+    _local_channels = local;
+    _freq_ids.clear();
+    _lags.clear();
+    _src.clear();
+    for (int i : idx) {
+        _freq_ids.push_back(_cfg_freq_ids[(size_t)i]);
+        _lags.insert(_lags.end(), {_cfg_lags[(size_t)2 * i], _cfg_lags[(size_t)2 * i + 1]});
+        _src.push_back(_cfg_src[(size_t)i]);
+    }
+    _n_lag = max_every(_lags, 1, 2);
+    _n_src = max_every(_src, 0, 1);
+    _uniform_lags = all_equal_windows(_lags);
+    _layout = dtv_out_layout(n, _n_src, _n_lag, !_uniform_lags);
+    if (_layout.bytes > _out_bytes)
+        FATAL_ERROR("cudaDtvSubtract: the output of these {:d} channels takes {:d} B, more than "
+                    "the frame's {:d}",
+                    n, _layout.bytes, _out_bytes);
+
+    _hdr_stage.assign(_layout.off_act, 0); // the header, the freq_ids and the windows
+    auto* hdr = reinterpret_cast<DtvOutHdr*>(_hdr_stage.data());
+    hdr->magic = DTV_OUT_MAGIC;
+    hdr->version = _uniform_lags ? DTV_OUT_VERSION : DTV_OUT_VERSION_LAGS;
+    hdr->n_chan = n;
+    hdr->n_times = _num_times;
+    hdr->n_inputs = DTV_INPUTS;
+    hdr->n_lag = _n_lag;
+    hdr->lag_min = _uniform_lags && n ? _lags[0] : 0;
+    hdr->n_src = _n_src;
+    std::memcpy(_hdr_stage.data() + _layout.off_freq, _freq_ids.data(), sizeof(std::int32_t) * n);
+    if (!_uniform_lags)
+        std::memcpy(_hdr_stage.data() + _layout.off_lags, _lags.data(),
+                    sizeof(std::int32_t) * 2 * n);
+    _lam_stage.assign((size_t)n * 4, 0.0f);
+    _w_stage.assign((size_t)n * _n_src * DTV_INPUTS, make_float2(0.0f, 0.0f));
+    _psi_stage.assign((size_t)n * _n_src * DTV_INPUTS, 0.0f);
+
+    if (n == 0) {
+        INFO("cudaDtvSubtract: none of dtv_freq_ids on this comb; output '{:s}' carries only "
+             "the header",
+             _out_name);
+        return;
+    }
+    INFO("cudaDtvSubtract: {:d} channels (freq_ids {:d}..{:d}) x {:d} samples, lags {:s}, up to "
+         "{:d} source slot(s), output '{:s}' ({:.3f} MB/frame)",
+         n, _freq_ids.front(), _freq_ids.back(), _num_times,
+         _uniform_lags ? fmt::format("{:d}..{:d}", _lags[0], _lags[0] + _lags[1] - 1)
+                       : fmt::format("per channel (up to {:d})", _n_lag),
+         _n_src, _out_name, _layout.bytes / 1.0e6);
+}
+
+
+void cudaDtvSubtract::plan(const std::vector<int>& coarse, cudaStream_t stream) {
+    std::string err;
+    const gnss::ChainComb c = gnss::plan_chain_comb(
+        std::vector<int>(_cfg_freq_ids.begin(), _cfg_freq_ids.end()), coarse, err, _n_max);
+    if (!err.empty())
+        FATAL_ERROR("cudaDtvSubtract {:s}: {:s}", unique_name, err);
+    std::vector<int> idx;
+    for (int f : c.freq_ids)
+        idx.push_back((int)(std::find(_cfg_freq_ids.begin(), _cfg_freq_ids.end(), f)
+                            - _cfg_freq_ids.begin()));
+    set_channels(std::vector<std::int32_t>(c.local.begin(), c.local.end()), idx);
+    _watch.plan(coarse);
+    // Beyond this comb's layout the frame stays zero.
+    CHECK_CUDA_ERROR(cudaMemsetAsync(out.get_ndarray().data(), 0, _out_bytes, stream));
+    bool start = false;
+    {
+        std::lock_guard<std::mutex> lk(_sh->mtx);
+        if (!_sh->planned) {
+            _sh->planned = true;
+            _sh->watch = _watch;
+            _sh->comb = c;
+            start = !c.empty();
+        }
+    }
+    if (start)
+        start_shared();
+}
+
+void cudaDtvSubtract::start_shared() {
+    _starter = true;
+    const int n = (int)_local_channels.size();
     const size_t g_bytes = (size_t)n * _n_src * _n_lag * DTV_INPUTS * sizeof(float2);
-    const size_t gs_bytes = (size_t)n * _n_src * 2 * dtv_l16(_n_lag) * DTV_INPUTS * sizeof(float);
-    const size_t psi_bytes = (size_t)n * _n_src * DTV_INPUTS * sizeof(float);
-    const size_t cov_bytes = (size_t)n * DTV_INPUTS * DTV_INPUTS * sizeof(float2);
-    const size_t q_bytes = (size_t)n * DTV_INPUTS * sizeof(float2);
-    device.get_gpu_memory(unique_name + "_x", x_bytes);
-    void* d_s = device.get_gpu_memory(unique_name + "_s", s_bytes);
-    void* d_w = device.get_gpu_memory(unique_name + "_w", w_bytes);
-    void* d_g = device.get_gpu_memory(unique_name + "_g", gs_bytes);
-    void* d_w_anchor = device.get_gpu_memory(unique_name + "_w_anchor", w_bytes);
-    void* d_g_anchor = device.get_gpu_memory(unique_name + "_g_anchor", gs_bytes);
-    void* d_psi = device.get_gpu_memory(unique_name + "_psi", psi_bytes);
-    void* d_act = device.get_gpu_memory(unique_name + "_act", (size_t)n * _n_src * sizeof(int));
-    void* d_sel = device.get_gpu_memory(unique_name + "_sel", (size_t)n * sizeof(int));
-    void* d_lags = device.get_gpu_memory(unique_name + "_lags", (size_t)n * 2 * sizeof(int));
-    device.get_gpu_memory(unique_name + "_cov", cov_bytes);
-    device.get_gpu_memory(unique_name + "_q1", q_bytes);
-    device.get_gpu_memory(unique_name + "_q2", q_bytes);
-    device.get_gpu_memory(unique_name + "_wtmp", q_bytes);
-    device.get_gpu_memory(unique_name + "_pwtmp", (size_t)n * DTV_INPUTS * sizeof(float));
-    device.get_gpu_memory(unique_name + "_lam", (size_t)n * 4 * sizeof(float));
-    device.get_gpu_memory(unique_name + "_ref", (size_t)n * sizeof(int));
     const size_t rss_bytes = (size_t)n * _n_src * _n_lag * sizeof(float2);
     const size_t pw_bytes = (size_t)3 * n * sizeof(float);
-    void* d_acc_rxs = device.get_gpu_memory(unique_name + "_acc_rxs", g_bytes);
-    void* d_acc_rss = device.get_gpu_memory(unique_name + "_acc_rss", rss_bytes);
-    void* d_acc_pw = device.get_gpu_memory(unique_name + "_acc_pw", pw_bytes);
-    if (instance_num == 0) {
-        CHECK_CUDA_ERROR(cudaMemset(d_s, 0, s_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_w, 0, w_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_g, 0, gs_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_w_anchor, 0, w_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_g_anchor, 0, gs_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_psi, 0, psi_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_act, 0, (size_t)n * _n_src * sizeof(int)));
-        CHECK_CUDA_ERROR(cudaMemset(d_acc_rxs, 0, g_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_acc_rss, 0, rss_bytes));
-        CHECK_CUDA_ERROR(cudaMemset(d_acc_pw, 0, pw_bytes));
-        CHECK_CUDA_ERROR(cudaMemcpy(d_sel, _local_channels.data(), (size_t)n * sizeof(int),
-                                    cudaMemcpyHostToDevice));
-        CHECK_CUDA_ERROR(
-            cudaMemcpy(d_lags, _lags.data(), (size_t)n * 2 * sizeof(int), cudaMemcpyHostToDevice));
+    for (const char* d : {"_s", "_w", "_g", "_w_anchor", "_g_anchor", "_psi", "_act", "_acc_rxs",
+                          "_acc_rss", "_acc_pw"})
+        CHECK_CUDA_ERROR(cudaMemset(dev(d), 0, _dev.at(d)));
+    CHECK_CUDA_ERROR(cudaMemcpy(dev("_sel"), _local_channels.data(), (size_t)n * sizeof(int),
+                                cudaMemcpyHostToDevice));
+    CHECK_CUDA_ERROR(cudaMemcpy(dev("_lags"), _lags.data(), (size_t)n * 2 * sizeof(int),
+                                cudaMemcpyHostToDevice));
+    {
         std::lock_guard<std::mutex> lk(_sh->mtx);
         _sh->w.assign((size_t)n * _n_src * DTV_INPUTS, make_float2(0.0f, 0.0f));
         _sh->g.assign((size_t)n * _n_src * _n_lag * DTV_INPUTS, make_float2(0.0f, 0.0f));
         _sh->act.assign((size_t)n * _n_src, 0);
         _sh->state_file = config.get_default<std::string>(unique_name, "dtv_state_file", "");
         _sh->roll = config.get_default<bool>(unique_name, "dtv_roll", false);
-        _sh->roll_tau = roll_tau;
+        _sh->roll_tau.assign(_roll_tau.begin(), _roll_tau.begin() + _n_src);
         _sh->roll_freeze.assign((size_t)_n_src, 0);
-        _sh->roll_interval = roll_interval;
-        _sh->roll_min_explained = roll_min_explained;
-        _sh->roll_max_power = roll_max_power;
+        _sh->roll_interval = _roll_interval;
+        _sh->roll_min_explained = _roll_min_explained;
+        _sh->roll_max_power = _roll_max_power;
         _sh->roll_reset.assign((size_t)n * _n_src, 0);
         _sh->roll_since.assign((size_t)n * _n_src, 0);
         _sh->roll_trip.assign((size_t)n, 0);
@@ -274,26 +397,7 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
         CHECK_CUDA_ERROR(cudaEventCreateWithFlags(&_sh->snap_event, cudaEventDisableTiming));
     }
 
-    _hdr_stage.assign(_layout.off_act, 0); // the header, the freq_ids and the windows
-    auto* hdr = reinterpret_cast<DtvOutHdr*>(_hdr_stage.data());
-    hdr->magic = DTV_OUT_MAGIC;
-    hdr->version = _uniform_lags ? DTV_OUT_VERSION : DTV_OUT_VERSION_LAGS;
-    hdr->n_chan = n;
-    hdr->n_times = _num_times;
-    hdr->n_inputs = DTV_INPUTS;
-    hdr->n_lag = _n_lag;
-    hdr->lag_min = _uniform_lags ? _lags[0] : 0;
-    hdr->n_src = _n_src;
-    std::memcpy(_hdr_stage.data() + _layout.off_freq, _freq_ids.data(), sizeof(std::int32_t) * n);
-    if (!_uniform_lags)
-        std::memcpy(_hdr_stage.data() + _layout.off_lags, _lags.data(),
-                    sizeof(std::int32_t) * 2 * n);
-    _lam_stage.assign((size_t)n * 4, 0.0f);
-    _w_stage.assign((size_t)n * _n_src * DTV_INPUTS, make_float2(0.0f, 0.0f));
-    _psi_stage.assign((size_t)n * _n_src * DTV_INPUTS, 0.0f);
-    CHECK_CUDA_ERROR(cudaEventCreateWithFlags(&_lam_event, cudaEventDisableTiming));
-
-    if (instance_num == 0) {
+    {
         std::string err;
         std::vector<std::int32_t> missing;
         if (!_sh->state_file.empty()) {
@@ -310,8 +414,8 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
         const int n_src = _n_src;
         auto& rest = kotekan::restServer::instance();
         rest.register_post_callback(
-            unique_name + "/start", [this, sh, n_src, n, unique_name](
-                                        kotekan::connectionInstance& conn, nlohmann::json& json) {
+            unique_name + "/start",
+            [this, sh, n_src, n](kotekan::connectionInstance& conn, nlohmann::json& json) {
                 const int k = json.value("source", 0);
                 const int frames = json.value("frames", 24);
                 if (k < 0 || k >= n_src || frames < 1 || frames > 100000) {
@@ -352,8 +456,7 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
                 conn.send_json_reply(r);
             });
         rest.register_post_callback(
-            unique_name + "/load",
-            [this, unique_name](kotekan::connectionInstance& conn, nlohmann::json& json) {
+            unique_name + "/load", [this](kotekan::connectionInstance& conn, nlohmann::json& json) {
                 std::string path;
                 bool partial;
                 try {
@@ -384,8 +487,8 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
                 conn.send_json_reply(r);
             });
         rest.register_post_callback(
-            unique_name + "/clear", [this, sh, n_src, n, unique_name](
-                                        kotekan::connectionInstance& conn, nlohmann::json& json) {
+            unique_name + "/clear",
+            [this, sh, n_src, n](kotekan::connectionInstance& conn, nlohmann::json& json) {
                 const int k = json.value("source", 0);
                 if (k < 0 || k >= n_src) {
                     conn.send_error("expected {\"source\": 0.." + std::to_string(n_src - 1) + "}",
@@ -444,8 +547,8 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
                 conn.send_json_reply(r);
             });
         rest.register_post_callback(
-            unique_name + "/rolling", [this, sh, n_src, n, unique_name](
-                                          kotekan::connectionInstance& conn, nlohmann::json& json) {
+            unique_name + "/rolling",
+            [this, sh, n_src, n](kotekan::connectionInstance& conn, nlohmann::json& json) {
                 std::vector<double> tau;
                 std::vector<int> freeze;
                 std::string save;
@@ -519,8 +622,8 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
                 }
                 conn.send_json_reply(r);
             });
-        rest.register_post_callback(unique_name + "/steer", [this, sh, n_src, n, unique_name](
-                                                                kotekan::connectionInstance& conn,
+        rest.register_post_callback(unique_name + "/steer", [this, sh, n_src,
+                                                             n](kotekan::connectionInstance& conn,
                                                                 nlohmann::json& json) {
             const int k = json.value("source", -1);
             if (k < 0 || k >= n_src) {
@@ -612,17 +715,12 @@ cudaDtvSubtract::cudaDtvSubtract(Config& config, const std::string& unique_name,
         });
         _sh->roll_thread = std::thread(&cudaDtvSubtract::roll_main, this);
     }
-
-    INFO("cudaDtvSubtract: {:d} channels (freq_ids {:d}..{:d}) x {:d} samples, lags {:s}, up to "
-         "{:d} source slot(s), output '{:s}' ({:.3f} MB/frame)",
-         n, _freq_ids.front(), _freq_ids.back(), _num_times,
-         _uniform_lags ? fmt::format("{:d}..{:d}", _lags[0], _lags[0] + _lags[1] - 1)
-                       : fmt::format("per channel (up to {:d})", _n_lag),
-         _n_src, _out_name, _layout.bytes / 1.0e6);
 }
 
 cudaDtvSubtract::~cudaDtvSubtract() {
-    if (_owner) {
+    if (_owner && _band)
+        kotekan::restServer::instance().remove_get_callback(unique_name + "/comb");
+    if (_starter) {
         {
             std::lock_guard<std::mutex> lk(_sh->mtx);
             _sh->roll_stop = true;
@@ -1006,7 +1104,6 @@ cudaEvent_t cudaDtvSubtract::execute(cudaPipelineState& pipestate,
     pre_execute();
     record_start_event();
     const cudaStream_t stream = device.getStream(cuda_stream_id);
-    const int n = (int)_local_channels.size();
 
     // The frame the copy before this command just enqueued, in the ring. Whole frames: the ring
     // is a multiple of the frame.
@@ -1034,7 +1131,18 @@ cudaEvent_t cudaDtvSubtract::execute(cudaPipelineState& pipestate,
                                             * (long long)((size_t)cursor / meta->sample_bytes())
                                 : 0;
 
-    if (!_checked_freqs) {
+    if (_band) {
+        if (!meta || !meta->has_coarse_freq())
+            FATAL_ERROR("cudaDtvSubtract {:s}: dtv_freq_ids_max needs the frames' coarse "
+                        "frequencies",
+                        unique_name);
+        const std::vector<int> coarse = meta->get_coarse_freq();
+        if (!_watch.planned())
+            plan(coarse, stream);
+        else if (_watch.changed(coarse))
+            FATAL_ERROR("{:s}", _watch.change_message(unique_name, coarse));
+    } else if (!_checked_freqs) {
+        const int n = (int)_local_channels.size();
         if (meta && meta->has_coarse_freq()) {
             const std::vector<int> coarse = meta->get_coarse_freq();
             for (int c = 0; c < n; c++) {
@@ -1055,42 +1163,43 @@ cudaEvent_t cudaDtvSubtract::execute(cudaPipelineState& pipestate,
         out.set_metadata(meta);
         out.get_metadata()->set_fpga_seq_num(seq0);
     }
+    const int n = (int)_local_channels.size();
+    unsigned char* d_out = out.get_ndarray().data();
+    auto* hdr = reinterpret_cast<DtvOutHdr*>(_hdr_stage.data());
+    hdr->seq0 = seq0;
+    CHECK_CUDA_ERROR(cudaMemcpyAsync(d_out, _hdr_stage.data(), _hdr_stage.size(),
+                                     cudaMemcpyHostToDevice, stream));
+    if (n == 0)
+        return record_end_event();
 
-    const size_t x_bytes = (size_t)n * 2 * _num_times * DTV_INPUTS * sizeof(float);
-    const size_t s_bytes = (size_t)n * _n_src * (DTV_HIST + _num_times) * sizeof(float2);
     const size_t w_bytes = (size_t)n * _n_src * DTV_INPUTS * sizeof(float2);
     const size_t g_bytes = (size_t)n * _n_src * _n_lag * DTV_INPUTS * sizeof(float2);
     const size_t gs_bytes = (size_t)n * _n_src * 2 * dtv_l16(_n_lag) * DTV_INPUTS * sizeof(float);
     const size_t act_bytes = (size_t)n * _n_src * sizeof(int);
     const size_t cov_bytes = (size_t)n * DTV_INPUTS * DTV_INPUTS * sizeof(float2);
     const size_t q_bytes = (size_t)n * DTV_INPUTS * sizeof(float2);
-    auto* d_x = (float*)device.get_gpu_memory(unique_name + "_x", x_bytes);
-    auto* d_s = (float2*)device.get_gpu_memory(unique_name + "_s", s_bytes);
-    auto* d_w = (float2*)device.get_gpu_memory(unique_name + "_w", w_bytes);
-    auto* d_g = (float*)device.get_gpu_memory(unique_name + "_g", gs_bytes);
-    auto* d_w_anchor = (float2*)device.get_gpu_memory(unique_name + "_w_anchor", w_bytes);
-    auto* d_g_anchor = (float*)device.get_gpu_memory(unique_name + "_g_anchor", gs_bytes);
-    auto* d_psi =
-        (float*)device.get_gpu_memory(unique_name + "_psi", _psi_stage.size() * sizeof(float));
-    auto* d_act = (int*)device.get_gpu_memory(unique_name + "_act", act_bytes);
-    auto* d_sel = (const int*)device.get_gpu_memory(unique_name + "_sel", (size_t)n * sizeof(int));
-    auto* d_lags =
-        (const int*)device.get_gpu_memory(unique_name + "_lags", (size_t)n * 2 * sizeof(int));
-    auto* d_cov = (float2*)device.get_gpu_memory(unique_name + "_cov", cov_bytes);
-    auto* d_q1 = (float2*)device.get_gpu_memory(unique_name + "_q1", q_bytes);
-    auto* d_q2 = (float2*)device.get_gpu_memory(unique_name + "_q2", q_bytes);
-    auto* d_wtmp = (float2*)device.get_gpu_memory(unique_name + "_wtmp", q_bytes);
-    auto* d_pwtmp = (float*)device.get_gpu_memory(unique_name + "_pwtmp",
-                                                  (size_t)n * DTV_INPUTS * sizeof(float));
-    auto* d_lam =
-        (float*)device.get_gpu_memory(unique_name + "_lam", (size_t)n * 4 * sizeof(float));
-    auto* d_ref = (int*)device.get_gpu_memory(unique_name + "_ref", (size_t)n * sizeof(int));
     const size_t rss_bytes = (size_t)n * _n_src * _n_lag * sizeof(float2);
     const size_t pw_bytes = (size_t)3 * n * sizeof(float);
-    auto* d_acc_rxs = (float2*)device.get_gpu_memory(unique_name + "_acc_rxs", g_bytes);
-    auto* d_acc_rss = (float2*)device.get_gpu_memory(unique_name + "_acc_rss", rss_bytes);
-    auto* d_acc_pw = (float*)device.get_gpu_memory(unique_name + "_acc_pw", pw_bytes);
-    unsigned char* d_out = out.get_ndarray().data();
+    auto* d_x = (float*)dev("_x");
+    auto* d_s = (float2*)dev("_s");
+    auto* d_w = (float2*)dev("_w");
+    auto* d_g = (float*)dev("_g");
+    auto* d_w_anchor = (float2*)dev("_w_anchor");
+    auto* d_g_anchor = (float*)dev("_g_anchor");
+    auto* d_psi = (float*)dev("_psi");
+    auto* d_act = (int*)dev("_act");
+    auto* d_sel = (const int*)dev("_sel");
+    auto* d_lags = (const int*)dev("_lags");
+    auto* d_cov = (float2*)dev("_cov");
+    auto* d_q1 = (float2*)dev("_q1");
+    auto* d_q2 = (float2*)dev("_q2");
+    auto* d_wtmp = (float2*)dev("_wtmp");
+    auto* d_pwtmp = (float*)dev("_pwtmp");
+    auto* d_lam = (float*)dev("_lam");
+    auto* d_ref = (int*)dev("_ref");
+    auto* d_acc_rxs = (float2*)dev("_acc_rxs");
+    auto* d_acc_rss = (float2*)dev("_acc_rss");
+    auto* d_acc_pw = (float*)dev("_acc_pw");
 
     // The eigenvalues and weights of a finished eigen start, once their copies have landed.
     if (_lam_pending && cudaEventQuery(_lam_event) == cudaSuccess) {
@@ -1241,10 +1350,6 @@ cudaEvent_t cudaDtvSubtract::execute(cudaPipelineState& pipestate,
     if (roll_ready)
         _sh->roll_cv.notify_one();
 
-    auto* hdr = reinterpret_cast<DtvOutHdr*>(_hdr_stage.data());
-    hdr->seq0 = seq0;
-    CHECK_CUDA_ERROR(cudaMemcpyAsync(d_out, _hdr_stage.data(), _hdr_stage.size(),
-                                     cudaMemcpyHostToDevice, stream));
     CHECK_CUDA_ERROR(
         cudaMemsetAsync(d_out + _layout.off_ps, 0, _layout.bytes - _layout.off_ps, stream));
 

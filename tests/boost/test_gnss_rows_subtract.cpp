@@ -29,6 +29,7 @@ GpuRow make_row() {
     r.chain_id = 3;
     r.row = 1;
     r.channels = {40, 41};
+    r.max_chan = N_CHAN;
     r.lanes = 16;
     r.fg_offset = FG_OFFSET;
     r.n_prn = N_PRN;
@@ -113,6 +114,19 @@ BOOST_AUTO_TEST_CASE(prompt_vectors_match_assemble_epl) {
                     }
                 }
             }
+        // a row planned with one channel of its two places reads channel 0 at the header's
+        // stride
+        GpuRow one = row;
+        one.channels = {40};
+        std::vector<int32_t> one_fid;
+        std::vector<cf> one_u;
+        BOOST_REQUIRE_EQUAL(prompt_vectors(ctl.data(), tiles.data(), one, FG_TOTAL, N_TILE, N_ELEM,
+                                           N_LIVE, HOPS, stations, {6000}, one_fid, one_u),
+                            N_REC * N_PRN - 1);
+        for (int q = 0; q < N_REC * N_PRN - 1; ++q)
+            for (size_t i = 0; i < stations.size(); ++i)
+                BOOST_CHECK_EQUAL(one_u[(size_t)q * stations.size() + i],
+                                  out_u[(size_t)q * N_CHAN * stations.size() + i]);
         // a block tagged for another row is refused
         GpuRow other = row;
         other.chain_id = 4;

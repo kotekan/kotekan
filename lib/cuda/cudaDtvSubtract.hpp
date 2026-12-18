@@ -12,12 +12,14 @@
 #include "cudaCommand.hpp"           // for cudaCommand, cudaPipelineState
 #include "cudaDtvSubtractKernel.hpp" // for DtvOutLayout
 #include "dtvRollingFit.hpp"         // for DtvRollOutcome
+#include "gnssCombPlan.hpp"          // for CombWatch, ChainComb
 #include "ringbuffer.hpp"            // for RingBuffer
 
 #include "json.hpp" // for json
 
 #include <condition_variable>
 #include <cstddef>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -114,6 +116,14 @@ bool operator!=(const dtvPinnedAllocator<T>&, const dtvPinnedAllocator<U>&) {
  * @conf  dtv_local_channels  List of Int. Local frame channel of each selected channel.
  * @conf  dtv_freq_ids        List of Int. Their freq_ids, same order; checked against the
  *                            frame metadata's coarse frequencies on the first frame.
+ * @conf  dtv_freq_ids_max    Int, optional. With it dtv_freq_ids (and dtv_local_channels, the
+ *                            same list) is the table over every comb, and the first frame's
+ *                            coarse frequencies pick the channels it holds, at most this many;
+ *                            the per-channel settings follow the table. Device memory and the
+ *                            output frame are sized for the comb that needs the most, the frame
+ *                            zero beyond its own layout; a comb with none writes only the header
+ *                            (n_chan 0). A frame with other coarse frequencies later is a FATAL
+ *                            error. GET `<unique_name>/comb` reports the channels.
  * @conf  dtv_out_name        String. Output NDArrayBuffer name, e.g. gnss0_dtv.
  * @conf  dtv_lag_min         Int, or List of Int with one per channel, default -8. Lag of index
  *                            0, hops (s(t - lag)).
@@ -197,6 +207,10 @@ private:
         bool start_subtract = false;       ///< the re-pointed sources subtract once refitted
         long long seq = -1;                ///< seq0 of the latest frame
         long long snap_seq = -1;           ///< seq0 of the frame of the last snapshot
+
+        bool planned = false; ///< the channels are known (an instance has planned)
+        gnss::CombWatch watch;
+        gnss::ChainComb comb;
     };
     static std::shared_ptr<Shared> shared_for(const std::string& name);
 
@@ -219,6 +233,14 @@ private:
     void steer_bake(int k, const std::vector<char>& sel);
     /// The rolling fit's settings and last refit, for /status and /rolling (caller holds the lock).
     nlohmann::json roll_status() const;
+    /// Select the channels: local frame channels @p local, table entries @p idx.
+    void set_channels(const std::vector<std::int32_t>& local, const std::vector<int>& idx);
+    /// The channels from the frame's coarse frequencies (dtv_freq_ids_max).
+    void plan(const std::vector<int>& coarse, cudaStream_t stream);
+    /// Set up the state shared by the instances, its REST endpoints and the refit thread.
+    void start_shared();
+    /// The shared device array @p name (a suffix of unique_name), at its size in _dev.
+    void* dev(const std::string& name);
 
     const size_t _input_size;
     const size_t _ring_buffer_size;
@@ -227,17 +249,32 @@ private:
     const int _num_times;
     const int _num_elements;
     const int _num_local_freq;
-    const std::vector<std::int32_t> _local_channels;
-    const std::vector<std::int32_t> _freq_ids;
+    const bool _band; ///< dtv_freq_ids_max: the channels come from the frames
+    /// The configured table: dtv_local_channels, dtv_freq_ids, the windows and source slots
+    const std::vector<std::int32_t> _cfg_local;
+    const std::vector<std::int32_t> _cfg_freq_ids;
     const std::string _out_name;
-    /// [n_chan][2]: each channel's lag_min and n_lag, as the kernels and the output take them
-    const std::vector<std::int32_t> _lags;
-    const std::vector<int> _src; ///< [n_chan] source slots each channel uses
-    const int _n_lag;            ///< the largest window: the stride of the lag axis
-    const int _n_src;            ///< the most source slots of any channel
-    const bool _uniform_lags;    ///< one window for every channel: version 1 output and states
+    const std::vector<std::int32_t> _cfg_lags;
+    const std::vector<int> _cfg_src;
+    const int _n_max;   ///< most channels selected
+    const int _src_max; ///< most source slots of a table entry
+    const int _lag_max; ///< largest window of a table entry
     const int _eig_iters;
-    const gnss_cuda::DtvOutLayout _layout;
+    const size_t _out_bytes; ///< the output frame
+    /// The selected channels, a subset of the table
+    std::vector<std::int32_t> _local_channels;
+    std::vector<std::int32_t> _freq_ids;
+    /// [n_chan][2]: each channel's lag_min and n_lag, as the kernels and the output take them
+    std::vector<std::int32_t> _lags;
+    std::vector<int> _src;     ///< [n_chan] source slots each channel uses
+    int _n_lag = 0;            ///< the largest window: the stride of the lag axis
+    int _n_src = 0;            ///< the most source slots of any channel
+    bool _uniform_lags = true; ///< one window for every channel: version 1 output and states
+    gnss_cuda::DtvOutLayout _layout{};
+    std::vector<double> _roll_tau;
+    int _roll_interval;
+    double _roll_min_explained;
+    double _roll_max_power;
 
     NDArrayBuffer<unsigned char, 2> out;
     std::shared_ptr<Shared> _sh;
@@ -254,7 +291,10 @@ private:
     bool _lam_pending = false;
     int _lam_src = -1;
     bool _checked_freqs = false;
-    const bool _owner; ///< instance 0: owns the REST endpoints and the refit thread
+    const bool _owner;     ///< instance 0: owns GET /comb
+    bool _starter = false; ///< set up the shared state: owns its endpoints and the refit thread
+    gnss::CombWatch _watch;
+    std::map<std::string, size_t> _dev; ///< bytes of each shared device array
 };
 
 #endif

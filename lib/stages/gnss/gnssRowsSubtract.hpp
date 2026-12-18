@@ -30,7 +30,9 @@ using cf = std::complex<float>;
 /**
  * Append, for every running slot and record of row @p r and every channel of the row with
  * @p row_fids[c] >= 0, the vector a / sqrt(E) on the stations axis (a_i = conj(c_{st_i})),
- * to @p out_u (n per vector) and its channel's freq_id to @p out_fid.
+ * to @p out_u (n per vector) and its channel's freq_id to @p out_fid. The row's channels are
+ * r.channels (planned, for a row given by its band: gnssGpuRows.hpp plan_row), at the first
+ * places of its max_chan; the control block's energy rows have the stride its header names.
  *
  * The tiles frame is [n_rec][fg_total][n_tile][16][16][2] int32, a row's lane L against live
  * antenna e in tile ((num_elements + L) / 16 - num_elements / 16) * nlive16 + e / 16 of its
@@ -50,8 +52,9 @@ inline int prompt_vectors(const uint8_t* ctl, const int32_t* tiles, const GpuRow
                           std::vector<int32_t>& out_fid, std::vector<cf>& out_u) {
     const auto* h = (const FrameHdr*)ctl;
     const int n_chan = (int)r.channels.size();
-    if (h->_pad1 != r.tag() || h->n_prn != r.n_prn || h->n_chan != n_chan || h->n_rec < 1
-        || h->n_rec > MAX_REC)
+    const int stride = h->n_chan;
+    if (h->_pad1 != r.tag() || h->n_prn != r.n_prn || stride < n_chan || stride > r.max_chan
+        || h->n_rec < 1 || h->n_rec > MAX_REC)
         return -1;
     const int n_rec = h->n_rec, n_prn = h->n_prn;
     const int lps = lanes_per_slot_of(h->lanes_per_slot);
@@ -80,10 +83,10 @@ inline int prompt_vectors(const uint8_t* ctl, const int32_t* tiles, const GpuRow
             for (int c = 0; c < n_chan; ++c) {
                 if (row_fids[(size_t)c] < 0)
                     continue;
-                const double e0 = ienergy[(size_t)(job_scale + ROW_P) * n_chan + c];
+                const double e0 = ienergy[(size_t)(job_scale + ROW_P) * stride + c];
                 const double rms = e0 > 0.0 ? std::sqrt(e0 / (double)hops_per_record) : 0.0;
                 const double s = rms > 0.0 ? 7.0 / (3.0 * rms) : 0.0;
-                const double e_rec = ienergy[(size_t)(pc.job0 + ROW_P) * n_chan + c];
+                const double e_rec = ienergy[(size_t)(pc.job0 + ROW_P) * stride + c];
                 if (!(s > 0.0) || !(e_rec > 0.0))
                     continue;
                 const double w = 1.0 / (s * std::sqrt(e_rec));

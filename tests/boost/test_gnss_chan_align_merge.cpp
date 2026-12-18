@@ -2,8 +2,9 @@
 
 // GnssChanAlignMerge when sample_seq goes backwards: on one input (its node restarted) the merge
 // carries on without it until it passes where it left off; on every input (the F-engine
-// controller restarted) it FATALs. Each case runs in a forked child, since FATAL_ERROR raises
-// SIGTERM.
+// controller restarted) it FATALs. With band_freq_ids, the output names the inputs' channels;
+// and GnssChanMetadata carries the names over the wire. Each case runs in a forked child, since
+// FATAL_ERROR raises SIGTERM.
 
 #include "Config.hpp"             // for Config
 #include "GnssChanAlignMerge.hpp" // for GnssChanAlignMerge
@@ -75,7 +76,7 @@ struct Merge {
     std::vector<frameID> in_ids;
     std::unique_ptr<frameID> out_id;
 
-    Merge() {
+    explicit Merge(const std::vector<int>& band = {}) {
         json cfg = {{"log_level", "warn"},
                     {"cpu_affinity", {0}},
                     {"merge",
@@ -90,6 +91,8 @@ struct Merge {
             add(name, 16, N_HOPS * N_CHAN);
         }
         add("out", 32, N_HOPS * N_CHAN * N_IN);
+        if (!band.empty())
+            cfg["merge"]["band_freq_ids"] = band;
         config.update_config(cfg);
         merge = std::make_unique<GnssChanAlignMerge>(config, "/merge", bc);
         for (int i = 0; i < N_IN; ++i) {
@@ -108,12 +111,13 @@ struct Merge {
     }
 
     /// A frame of epoch @p k on input @p i, every sample (i + 1, k), at sample_seq @p seq.
-    void put(int i, int64_t seq, float k) {
+    void put(int i, int64_t seq, float k, const std::vector<int>& names = {}) {
         Buffer* b = bufs[i].get();
         cf* f = (cf*)b->wait_for_empty_frame("feeder", in_ids[i]);
         std::fill(f, f + N_HOPS * N_CHAN, cf((float)(i + 1), k));
         b->allocate_new_metadata_object(in_ids[i]);
         get_gnss_chan_metadata(b, in_ids[i])->sample_seq = seq;
+        get_gnss_chan_metadata(b, in_ids[i])->freq_ids = names;
         b->mark_frame_full("feeder", in_ids[i]++);
     }
     void put(int i, int k) {
@@ -138,6 +142,21 @@ struct Merge {
         }
         b->mark_frame_empty("reader", (*out_id)++);
         return std::to_string(k) + ":" + m;
+    }
+
+    /// The next output frame's channel names, comma-separated.
+    std::string names() {
+        Buffer* b = bufs[N_IN].get();
+        timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += 5;
+        if (b->wait_for_full_frame_timeout("reader", *out_id, until) != 0)
+            return "timeout";
+        std::string m;
+        for (int f : get_gnss_chan_metadata(b, *out_id)->freq_ids)
+            m += (m.empty() ? "" : ",") + std::to_string(f);
+        b->mark_frame_empty("reader", (*out_id)++);
+        return m;
     }
 
     /// The FATAL the stage raised, or "".
@@ -199,7 +218,62 @@ std::string all_inputs_reset() {
     return m.fatal();
 }
 
+/// Inputs 0 and 1 name their channels, input 2 none; then input 1 names a channel outside the
+/// band.
+std::string named_inputs() {
+    Merge m({3, 19, 4, 20});
+    for (int i = 0; i < N_IN; ++i)
+        m.put(i, BASE, 0.0f,
+              i == 0   ? std::vector<int>{3, 19}
+              : i == 1 ? std::vector<int>{4}
+                       : std::vector<int>{});
+    std::string out = m.names() + " ";
+    for (int i = 0; i < N_IN; ++i)
+        m.put(i, BASE + STEP, 1.0f, i == 1 ? std::vector<int>{5} : std::vector<int>{});
+    return out + "fatal:" + m.fatal();
+}
+
 } // namespace
+
+BOOST_AUTO_TEST_CASE(metadata_names_round_trip) {
+    GnssChanMetadata a, b;
+    a.sample_seq = 123456789012;
+    a.freq_ids = {3, 19, 51, 275};
+    std::vector<char> w(a.get_serialized_size());
+    a.serialize(w.data());
+    BOOST_CHECK_EQUAL(w.size(), 12u);
+    b.set_from_bytes(w.data(), w.size());
+    BOOST_CHECK_EQUAL(b.sample_seq, a.sample_seq);
+    BOOST_CHECK(b.freq_ids == a.freq_ids);
+    // two combs, descending, or a freq_id out of range: sent unnamed
+    for (const std::vector<int>& f : {std::vector<int>{3, 4}, std::vector<int>{19, 3},
+                                      std::vector<int>{3, 3 + 16 * 18}, std::vector<int>{8192}}) {
+        BOOST_CHECK(!gnss_chan_nameable(f));
+        a.freq_ids = f;
+        a.serialize(w.data());
+        b.set_from_bytes(w.data(), w.size());
+        BOOST_CHECK(b.freq_ids.empty());
+    }
+    // the highest CHORD freq_ids, as the L1 search taps carry them
+    for (const std::vector<int>& f : {std::vector<int>{8175, 8191}, std::vector<int>{5974, 6070}}) {
+        BOOST_CHECK(gnss_chan_nameable(f));
+        a.freq_ids = f;
+        a.serialize(w.data());
+        b.set_from_bytes(w.data(), w.size());
+        BOOST_CHECK(b.freq_ids == f);
+    }
+    // an old sender's word: unnamed
+    std::fill(w.begin() + 8, w.end(), 0);
+    b.set_from_bytes(w.data(), w.size());
+    BOOST_CHECK(b.freq_ids.empty());
+}
+
+BOOST_AUTO_TEST_CASE(band_names_the_columns) {
+    const std::string out = in_child(named_inputs);
+    BOOST_TEST_MESSAGE(out);
+    BOOST_CHECK_EQUAL(out.substr(0, out.find("fatal:")), "3,19,4,-1,-1,-1 ");
+    BOOST_CHECK_NE(out.find("outside band_freq_ids"), std::string::npos);
+}
 
 BOOST_AUTO_TEST_CASE(one_input_backwards_rejoins) {
     const std::string out = in_child(one_input_resets);

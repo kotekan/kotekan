@@ -75,13 +75,15 @@ cudaGnssBeamDump::cudaGnssBeamDump(Config& config, const std::string& unique_nam
     _num_local_freq(config.get<int>(unique_name, "num_local_freq")),
     _voltage_name(config.get<std::string>(unique_name, "voltage_name")),
     _beam_name(config.get<std::string>(unique_name, "beam_name")),
-    _local_channels(config.get<std::vector<std::int32_t>>(unique_name, "beam_local_channels")),
-    _freq_ids(config.get<std::vector<std::int32_t>>(unique_name, "beam_freq_ids")),
+    _band(config.exists(unique_name, "beam_freq_ids_max")),
+    _cfg_local(config.get<std::vector<std::int32_t>>(unique_name, "beam_local_channels")),
+    _cfg_freq_ids(config.get<std::vector<std::int32_t>>(unique_name, "beam_freq_ids")),
+    _n_max(_band ? config.get<int>(unique_name, "beam_freq_ids_max") : (int)_cfg_local.size()),
     _ref_input(config.get<int>(unique_name, "beam_ref_input")),
     _eig_iters(config.get_default<int>(unique_name, "beam_eig_iters", 4)),
     _lane_owner(config.get_default<std::string>(unique_name, "beam_lane_owner", "")),
     _n_targets(_lane_owner.empty() ? 0 : config.get_default<int>(unique_name, "beam_targets", 2)),
-    _layout(gnss_cuda::beam_dump_layout((int)_local_channels.size(), _num_times, _n_targets)),
+    _layout_max(gnss_cuda::beam_dump_layout(_n_max, _num_times, _n_targets)),
     _eig_gate(gate_path(config.get_default<std::string>(unique_name, "beam_eig_gate", ""))),
     _eig_resume_iters(config.get_default<int>(unique_name, "beam_eig_resume_iters", 16)),
     _eig(shared_for(unique_name)), _owner(instance_num == 0),
@@ -90,7 +92,8 @@ cudaGnssBeamDump::cudaGnssBeamDump(Config& config, const std::string& unique_nam
                                           _num_elements / 2},
             std::array<std::string, 4>{"T", "F", "P", "D"},
             std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this),
-    beam(_beam_name, "gnss_beam", std::array<std::ptrdiff_t, 2>{1, (std::ptrdiff_t)_layout.bytes},
+    beam(_beam_name, "gnss_beam",
+         std::array<std::ptrdiff_t, 2>{1, (std::ptrdiff_t)_layout_max.bytes},
          std::array<std::string, 2>{"B", "X"}, std::array<std::ptrdiff_t, 2>{1, 1}, *this) {
     if (_num_elements != gnss_cuda::BEAM_INPUTS)
         FATAL_ERROR("cudaGnssBeamDump: num_elements {:d} != {:d}; the kernels are written for "
@@ -98,15 +101,24 @@ cudaGnssBeamDump::cudaGnssBeamDump(Config& config, const std::string& unique_nam
                     _num_elements, gnss_cuda::BEAM_INPUTS);
     if (_num_times % 256)
         FATAL_ERROR("cudaGnssBeamDump: num_times {:d} must be a multiple of 256", _num_times);
-    if (_local_channels.empty() || _local_channels.size() != _freq_ids.size())
+    if (_cfg_local.empty() || _cfg_local.size() != _cfg_freq_ids.size())
         FATAL_ERROR("cudaGnssBeamDump: beam_local_channels ({:d}) and beam_freq_ids ({:d}) must "
                     "be non-empty and the same length",
-                    (int)_local_channels.size(), (int)_freq_ids.size());
-    for (std::int32_t f : _local_channels)
-        if (f < 0 || f >= _num_local_freq)
-            FATAL_ERROR("cudaGnssBeamDump: beam_local_channels entry {:d} outside [0, {:d}) -- "
-                        "LOCAL indices, not global freq_ids",
-                        f, _num_local_freq);
+                    (int)_cfg_local.size(), (int)_cfg_freq_ids.size());
+    if (_band) {
+        // Both lists name the band's freq_ids; the comb's channels are found in the first frame.
+        if (_cfg_local != _cfg_freq_ids
+            || config.get<int>(unique_name, "beam_local_channels_max") != _n_max || _n_max < 1)
+            FATAL_ERROR("cudaGnssBeamDump: with beam_freq_ids_max, beam_local_channels must be "
+                        "beam_freq_ids and beam_local_channels_max beam_freq_ids_max ({:d} > 0)",
+                        _n_max);
+    } else {
+        for (std::int32_t f : _cfg_local)
+            if (f < 0 || f >= _num_local_freq)
+                FATAL_ERROR("cudaGnssBeamDump: beam_local_channels entry {:d} outside [0, {:d}) -- "
+                            "LOCAL indices, not global freq_ids",
+                            f, _num_local_freq);
+    }
     if (_ref_input < 0 || _ref_input >= _num_elements)
         FATAL_ERROR("cudaGnssBeamDump: beam_ref_input {:d} outside [0, {:d})", _ref_input,
                     _num_elements);
@@ -182,14 +194,22 @@ cudaGnssBeamDump::cudaGnssBeamDump(Config& config, const std::string& unique_nam
                                        r["skipped"] = sh->skipped;
                                        conn.send_json_reply(r);
                                    });
+        if (_band)
+            rest.register_get_callback(
+                unique_name + "/comb", [sh](kotekan::connectionInstance& conn) {
+                    std::lock_guard<std::mutex> lk(sh->mtx);
+                    conn.send_json_reply(
+                        gnss::comb_reply(sh->watch, {{"beam_freq_ids", sh->comb}}));
+                });
     }
 
     voltage.register_consumer();
     gpu_buffers_used.push_back(std::make_tuple(_beam_name, true, false, true));
 
-    const int n = (int)_local_channels.size();
-    // Shared scratch and the warm-start state, named here so --dry-run sees them. The state
-    // is zeroed once (a cold start); every instance's constructor repeats the idempotent fill.
+    const int n = _n_max;
+    // Shared scratch and the warm-start state, named here so --dry-run sees them, for the most
+    // channels a comb has. The state is zeroed once (a cold start); every instance's constructor
+    // repeats the idempotent fill.
     const size_t cov_bytes =
         (size_t)n * gnss_cuda::BEAM_INPUTS * gnss_cuda::BEAM_INPUTS * sizeof(float2);
     const size_t q_bytes = (size_t)n * gnss_cuda::BEAM_INPUTS * sizeof(float2);
@@ -200,22 +220,10 @@ cudaGnssBeamDump::cudaGnssBeamDump(Config& config, const std::string& unique_nam
     if (instance_num == 0) {
         CHECK_CUDA_ERROR(cudaMemset(d_q1, 0, q_bytes));
         CHECK_CUDA_ERROR(cudaMemset(d_q2, 0, q_bytes));
-        CHECK_CUDA_ERROR(cudaMemcpy(d_sel, _local_channels.data(), (size_t)n * sizeof(int),
-                                    cudaMemcpyHostToDevice));
+        if (!_band)
+            CHECK_CUDA_ERROR(cudaMemcpy(d_sel, _cfg_local.data(), (size_t)n * sizeof(int),
+                                        cudaMemcpyHostToDevice));
     }
-
-    _hdr_stage.assign(_layout.off_freq + sizeof(std::int32_t) * n, 0);
-    auto* hdr = reinterpret_cast<gnss_cuda::BeamDumpHdr*>(_hdr_stage.data());
-    hdr->magic = gnss_cuda::BEAM_DUMP_MAGIC;
-    hdr->version = gnss_cuda::BEAM_DUMP_VERSION;
-    hdr->n_chan = n;
-    hdr->n_times = _num_times;
-    hdr->n_inputs = _num_elements;
-    hdr->ref_input = _ref_input;
-    hdr->conj = 0;
-    hdr->eig_iters = _eig_iters;
-    hdr->n_targets = _n_targets;
-    std::memcpy(_hdr_stage.data() + _layout.off_freq, _freq_ids.data(), sizeof(std::int32_t) * n);
 
     if (_n_targets > 0) {
         _lane_prefix = _lane_owner + "/lane/";
@@ -230,11 +238,8 @@ cudaGnssBeamDump::cudaGnssBeamDump(Config& config, const std::string& unique_nam
             FATAL_ERROR("cudaGnssBeamDump: elem_positions_enu has {:d} values, need {:d} (3 per "
                         "input)",
                         (int)pos.size(), 3 * gnss_cuda::BEAM_INPUTS);
-        const double sign = config.get_default<double>(unique_name, "elem_steer_sign", 1.0);
-        std::vector<double> f_mhz;
-        for (std::int32_t fid : _freq_ids)
-            f_mhz.push_back(fid * CHAN_HZ * 1e-6);
-        _geo = gnss::ElemSteer(std::move(pos), std::move(f_mhz), 0, sign, 1.0);
+        _elem_pos = std::move(pos);
+        _elem_sign = config.get_default<double>(unique_name, "elem_steer_sign", 1.0);
         // The frame times that place the re-steer: the assembler stamps its rows with
         // cudaGnssChordTrack's record epoch (config frame0_utc, else the telescope's time0).
         const double cfg_frame0 = config.get_default<double>(unique_name, "frame0_utc", 0.0);
@@ -246,19 +251,76 @@ cudaGnssBeamDump::cudaGnssBeamDump(Config& config, const std::string& unique_nam
             WARN("cudaGnssBeamDump: no record epoch (no telescope GPS time, no frame0_utc): "
                  "the target beams cannot be placed in time; the first frame will stop");
         _target_prn.assign((size_t)_n_targets, 0);
-        _tgt_stage.assign(_layout.off_tbeam - _layout.off_tgt, 0);
         _dir.assign((size_t)gnss_cuda::BEAM_INPUTS, std::complex<double>(0.0, 0.0));
         INFO("cudaGnssBeamDump: {:d} target beams from the lanes of '{:s}' (board group '{:s}'), "
-             "hold {:.1f} s at gain {:.2f}, coherence >= {:.2f}, conj {}, +{:.2f} MB/frame",
+             "hold {:.1f} s at gain {:.2f}, coherence >= {:.2f}, conj {}, up to +{:.2f} MB/frame",
              _n_targets, _lane_owner, _lane_group, _target_hold_s, _target_gain, _target_min_coh,
-             _lane_conj, (_layout.bytes - _layout.off_tgt) / 1.0e6);
+             _lane_conj, (_layout_max.bytes - _layout_max.off_tgt) / 1.0e6);
     }
+    if (!_band)
+        set_channels(_cfg_local, _cfg_freq_ids);
 
     set_command_type(gpuCommandType::KERNEL);
-    INFO("cudaGnssBeamDump: {:d} channels (freq_ids {:d}..{:d}) x {:d} samples into '{:s}' "
+    INFO("cudaGnssBeamDump: {:s}{:d} channels (freq_ids {:d}..{:d}) x {:d} samples into '{:s}' "
          "({:.2f} MB/frame), reference input {:d}, {:d} power iterations, eigen beam {:s}{:s}{:s}",
-         n, _freq_ids.front(), _freq_ids.back(), _num_times, _beam_name, _layout.bytes / 1.0e6,
-         _ref_input, _eig_iters, mode_name, _eig_gate.empty() ? "" : " on ", _eig_gate);
+         _band ? "at most " : "", n, _cfg_freq_ids.front(), _cfg_freq_ids.back(), _num_times,
+         _beam_name, _layout_max.bytes / 1.0e6, _ref_input, _eig_iters, mode_name,
+         _eig_gate.empty() ? "" : " on ", _eig_gate);
+}
+
+void cudaGnssBeamDump::set_channels(const std::vector<std::int32_t>& local,
+                                    const std::vector<std::int32_t>& freq_ids) {
+    _local_channels = local;
+    _freq_ids = freq_ids;
+    const int n = (int)local.size();
+    _layout = gnss_cuda::beam_dump_layout(n, _num_times, _n_targets);
+    _hdr_stage.assign(_layout.off_freq + sizeof(std::int32_t) * n, 0);
+    auto* hdr = reinterpret_cast<gnss_cuda::BeamDumpHdr*>(_hdr_stage.data());
+    hdr->magic = gnss_cuda::BEAM_DUMP_MAGIC;
+    hdr->version = gnss_cuda::BEAM_DUMP_VERSION;
+    hdr->n_chan = n;
+    hdr->n_times = _num_times;
+    hdr->n_inputs = _num_elements;
+    hdr->ref_input = _ref_input;
+    hdr->conj = 0;
+    hdr->eig_iters = _eig_iters;
+    hdr->n_targets = _n_targets;
+    std::memcpy(_hdr_stage.data() + _layout.off_freq, freq_ids.data(), sizeof(std::int32_t) * n);
+    if (_n_targets > 0) {
+        std::vector<double> f_mhz;
+        for (std::int32_t fid : freq_ids)
+            f_mhz.push_back(fid * CHAN_HZ * 1e-6);
+        _geo = gnss::ElemSteer(_elem_pos, std::move(f_mhz), 0, _elem_sign, 1.0);
+        _tgt_stage.assign(_layout.off_tbeam - _layout.off_tgt, 0);
+    }
+}
+
+// The comb's channels of beam_freq_ids, from the ring's coarse_freq; the frame's places past
+// them are zeroed once, and the selection uploaded on the kernel stream.
+void cudaGnssBeamDump::plan_comb(const std::vector<int>& coarse_freq, cudaStream_t stream) {
+    std::string err;
+    const gnss::ChainComb c = gnss::plan_chain_comb(
+        std::vector<int>(_cfg_freq_ids.begin(), _cfg_freq_ids.end()), coarse_freq, err, _n_max);
+    if (!err.empty())
+        FATAL_ERROR("cudaGnssBeamDump {:s}: beam_freq_ids: {:s}", unique_name, err);
+    set_channels(std::vector<std::int32_t>(c.local.begin(), c.local.end()),
+                 std::vector<std::int32_t>(c.freq_ids.begin(), c.freq_ids.end()));
+    _watch.plan(coarse_freq);
+    unsigned char* d_out = beam.get_ndarray().data();
+    CHECK_CUDA_ERROR(cudaMemsetAsync(d_out, 0, _layout_max.bytes, stream));
+    if (c.n() > 0) {
+        auto* d_sel =
+            (int*)device.get_gpu_memory(unique_name + "_sel", (size_t)_n_max * sizeof(int));
+        CHECK_CUDA_ERROR(cudaMemcpyAsync(d_sel, _local_channels.data(), (size_t)c.n() * sizeof(int),
+                                         cudaMemcpyHostToDevice, stream));
+    }
+    if (_owner) {
+        std::lock_guard<std::mutex> lk(_eig->mtx);
+        _eig->watch.plan(coarse_freq);
+        _eig->comb = c;
+        INFO("cudaGnssBeamDump {:s}: {:d} of at most {:d} channels on this comb (freq_ids {})",
+             unique_name, c.n(), _n_max, fmt::join(c.freq_ids, ","));
+    }
 }
 
 cudaGnssBeamDump::~cudaGnssBeamDump() {
@@ -266,6 +328,8 @@ cudaGnssBeamDump::~cudaGnssBeamDump() {
         auto& rest = kotekan::restServer::instance();
         rest.remove_json_callback(unique_name + "/eig_mode");
         rest.remove_get_callback(unique_name + "/eig_status");
+        if (_band)
+            rest.remove_get_callback(unique_name + "/comb");
     }
 }
 
@@ -468,10 +532,21 @@ cudaEvent_t cudaGnssBeamDump::execute(cudaPipelineState& pipestate,
     pre_execute();
     record_start_event();
     const cudaStream_t stream = device.getStream(cuda_stream_id);
-    const int n = (int)_local_channels.size();
 
     voltage.check_metadata();
     const std::shared_ptr<const chordMetadata> meta = voltage.get_metadata();
+    if (_band) {
+        if (!meta->has_coarse_freq())
+            FATAL_ERROR("cudaGnssBeamDump {:s}: beam_freq_ids_max needs the ring's coarse_freq",
+                        unique_name);
+        const std::vector<int> cf = meta->get_coarse_freq();
+        if (!_watch.planned())
+            plan_comb(cf, stream);
+        else if (_watch.changed(cf))
+            FATAL_ERROR("{:s}", _watch.change_message(unique_name, cf));
+        _checked_freqs = true;
+    }
+    const int n = (int)_local_channels.size();
     if (!_checked_freqs && !meta->has_coarse_freq()) {
         WARN("cudaGnssBeamDump: the voltage ring carries no coarse frequencies (test data?); "
              "beam_freq_ids are taken on trust");
@@ -505,21 +580,25 @@ cudaEvent_t cudaGnssBeamDump::execute(cudaPipelineState& pipestate,
     unsigned char* d_out = beam.get_ndarray().data();
 
     const size_t cov_bytes =
-        (size_t)n * gnss_cuda::BEAM_INPUTS * gnss_cuda::BEAM_INPUTS * sizeof(float2);
-    const size_t q_bytes = (size_t)n * gnss_cuda::BEAM_INPUTS * sizeof(float2);
+        (size_t)_n_max * gnss_cuda::BEAM_INPUTS * gnss_cuda::BEAM_INPUTS * sizeof(float2);
+    const size_t q_bytes = (size_t)_n_max * gnss_cuda::BEAM_INPUTS * sizeof(float2);
     auto* d_cov = (float2*)device.get_gpu_memory(unique_name + "_cov", cov_bytes);
     auto* d_q1 = (float2*)device.get_gpu_memory(unique_name + "_q1", q_bytes);
     auto* d_q2 = (float2*)device.get_gpu_memory(unique_name + "_q2", q_bytes);
-    auto* d_sel = (const int*)device.get_gpu_memory(unique_name + "_sel", (size_t)n * sizeof(int));
+    auto* d_sel =
+        (const int*)device.get_gpu_memory(unique_name + "_sel", (size_t)_n_max * sizeof(int));
 
     // Header + freq_ids. The staging is pageable, so this copy returns once the bytes are
-    // taken, and the vector is reusable next frame.
-    const int iters = eig_iters_for(seq0);
+    // taken, and the vector is reusable next frame. A comb without the channels writes the
+    // header alone.
+    const int iters = n > 0 ? eig_iters_for(seq0) : 0;
     auto* hdr = reinterpret_cast<gnss_cuda::BeamDumpHdr*>(_hdr_stage.data());
     hdr->seq0 = seq0;
     hdr->eig_iters = iters;
     CHECK_CUDA_ERROR(cudaMemcpyAsync(d_out, _hdr_stage.data(), _hdr_stage.size(),
                                      cudaMemcpyHostToDevice, stream));
+    if (n == 0)
+        return record_end_event();
 
     if (iters > 0) {
         gnss_cuda::launch_beam_cov(d_in, d_sel, n, _num_local_freq, _num_times, d_cov, stream);

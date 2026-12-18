@@ -4,11 +4,13 @@
 #include "StageFactory.hpp"
 #include "chordMetadata.hpp"
 #include "gnssChanPower.hpp" // for ChanPower
+#include "gnssCombPlan.hpp"  // for plan_chain_comb, comb_reply
 #include "kotekanLogging.hpp"
 #include "prometheusMetrics.hpp"
+#include "restServer.hpp"
 #include "visUtil.hpp" // for frameID
 
-#include <cstring> // for memcpy
+#include <cstring> // for memcpy, memset
 #include <functional>
 
 using kotekan::bufferContainer;
@@ -28,6 +30,15 @@ GnssChordVoltageTap::GnssChordVoltageTap(Config& config, const std::string& uniq
     out_buf->register_producer(unique_name);
 
     _chan_ids = config.get<std::vector<int>>(unique_name, "chan_ids");
+    // With chan_ids_max, chan_ids and band_power_chans name freq_ids over the whole band, and the
+    // channels this GPU carries are found in the first frame (plan_comb).
+    _band = config.exists(unique_name, "chan_ids_max");
+    if (_band) {
+        _band_freq_ids = _chan_ids;
+        _n_chan_max = config.get<int>(unique_name, "chan_ids_max");
+    } else {
+        _n_chan_max = (int)_chan_ids.size();
+    }
     _n_elements = config.get<int>(unique_name, "n_elements");
     _element_offset = config.get_default<int>(unique_name, "element_offset", 0);
     _frame_chan_stride = config.get<int>(unique_name, "frame_chan_stride");
@@ -37,13 +48,22 @@ GnssChordVoltageTap::GnssChordVoltageTap(Config& config, const std::string& uniq
 
     // RF-path health: with `band_power_chans` absent, the pass in main_thread never runs.
     _bp_chans = config.get_default<std::vector<int>>(unique_name, "band_power_chans", {});
+    if (_band) {
+        _bp_freq_ids_band = _bp_chans;
+        _bp_max = config.get_default<int>(unique_name, "band_power_chans_max", 0);
+        _bp_chans.clear();
+    }
     _bp_period_s = config.get_default<double>(unique_name, "band_power_period_s", 10.0);
     _bp_hop_stride = config.get_default<int>(unique_name, "band_power_hop_stride", 32);
 
     if (_chan_ids.empty())
         FATAL_ERROR("GnssChordVoltageTap: chan_ids is empty -- nothing to tap.");
+    if (_band && (_n_chan_max < 1 || (!_bp_freq_ids_band.empty() && _bp_max < 1)))
+        FATAL_ERROR("GnssChordVoltageTap: chan_ids_max {:d} and band_power_chans_max {:d} must be "
+                    "positive",
+                    _n_chan_max, _bp_max);
     for (int c : _chan_ids)
-        if (c < 0 || c >= _frame_chan_stride)
+        if (!_band && (c < 0 || c >= _frame_chan_stride))
             FATAL_ERROR("GnssChordVoltageTap: chan_id {:d} outside [0, {:d})", c,
                         _frame_chan_stride);
     for (int c : _bp_chans)
@@ -134,7 +154,7 @@ GnssChordVoltageTap::GnssChordVoltageTap(Config& config, const std::string& uniq
     // rather than read or write past the end of a frame.
     const size_t in_need =
         (size_t)_n_hops * _frame_chan_stride * _frame_elem_stride; // 1 byte per complex sample
-    const size_t out_need = (size_t)_n_hops * _chan_ids.size() * _n_elements;
+    const size_t out_need = (size_t)_n_hops * _n_chan_max * _n_elements;
     if ((size_t)in_buf->frame_size < in_need)
         FATAL_ERROR("GnssChordVoltageTap: in_buf frame {:d} B < {:d} hops x {:d} chan x {:d} elem "
                     "({:d} B)",
@@ -143,7 +163,50 @@ GnssChordVoltageTap::GnssChordVoltageTap(Config& config, const std::string& uniq
     if ((size_t)out_buf->frame_size < out_need)
         FATAL_ERROR("GnssChordVoltageTap: out_buf frame {:d} B < {:d} hops x {:d} chan x {:d} elem "
                     "({:d} B)",
-                    (size_t)out_buf->frame_size, _n_hops, _chan_ids.size(), _n_elements, out_need);
+                    (size_t)out_buf->frame_size, _n_hops, _n_chan_max, _n_elements, out_need);
+
+    if (_band)
+        kotekan::restServer::instance().register_get_callback(
+            unique_name + "/comb", [this](kotekan::connectionInstance& conn) {
+                std::lock_guard<std::mutex> lk(_comb_lock);
+                std::map<std::string, std::string> q = conn.get_query();
+                conn.send_json_reply(
+                    gnss::comb_reply(_watch, _combs, q.count("chain") ? q["chain"] : ""));
+            });
+}
+
+GnssChordVoltageTap::~GnssChordVoltageTap() {
+    if (_band)
+        kotekan::restServer::instance().remove_get_callback(unique_name + "/comb");
+}
+
+void GnssChordVoltageTap::plan_comb(const std::vector<int>& coarse_freq) {
+    std::string err;
+    const gnss::ChainComb c = gnss::plan_chain_comb(_band_freq_ids, coarse_freq, err, _n_chan_max);
+    if (!err.empty())
+        FATAL_ERROR("GnssChordVoltageTap {:s}: chan_ids: {:s}", unique_name, err);
+    // The output's metadata names the channels (GnssChanMetadata).
+    if (!c.empty() && !gnss_chan_nameable(c.freq_ids))
+        FATAL_ERROR("GnssChordVoltageTap {:s}: GnssChanMetadata cannot name chan_ids on this comb "
+                    "({})",
+                    unique_name, fmt::join(c.freq_ids, ","));
+    std::map<std::string, gnss::ChainComb> combs = {{"chan_ids", c}};
+    _chan_ids = c.local;
+    _chan_freq_ids = c.freq_ids;
+    if (!_bp_freq_ids_band.empty()) {
+        const gnss::ChainComb b =
+            gnss::plan_chain_comb(_bp_freq_ids_band, coarse_freq, err, _bp_max);
+        if (!err.empty())
+            FATAL_ERROR("GnssChordVoltageTap {:s}: band_power_chans: {:s}", unique_name, err);
+        combs["band_power_chans"] = b;
+        std::lock_guard<std::mutex> lk(_rf_lock);
+        _bp_chans = b.local;
+    }
+    INFO("GnssChordVoltageTap {:s}: {:d} of at most {:d} channels on this comb (freq_ids {})",
+         unique_name, c.n(), _n_chan_max, fmt::join(c.freq_ids, ","));
+    std::lock_guard<std::mutex> lk(_comb_lock);
+    _watch.plan(coarse_freq);
+    _combs = std::move(combs);
 }
 
 void GnssChordVoltageTap::main_thread() {
@@ -155,12 +218,30 @@ void GnssChordVoltageTap::main_thread() {
     uint64_t n_dropped = 0;
     uint64_t n_no_seq = 0;
 
-    const int n_chan = (int)_chan_ids.size();
+    int n_chan = (int)_chan_ids.size();
+    // Each output frame's padding places (n_chan up to chan_ids_max) are set to zero once.
+    std::vector<char> padded(out_buf->num_frames, 0);
 
     while (!stop_thread) {
         uint8_t* in = in_buf->wait_for_full_frame(unique_name, in_id);
         if (in == nullptr)
             break;
+
+        if (_band) {
+            const auto md =
+                metadata_is_chord(in_buf, in_id) ? get_chord_metadata(in_buf, in_id) : nullptr;
+            if (md == nullptr || !md->has_coarse_freq())
+                FATAL_ERROR("GnssChordVoltageTap {:s}: chan_ids_max needs the frames' "
+                            "coarse_freq, which {:s} does not carry",
+                            unique_name, in_buf->buffer_name);
+            const std::vector<int> cf = md->get_coarse_freq();
+            if (!_watch.planned()) {
+                plan_comb(cf);
+                n_chan = (int)_chan_ids.size();
+            } else if (_watch.changed(cf)) {
+                FATAL_ERROR("{:s}", _watch.change_message(unique_name, cf));
+            }
+        }
 
         // RF-path health: at most one pass per _bp_period_s, over a decimated slice of the
         // frame already held.
@@ -270,6 +351,12 @@ void GnssChordVoltageTap::main_thread() {
         }
 
 
+        // A comb without the band's channels has nothing to tap: no output frame.
+        if (n_chan == 0) {
+            in_buf->mark_frame_empty(unique_name, in_id++);
+            continue;
+        }
+
         // Drop rather than block: in_buf belongs to the science pipeline, so waiting here for a
         // downstream GNSS stage would hold the frame and back-pressure the F-engine ingest.
         if (!out_buf->is_frame_empty(out_id)) {
@@ -291,9 +378,15 @@ void GnssChordVoltageTap::main_thread() {
         // so each (hop, channel) is a single memcpy of n_elements bytes.
         const int elem_off = _element_offset.load(); // read once, so set_element cannot split
                                                      // this frame's copy
+        if (n_chan < _n_chan_max && !padded[(int)out_id]) {
+            for (int m = 0; m < _n_hops; ++m)
+                std::memset(out + ((size_t)m * _n_chan_max + n_chan) * _n_elements, 0x88,
+                            (size_t)(_n_chan_max - n_chan) * _n_elements);
+            padded[(int)out_id] = 1;
+        }
         for (int m = 0; m < _n_hops; ++m) {
             const size_t in_hop = (size_t)m * _frame_chan_stride * _frame_elem_stride;
-            const size_t out_hop = (size_t)m * n_chan * _n_elements;
+            const size_t out_hop = (size_t)m * _n_chan_max * _n_elements;
             for (int c = 0; c < n_chan; ++c)
                 std::memcpy(out + out_hop + (size_t)c * _n_elements,
                             in + in_hop + (size_t)_chan_ids[c] * _frame_elem_stride + elem_off,
@@ -333,6 +426,7 @@ void GnssChordVoltageTap::main_thread() {
         out_buf->allocate_new_metadata_object(out_id);
         GnssChanMetadata* out_md = get_gnss_chan_metadata(out_buf, out_id);
         out_md->sample_seq = -1;
+        out_md->freq_ids = _chan_freq_ids;
         if (metadata_is_chord(in_buf, in_id)) {
             auto in_md = get_chord_metadata(in_buf, in_id);
             if (in_md != nullptr && in_md->has_fpga_seq_num())
