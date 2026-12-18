@@ -24,11 +24,13 @@ namespace gnss {
 
 // The Doppler margin of an FDMA slot's own lobe: GLONASS's L2 Doppler stays under ~3.7 kHz here.
 static constexpr double FDMA_DOPPLER_MARGIN_HZ = 5e3;
+// The Phi despread's chip gather, centred on the PFB span.
+static constexpr int MAX_CHIPS = 80;
 
 // ---------------------------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------------------------
-TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
+TrackChain::TrackChain(Config& config, const std::string& cfg_path, bool band) : _band(band) {
     prns = config.get<std::vector<int>>(cfg_path, "prns");
     n_prn = (int)prns.size();
     n_chan = config.get<int>(cfg_path, "n_channels");
@@ -106,17 +108,11 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
     if (!sig)
         FATAL_ERROR("cudaGnssChordTrack: unknown signal '{:s}'", signame);
 
-    // The despread's channels are dense, 0..n_chan-1, and all covered. The replica for local
-    // channel c is synthesized at the centre frequency of global bin channel_ids[c]; CHORD's
-    // comb is not contiguous (stride 16).
-    covering.resize((size_t)n_chan);
-    for (int c = 0; c < n_chan; ++c)
-        covering[(size_t)c] = c;
-    const std::vector<int> channel_ids = config.get<std::vector<int>>(cfg_path, "channel_ids");
-    if ((int)channel_ids.size() != n_chan)
+    _channel_ids = config.get<std::vector<int>>(cfg_path, "channel_ids");
+    if (!_band && (int)_channel_ids.size() != n_chan)
         FATAL_ERROR("cudaGnssChordTrack: channel_ids has {:d} entries but n_channels is {:d} -- "
                     "these are the GLOBAL bins of this GPU's covering comb, in local order.",
-                    (int)channel_ids.size(), n_chan);
+                    (int)_channel_ids.size(), n_chan);
 
     // The replica bank must use the F-engine's PFB, or the channelized replica does not match
     // the data. The defaults are CHORD's: a 4-tap Hamming critically-sampled bank over 8192
@@ -138,7 +134,7 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
     // folded image of a carrier above the Nyquist frequency, as GLONASS L1OF at 1602 MHz is at
     // CHORD's 3200 MS/s. The replica, covering and steering then take the carrier as it is
     // (gnss::Channelization); the despread flips the conjugation of those channels.
-    for (int id : channel_ids)
+    for (int id : _channel_ids)
         if (!chz.complex_input && id > chz.spectrum_length)
             chz.second_zone = true;
     if (chz.second_zone && psi_synth)
@@ -151,42 +147,18 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
     // reads the bank. Empty for a CDMA signal.
     replica->set_prn_freq_offsets(
         config.get_default<std::vector<double>>(cfg_path, "prn_freq_offset_hz", {}));
-    // Each FDMA slot owns the channels of its own lobe (main lobe and the Doppler margin),
-    // not the comb: the record and lane sums over the others would add noise and nothing else.
-    if (replica->prn_freq_offsets_set() > 0) {
-        slot_covering.assign((size_t)n_prn, {});
-        slot_chan_mask.assign((size_t)n_prn, 0);
-        std::string owned;
-        for (int p = 0; p < n_prn; ++p) {
-            const auto bins = replica->covering_bins(0.0, FDMA_DOPPLER_MARGIN_HZ, p);
-            for (int c = 0; c < n_chan; ++c)
-                if (std::find(bins.begin(), bins.end(), channel_ids[(size_t)c]) != bins.end()) {
-                    slot_covering[(size_t)p].push_back(c);
-                    slot_chan_mask[(size_t)p] |= 1ULL << c;
-                }
-            owned += fmt::format("{:s}{:d}", p ? "," : "", (int)slot_covering[(size_t)p].size());
-        }
-        INFO("cudaGnssChordTrack: FDMA, {:d} slot offsets; channels each slot owns here: {:s}",
-             replica->prn_freq_offsets_set(), owned);
-    }
-    // The despread takes each channel's global bin, since the comb is sparse.
-    despread = std::make_unique<GnssCudaDespread>(*replica, n_prn, channel_ids, hops_per_record,
-                                                  sample_rate);
     if (psi_synth) {
         // Code-phase tables over the full PFB span: no Phi table, no chip cap (the Psi
         // interpolation needs the whole span; cudaGnssPsiSynth.hpp). The Phi keys are not
         // read, so a config carrying them is not refused and not honoured.
-        const double refresh = config.get_default<double>(cfg_path, "psi_refresh_hz", 30.0);
-        if (!(refresh > 0.0))
-            FATAL_ERROR("cudaGnssChordTrack: psi_refresh_hz {:g} must be > 0", refresh);
-        if (config.get_default<bool>(cfg_path, "psi_fp16", true))
-            despread->set_psi_fp16();
-        despread->set_psi_synth(refresh);
-        if (config.get_default<bool>(cfg_path, "psi_sync_build", false)) {
-            despread->set_psi_sync_build();
+        _psi_refresh_hz = config.get_default<double>(cfg_path, "psi_refresh_hz", 30.0);
+        if (!(_psi_refresh_hz > 0.0))
+            FATAL_ERROR("cudaGnssChordTrack: psi_refresh_hz {:g} must be > 0", _psi_refresh_hz);
+        _psi_fp16 = config.get_default<bool>(cfg_path, "psi_fp16", true);
+        _psi_sync_build = config.get_default<bool>(cfg_path, "psi_sync_build", false);
+        if (_psi_sync_build)
             WARN("cudaGnssChordTrack: psi_sync_build: every Psi build is waited for on the GPU "
                  "thread (for tests only)");
-        }
         INFO("cudaGnssChordTrack: psi_synth: replicas from code-phase tables over the full PFB "
              "span (+1.1% replica energy against the 80-chip gather: absolute SNR gates step)");
     } else {
@@ -196,21 +168,18 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
         // reproduces the full-depth code phase down to 60 chips. The Phi tables are fp16, half
         // the device footprint at a storage error of ~3.3e-4. The config keys are read only to
         // refuse any other setting.
-        constexpr int max_chips = 80;
-        if (config.get_default<int>(cfg_path, "despread_max_chips", max_chips) != max_chips
+        if (config.get_default<int>(cfg_path, "despread_max_chips", MAX_CHIPS) != MAX_CHIPS
             || !config.get_default<bool>(cfg_path, "despread_chips_centered", true)
             || !config.get_default<bool>(cfg_path, "phi_fp16", true))
             FATAL_ERROR("cudaGnssChordTrack: the despread runs only a centred {:d}-chip gather "
                         "with fp16 Phi; despread_max_chips must be {:d}, "
                         "despread_chips_centered and phi_fp16 true",
-                        max_chips, max_chips);
-        despread->set_max_chips(max_chips);
-        despread->set_phi_fp16();
+                        MAX_CHIPS, MAX_CHIPS);
     }
-    if (epl_from_prompt) {
-        despread->set_epl_from_prompt();
+    if (epl_from_prompt)
         INFO("cudaGnssChordTrack: epl_from_prompt: the E and L lanes are the rotated prompt");
-    }
+    if (!_band)
+        set_channels(_channel_ids);
 
     seeds.assign((size_t)n_prn, Seed{});
     trim.assign((size_t)n_prn, 0.0);
@@ -286,6 +255,64 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path) {
             _slots_config, std::bind(&TrackChain::slots_callback, this, _1),
             std::bind(&TrackChain::slots_validator, this, _1));
     }
+}
+
+void TrackChain::set_channels(const std::vector<int>& channel_ids) {
+    // The despread's channels are dense, 0..n_chan-1, and all covered. The replica for local
+    // channel c is synthesized at the centre frequency of global bin channel_ids[c]; CHORD's
+    // comb is not contiguous (stride 16).
+    n_chan = (int)channel_ids.size();
+    covering.resize((size_t)n_chan);
+    for (int c = 0; c < n_chan; ++c)
+        covering[(size_t)c] = c;
+    // Each FDMA slot owns the channels of its own lobe (main lobe and the Doppler margin),
+    // not the comb: the record and lane sums over the others would add noise and nothing else.
+    if (replica->prn_freq_offsets_set() > 0) {
+        slot_covering.assign((size_t)n_prn, {});
+        slot_chan_mask.assign((size_t)n_prn, 0);
+        std::string owned;
+        for (int p = 0; p < n_prn; ++p) {
+            const auto bins = replica->covering_bins(0.0, FDMA_DOPPLER_MARGIN_HZ, p);
+            for (int c = 0; c < n_chan; ++c)
+                if (std::find(bins.begin(), bins.end(), channel_ids[(size_t)c]) != bins.end()) {
+                    slot_covering[(size_t)p].push_back(c);
+                    slot_chan_mask[(size_t)p] |= 1ULL << c;
+                }
+            owned += fmt::format("{:s}{:d}", p ? "," : "", (int)slot_covering[(size_t)p].size());
+        }
+        INFO("cudaGnssChordTrack: FDMA, {:d} slot offsets; channels each slot owns here: {:s}",
+             replica->prn_freq_offsets_set(), owned);
+    }
+    if (n_chan == 0)
+        return;
+    // The despread takes each channel's global bin, since the comb is sparse.
+    despread = std::make_unique<GnssCudaDespread>(*replica, n_prn, channel_ids, hops_per_record,
+                                                  sample_rate);
+    if (psi_synth) {
+        if (_psi_fp16)
+            despread->set_psi_fp16();
+        despread->set_psi_synth(_psi_refresh_hz);
+        if (_psi_sync_build)
+            despread->set_psi_sync_build();
+    } else {
+        despread->set_max_chips(MAX_CHIPS);
+        despread->set_phi_fp16();
+    }
+    if (epl_from_prompt)
+        despread->set_epl_from_prompt();
+}
+
+gnss::ChainComb TrackChain::plan_comb(const std::vector<int>& coarse_freq) {
+    std::string err;
+    const gnss::ChainComb c =
+        replica->channelization().complex_input
+            ? gnss::plan_chain_comb(_channel_ids, coarse_freq, err, n_chan)
+            : gnss::plan_real_comb(_channel_ids, coarse_freq, err, n_chan, fft_len);
+    if (!err.empty())
+        FATAL_ERROR("cudaGnssChordTrack: {:s}", err);
+    set_channels(c.freq_ids);
+    INFO("cudaGnssChordTrack: {:s}: {:s}", sig->name, gnss::to_json(c).dump());
+    return c;
 }
 
 std::vector<RestVerb> TrackChain::rest_verbs() {
@@ -700,7 +727,7 @@ void TrackChain::apply_prn_swaps(void* stream) {
             // Code table first. If it cannot be built (no code for this PRN on this signal, or
             // an FDMA bank), nothing else about the slot changes, so its seed and trim stay
             // consistent with the code it still despreads.
-            if (!despread->set_prn(p, newp, stream)) {
+            if (despread ? !despread->set_prn(p, newp, stream) : !replica->set_prn(p, newp)) {
                 refused.emplace_back(p, newp);
                 continue;
             }

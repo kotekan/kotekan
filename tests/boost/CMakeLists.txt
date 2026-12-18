@@ -286,6 +286,22 @@ if(FFTW_FOUND)
     target_link_libraries(test_gnss_comb_plan PRIVATE libexternal kotekan_utils)
     target_include_directories(test_gnss_comb_plan PRIVATE ../../lib/stages/gnss)
 
+    # A tracker chain given by its band, planned from the frames' comb (gnssTrackChain.hpp).
+    if(USE_CUDA)
+        add_executable(test_gnss_track_chain test_gnss_track_chain.cpp)
+        target_link_libraries(test_gnss_track_chain PRIVATE libexternal kotekan_stages kotekan_libs
+                                                            kotekan_core kotekan_metadata)
+        target_include_directories(test_gnss_track_chain PRIVATE ../../lib/stages
+                                                                 ../../lib/stages/gnss)
+        # The telescope comes from its factory, which kotekan_utils registers.
+        if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
+            target_link_libraries(test_gnss_track_chain PRIVATE -Wl,-all_load kotekan_utils)
+        else()
+            target_link_libraries(test_gnss_track_chain PRIVATE -Wl,--whole-archive kotekan_utils
+                                                                -Wl,--no-whole-archive)
+        endif()
+    endif()
+
     # A record chain following the node's bad-input list (gnssBadInputs.hpp).
     add_executable(test_gnss_bad_inputs test_gnss_bad_inputs.cpp)
     target_link_libraries(test_gnss_bad_inputs PRIVATE libexternal kotekan_stages kotekan_libs
