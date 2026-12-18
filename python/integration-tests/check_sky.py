@@ -149,17 +149,17 @@ def centre_channel(config):
     return 512 if is_chime(config) else 3072
 
 
-def placed_channels(config):
-    """The configured channels with each test channel in the slot of the nearest configured
-    one of its band, so that every band keeps its number of slots."""
+def placed_channels(config, wanted=None):
+    """The configured channels with each test channel (or each of `wanted`) in the slot of the
+    nearest configured one of its band, so that every band keeps its number of slots."""
     channels = list(value(config, "frequency_channels"))
-    wanted = test_channels(config)
+    wanted = test_channels(config) if wanted is None else wanted
     for c in wanted:
         if c in channels:
             continue
         ((lo, hi),) = [r for r in band_ranges(config) if r[0] <= c < r[1]]
         free = [x for x in channels if x not in wanted and lo <= x < hi]
-        require(free, f"T23: no slot of the band [{lo}, {hi}) is free for channel {c}")
+        require(free, f"no slot of the band [{lo}, {hi}) is free for channel {c}")
         channels.remove(min(free, key=lambda x: abs(x - c)))
         channels.append(c)
     return sorted(channels)
@@ -561,10 +561,11 @@ def quantized(cov, terms=TERMS):
     return out
 
 
-def covariances(config, var, products, seqs):
+def covariances(config, var, products, seqs, channels=None):
     """The covariance [S, F, E, E] of the local elements at the FPGA samples `seqs` in the test
-    channels, with the noise sources' directions at those samples."""
-    subset = dict(config, frequency_channels=test_channels(config))
+    channels (or `channels`), with the noise sources' directions at those samples."""
+    channels = test_channels(config) if channels is None else channels
+    subset = dict(config, frequency_channels=channels)
     sources = var["noise_sources"]
     out = []
     for seq in seqs:
@@ -573,19 +574,21 @@ def covariances(config, var, products, seqs):
     return np.array(out)
 
 
-def bin_models(config, var, products, starts, cov_fn=None):
-    """The model [bin, F, product] for the bins at `starts`: Q of the covariance per correlation
-    frame (linear between the bin boundaries), rotated by the fringe-stopping phases and
-    averaged, plus the truncation; and the rounded covariance [bin, F, E, E] averaged over each
-    bin. `cov_fn(seqs)` overrides `covariances`."""
+def bin_models(config, var, products, starts, cov_fn=None, channels=None):
+    """The model [bin, F, product] for the bins at `starts` in the test channels (or
+    `channels`): Q of the covariance per correlation frame (linear between the bin boundaries),
+    rotated by the fringe-stopping phases and averaged, plus the truncation; and the rounded
+    covariance [bin, F, E, E] averaged over each bin. `cov_fn(seqs)` overrides `covariances`.
+    """
+    channels = test_channels(config) if channels is None else channels
     S = value(config, "n2k_samples_per_data_set")
     L = bin_length(config)
     n = L // S
     seqs = np.append(starts, starts[-1] + L)
-    cov = (cov_fn or (lambda s: covariances(config, var, products, s)))(seqs)
+    cov = (cov_fn or (lambda s: covariances(config, var, products, s, channels)))(seqs)
     pos, _ = dish_positions(config)
     pos = np.tile(pos[products.dishes], (2, 1))  # [E, 3]
-    nu = np.abs(sky_frequency(config, test_channels(config)))
+    nu = np.abs(sky_frequency(config, channels))
     site = array_site(config)
     models, rounded = [], []
     for k, start in enumerate(starts):
@@ -665,8 +668,8 @@ def mean_z(samples):
 
 
 class Verdict:
-    """Named t values; they pass within the threshold for their number and degrees of freedom
-    (None: normal). `scatter` collects the ratios of the scatter over bins to its model.
+    """Named t values; they pass within the threshold for the number of values with their
+    degrees of freedom (None: normal). `scatter` collects the ratios of the scatter over bins to its model.
     """
 
     def __init__(self):
@@ -674,17 +677,21 @@ class Verdict:
         self.lines = []
         self.scatter = []
 
-    def add(self, label, mean, error, dof, scale=1.0, unit=""):
+    def add(self, label, mean, error, dof, scale=1.0, unit="", quiet=False):
+        """Adds a value; `quiet` leaves it out of `lines` unless it fails."""
         t = mean / error
         self.values.append((label, t, dof))
-        self.lines.append(
-            f"{label}: {mean * scale:+.3g} ± {error * scale:.2g}{unit} ({t:+.2f}σ)"
-        )
+        if not quiet:
+            self.lines.append(
+                f"{label}: {mean * scale:+.3g} ± {error * scale:.2g}{unit} ({t:+.2f}σ)"
+            )
 
     def threshold(self, dof):
+        """The threshold for the values with `dof` degrees of freedom, for their number."""
+        num = sum(d == dof for _, _, d in self.values)
         if dof is None:
-            return sigma_threshold(len(self.values))
-        return t_threshold(len(self.values), dof)
+            return sigma_threshold(num)
+        return t_threshold(num, dof)
 
     def failures(self):
         return [
@@ -705,11 +712,14 @@ def effective_samples(config):
 def statistic_variance(cov, weights, samples):
     """Var(Re s) and Var(Im s) of s = Σ_ab W_ab V̂_ab, V̂_ab the mean of x_a x_b* over `samples`
     independent samples of circular Gaussian inputs with the covariance C = `cov` [E, E]
-    (Isserlis): E|δs|² = Σ W_ab W*_a'b' C_aa' C*_bb' / N, E[δs²] = Σ W_ab W_a'b' C_ab' C*_a'b / N.
-    The products of a common sky share its fluctuations, which a jackknife over inputs misses.
-    """
-    s1 = np.sum(cov * (weights @ cov.conj() @ weights.conj().T)).real
-    s2 = np.sum(cov * (weights @ cov.conj().T @ weights)).real
+    (Isserlis): E|δs|² = Σ W_ab W*_a'b' C_aa' C*_bb' / N, E[δs²] = Σ W_ab W_a'b' C_ab' C_a'b / N.
+    For samples correlated in time `cov` is [M, E, E], C(m) = E[x(n) x(n + m)^H] at the lags m
+    where it is not 0, and the sums run over m with C*_bb'(m) and C*_ba'(m) in place of C*_bb'
+    and C_a'b. The products of a common sky share its fluctuations, which a jackknife over
+    inputs misses."""
+    stack = cov if cov.ndim == 3 else cov[None]
+    s1 = sum(np.sum(c * (weights @ c.conj() @ weights.conj().T)).real for c in stack)
+    s2 = sum(np.sum(c * (weights @ c.conj() @ weights)).real for c in stack)
     return (s1 + s2) / (2 * samples), (s1 - s2) / (2 * samples)
 
 
@@ -732,6 +742,7 @@ def group_residuals(
     groups,
     names,
     parts=("Re", "Im"),
+    quiet=False,
 ):
     """Adds the mean over the bins of `residual` [K, X] in every group of products, Re and Im,
     with its error from the rounded covariance `cov` [E, E] for `per_bin` independent samples per
@@ -751,7 +762,12 @@ def group_residuals(
                 continue
             error = math.sqrt(v / K)
             verdict.add(
-                f"{label} {name} {part}", values.mean(), error, None, unit=" LSB²"
+                f"{label} {name} {part}",
+                values.mean(),
+                error,
+                None,
+                unit=" LSB²",
+                quiet=quiet,
             )
             verdict.scatter.append(values.var(ddof=1) / v)
 
@@ -774,7 +790,7 @@ LENGTH_NAMES = [
 
 
 def residual_checks(
-    verdict, label, data, model, rounded, per_bin, products, f, extra=None
+    verdict, label, data, model, rounded, per_bin, products, f, extra=None, quiet=False
 ):
     """The residuals [K] of channel slot f in length groups of the same-polarization cross
     products and of the cross-polarization products, in the groups `extra`, and of the
@@ -784,13 +800,28 @@ def residual_checks(
     args = (verdict, label, residual, cov, per_bin, products)
     for name, sel in [("cross", products.cross), ("cross-pol", products.xpol)]:
         groups = length_groups(products, sel)
-        group_residuals(*args[:1], f"{label} {name}", *args[2:], groups, LENGTH_NAMES)
+        group_residuals(
+            *args[:1],
+            f"{label} {name}",
+            *args[2:],
+            groups,
+            LENGTH_NAMES,
+            quiet=quiet,
+        )
     if extra is not None:
         groups, names = extra
-        group_residuals(*args[:1], f"{label} cross", *args[2:], groups, names)
+        group_residuals(
+            *args[:1], f"{label} cross", *args[2:], groups, names, quiet=quiet
+        )
     groups = np.where(products.auto, 0, -1)
     group_residuals(
-        *args[:1], f"{label} auto", *args[2:], groups, ["all"], parts=("Re",)
+        *args[:1],
+        f"{label} auto",
+        *args[2:],
+        groups,
+        ["all"],
+        parts=("Re",),
+        quiet=quiet,
     )
 
 

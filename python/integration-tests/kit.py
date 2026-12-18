@@ -1403,6 +1403,16 @@ def line_responses(num_chan, num_taps, window, bins):
     return np.array([fengine_response(shape, delta + j) for j in range(-2, 3)])
 
 
+def wola_lag_factor(lags):
+    """The factor (2/N) Σ_{t < N - l} w(t) w(t + l) [L] by which the overlap-add of blocks of
+    N = WOLA_SIZE samples with the window w(t) = sin(π (t + ½) / N) and hop N/2 scales the
+    covariance of a noise source at lag l."""
+    w = np.sin(np.pi * (np.arange(WOLA_SIZE) + 0.5) / WOLA_SIZE)
+    return np.array(
+        [2 * np.dot(w[: WOLA_SIZE - abs(l)], w[abs(l) :]) / WOLA_SIZE for l in lags]
+    )
+
+
 def source_visibility(config, source, dishes=None, lag=0, seq=None, bins=WOLA_SIZE):
     """The covariance E[x_a[t] x_b[t + lag]*] [F, P, D', P, D'] of noise source `source` (an
     entry of `noise_sources`) between all inputs of the dishes `dishes` (default: all), as
@@ -1416,9 +1426,12 @@ def source_visibility(config, source, dishes=None, lag=0, seq=None, bins=WOLA_SI
     from `geometric_delay` for the direction at `seq` (`source_direction`), w_0 = pol[0] and
     w_1 = pol[1] exp(i z pol_phase) (z = `zone_sign`). `unpolarized` sources have no
     cross-polarization. The overlap-add window changes this by less than 3e-6 for lags up to
-    3. `bins` < WOLA_SIZE sums groups of WOLA_SIZE / `bins` bins at their power-weighted
-    frequency (exact to second order in the phase across a group). Missing dishes and inputs
-    that are not active get 0. The receiver noise is not included."""
+    3; for a list of lags the result is [L, F, P, D', P, D'] and includes it
+    (`wola_lag_factor`). `bins` < WOLA_SIZE sums groups of WOLA_SIZE / `bins` bins at their
+    power-weighted frequency (exact to second order in the phase across a group); groups with
+    less than 1e-12 of the largest weight are left out. Missing dishes and inputs that are not
+    active get 0. The receiver noise is not included."""
+    lags = np.atleast_1d(lag)
     gen = config["generate_voltage"]
     shape = fengine_shape(config)
     channels = np.array(value(config, "frequency_channels"))
@@ -1441,7 +1454,8 @@ def source_visibility(config, source, dishes=None, lag=0, seq=None, bins=WOLA_SI
     weight = response.astype(np.float32).astype(float) ** 2  # [J, K]
     power = (response**2).sum()
     group = WOLA_SIZE // bins
-    vis = np.zeros((len(channels), len(dishes), len(dishes)), complex)
+    D = len(dishes)
+    vis = np.zeros((len(lags), len(channels), D, D), complex)
     for f, chan in enumerate(channels):
         line_channels = chan + np.array(list(lines))
         listed = np.isin(line_channels, source.get("channels", line_channels))
@@ -1457,24 +1471,31 @@ def source_visibility(config, source, dishes=None, lag=0, seq=None, bins=WOLA_SI
         nu_g = np.array(
             [sky_frequency(config, chan + j, d_g[i]) for i, j in enumerate(lines)]
         )
-        w_g = w_g * np.exp(-2j * np.pi * d_g * lag)
-        phase = np.exp(-2j * np.pi * nu_g[:, :, None] * delay).reshape(-1, len(dishes))
-        vis[f] = (phase * w_g.reshape(-1, 1)).T @ phase.conj()
+        keep = w_g > 1e-12 * w_g.max()
+        if not keep.any():
+            continue
+        w_g, d_g, nu_g = w_g[keep], d_g[keep], nu_g[keep]  # [R]
+        phase = np.exp(-2j * np.pi * nu_g[:, None] * delay)  # [R, D']
+        if len(lags) == 1:
+            w_l = w_g * np.exp(-2j * np.pi * d_g * lags[0])
+            vis[0, f] = (phase * w_l[:, None]).T @ phase.conj()
+        else:
+            outer = (phase[:, :, None] * phase.conj()[:, None, :]).reshape(len(w_g), -1)
+            w_l = w_g * np.exp(-2j * np.pi * np.outer(lags, d_g))  # [L, R]
+            vis[:, f] = (w_l @ outer).reshape(len(lags), D, D)
+    if len(lags) > 1:
+        vis *= wola_lag_factor(lags)[:, None, None, None]
     pol = np.array(source.get("pol", [1, 1]), dtype=complex)
     pol[1] *= np.exp(1j * zone_sign(config) * source.get("pol_phase", 0))
     on = exists[dishes] & active_inputs(config, gen.get("active_inputs"))[:, dishes]
     on &= active_inputs(config, source.get("active_inputs"))[:, dishes]
     w = pol[:, None] * on  # [P, D']
     vis *= 2 * source["snr"] * gen["noise_rms"] ** 2 / power
-    vis = (
-        vis[:, None, :, None, :]
-        * w[None, :, :, None, None]
-        * w.conj()[None, None, None]
-    )
+    vis = vis[:, :, None, :, None, :] * w[:, :, None, None] * w.conj()
     if source.get("unpolarized", False):
         P = len(pol)
-        vis *= np.eye(P)[None, :, None, :, None]
-    return vis
+        vis *= np.eye(P)[:, None, :, None]
+    return vis if np.ndim(lag) else vis[0]
 
 
 def sky_visibility(config, sources, dishes=None, seq=None, bins=WOLA_SIZE):

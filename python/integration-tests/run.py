@@ -215,7 +215,10 @@ def main():
         if args.check_only:
             prefix = os.path.join(args.out, f"{args.tel}_{args.test}_")
             pattern = glob.escape(args.variant[0]) if args.variant else "*"
-            saved = sorted(glob.glob(glob.escape(prefix) + pattern + ".yaml"))
+            # A variant that compares runs saves the configs under their names
+            saved = sorted(
+                glob.glob(glob.escape(prefix) + pattern + ".yaml")
+            ) or sorted(glob.glob(glob.escape(prefix) + "*.yaml"))
             if not saved:
                 parser.error(f"no saved config for {args.tel} {args.test}")
             with open(saved[0]) as f:
