@@ -1,0 +1,6 @@
+{#- The CHIME frequency channels, by default those the former
+    config/chime_upgrade_frb.j2 listed, or the jinja
+    variable frequency_channels: 16 distinct channels below 1024, sorted. The includes that need
+    them import them with the context, which holds the jinja variables:
+        {% from "include/frequency_channels_chime.j2" import frequency_channels with context %} -#}
+{% set frequency_channels = frequency_channels | default([58, 66, 234, 666, 698, 730, 738, 746, 802, 818, 826, 898, 906, 954, 962, 978]) %}

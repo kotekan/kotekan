@@ -7,6 +7,7 @@
 #include "errors.h"                  // _global_log_level
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
 #include "restServer.hpp"
+#include "testSkySignal.hpp"
 #include "test_logging.hpp"
 #include "timeUtil.hpp"
 
@@ -469,4 +470,41 @@ BOOST_FIXTURE_TEST_CASE(_get_eop_out_of_range_fatal, TelescopeFatalEOPFixture) {
                       FatalError);
     BOOST_CHECK_THROW(tel.get_EOP_at_UT1(eop_first.t_ut1_ns - giga), FatalError);
     BOOST_CHECK_THROW(tel.get_EOP_at_UT1(eop_last.t_ut1_ns + giga), FatalError);
+}
+
+
+// A quarter wavelength of projected separation gives opposite quadratures in the two zones.
+BOOST_AUTO_TEST_CASE(sky_tone_phase) {
+    for (const int zone : {1, 2}) {
+        for (const int direction : {-1, 1}) {
+            json data = json::parse(default_tel_config_str);
+            data["adc_frequency"] = 4 * 299792458.0;
+            data["num_samples_per_frame"] = 4;
+            data["sources"] = json::array({{{"amplitude", 4},
+                                            {"direction", {0.5 * direction, 0.0}},
+                                            {"tone_cycles_per_frame", 1}}});
+            auto& tel = data["telescope"];
+            tel["nyquist_zone"] = zone;
+            tel["dish_separation_x_m"] = 0.5 / (zone == 1 ? 1.25 : 2.75);
+            tel["dish_separation_y_m"] = 1.0;
+            for (int d : {0, 1})
+                tel["dish_inputs"].push_back({{"dish_idx", d},
+                                              {"grid_x_idx", d},
+                                              {"grid_y_idx", 0},
+                                              {"type", "ArrayDish"},
+                                              {"feed_pos_disp_m", {0., 0., 0.}}});
+            Config config;
+            config.update_config(data);
+            testSkySignal sky(config, "/", 4, {1}, 1, 2);
+            kotekan::int4x2_swapped_withoffset_t voltage[8];
+            sky.fill(voltage, 0, 0, 4, false);
+            BOOST_CHECK_EQUAL(int(voltage[0][1]), 4);
+            BOOST_CHECK_EQUAL(int(voltage[0][0]), 0);
+            BOOST_CHECK_EQUAL(int(voltage[1][1]), 0);
+            BOOST_CHECK_EQUAL(int(voltage[1][0]), direction * (zone == 1 ? 4 : -4));
+            // Time advances in baseband coordinates in either zone.
+            BOOST_CHECK_EQUAL(int(voltage[2][1]), 0);
+            BOOST_CHECK_EQUAL(int(voltage[2][0]), 4);
+        }
+    }
 }
