@@ -8,13 +8,16 @@
 #include "cudaDeviceInterface.hpp" // for cudaDeviceInterface
 #include "cudaUtils.hpp"           // for CHECK_CUDA_ERROR
 #include "div.hpp"                 // for div_noremainder
-#include "gnssGpuRows.hpp"         // for GpuRow, gpu_rows
-#include "gnssTileSelection.hpp"   // for build_tile_selection
+#include "gnssCombPlan.hpp"        // for plan_chain_comb
+#include "gnssGpuRows.hpp"         // for GpuRow, gpu_rows, plan_row
+#include "gnssTileSelection.hpp"   // for build_tile_selection, build_rows_selection
 #include "gpuCommand.hpp"          // for gpuCommandType
-#include "kotekanLogging.hpp"      // for DEBUG, INFO
+#include "kotekanLogging.hpp"      // for DEBUG, INFO, FATAL_ERROR
+#include "restServer.hpp"          // for restServer, connectionInstance
 
 #include "fmt.hpp" // for compile_string_to_view
 
+#include <algorithm>          // for find
 #include <array>              // for array
 #include <cassert>            // for assert
 #include <chordMetadata.hpp>  // for chordMetadata
@@ -57,12 +60,14 @@ static bool any_gather_aa(Config& config, const std::string& unique_name) {
     return false;
 }
 
-// The comb as the kernel's freq map. Built from one config.get: begin() and end() from two
-// separate calls would point into two different temporaries.
-static std::vector<int> freq_map_for(Config& config, const std::string& unique_name) {
-    const std::vector<std::int32_t> chans =
-        config.get<std::vector<std::int32_t>>(unique_name, "gnss_local_channels");
-    return std::vector<int>(chans.begin(), chans.end());
+// Each gather selects whole tile rows inside num_synth.
+static void check_lanes(const std::string& tiles_name, int lane_base, int n_lanes, int num_synth) {
+    if (lane_base < 0 || lane_base % 16 || n_lanes <= 0 || n_lanes % 16
+        || lane_base + n_lanes > num_synth)
+        throw std::runtime_error("cudaCorrelatorDual: gather '" + tiles_name + "' lanes ["
+                                 + std::to_string(lane_base) + ", "
+                                 + std::to_string(lane_base + n_lanes)
+                                 + ") are not whole tile rows inside num_synth");
 }
 
 cudaCorrelatorDual::cudaCorrelatorDual(Config& config, const std::string& unique_name,
@@ -77,20 +82,16 @@ cudaCorrelatorDual::cudaCorrelatorDual(Config& config, const std::string& unique
     _sub_integration_ntime(config.get<int>(unique_name, "sub_integration_ntime")),
     _voltage_name(config.get<std::string>(unique_name, "voltage_name")),
     _gnss_synth_name(config.get_default<std::string>(unique_name, "gnss_synth_name", "gnss_synth")),
-    _gnss_local_channels(config.get<std::vector<std::int32_t>>(unique_name, "gnss_local_channels")),
+    // The mixed and synthetic blocks over only the GNSS comb, plus the AA block when a gather
+    // wants the live antennas' own N^2 (the visibility capture).
+    _block_mask(n2k_dual::BLOCK_MASK_MIXED | n2k_dual::BLOCK_MASK_BB
+                | (any_gather_aa(config, unique_name) ? n2k_dual::BLOCK_MASK_AA : 0)),
     _live_tile_cols(live_tile_columns(config, unique_name)),
     voltage(_voltage_name, "E",
             std::array<std::ptrdiff_t, 4>{_buffer_depth * _num_times, _num_local_freq, 2,
                                           _num_elements / 2},
             std::array<std::string, 4>{"T", "F", "P", "D"},
-            std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this),
-    dual_correlator(n2k_dual::DualCorrelatorParams(
-        _num_elements, _num_synth, _num_local_freq,
-        // The mixed and synthetic blocks over only the GNSS comb, plus the AA block when a
-        // gather wants the live antennas' own N^2 (the visibility capture).
-        n2k_dual::BLOCK_MASK_MIXED | n2k_dual::BLOCK_MASK_BB
-            | (any_gather_aa(config, unique_name) ? n2k_dual::BLOCK_MASK_AA : 0),
-        freq_map_for(config, unique_name), true)) {
+            std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this) {
     // The live configs still carry these keys. The three flags name the only layout this
     // command has, so they are read to refuse false; the three names have no effect and are
     // read only so a usage report does not list them unused.
@@ -104,11 +105,6 @@ cudaCorrelatorDual::cudaCorrelatorDual(Config& config, const std::string& unique
     if (_num_times % _sub_integration_ntime)
         throw std::runtime_error(
             "The sub_integration_ntime parameter must evenly divide samples_per_data_set");
-    for (std::int32_t f : _gnss_local_channels)
-        if (f < 0 || f >= _num_local_freq)
-            throw std::runtime_error(
-                "cudaCorrelatorDual: gnss_local_channels entry outside [0, num_local_freq) -- "
-                "these are LOCAL frame indices, not global freq_ids");
 
     voltage.register_consumer();
 
@@ -118,9 +114,6 @@ cudaCorrelatorDual::cudaCorrelatorDual(Config& config, const std::string& unique
     void* d_mask = device.get_gpu_memory(unique_name + "_allpass_mask", mask_bytes);
     CHECK_CUDA_ERROR(cudaMemset(d_mask, 0xFF, mask_bytes));
 
-    // The gathers, one per name in gnss_gathers and per output buffer, each with its own lane
-    // rows and channels.
-    const int num_subintegrations = div_noremainder(_num_times, _sub_integration_ntime);
     // A GPU half's gnss_rows (gnssGpuRows.hpp) replaces gnss_gathers.
     const bool rows =
         !config.get_default<nlohmann::json>(unique_name, "gnss_rows", nlohmann::json()).is_null();
@@ -132,24 +125,34 @@ cudaCorrelatorDual::cudaCorrelatorDual(Config& config, const std::string& unique
     if (!rows && gnames.empty())
         throw std::runtime_error("cudaCorrelatorDual: gnss_gathers is empty; it must name at "
                                  "least one gather");
-    // Each gather selects whole tile rows inside num_synth.
-    auto select = [&](const std::string& tiles_name, const std::vector<std::int32_t>& chans,
-                      int lane_base, int n_lanes, bool aa, bool bb) {
-        if (lane_base < 0 || lane_base % 16 || n_lanes <= 0 || n_lanes % 16
-            || lane_base + n_lanes > _num_synth)
-            throw std::runtime_error("cudaCorrelatorDual: gather '" + tiles_name + "' lanes ["
-                                     + std::to_string(lane_base) + ", "
-                                     + std::to_string(lane_base + n_lanes)
-                                     + ") are not whole tile rows inside num_synth");
-        return build_tile_selection<int2>(_gnss_local_channels, chans, _num_elements,
-                                          _live_tile_cols, lane_base, n_lanes, aa, bb);
-    };
-    auto add_gather = [&](const std::string& tiles_name, std::vector<int2> sel, int n_chan) {
+    if (rows)
+        _rows = gnss_gpu::gpu_rows(config, unique_name);
+    _band = !_rows.empty() && _rows[0].band;
+    if (_band != config.exists(unique_name, "gnss_local_channels_max"))
+        throw std::runtime_error("cudaCorrelatorDual: gnss_local_channels_max must be set with "
+                                 "gnss_rows given by their bands, and only then");
+    if (_band) {
+        _comb_freq_ids = config.get<std::vector<int>>(unique_name, "gnss_local_channels");
+        _max_comb = config.get<int>(unique_name, "gnss_local_channels_max");
+    } else {
+        _gnss_local_channels =
+            config.get<std::vector<std::int32_t>>(unique_name, "gnss_local_channels");
+        for (std::int32_t f : _gnss_local_channels)
+            if (f < 0 || f >= _num_local_freq)
+                throw std::runtime_error(
+                    "cudaCorrelatorDual: gnss_local_channels entry outside [0, num_local_freq) -- "
+                    "these are LOCAL frame indices, not global freq_ids");
+        _max_comb = (int)_gnss_local_channels.size();
+    }
+
+    // The gathers, one per output buffer. Each buffer is zeroed once: places no tile is
+    // gathered to stay zero.
+    const int num_subintegrations = div_noremainder(_num_times, _sub_integration_ntime);
+    auto add_gather = [&](const std::string& tiles_name, int n_chan, int tiles_per_chan) {
         Gather g;
         g.name = tiles_name;
         g.n_chan = n_chan;
-        g.sel = std::move(sel);
-        const int tiles_per_chan = g.n_chan > 0 ? (int)g.sel.size() / g.n_chan : 0;
+        g.n_tiles = n_chan * tiles_per_chan;
         const std::array<std::ptrdiff_t, 6> lengths{
             num_subintegrations, g.n_chan, tiles_per_chan, 16, 16, 2};
         const std::array<std::string, 6> dimnames{"Tc", "Fg", "Tile", "DPlo1", "DPlo2", "C"};
@@ -157,72 +160,146 @@ cudaCorrelatorDual::cudaCorrelatorDual(Config& config, const std::string& unique
         g.buf = std::make_unique<NDArrayBuffer<std::int32_t, 6>>(
             tiles_name, "gnss_n2_tiles", lengths, dimnames, dimscalings, *this);
         gpu_buffers_used.push_back(std::make_tuple(tiles_name, true, false, true));
-        // Upload the tile-selection list once (constant for the run).
-        g.d_sel = (int2*)device.get_gpu_memory(unique_name + "_tile_sel_" + tiles_name,
-                                               g.sel.size() * sizeof(int2));
         CHECK_CUDA_ERROR(
-            cudaMemcpy(g.d_sel, g.sel.data(), g.sel.size() * sizeof(int2), cudaMemcpyHostToDevice));
+            cudaMemset(g.buf->get_ndarray().data(), 0,
+                       (size_t)num_subintegrations * g.n_tiles * 512 * sizeof(std::int32_t)));
+        // The selection, for at most every place of the buffer; filled when the comb is known.
+        g.d_sel = (int2*)device.get_gpu_memory_array(unique_name + "_tile_sel_" + tiles_name, inst,
+                                                     _gpu_buffer_depth, g.n_tiles * sizeof(int2));
+        if (rows)
+            g.d_out = (std::int32_t*)device.get_gpu_memory_array(
+                unique_name + "_tile_out_" + tiles_name, inst, _gpu_buffer_depth,
+                g.n_tiles * sizeof(std::int32_t));
         _gathers.push_back(std::move(g));
     };
     // gnss_rows: one gather over every row, in list order on one channel axis, so a row's tiles
-    // are channels [fg_offset, fg_offset + its channels) of every Tc slice. The rows must gather
-    // the same tile count per channel.
+    // are places [fg_offset, fg_offset + max_chan) of every Tc slice. The rows must gather the
+    // same tile count per channel.
     if (rows) {
+        int fg_total = 0;
         const std::string tiles_name = config.get<std::string>(unique_name, "gnss_rows_tiles_name");
-        const std::vector<gnss_gpu::GpuRow> grows = gnss_gpu::gpu_rows(config, unique_name);
-        std::vector<int2> sel;
-        int n_chan = 0;
-        for (const gnss_gpu::GpuRow& r : grows) {
-            if (r.lanes != grows[0].lanes)
+        for (const gnss_gpu::GpuRow& r : _rows) {
+            if (r.lanes != _rows[0].lanes)
                 throw std::runtime_error("cudaCorrelatorDual: gnss_rows " + r.name + " has "
                                          + std::to_string(r.lanes)
                                          + " lanes, unlike the first row: one gather needs one "
                                            "tile count per channel");
-            const std::vector<int2> s =
-                select(tiles_name, r.channels, r.lane_base, r.lanes, false, false);
-            sel.insert(sel.end(), s.begin(), s.end());
-            n_chan += (int)r.channels.size();
+            check_lanes(tiles_name, r.lane_base, r.lanes, _num_synth);
+            fg_total += r.max_chan;
         }
-        add_gather(tiles_name, std::move(sel), n_chan);
+        add_gather(tiles_name, fg_total, (int)_live_tile_cols.size() * _rows[0].lanes / 16);
     }
+    if (!_band)
+        plan(_gnss_local_channels);
     for (const std::string& g : gnames) {
         const std::string pre = "gather_" + g + "_";
         const std::string tiles_name = config.get<std::string>(unique_name, pre + "tiles_name");
         const std::vector<std::int32_t> chans = config.get_default<std::vector<std::int32_t>>(
             unique_name, pre + "channels", _gnss_local_channels);
-        add_gather(tiles_name,
-                   select(tiles_name, chans,
-                          config.get_default<int>(unique_name, pre + "lane_base", 0),
-                          config.get_default<int>(unique_name, pre + "lanes", _num_synth),
-                          config.get_default<bool>(unique_name, pre + "aa", false),
-                          config.get_default<bool>(unique_name, pre + "bb", false)),
-                   (int)chans.size());
+        const int lane_base = config.get_default<int>(unique_name, pre + "lane_base", 0);
+        const int lanes = config.get_default<int>(unique_name, pre + "lanes", _num_synth);
+        check_lanes(tiles_name, lane_base, lanes, _num_synth);
+        std::vector<int2> sel = build_tile_selection<int2>(
+            _gnss_local_channels, chans, _num_elements, _live_tile_cols, lane_base, lanes,
+            config.get_default<bool>(unique_name, pre + "aa", false),
+            config.get_default<bool>(unique_name, pre + "bb", false));
+        const int n_chan = (int)chans.size();
+        add_gather(tiles_name, n_chan, n_chan > 0 ? (int)sel.size() / n_chan : 0);
+        _gathers.back().sel = std::move(sel);
+        upload(_gathers.back());
     }
 
     // Zero-fill (0x88 == 0+0j offset-encoded) every synth frame slot once. The injectors
     // overwrite only their lanes and channels each frame, so unused lanes stay zero. One
     // slice per comb channel (the injectors' gnss_synth_channels), not per local channel.
-    _synth_len = (size_t)_num_times * _gnss_local_channels.size() * _num_synth;
+    _synth_len = (size_t)_num_times * _max_comb * _num_synth;
     for (int s = 0; s < _buffer_depth; s++) {
         void* d_synth = device.get_gpu_memory_array(_gnss_synth_name, s, _buffer_depth, _synth_len);
         CHECK_CUDA_ERROR(cudaMemset(d_synth, 0x88, _synth_len));
     }
 
+    // The extended triangle, per frame slot, for the most channels a comb can have.
+    const n2k_dual::DualCorrelatorParams shape(_num_elements, _num_synth, _num_local_freq,
+                                               _block_mask);
+    _vis_len = (size_t)num_subintegrations * _max_comb * shape.vmat_fstride * sizeof(std::int32_t);
+    if (_vis_len > 0)
+        device.get_gpu_memory_array(unique_name + "_vis", inst, _gpu_buffer_depth, _vis_len);
+
+    if (_band && inst == 0)
+        kotekan::restServer::instance().register_get_callback(
+            unique_name + "/comb", [this](kotekan::connectionInstance& conn) {
+                std::lock_guard<std::mutex> lock(_comb_mutex);
+                conn.send_json_reply(gnss::comb_reply(_watch, _chain_combs));
+            });
+
     set_command_type(gpuCommandType::KERNEL);
     set_name("cudaCorrelatorDual");
     INFO("cudaCorrelatorDual: {:d}+{:d} stations, {:d} freqs, {:d} gnss channels (compact "
-         "synth), {:d} gather(s) vs {:.1f} MB full triangle",
-         _num_elements, _num_synth, _num_local_freq, (int)_gnss_local_channels.size(),
-         (int)_gathers.size(),
-         (double)num_subintegrations * _num_local_freq * dual_correlator.params.vmat_fstride * 4
-             / 1.0e6);
+         "synth){:s}, {:d} gather(s) vs {:.1f} MB full triangle",
+         _num_elements, _num_synth, _num_local_freq, _max_comb,
+         _band ? " at most, planned from the first frame" : "", (int)_gathers.size(),
+         (double)num_subintegrations * _num_local_freq * shape.vmat_fstride * 4 / 1.0e6);
     for (const Gather& g : _gathers)
         INFO("cudaCorrelatorDual: gather '{:s}': {:d} channels x {:d} tiles ({:.2f} MB/frame)",
-             g.name, g.n_chan, g.n_chan > 0 ? (int)g.sel.size() / g.n_chan : 0,
-             g.sel.size() * 512 * 4 * num_subintegrations / 1.0e6);
+             g.name, g.n_chan, g.n_chan > 0 ? g.n_tiles / g.n_chan : 0,
+             (double)g.n_tiles * 512 * 4 * num_subintegrations / 1.0e6);
 }
 
-cudaCorrelatorDual::~cudaCorrelatorDual() {}
+void cudaCorrelatorDual::upload(const Gather& g) {
+    CHECK_CUDA_ERROR(
+        cudaMemcpy(g.d_sel, g.sel.data(), g.sel.size() * sizeof(int2), cudaMemcpyHostToDevice));
+    if (!g.out.empty())
+        CHECK_CUDA_ERROR(cudaMemcpy(g.d_out, g.out.data(), g.out.size() * sizeof(std::int32_t),
+                                    cudaMemcpyHostToDevice));
+}
+
+// The kernel for the comb @p comb (local channels), and the rows' gather for their channels.
+void cudaCorrelatorDual::plan(const std::vector<std::int32_t>& comb) {
+    _gnss_local_channels = comb;
+    if (!comb.empty())
+        dual_correlator = std::make_unique<n2k_dual::DualCorrelator>(
+            n2k_dual::DualCorrelatorParams(_num_elements, _num_synth, _num_local_freq, _block_mask,
+                                           std::vector<int>(comb.begin(), comb.end()), true));
+    if (!_rows.empty()) {
+        Gather& g = _gathers[0];
+        g.sel = build_rows_selection<int2>(comb, _rows, _num_elements, _live_tile_cols, g.out);
+        upload(g);
+    }
+}
+
+// The comb from the frames' coarse_freq: gnss_local_channels' freq_ids the frames carry, and
+// each row's channels.
+void cudaCorrelatorDual::plan_comb(const std::vector<int>& coarse_freq) {
+    if ((int)coarse_freq.size() != _num_local_freq)
+        FATAL_ERROR("{:s}: the frames' coarse_freq names {:d} channels, not num_local_freq {:d}",
+                    unique_name, coarse_freq.size(), _num_local_freq);
+    std::string err;
+    const gnss::ChainComb c = gnss::plan_chain_comb(_comb_freq_ids, coarse_freq, err, _max_comb);
+    if (!err.empty())
+        FATAL_ERROR("{:s}: gnss_local_channels: {:s}", unique_name, err);
+    const std::vector<std::int32_t> comb(c.local.begin(), c.local.end());
+    std::map<std::string, gnss::ChainComb> chain_combs;
+    for (gnss_gpu::GpuRow& r : _rows) {
+        chain_combs[r.name] = gnss_gpu::plan_row(r, coarse_freq);
+        for (std::int32_t ch : r.channels)
+            if (std::find(comb.begin(), comb.end(), ch) == comb.end())
+                FATAL_ERROR("{:s}: gnss_rows {:s} has freq_id {:d} (local channel {:d}), which "
+                            "gnss_local_channels does not list",
+                            unique_name, r.name, coarse_freq[ch], ch);
+        INFO("{:s}: gnss_rows {:s}: {:d} of {:d} channels on this comb", unique_name, r.name,
+             r.channels.size(), r.max_chan);
+    }
+    plan(comb);
+    std::lock_guard<std::mutex> lock(_comb_mutex);
+    _watch.plan(coarse_freq);
+    _chain_combs = std::move(chain_combs);
+    INFO("{:s}: comb {:d} channels of at most {:d}", unique_name, comb.size(), _max_comb);
+}
+
+cudaCorrelatorDual::~cudaCorrelatorDual() {
+    if (_band && get_instance_num() == 0)
+        kotekan::restServer::instance().remove_get_callback(unique_name + "/comb");
+}
 
 int cudaCorrelatorDual::wait_on_precondition() {
     // Wait for data to be available in input ringbuffers
@@ -237,6 +314,19 @@ int cudaCorrelatorDual::wait_on_precondition() {
     if (voltage_errcode < 0)
         return voltage_errcode;
     DEBUG("Finished waiting for voltage input for data frame {:d}.", gpu_frame_id);
+
+    if (_band) {
+        const std::shared_ptr<const chordMetadata> meta = voltage.get_metadata();
+        if (!meta->has_coarse_freq())
+            FATAL_ERROR("{:s}: the voltage ring carries no coarse_freq, which gnss_rows given by "
+                        "their bands need",
+                        unique_name);
+        const std::vector<int> coarse_freq = meta->get_coarse_freq();
+        if (!_watch.planned())
+            plan_comb(coarse_freq);
+        else if (_watch.changed(coarse_freq))
+            FATAL_ERROR("{:s}", _watch.change_message(unique_name, coarse_freq));
+    }
 
     return 0;
 }
@@ -285,26 +375,30 @@ cudaEvent_t cudaCorrelatorDual::execute(cudaPipelineState& pipestate,
     const int8_t* const synth_memory = (const int8_t*)device.get_gpu_memory_array(
         _gnss_synth_name, pipestate.gpu_frame_id, _gpu_buffer_depth, _synth_len);
 
+    record_start_event();
+    // A comb without GNSS channels has nothing to compute; its tiles stay zero.
+    if (!dual_correlator)
+        return record_end_event();
+
     // The extended triangle, per frame slot; never leaves the GPU.
-    const auto& dp = dual_correlator.params;
+    const auto& dp = dual_correlator->params;
     // Per-subintegration stride of the output: n_freq_out slices.
     const size_t vis_tstride = (size_t)dp.n_freq_out * dp.vmat_fstride;
-    const size_t vis_len = (size_t)num_subintegrations * vis_tstride * sizeof(std::int32_t);
     std::int32_t* const d_vis = (std::int32_t*)device.get_gpu_memory_array(
-        unique_name + "_vis", pipestate.gpu_frame_id, _gpu_buffer_depth, vis_len);
+        unique_name + "_vis", pipestate.gpu_frame_id, _gpu_buffer_depth, _vis_len);
 
-    record_start_event();
     const cudaStream_t stream = device.getStream(cuda_stream_id);
 
-    dual_correlator.launch(d_vis, (const int8_t*)input_memory, synth_memory,
-                           (const uint32_t*)rfi_RFImask_memory, num_subintegrations,
-                           _sub_integration_ntime, stream, false);
+    dual_correlator->launch(d_vis, (const int8_t*)input_memory, synth_memory,
+                            (const uint32_t*)rfi_RFImask_memory, num_subintegrations,
+                            _sub_integration_ntime, stream, false);
 
     // The GNSS tiles of the comb channels, one gather per output buffer.
     for (Gather& g : _gathers)
         CHECK_CUDA_ERROR(gnss_cuda::launch_gather_gnss_tiles(
-            d_vis, g.d_sel, (int)g.sel.size(), num_subintegrations, dp.vmat_fstride,
-            (int)vis_tstride, g.buf->get_ndarray().data(), stream));
+            d_vis, g.d_sel, g.out.empty() ? nullptr : g.d_out, (int)g.sel.size(), g.n_tiles,
+            num_subintegrations, dp.vmat_fstride, (int)vis_tstride, g.buf->get_ndarray().data(),
+            stream));
 
     CHECK_CUDA_ERROR(cudaGetLastError());
 

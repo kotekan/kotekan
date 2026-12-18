@@ -8,6 +8,7 @@
 #define GNSS_GPU_ROWS_HPP
 
 #include "Config.hpp"         // for Config
+#include "gnssCombPlan.hpp"   // for plan_chain_comb
 #include "gnssGpuChain.hpp"   // for ctl_bytes
 #include "kotekanLogging.hpp" // for FATAL_ERROR_NON_OO
 
@@ -34,16 +35,21 @@ constexpr int64_t row_tag(int chain_id, int row, int fg_offset) {
 /**
  * One row of a GPU half: a chain's channels and lanes, and where its tiles and control block sit
  * in the half's arrays. The tiles are [Tc][Fg_total][Tile][16][16][2] int32, a row's channels at
- * [fg_offset, fg_offset + channels); its control block is ctl_bytes at ctl_offset.
+ * [fg_offset, fg_offset + channels); its control block is ctl_bytes at ctl_offset. A row given
+ * by its band (an entry with @c max_chan) holds max_chan places on the channel axis and in its
+ * control block whatever its comb carries, and learns its channels from the frames (plan_row).
  */
 struct GpuRow {
     std::string name; ///< the chain's stage prefix, e.g. gnss0_gps_l5
     std::string chain;
     int chain_id = 0;
-    int row = 0;                   ///< position in gnss_rows
-    std::vector<int32_t> channels; ///< local channels, in the chain's order
-    int lane_base = 0, lanes = 0;  ///< synth lanes [lane_base, lane_base + lanes)
-    int fg_offset = 0;             ///< first channel's position on the tiles' channel axis
+    int row = 0;                    ///< position in gnss_rows
+    std::vector<int32_t> channels;  ///< local channels, in the chain's order
+    bool band = false;              ///< given by its band: channels come from plan_row
+    std::vector<int> band_freq_ids; ///< the band, as coarse_freq names it
+    int max_chan = 0;               ///< places on the channel axis
+    int lane_base = 0, lanes = 0;   ///< synth lanes [lane_base, lane_base + lanes)
+    int fg_offset = 0;              ///< first channel's position on the tiles' channel axis
     size_t ctl_offset = 0, ctl_bytes = 0;
     int n_prn = 0;
 
@@ -52,14 +58,24 @@ struct GpuRow {
     }
 };
 
-/// A row from its gnss_rows entry; every key is required.
+/// A row from its gnss_rows entry; every key but @c max_chan is required. With @c max_chan the
+/// row is given by its band: @c channels lists the band's freq_ids, as the frames' coarse_freq
+/// names them, on every comb, and the row holds max_chan places. Without it @c channels lists
+/// the local channels.
 inline GpuRow gpu_row(const nlohmann::json& j) {
     GpuRow r;
     r.name = j.at("name").get<std::string>();
     r.chain = j.at("chain").get<std::string>();
     r.chain_id = j.at("chain_id").get<int>();
     r.row = j.at("row").get<int>();
-    r.channels = j.at("channels").get<std::vector<int32_t>>();
+    r.band = j.contains("max_chan");
+    if (r.band) {
+        r.band_freq_ids = j.at("channels").get<std::vector<int>>();
+        r.max_chan = j.at("max_chan").get<int>();
+    } else {
+        r.channels = j.at("channels").get<std::vector<int32_t>>();
+        r.max_chan = (int)r.channels.size();
+    }
     r.lane_base = j.at("lane_base").get<int>();
     r.lanes = j.at("lanes").get<int>();
     r.fg_offset = j.at("fg_offset").get<int>();
@@ -69,19 +85,40 @@ inline GpuRow gpu_row(const nlohmann::json& j) {
     return r;
 }
 
-/// True when rows @p a and @p b write a common synth lane on a common channel.
+/// True when rows @p a and @p b write a common synth lane on a common channel; for rows given
+/// by their bands, on a channel common to both bands.
 inline bool rows_overlap(const GpuRow& a, const GpuRow& b) {
-    return a.lane_base < b.lane_base + b.lanes && b.lane_base < a.lane_base + a.lanes
-           && std::find_first_of(a.channels.begin(), a.channels.end(), b.channels.begin(),
-                                 b.channels.end())
-                  != a.channels.end();
+    if (a.lane_base >= b.lane_base + b.lanes || b.lane_base >= a.lane_base + a.lanes)
+        return false;
+    if (a.band)
+        return std::find_first_of(a.band_freq_ids.begin(), a.band_freq_ids.end(),
+                                  b.band_freq_ids.begin(), b.band_freq_ids.end())
+               != a.band_freq_ids.end();
+    return std::find_first_of(a.channels.begin(), a.channels.end(), b.channels.begin(),
+                              b.channels.end())
+           != a.channels.end();
+}
+
+/// Sets the channels of a row given by its band to those the frames' @p coarse_freq carries, in
+/// ascending freq_id (gnss::plan_chain_comb): place k on the channel axis is the comb's k-th
+/// channel of the band, and places [channels, max_chan) are padding; a comb without the band
+/// leaves the row idle. Returns the plan. FATAL if the comb carries more than max_chan of the
+/// band or names a freq_id twice.
+inline gnss::ChainComb plan_row(GpuRow& r, const std::vector<int>& coarse_freq) {
+    std::string err;
+    const gnss::ChainComb c = gnss::plan_chain_comb(r.band_freq_ids, coarse_freq, err, r.max_chan);
+    if (!err.empty())
+        FATAL_ERROR_NON_OO("gnss_rows {:s}: {:s}", r.name, err);
+    r.channels.assign(c.local.begin(), c.local.end());
+    return c;
 }
 
 /**
  * The gnss_rows list at @p path. FATAL unless the rows are the arrays' concatenation in list
  * order: row i has row i, its fg_offset and ctl_offset follow the rows before it, its ctl_bytes
- * is that of its n_prn and channels, names, chain ids and tag fields are unique and fit the
- * tag, and no two rows write the same synth lanes on a shared channel.
+ * is that of its n_prn and max_chan, names, chain ids and tag fields are unique and fit the
+ * tag, and no two rows write the same synth lanes on a shared channel. The rows are given all
+ * by their bands or all by their channels.
  */
 inline std::vector<GpuRow> gpu_rows(kotekan::Config& config, const std::string& path) {
     const std::vector<nlohmann::json> list =
@@ -95,7 +132,11 @@ inline std::vector<GpuRow> gpu_rows(kotekan::Config& config, const std::string& 
     size_t ctl = 0;
     for (const nlohmann::json& j : list) {
         const GpuRow r = gpu_row(j);
-        const int n_chan = (int)r.channels.size();
+        const int n_chan = r.max_chan;
+        if (!rows.empty() && rows[0].band != r.band)
+            FATAL_ERROR_NON_OO("{:s}: gnss_rows {:s} and {:s}: one is given by its band and the "
+                               "other by its channels",
+                               path, rows[0].name, r.name);
         if (r.row != (int)rows.size() || r.fg_offset != fg || r.ctl_offset != ctl)
             FATAL_ERROR_NON_OO("{:s}: gnss_rows entry {:d} ({:s}) has row {:d}, fg_offset {:d} and "
                                "ctl_offset {:d}; the rows before it put it at row {:d}, fg_offset "
