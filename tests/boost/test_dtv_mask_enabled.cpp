@@ -232,8 +232,8 @@ struct SwitchPipeline {
 
     /// Give DtvRfiMask one frame, rejected by the detector, and return whether it was masked.
     bool mask_frame(int index, int64_t seq) {
-        start_frame(rfi, index, seq, 4096)->set_from_frame_desc(rfi_desc);
-        start_frame(dtv, index, seq, span)->set_from_frame_desc(dtv_desc);
+        start_frame(rfi, index, seq, 4096);
+        start_frame(dtv, index, seq, span);
         std::memset(rfi.frames[index], 0xff, rfi.frame_size);
         dtv.frames[index][0] = 1;
         rfi.mark_frame_full("test", index);

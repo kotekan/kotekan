@@ -223,9 +223,6 @@ protected:
     /// For get_gpu_buffers: a list of GPU buffers used by this command.
     std::vector<std::tuple<std::string, bool, bool, bool>> gpu_buffers_used;
 
-    /// For get_gpu_buffer_desc: the frame descriptors registered with them.
-    std::map<std::string, std::shared_ptr<const kotekan::FrameDesc>> gpu_buffer_descs;
-
     /// For get_gpu_buffer_signal: the signal rings registered with them.
     std::map<std::string, std::string> gpu_buffer_signals;
 
@@ -236,20 +233,15 @@ public:
         bool does_read;
         bool does_write;
         /// The array layout of the memory, when the command declares one (the
-        /// NDArray wrappers do); drawn on its node in the pipeline graph.
+        /// NDArray wrappers do). It is recorded on the device, where every
+        /// command's layout for the memory must agree, and drawn on its node in
+        /// the pipeline graph.
         std::shared_ptr<const kotekan::FrameDesc> frame_desc = nullptr;
         /// For a ring region: the host RingBuffer whose cursors track it, so
         /// the pipeline graph can draw the two as a pair. Empty otherwise.
         std::string signal_buffer = "";
     };
     void register_gpu_buffer_user(const gpu_buffer_descriptor& desc);
-
-    /// The frame descriptor registered for a GPU memory name, or null when the
-    /// command declared none for it.
-    std::shared_ptr<const kotekan::FrameDesc> get_gpu_buffer_desc(const std::string& name) const {
-        auto it = gpu_buffer_descs.find(name);
-        return it == gpu_buffer_descs.end() ? nullptr : it->second;
-    }
 
     /// The host RingBuffer registered as the signal of a GPU ring region, or ""
     /// when the command registered none for that name.

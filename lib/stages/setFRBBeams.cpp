@@ -5,9 +5,9 @@
 #include "beamUtil.hpp"                 // for FRBBeam
 #include "buffer.hpp"                   // for Buffer
 #include "bufferContainer.hpp"          // for bufferContainer
-#include "chordMetadata.hpp"  // for chordMetadata, metadata_is_chord, CHORD_META_MAX_DIM, CHO...
-#include "kotekanLogging.hpp" // for FATAL_ERROR, DEBUG, INFO
-#include "restServer.hpp"     // for restServer, connectionInstance
+#include "chordMetadata.hpp"            // for chordMetadata, get_chord_metadata
+#include "kotekanLogging.hpp"           // for FATAL_ERROR, DEBUG, INFO
+#include "restServer.hpp"               // for restServer, connectionInstance
 
 #include <vector>
 
@@ -320,20 +320,14 @@ void setFRBBeams::main_thread() {
         const std::shared_ptr<chordMetadata> pos_meta =
             get_chord_metadata(out_pos_buf, pos_frame_id);
 
-        pos_meta->set_from_frame_desc(out_pos_buf->get_frame_desc<kotekan::GenericNDArray>());
         pos_meta->set_fpga_seq_num(seq_num);
         pos_meta->set_time_downsampling_fpga(time_downsampling_fpga);
-
-        pos_meta->check_frame_desc(out_pos_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         out_id_buf->allocate_new_metadata_object(id_frame_id);
         const std::shared_ptr<chordMetadata> id_meta = get_chord_metadata(out_id_buf, id_frame_id);
 
-        id_meta->set_from_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());
         id_meta->set_fpga_seq_num(seq_num);
         id_meta->set_time_downsampling_fpga(time_downsampling_fpga);
-
-        id_meta->check_frame_desc(out_id_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Increment frames so next loop gets a new seq_num
         num_frames++;

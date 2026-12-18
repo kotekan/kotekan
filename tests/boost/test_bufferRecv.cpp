@@ -7,7 +7,6 @@
 #include "bufferFactory.hpp"   // for bufferFactory
 #include "bufferRecv.hpp"      // for bufferRecv
 #include "bufferSend.hpp"      // for bufferFrameHeaderNoConfigTracker
-#include "chordMetadata.hpp"   // for chordMetadata
 #include "errors.h"            // for __enable_syslog
 #include "kotekanLogging.hpp"  // for FatalError
 #include "metadata.hpp"        // for metadataPool
@@ -265,19 +264,6 @@ BOOST_AUTO_TEST_CASE(test_refused_with_use_frame_desc) {
     bufferContainer bc;
     bc.add_buffer("recv_buf", &buf);
     BOOST_CHECK_EXCEPTION(bufferRecv(config, "/refuse_frame_desc", bc), FatalError,
-                          is_short_frames_refusal);
-}
-
-BOOST_AUTO_TEST_CASE(test_refused_with_chord_metadata) {
-    Config config;
-    config.update_config(recv_config("refuse_chord"));
-    auto pool =
-        metadataPool::create(num_frames, sizeof(chordMetadata), "chord_pool", "chordMetadata");
-    Buffer buf(num_frames, frame_size, pool, "recv_buf", "standard", 0, false, false,
-               std::vector<int>{}, true);
-    bufferContainer bc;
-    bc.add_buffer("recv_buf", &buf);
-    BOOST_CHECK_EXCEPTION(bufferRecv(config, "/refuse_chord", bc), FatalError,
                           is_short_frames_refusal);
 }
 

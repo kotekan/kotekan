@@ -6,9 +6,6 @@
 
 #include "cudaOutputData.hpp"
 
-#include "NDArray.hpp"        // for GenericNDArray
-#include "Symbol.hpp"         // for Symbol
-#include "chordMetadata.hpp"  // for chordMetadata
 #include "cudaUtils.hpp"      // for CHECK_CUDA_ERROR
 #include "cuda_runtime_api.h" // for cudaHostGetFlags, cudaHostRegister, cudaHostUnregister
 #include "gpuCommand.hpp"     // for gpuCommandType
@@ -17,8 +14,8 @@
 
 #include "fmt.hpp" // for compile_string_to_view, format, format_string
 
-#include <memory>      // for shared_ptr, __shared_ptr_access, dynamic_pointer_cast
-#include <stddef.h>    // for ptrdiff_t, size_t
+#include <memory>      // for shared_ptr, __shared_ptr_access
+#include <stddef.h>    // for size_t
 #include <stdint.h>    // for uint8_t
 #include <sys/types.h> // for uint, size_t
 #include <tuple>       // for tuple, make_tuple
@@ -112,27 +109,10 @@ cudaEvent_t cudaOutputData::execute(cudaPipelineState&,
                 DEBUG("Passing metadata from GPU array {:s}[{:d}] to output buffer {:s}[{:d}]",
                       _gpu_mem, gpu_frame_id, output_buffer->buffer_name, out_id);
 
-                // TODO: actuall get the NDArray information that was set up by
-                // the CPU commands
-                auto chord = std::dynamic_pointer_cast<chordMetadata>(meta);
-                if (chord) {
-                    /* new style array description */
-                    std::vector<std::ptrdiff_t> dimensions(chord->dim, chord->dim + chord->dims);
-                    std::vector<kotekan::Symbol> dimnames(chord->dims);
-                    for (size_t d = 0; d < dimnames.size(); ++d) {
-                        dimnames.at(d) = chord->get_dimension_name(d);
-                    }
-                    std::vector<std::ptrdiff_t> dimscalings(chord->dim_scaling,
-                                                            chord->dim_scaling + chord->dims);
-
-                    // difficult to move to constructor since it depends on frame_desc in the
-                    // signal_buffer which may not be set at contructor time
-                    output_buffer->ensure_frame_desc(kotekan::GenericNDArray::describe(
-                        chord->type, chord->get_name(), dimensions, dimnames, dimscalings));
-                    /* test that things are consistent */
-                    chord->check_frame_desc(
-                        output_buffer->get_frame_desc<kotekan::GenericNDArray>());
-                }
+                // The layout, recorded on the device by the commands that use the GPU memory.
+                // This command may be constructed before them, so it is looked up here.
+                if (const auto desc = device.get_gpu_memory_desc(_gpu_mem))
+                    output_buffer->ensure_frame_desc(desc);
             }
         }
     }

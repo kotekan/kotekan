@@ -147,10 +147,6 @@ void lostSamplesToPLMask::main_thread() {
             if (f == 0) { // first time
                 pl_mask_meta->deepCopy(lost_samples_meta);
 
-                // update array description
-                pl_mask_meta->set_from_frame_desc(
-                    pl_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
-
                 // update metadata
                 pl_mask_meta->set_time_downsampling_fpga(pl_mask_meta->get_time_downsampling_fpga()
                                                          * PL_MASK_DOWNSAMPLING_FACTOR
@@ -188,7 +184,6 @@ void lostSamplesToPLMask::main_thread() {
         lost_samples_buf_frame_id =
             (lost_samples_buf_frame_id + 1) % lost_samples_bufs.at(0)->num_frames;
 
-        pl_mask_meta->check_frame_desc(pl_mask_buf->get_frame_desc<kotekan::GenericNDArray>());
         pl_mask_buf->mark_frame_full(unique_name, pl_mask_buf_frame_id);
         pl_mask_buf_frame_id = (pl_mask_buf_frame_id + 1) % pl_mask_buf->num_frames;
     }

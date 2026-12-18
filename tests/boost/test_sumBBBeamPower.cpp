@@ -133,7 +133,6 @@ struct Harness {
         std::copy(values.begin(), values.end(), (int16_t*)frame);
         in.allocate_new_metadata_object(id);
         auto meta = get_chord_metadata(&in, id);
-        meta->set_from_frame_desc(in.get_frame_desc<kotekan::GenericNDArray>());
         meta->set_fpga_seq_num(frame_number * frame_length + seq_offset);
         meta->set_time_downsampling_fpga(in_downsampling);
         meta->set_coarse_freq(freq_ids);
@@ -178,8 +177,10 @@ struct Harness {
         BOOST_CHECK_EQUAL(meta->get_fpga_seq_num(), output_frame * k * frame_length + seq_offset);
         BOOST_CHECK_EQUAL(meta->get_time_downsampling_fpga(), k * in_downsampling);
         BOOST_CHECK(meta->get_coarse_freq() == freq_ids);
-        BOOST_CHECK_EQUAL(meta->get_name(), "bb_beam_power");
-        BOOST_CHECK_EQUAL(meta->dims, 3);
+        const auto desc = out.get_frame_desc<kotekan::GenericNDArray>();
+        BOOST_REQUIRE(desc);
+        BOOST_CHECK_EQUAL(desc->get_quantity_name().get_string(), "bb_beam_power");
+        BOOST_CHECK_EQUAL(desc->get_rank(), 3);
         return v;
     }
 

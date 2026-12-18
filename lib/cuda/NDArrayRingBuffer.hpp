@@ -607,43 +607,11 @@ public:
         return metadata;
     }
 
-    // Check that the metadata published for this ring buffer describes the array we are
-    // about to index. A mismatch is a disagreement between two stages, not an internal
-    // invariant; in a release build it would silently make the kernel read the buffer with
-    // the wrong layout. The generated kernels open-code this same check when they have to
-    // substitute a quantity name, and both paths must fail the same way.
+    // Check that the producer published metadata for this ring buffer. The array layout needs
+    // no check here: the ring buffer's frame descriptor, which every user reconciles at
+    // construction, describes it.
     void check_metadata() const {
-        const std::shared_ptr<const chordMetadata> metadata = get_metadata();
-        if (!(metadata->get_name() == ndarray.quantity_name()))
-            FATAL_ERROR("buffer name: {:s}, metadata name: {:s}, quantity_name: {:s}", buffer_name,
-                        metadata->get_name(), ndarray.quantity_name());
-        if (!(metadata->type == ndarray.value_datatype))
-            FATAL_ERROR("buffer name: {:s}, metadata type: {:s}, ndarray type: {:s}", buffer_name,
-                        kotekan::type_to_string(metadata->type),
-                        kotekan::type_to_string(ndarray.value_datatype));
-        if (!(metadata->dims == int(ndarray.rank)))
-            FATAL_ERROR("buffer name: {:s}, metadata rank: {:d}, ndarray rank: {:d}", buffer_name,
-                        metadata->dims, int(ndarray.rank));
-        for (std::size_t d = 0; d < ndarray.rank; ++d) {
-            if (!(metadata->get_dimension_name(d) == ndarray.dimname(d)))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata dimension name: {:s}, "
-                            "ndarray dimname: {:s}",
-                            buffer_name, d, metadata->get_dimension_name(d),
-                            std::string(ndarray.dimname(d)));
-            if (!(metadata->dim_scaling[d] == ndarray.dimscaling(d)))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata dim_scaling: {:d}, "
-                            "ndarray dimscaling: {:d}",
-                            buffer_name, d, metadata->dim_scaling[d], ndarray.dimscaling(d));
-            // The ring buffer direction is special
-            if (d > 0 && !(metadata->dim[d] == int(ndarray.extent(d))))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata extent: {:d}, ndarray "
-                            "extent: {:d}",
-                            buffer_name, d, metadata->dim[d], int(ndarray.extent(d)));
-            if (!(metadata->stride[d] == ndarray.stride(d)))
-                FATAL_ERROR("buffer name: {:s}, dimension: {:d}, metadata stride: {:d}, ndarray "
-                            "stride: {:d}",
-                            buffer_name, d, metadata->stride[d], ndarray.stride(d));
-        }
+        get_metadata();
     }
 
     // Set the ring buffer metadata. A ring buffer has a single metadata object for its whole
@@ -661,27 +629,9 @@ public:
             FATAL_ERROR("ring buffer {:s} already has a metadata object; set it only once, on the "
                         "first frame",
                         buffer_name);
-        // const std::shared_ptr<metadataObject> mc =
-        //     cuda_command.get_device().create_gpu_memory_array_metadata(buffer_name_device, 0,
-        //                                                                other_metadata->parent_pool);
-        // const std::shared_ptr<chordMetadata> metadata = get_chord_metadata(mc);
         ringbuffer->allocate_new_metadata_object(0);
         const std::shared_ptr<chordMetadata> metadata = get_metadata();
         metadata->deepCopy(other_metadata);
-        metadata->set_name(ndarray.quantity_name());
-        metadata->type = ndarray.value_datatype;
-        metadata->dims = ndarray.rank;
-        for (std::size_t d = 0; d < ndarray.rank; ++d) {
-            // The ring buffer direction is special
-            if (d == 0)
-                metadata->set_array_dimension(d, other_metadata->dim[d],
-                                              std::string(ndarray.dimname(d)),
-                                              ndarray.dimscaling(d));
-            else
-                metadata->set_array_dimension(d, ndarray.extent(d), std::string(ndarray.dimname(d)),
-                                              ndarray.dimscaling(d));
-            metadata->stride[d] = ndarray.stride(d);
-        }
     }
 
 private:

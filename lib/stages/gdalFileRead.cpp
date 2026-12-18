@@ -2,8 +2,10 @@
 
 #include <Config.hpp>            // for Config
 #include <DataType.hpp>          // for string_to_type, type_to_string, DataType
+#include <NDArray.hpp>           // for GenericNDArray
 #include <Stage.hpp>             // for Stage
 #include <StageFactory.hpp>      // for REGISTER_KOTEKAN_STAGE
+#include <Symbol.hpp>            // for Symbol
 #include <array>                 // for array
 #include <buffer.hpp>            // for Buffer
 #include <bufferContainer.hpp>   // for bufferContainer
@@ -127,6 +129,7 @@ public:
             const std::shared_ptr<chordMetadata> meta = get_chord_metadata(metadata);
             assert(meta);
 
+            std::string name_value;
             {
                 const auto name = group->GetAttribute("name");
                 assert(name);
@@ -134,12 +137,11 @@ public:
                 assert(name_shape.empty());
                 const auto name_datatype = name->GetDataType();
                 assert(name_datatype.GetClass() == GEDTC_STRING);
-                const std::string name_value = std::string(name->ReadAsString());
-                meta->set_name(name_value);
-                DEBUG("[{:s}/{:d}] meta->name={}", buffer->buffer_name, frame_index,
-                      meta->get_name());
+                name_value = std::string(name->ReadAsString());
+                DEBUG("[{:s}/{:d}] name={}", buffer->buffer_name, frame_index, name_value);
             }
 
+            kotekan::DataType value_type = kotekan::unknown_type;
             {
                 const auto type = group->GetAttribute("type");
                 assert(type);
@@ -147,11 +149,10 @@ public:
                 assert(type_shape.empty());
                 const auto type_datatype = type->GetDataType();
                 assert(type_datatype.GetClass() == GEDTC_STRING);
-                const std::string type_value = std::string(type->ReadAsString());
-                meta->type = kotekan::string_to_type(type_value);
-                DEBUG("[{:s}/{:d}] meta->type={}", buffer->buffer_name, frame_index,
-                      type_to_string(meta->type));
-                assert(meta->type != kotekan::unknown_type);
+                value_type = kotekan::string_to_type(std::string(type->ReadAsString()));
+                DEBUG("[{:s}/{:d}] type={}", buffer->buffer_name, frame_index,
+                      type_to_string(value_type));
+                assert(value_type != kotekan::unknown_type);
             }
 
             {
@@ -243,33 +244,24 @@ public:
             DEBUG("[{:s}/{:d}] Filling buffer...", buffer->buffer_name, frame_index);
 
             {
-                const auto mdarray = group->OpenMDArray(meta->get_name());
+                const auto mdarray = group->OpenMDArray(name_value);
                 assert(mdarray);
 
                 const auto dimensions = mdarray->GetDimensions();
-                meta->dims = dimensions.size();
-                assert(meta->dims <= CHORD_META_MAX_DIM);
-                for (int d = 0; d < meta->dims; ++d) {
-                    meta->dim[d] = dimensions.at(d)->GetSize();
-                    assert(meta->dim[d] >= 0);
+                std::vector<std::ptrdiff_t> extents;
+                std::vector<kotekan::Symbol> dimnames;
+                for (const auto& dimension : dimensions) {
+                    extents.push_back(dimension->GetSize());
+                    dimnames.push_back(dimension->GetName());
                 }
-                for (int d = 0; d < meta->dims; ++d)
-                    meta->set_dimension_name(d, dimensions.at(d)->GetName());
-                for (int d = meta->dims - 1; d >= 0; --d)
-                    meta->stride[d] =
-                        d == meta->dims - 1 ? 1 : meta->dim[d + 1] * meta->stride[d + 1];
-                meta->offset = 0;
+                buffer->ensure_frame_desc(kotekan::GenericNDArray::describe(
+                    value_type, name_value, extents, dimnames,
+                    std::vector<std::ptrdiff_t>(extents.size(), 1)));
 
-                const std::vector<GUInt64> arrayStartIdx(meta->dims, 0);
-                std::vector<std::size_t> count(meta->dims);
-                for (int d = 0; d < meta->dims; ++d)
-                    count.at(d) = meta->dim[d];
+                const std::vector<GUInt64> arrayStartIdx(extents.size(), 0);
+                const std::vector<std::size_t> count(extents.begin(), extents.end());
 
                 const auto datatype = mdarray->GetDataType();
-                const std::ptrdiff_t data_size =
-                    std::int64_t(1) * datatype.GetSize() * meta->stride[0] * meta->dim[0];
-                assert(data_size == std::ptrdiff_t(buffer->frame_size));
-
                 const auto success =
                     mdarray->Read(arrayStartIdx.data(), count.data(), nullptr, nullptr, datatype,
                                   frame, frame, buffer->frame_size);

@@ -139,7 +139,6 @@ static std::vector<json> write_frames(const fs::path& dir, const std::string& na
             frame[j] = uint8_t(sample(i, j));
         p.buf.allocate_new_metadata_object(i);
         auto meta = get_chord_metadata(&p.buf, i);
-        meta->set_from_frame_desc(frame_desc());
         meta->set_fpga_seq_num((int64_t(1) << 40) + window[i] * T * period);
         meta->set_time_downsampling_fpga(period);
         meta->set_coarse_freq(i % 2 == 0 ? std::vector<int>{10, 12, 14, 16}

@@ -1,11 +1,13 @@
 #include "gpuDeviceInterface.hpp"
 
+#include "NDArray.hpp"         // for GenericNDArray
 #include "gpuMemoryClaims.hpp" // for classify_gpu_memory_claim, gpuClaimResult
 
 #include "fmt.hpp"  // for compile_string_to_view, format, format_string
 #include "json.hpp" // for json
 
 #include <assert.h>   // for assert
+#include <exception>  // for exception
 #include <functional> // for bind, _1
 #include <stdexcept>  // for runtime_error
 #include <thread>     // for this_thread::get_id
@@ -41,9 +43,11 @@ void gpuDeviceInterface::memory_callback(connectionInstance& conn) {
         nlohmann::json metadata = nlohmann::json::array();
         for (auto& mc : block.metadata_pointers)
             metadata.push_back(mc ? mc->to_json() : nlohmann::json());
+        const std::shared_ptr<const kotekan::FrameDesc> desc = get_gpu_memory_desc(name);
         reply[name] = {{"len", block.len},
                        {"depth", block.gpu_pointers.size()},
                        {"view_source", block.view_source},
+                       {"frame_desc", desc ? desc->to_json() : nlohmann::json()},
                        {"metadata", metadata}};
     }
     conn.send_json_reply(reply);
@@ -54,21 +58,40 @@ std::optional<gpuMemoryInfo> gpuDeviceInterface::get_gpu_memory_info(const std::
     auto it = gpu_memory.find(name);
     if (it == gpu_memory.end())
         return std::nullopt;
-    gpuMemoryInfo info{it->second.len, it->second.gpu_pointers.size(), nullptr};
-    // Metadata lives on the region that owns the memory, so a same-size view
-    // reads its source's, as get_gpu_memory_array_metadata does.
-    std::string source = name;
-    while (gpu_memory.count(source)) {
-        for (const auto& mc : gpu_memory[source].metadata_pointers)
-            if (mc) {
-                info.metadata = mc;
-                break;
-            }
-        if (info.metadata || !is_view_of_same_size(source))
-            break;
-        source = gpu_memory[source].view_source;
+    return gpuMemoryInfo{it->second.len, it->second.gpu_pointers.size()};
+}
+
+void gpuDeviceInterface::ensure_gpu_memory_desc(const std::string& name,
+                                                std::shared_ptr<const kotekan::FrameDesc> desc) {
+    std::lock_guard<std::recursive_mutex> lock(gpu_memory_mutex);
+    std::shared_ptr<const kotekan::FrameDesc>& cur = gpu_memory_desc[name];
+    if (!cur) {
+        cur = std::move(desc);
+        return;
     }
-    return info;
+    auto cur_array = std::dynamic_pointer_cast<const kotekan::GenericNDArray>(cur);
+    auto new_array = std::dynamic_pointer_cast<const kotekan::GenericNDArray>(desc);
+    if (cur_array && new_array) {
+        try {
+            if (auto merged = kotekan::GenericNDArray::reconcile(*cur_array, *new_array))
+                cur = std::move(merged);
+        } catch (const std::exception& e) {
+            FATAL_ERROR("GPU[{:d}] memory {:s}: frame description mismatch (existing vs new): "
+                        "{:s}",
+                        gpu_id, name, e.what());
+        }
+        return;
+    }
+    if (*cur != *desc)
+        FATAL_ERROR("GPU[{:d}] memory {:s}: frame description mismatch (existing vs new): {:s}",
+                    gpu_id, name, cur->describe_mismatch(*desc));
+}
+
+std::shared_ptr<const kotekan::FrameDesc>
+gpuDeviceInterface::get_gpu_memory_desc(const std::string& name) {
+    std::lock_guard<std::recursive_mutex> lock(gpu_memory_mutex);
+    auto it = gpu_memory_desc.find(name);
+    return it == gpu_memory_desc.end() ? nullptr : it->second;
 }
 
 void gpuDeviceInterface::cleanup_memory() {

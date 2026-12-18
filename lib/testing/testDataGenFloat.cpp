@@ -84,6 +84,10 @@ testDataGenFloat::testDataGenFloat(Config& config, const std::string& unique_nam
         throw std::invalid_argument("testDataGenFloat: 'array_shape' and 'dim_scaling' config "
                                     "settings must be the same length!");
     }
+    const std::vector<ptrdiff_t> extents(_array_shape.begin(), _array_shape.end());
+    const std::vector<kotekan::Symbol> dimnames(_dim_name.begin(), _dim_name.end());
+    buf->ensure_frame_desc(
+        kotekan::GenericNDArray::describe(_value_type, _name, extents, dimnames, _dim_scaling));
 
     // TODO: rename this parameter to `num_freq_per_stream` in the config
     _num_freq_in_frame = config.get_default<size_t>(unique_name, "num_local_freq", 1);
@@ -126,14 +130,6 @@ void testDataGenFloat::main_thread() {
         gettimeofday(&now, nullptr);
         chordmeta->set_first_packet_recv_time(now);
 
-        chordmeta->set_name(_name);
-        chordmeta->dims = (int)_array_shape.size();
-        for (int d = 0; d < chordmeta->dims; ++d)
-            chordmeta->set_array_dimension(d, _array_shape[d], _dim_name[d], _dim_scaling[d]);
-        chordmeta->set_strides_simple();
-
-        chordmeta->type = _value_type;
-
         // Set frequency channel metadata
 
         assert(_num_freq_in_frame <= CHORD_META_MAX_FREQ);
@@ -156,18 +152,6 @@ void testDataGenFloat::main_thread() {
         chordmeta->set_freq_upchan_index(freq_upchan_index);
 
         chordmeta->set_frame_counter(frame_id_abs);
-
-        // this needs the decoded type
-        // could be moved into constructor, but need the bit of code above
-        /* new style array description */
-        const std::vector<ptrdiff_t> extents(_array_shape.begin(), _array_shape.end());
-        const std::vector<kotekan::Symbol> dimnames(_dim_name.begin(), _dim_name.end());
-        const std::vector<ptrdiff_t> dimscalings(_dim_scaling.begin(), _dim_scaling.end());
-
-        buf->ensure_frame_desc(kotekan::GenericNDArray::describe(chordmeta->type, _name, extents,
-                                                                 dimnames, dimscalings));
-        /* test that things are consistent */
-        chordmeta->check_frame_desc(buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // std::random_device rd;
         // std::mt19937 gen(rd());

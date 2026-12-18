@@ -1,40 +1,17 @@
 #include "chordMetadata.hpp"
 
-#include "Symbol.hpp"  // for Symbol
 #include "factory.hpp" // for REGISTER_TYPE_WITH_FACTORY
 
-#include <algorithm>   // for copy_n, copy, max, find_if
+#include <algorithm>   // for copy_n, max
 #include <array>       // for array
-#include <cstddef>     // for offsetof
-#include <cstring>     // for memset, memcpy
+#include <cstring>     // for memset
 #include <json.hpp>    // for operator==, json
 #include <stdexcept>   // for runtime_error
-#include <string.h>    // for strncmp, strnlen, memset
 #include <type_traits> // for is_pod_v
 
 REGISTER_TYPE_WITH_FACTORY(metadataObject, chordMetadata);
 
-chordMetadata::chordMetadata() : type(kotekan::unknown_type), dims(-1), offset(0) {
-    name[0] = '\0';
-    for (int d = 0; d < CHORD_META_MAX_DIM; ++d) {
-        dim[d] = -1;
-        dim_name[d][0] = '\0';
-        dim_scaling[d] = -1;
-        stride[d] = -1;
-    }
-}
-
-void chordMetadata::set_string_field(char* const field, const std::size_t field_size,
-                                     const std::string& str, const char* const what) {
-    // A name that fills the field is stored without a terminating NUL; the field
-    // is not a C string. See CHORD_META_MAX_NAME and CHORD_META_MAX_DIMNAME.
-    const std::size_t max_length = field_size;
-    const std::size_t length = std::min(str.size(), max_length);
-    if (str.size() > max_length)
-        WARN("Truncating {:s} \"{:s}\" to {:d} characters", what, str, max_length);
-    std::memcpy(field, str.data(), length);
-    std::memset(field + length, '\0', max_length - length);
-}
+chordMetadata::chordMetadata() {}
 
 bool chordMetadata::operator==(const chordMetadata& other) const {
     if (this == &other)
@@ -42,116 +19,7 @@ bool chordMetadata::operator==(const chordMetadata& other) const {
 
     std::scoped_lock<std::mutex, std::mutex> guard(this->lock, other.lock);
 
-    if (0 != strncmp(name, other.name, CHORD_META_MAX_NAME))
-        return false;
-
-    if (type != other.type)
-        return false;
-
-    if (dims != other.dims)
-        return false;
-
-    for (int d = 0; d < dims; ++d)
-        if (dim[d] != other.dim[d])
-            return false;
-    for (int d = 0; d < dims; ++d)
-        if (0 != strncmp(dim_name[d], other.dim_name[d], CHORD_META_MAX_DIMNAME))
-            return false;
-    for (int d = 0; d < dims; ++d)
-        if (dim_scaling[d] != other.dim_scaling[d])
-            return false;
-    for (int d = 0; d < dims; ++d)
-        if (stride[d] != other.stride[d])
-            return false;
-    if (offset != other.offset)
-        return false;
-
     return metadata == other.metadata;
-}
-
-void chordMetadata::check_frame_desc(
-    const std::shared_ptr<const kotekan::GenericNDArray>& frame_desc) const {
-
-    bool failed = false;
-
-    // An invalid Symbol has a null string; never hand that to strncmp or fmt.
-    const kotekan::Symbol quantity_name = frame_desc->get_quantity_name();
-    if (!quantity_name.valid()) {
-        ERROR("Frame descriptor has no quantity name");
-        failed = true;
-    } else if (this->get_name() != quantity_name.get_string()) {
-        ERROR("Names differ: {:s} != {:s}", this->get_name(), quantity_name.get_string());
-        failed = true;
-    }
-    if (this->type != frame_desc->get_value_datatype()) {
-        ERROR("Types differ for {:s}: {:s} != {:s}", quantity_name,
-              kotekan::type_to_string(this->type),
-              kotekan::type_to_string(frame_desc->get_value_datatype()));
-        failed = true;
-    }
-    if (size_t(this->dims) != frame_desc->get_rank()) {
-        ERROR("Ranks differ for {:s}: {:d} != {:d}", quantity_name, this->dims,
-              frame_desc->get_rank());
-        failed = true;
-    }
-    for (int d = this->dims - 1; d >= 0; --d) {
-
-        const kotekan::Symbol dimname = frame_desc->get_dimname(d);
-        if (!dimname.valid()) {
-            ERROR("Frame descriptor for {:s} has no name for dimension {:d}", quantity_name, d);
-            failed = true;
-        } else if (this->get_dimension_name(d) != dimname.get_string()) {
-            ERROR("Dim_name[{:d}] differs for {:s}: {:s} != {:s}", d, quantity_name,
-                  this->get_dimension_name(d), dimname.get_string());
-            failed = true;
-        }
-
-        if (this->dim_scaling[d] != frame_desc->get_dimscaling(d)) {
-            ERROR("Dim_scaling[{:d}] differs for {:s}: {:d} != {:d}", d, quantity_name,
-                  this->dim_scaling[d], frame_desc->get_dimscaling(d));
-            failed = true;
-        }
-
-        if (this->dim[d] != frame_desc->get_extent(d)) {
-            ERROR("Dim[{:d}] differs for {:s}: {:d} != {:d}", d, quantity_name, this->dim[d],
-                  frame_desc->get_extent(d));
-            failed = true;
-        }
-        if (this->stride[d] != frame_desc->get_stride(d)) {
-            ERROR("Stride[{:d}] differs for {:s}: {:d} != {:d}", d, quantity_name, this->stride[d],
-                  frame_desc->get_stride(d));
-            failed = true;
-        }
-    }
-
-    if (failed)
-        FATAL_ERROR("Inconsistent array description between CHORDMetadata and FrameDesc");
-}
-
-void chordMetadata::set_from_frame_desc(
-    const std::shared_ptr<const kotekan::GenericNDArray>& frame_desc) {
-    // An invalid Symbol has no string; Symbol::get_string() would throw.
-    const kotekan::Symbol quantity_name = frame_desc->get_quantity_name();
-    if (!quantity_name.valid())
-        FATAL_ERROR("Cannot set metadata from a frame descriptor without a quantity name");
-    const std::size_t rank = frame_desc->get_rank();
-    if (rank > std::size_t(CHORD_META_MAX_DIM))
-        FATAL_ERROR("Frame descriptor for {:s} has rank {:d}, which exceeds "
-                    "CHORD_META_MAX_DIM={:d}",
-                    quantity_name, rank, CHORD_META_MAX_DIM);
-
-    set_name(quantity_name.get_string());
-    this->type = frame_desc->get_value_datatype();
-    this->dims = int(rank);
-    for (int d = this->dims - 1; d >= 0; --d) {
-        const kotekan::Symbol dimname = frame_desc->get_dimname(d);
-        if (!dimname.valid())
-            FATAL_ERROR("Frame descriptor for {:s} has no name for dimension {:d}", quantity_name,
-                        d);
-        set_array_dimension(d, frame_desc->get_extent(d), dimname.get_string(),
-                            frame_desc->get_dimscaling(d));
-        this->stride[d] = frame_desc->get_stride(d);
-    }
 }
 
 void chordMetadata::deepCopy(std::shared_ptr<const metadataObject> other) {
@@ -174,34 +42,18 @@ void chordMetadata::deepCopy(std::shared_ptr<const metadataObject> other) {
 }
 
 struct chordMetadataFormat {
-    int32_t max_dim;
-    int32_t max_name;
-    int32_t max_dimname;
     int32_t max_freq;
     int32_t max_stream_ids;
     int32_t max_rfi_thresholds;
 
     int32_t frame_counter;
-    // The beam of a frame that holds one, plus 1; 0 when unset. It takes the four bytes of
-    // padding before fpga_seq_num, which serialize() zeroes, so the layout is that of a kotekan
-    // without this field: such a sender leaves the beam unset, such a receiver ignores it.
+    // The beam of a frame that holds one, plus 1; 0 when unset.
     int32_t beam_id_plus_one;
     int64_t fpga_seq_num;
 
     // Time sampling -- the factor by which the time samples have been
     // downsampled relative to FPGA samples.
     int64_t time_downsampling_fpga;
-
-    char name[CHORD_META_MAX_NAME]; // "E", "J", "I", etc
-    // chordDataType type;
-    int32_t type;
-
-    int32_t dims;
-    int32_t dim[CHORD_META_MAX_DIM];
-    char dim_name[CHORD_META_MAX_DIM][CHORD_META_MAX_DIMNAME]; // "F", "Tbar", "D", etc
-    int64_t dim_scaling[CHORD_META_MAX_DIM];
-    int64_t stride[CHORD_META_MAX_DIM];
-    int64_t offset;
 
     // Per-frequency arrays. Each array is either unset or has `nfreq` entries,
     // and `nfreq` is at least 1 whenever any of them is set. An array is unset
@@ -248,8 +100,6 @@ struct chordMetadataFormat {
 
     timeval first_packet_recv_time;
 };
-static_assert(offsetof(chordMetadataFormat, fpga_seq_num) == 32,
-              "beam_id_plus_one must fit the padding before fpga_seq_num");
 
 size_t chordMetadata::get_serialized_size() {
     return sizeof(chordMetadataFormat);
@@ -273,24 +123,16 @@ size_t chordMetadata::set_from_bytes(const char* bytes, size_t length) {
 
     // These describe the layout of the byte array, so they must be checked
     // before anything else is read from it.
-    if (fmt_data->max_dim != CHORD_META_MAX_DIM || fmt_data->max_name != CHORD_META_MAX_NAME
-        || fmt_data->max_dimname != CHORD_META_MAX_DIMNAME
-        || fmt_data->max_freq != CHORD_META_MAX_FREQ
+    if (fmt_data->max_freq != CHORD_META_MAX_FREQ
         || fmt_data->max_stream_ids != CHORD_META_MAX_STREAM_IDS
         || fmt_data->max_rfi_thresholds != MAX_NUM_RFI_THRESHOLDS)
         throw std::runtime_error(fmt::format(
             "Cannot deserialize chordMetadata: the sender uses incompatible limits "
-            "(max_dim={:d}, max_name={:d}, max_dimname={:d}, max_freq={:d}, max_stream_ids={:d}, "
-            "max_rfi_thresholds={:d}; expected {:d}, {:d}, {:d}, {:d}, {:d}, {:d})",
-            fmt_data->max_dim, fmt_data->max_name, fmt_data->max_dimname, fmt_data->max_freq,
-            fmt_data->max_stream_ids, fmt_data->max_rfi_thresholds, CHORD_META_MAX_DIM,
-            CHORD_META_MAX_NAME, CHORD_META_MAX_DIMNAME, CHORD_META_MAX_FREQ,
-            CHORD_META_MAX_STREAM_IDS, MAX_NUM_RFI_THRESHOLDS));
+            "(max_freq={:d}, max_stream_ids={:d}, max_rfi_thresholds={:d}; expected {:d}, {:d}, "
+            "{:d})",
+            fmt_data->max_freq, fmt_data->max_stream_ids, fmt_data->max_rfi_thresholds,
+            CHORD_META_MAX_FREQ, CHORD_META_MAX_STREAM_IDS, MAX_NUM_RFI_THRESHOLDS));
 
-    if (fmt_data->dims < -1 || fmt_data->dims > CHORD_META_MAX_DIM)
-        throw std::runtime_error(
-            fmt::format("Cannot deserialize chordMetadata: dims={:d} is not in [-1, {:d}]",
-                        fmt_data->dims, CHORD_META_MAX_DIM));
     if (fmt_data->nfreq < 0 || fmt_data->nfreq > CHORD_META_MAX_FREQ)
         throw std::runtime_error(
             fmt::format("Cannot deserialize chordMetadata: nfreq={:d} is not in [0, {:d}]",
@@ -314,20 +156,6 @@ size_t chordMetadata::set_from_bytes(const char* bytes, size_t length) {
         this->set_fpga_seq_num(fmt_data->fpga_seq_num);
     if (fmt_data->time_downsampling_fpga != -1)
         this->set_time_downsampling_fpga(fmt_data->time_downsampling_fpga);
-
-    // These fields are not NUL-terminated; copy them verbatim. They are only ever
-    // read through get_name()/get_dimension_name(), which bound the length.
-    std::memcpy(name, fmt_data->name, sizeof(name));
-
-    type = (kotekan::DataType)fmt_data->type;
-    dims = fmt_data->dims;
-    for (int i = 0; i < dims; i++) {
-        dim[i] = fmt_data->dim[i];
-        std::memcpy(dim_name[i], fmt_data->dim_name[i], sizeof(dim_name[i]));
-        dim_scaling[i] = fmt_data->dim_scaling[i];
-        stride[i] = fmt_data->stride[i];
-    }
-    offset = fmt_data->offset;
 
     const int nfreq = fmt_data->nfreq;
     if (fmt_data->coarse_freq[0] != CHORD_META_COARSE_FREQ_UNSET)
@@ -380,9 +208,6 @@ size_t chordMetadata::serialize(char* bytes) {
     chordMetadataFormat* fmt_data = reinterpret_cast<chordMetadataFormat*>(bytes);
     memset(fmt_data, 0, sizeof(chordMetadataFormat));
 
-    fmt_data->max_dim = CHORD_META_MAX_DIM;
-    fmt_data->max_name = CHORD_META_MAX_NAME;
-    fmt_data->max_dimname = CHORD_META_MAX_DIMNAME;
     fmt_data->max_freq = CHORD_META_MAX_FREQ;
     fmt_data->max_stream_ids = CHORD_META_MAX_STREAM_IDS;
     fmt_data->max_rfi_thresholds = MAX_NUM_RFI_THRESHOLDS;
@@ -401,21 +226,6 @@ size_t chordMetadata::serialize(char* bytes) {
         fmt_data->time_downsampling_fpga = this->get_time_downsampling_fpga();
     else
         fmt_data->time_downsampling_fpga = -1;
-
-    if (dims > CHORD_META_MAX_DIM)
-        throw std::runtime_error(
-            fmt::format("Cannot serialize chordMetadata: dims={:d} exceeds CHORD_META_MAX_DIM={:d}",
-                        dims, CHORD_META_MAX_DIM));
-    std::memcpy(fmt_data->name, name, sizeof(fmt_data->name));
-    fmt_data->type = (int32_t)type;
-    fmt_data->dims = dims;
-    for (int i = 0; i < dims; i++) {
-        fmt_data->dim[i] = dim[i];
-        std::memcpy(fmt_data->dim_name[i], dim_name[i], sizeof(fmt_data->dim_name[i]));
-        fmt_data->dim_scaling[i] = dim_scaling[i];
-        fmt_data->stride[i] = stride[i];
-    }
-    fmt_data->offset = offset;
 
     // The per-frequency arrays are optional, but they are never empty, so their
     // first element can encode "unset" (the struct was zeroed above, which is
@@ -528,31 +338,10 @@ size_t chordMetadata::serialize(char* bytes) {
 
 namespace {
 
-// The json keys that describe the array structure. Everything else in the json
+// The json key that records the serialization limit. Everything else in the json
 // is a json metadata entry; from_json copies those verbatim so that newly added
 // entries do not have to be listed anywhere.
-constexpr const char* KEY_MAX_DIM = "max_dim";
-constexpr const char* KEY_MAX_NAME = "max_name";
-constexpr const char* KEY_MAX_DIMNAME = "max_dimname";
 constexpr const char* KEY_MAX_FREQ = "max_freq";
-constexpr const char* KEY_NAME = "name";
-constexpr const char* KEY_TYPE = "type";
-constexpr const char* KEY_DIMS = "dims";
-constexpr const char* KEY_DIM = "dim";
-constexpr const char* KEY_DIM_NAME = "dim_name";
-constexpr const char* KEY_DIM_SCALING = "dim_scaling";
-constexpr const char* KEY_STRIDE = "stride";
-constexpr const char* KEY_OFFSET = "offset";
-
-const std::array<const char*, 12> structural_keys = {
-    KEY_MAX_DIM, KEY_MAX_NAME, KEY_MAX_DIMNAME, KEY_MAX_FREQ,    KEY_NAME,   KEY_TYPE,
-    KEY_DIMS,    KEY_DIM,      KEY_DIM_NAME,    KEY_DIM_SCALING, KEY_STRIDE, KEY_OFFSET};
-
-bool is_structural_key(const std::string& key) {
-    return std::find_if(structural_keys.begin(), structural_keys.end(),
-                        [&key](const char* const k) { return key == k; })
-           != structural_keys.end();
-}
 
 } // namespace
 
@@ -565,33 +354,12 @@ nlohmann::json chordMetadata::to_json() {
 void to_json(nlohmann::json& j, const chordMetadata& m) {
     assert(j.empty());
 
-    // The json metadata is shared mutable state, and the plain fields are read
-    // here as well, so hold the lock for the whole function.
+    // The json metadata is shared mutable state, so hold the lock for the whole function.
     std::lock_guard<std::mutex> guard(m.lock);
 
     j = m.metadata;
 
-    j.emplace(KEY_MAX_DIM, CHORD_META_MAX_DIM);
-    j.emplace(KEY_MAX_NAME, CHORD_META_MAX_NAME);
-    j.emplace(KEY_MAX_DIMNAME, CHORD_META_MAX_DIMNAME);
     j.emplace(KEY_MAX_FREQ, CHORD_META_MAX_FREQ);
-
-    // `dims` is -1 while the array description is unset; write empty arrays in
-    // that case instead of constructing vectors from an inverted range.
-    const int ndims = std::max(m.dims, 0);
-
-    j.emplace(KEY_NAME, std::string(m.name, strnlen(m.name, sizeof(m.name))));
-    j.emplace(KEY_TYPE, m.type);
-    j.emplace(KEY_DIMS, m.dims);
-    j.emplace(KEY_DIM, std::vector<int>(m.dim, m.dim + ndims));
-    std::vector<std::string> dimnames;
-    for (int i = 0; i < ndims; i++)
-        dimnames.push_back(
-            std::string(m.dim_name[i], strnlen(m.dim_name[i], sizeof(m.dim_name[i]))));
-    j.emplace(KEY_DIM_NAME, dimnames);
-    j.emplace(KEY_DIM_SCALING, std::vector<int64_t>(m.dim_scaling, m.dim_scaling + ndims));
-    j.emplace(KEY_STRIDE, std::vector<int64_t>(m.stride, m.stride + ndims));
-    j.emplace(KEY_OFFSET, m.offset);
     // TODO: this misses dish_positions etc
 }
 
@@ -603,50 +371,13 @@ void from_json(const nlohmann::json& j, chordMetadata& m) {
     if (!m.metadata.empty())
         throw std::runtime_error("Cannot deserialize chordMetadata: the target is not empty");
 
-    if (j.at(KEY_MAX_DIM) != CHORD_META_MAX_DIM || j.at(KEY_MAX_NAME) != CHORD_META_MAX_NAME
-        || j.at(KEY_MAX_DIMNAME) != CHORD_META_MAX_DIMNAME
-        || j.at(KEY_MAX_FREQ) != CHORD_META_MAX_FREQ)
+    if (j.at(KEY_MAX_FREQ) != CHORD_META_MAX_FREQ)
         throw std::runtime_error(
             "Cannot deserialize chordMetadata: the json was written with incompatible limits");
 
-    // Copy every entry that is not part of the array description. Listing the
-    // metadata keys here instead would silently drop every key that is added to
-    // the setters but forgotten here.
     for (const auto& item : j.items())
-        if (!is_structural_key(item.key()))
+        if (item.key() != KEY_MAX_FREQ)
             m.metadata[item.key()] = item.value();
-
-    m.set_name(j.at(KEY_NAME).template get<std::string>());
-    m.type = j.at(KEY_TYPE).template get<kotekan::DataType>();
-
-    const int dims = j.at(KEY_DIMS).template get<int>();
-    if (dims < -1 || dims > CHORD_META_MAX_DIM)
-        throw std::runtime_error("Cannot deserialize chordMetadata: dims=" + std::to_string(dims)
-                                 + " is not in [-1, " + std::to_string(CHORD_META_MAX_DIM) + "]");
-    m.dims = dims;
-    const std::size_t ndims = std::size_t(std::max(dims, 0));
-
-    const std::vector<int> extents = j.at(KEY_DIM).template get<std::vector<int>>();
-    const std::vector<std::string> dimnames =
-        j.at(KEY_DIM_NAME).template get<std::vector<std::string>>();
-    const std::vector<int64_t> dim_scalings =
-        j.at(KEY_DIM_SCALING).template get<std::vector<int64_t>>();
-    const std::vector<int64_t> strides = j.at(KEY_STRIDE).template get<std::vector<int64_t>>();
-    if (extents.size() != ndims || dimnames.size() != ndims || dim_scalings.size() != ndims
-        || strides.size() != ndims)
-        throw std::runtime_error(
-            "Cannot deserialize chordMetadata: the array description has "
-            + std::to_string(extents.size()) + " extents, " + std::to_string(dimnames.size())
-            + " dimension names, " + std::to_string(dim_scalings.size()) + " dimension scalings, "
-            + std::to_string(strides.size()) + " strides, but dims=" + std::to_string(dims));
-
-    for (std::size_t i = 0; i < ndims; i++) {
-        m.dim[i] = extents[i];
-        m.set_dimension_name(int(i), dimnames[i]);
-        m.dim_scaling[i] = dim_scalings[i];
-        m.stride[i] = strides[i];
-    }
-    m.offset = j.at(KEY_OFFSET);
     // TODO: this misses dish_positions etc
 }
 

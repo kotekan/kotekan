@@ -4,7 +4,7 @@
 #include "NDArray.hpp"         // for GenericNDArray, Config
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata, CHORD_META_MAX_DIM
+#include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata
 
 #include "fmt.hpp" // for format
 
@@ -65,6 +65,9 @@ givenDataGen::givenDataGen(Config& config, const std::string& unique_name,
         throw std::invalid_argument(
             "givenDataGen: size of 'values' config setting must equal the buffer frame size");
     }
+
+    _out_buf->require_frame_desc(kotekan::GenericNDArray::describe(_datatype, _name, _array_shape,
+                                                                   _dim_name, _dim_scalings));
 }
 
 
@@ -134,31 +137,6 @@ void givenDataGen::main_thread() {
         std::shared_ptr<chordMetadata> chordmeta = get_chord_metadata(_out_buf, frame_id);
 
         chordmeta->set_frame_counter(abs_frame_id);
-
-        // The name field is not NUL-terminated, so all of it is usable
-        if (_name.get_string().size() > size_t(CHORD_META_MAX_NAME)) {
-            throw std::runtime_error("Name too long");
-        }
-        chordmeta->set_name(_name.get_string());
-
-        chordmeta->type = _datatype;
-
-        chordmeta->dims = _array_shape.size();
-        assert(chordmeta->dims <= CHORD_META_MAX_DIM);
-
-        for (int d = 0; d < chordmeta->dims; ++d) {
-            if (_dim_name.at(d).get_string().size() > size_t(CHORD_META_MAX_DIMNAME)) {
-                throw std::runtime_error("Dimension label too long");
-            }
-            chordmeta->set_array_dimension(d, _array_shape.at(d), _dim_name.at(d).get_string(),
-                                           _dim_scalings.at(d));
-        }
-        chordmeta->set_strides_simple();
-
-        _out_buf->require_frame_desc(kotekan::GenericNDArray::describe(
-            chordmeta->type, _name, _array_shape, _dim_name, _dim_scalings));
-        /* test that things are consistent */
-        chordmeta->check_frame_desc(_out_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         _out_buf->mark_frame_full(unique_name, frame_id);
 

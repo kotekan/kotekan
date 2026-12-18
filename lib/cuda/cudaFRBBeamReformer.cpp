@@ -319,9 +319,8 @@ cudaEvent_t cudaFRBBeamReformer::execute(cudaPipelineState& /*pipestate*/,
                                             * frb1_beams_meta->get_time_downsampling_fpga());
     // The output splits the time direction into a slow `Ttildehi256` (dimension 0, extent 1) and
     // a fast `Ttildelo256`. `time_downsampling_fpga` describes dimension 0, i.e. the whole frame,
-    // so it is that dimension's scaling and not the one inherited from the input. (`set_metadata`
-    // copies `time_downsampling_fpga` verbatim; only the array description is taken from the
-    // output's own ndarray.)
+    // so it is that dimension's scaling and not the one inherited from the input, which
+    // `set_metadata` copies verbatim.
     frb2_beams_meta->set_time_downsampling_fpga(
         static_cast<int>(frb2_beams_buffer.get_ndarray().dimscaling(0)));
 

@@ -28,7 +28,7 @@
  * window. Rows with no input frame keep the byte @c fill_value.
  *
  * The output metadata is copied from the first input frame of the window, with fpga_seq_num
- * set to the window start and the array description of out_buf. Input frames must arrive in
+ * set to the window start. Input frames must arrive in
  * time order with a fixed time_downsampling_fpga and coarse_freq.
  *
  * @par Buffers
@@ -87,7 +87,6 @@ public:
             if (!meta)
                 FATAL_ERROR("NDArrayTimeConcat: {:s}[{:d}] has no chordMetadata",
                             in_buf->buffer_name, (int)in_id);
-            meta->check_frame_desc(in_desc);
             if (!meta->has_fpga_seq_num() || !meta->has_time_downsampling_fpga()
                 || !meta->has_coarse_freq())
                 FATAL_ERROR("NDArrayTimeConcat: {:s} frames need fpga_seq_num, "
@@ -128,7 +127,6 @@ public:
                 out_buf->allocate_new_metadata_object(out_id);
                 const auto out_meta = get_chord_metadata(out_buf, out_id);
                 out_meta->deepCopy(meta);
-                out_meta->set_from_frame_desc(out_desc);
                 out_meta->set_fpga_seq_num(start);
                 window_start = start;
             }

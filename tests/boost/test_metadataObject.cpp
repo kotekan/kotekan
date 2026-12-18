@@ -5,7 +5,6 @@
 #include <boost/test/included/unit_test.hpp>
 #include <chordMetadata.hpp>
 #include <cmath>
-#include <cstring>
 #include <iostream>
 #include <stdexcept>
 
@@ -19,16 +18,6 @@ BOOST_AUTO_TEST_CASE(test_chordMetadata) {
     chordMetadata meta0;
 
     // populate with some values, carefully picked to be random by me
-    meta0.set_name("E");
-    meta0.type = kotekan::DataType::uint8;
-
-    meta0.dims = 3;
-    meta0.set_array_dimension(0, 11229, "D", 1);
-    meta0.set_array_dimension(1, 23039, "P", 1);
-    meta0.set_array_dimension(2, 18137, "Time", 1);
-    meta0.set_strides_simple();
-    meta0.offset = 24987; // mostly 0 in code, but still
-
     // TODO: dish_locations etc
 
     // TODO: no set_beam_coord yet
@@ -241,54 +230,6 @@ BOOST_AUTO_TEST_CASE(test_chordMetadata_beam_id) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_chordMetadata_names_are_truncated) {
-    // Names are truncated to CHORD_META_MAX_NAME resp. CHORD_META_MAX_DIMNAME
-    // characters. A name of exactly that length fills its field, which is then not
-    // NUL-terminated, so it must only ever be read back through
-    // get_name()/get_dimension_name().
-    const std::string long_name(CHORD_META_MAX_NAME + 7, 'x');
-    const std::string full_name(CHORD_META_MAX_NAME, 'y');
-    const std::string full_dimname(CHORD_META_MAX_DIMNAME, 'z');
-
-    chordMetadata meta;
-    meta.set_name(long_name);
-    BOOST_TEST(meta.get_name() == std::string(CHORD_META_MAX_NAME, 'x'));
-
-    meta.set_name(full_name);
-    BOOST_TEST(meta.get_name() == full_name);
-    BOOST_TEST(meta.has_name());
-
-    meta.dims = 1;
-    meta.set_array_dimension(0, 4, full_dimname, 1);
-    meta.set_strides_simple();
-    BOOST_TEST(meta.get_dimension_name(0) == full_dimname);
-
-    // A name that fills its field must survive both round trips intact
-    check_round_trips(meta);
-
-    // Every length up to the limit reads back with its content and length intact,
-    // including after a longer name has been stored in the same field. The fill
-    // character varies with the length so that leftover characters from the
-    // previous, longer name would show up in the comparison.
-    for (int len = CHORD_META_MAX_NAME; len >= 0; --len) {
-        const std::string name(len, char('a' + len % 26));
-        meta.set_name(name);
-        BOOST_TEST(meta.get_name().size() == size_t(len));
-        BOOST_TEST(meta.get_name() == name);
-        BOOST_TEST(meta.has_name() == (len > 0));
-    }
-
-    for (int len = CHORD_META_MAX_DIMNAME; len >= 0; --len) {
-        const std::string dimname(len, char('a' + len % 26));
-        meta.set_array_dimension(0, 4, dimname, 1);
-        BOOST_TEST(meta.get_dimension_name(0).size() == size_t(len));
-        BOOST_TEST(meta.get_dimension_name(0) == dimname);
-    }
-
-    // set_dimension_name() rejects out-of-range dimensions with FATAL_ERROR, which
-    // shuts kotekan down rather than throwing, so it cannot be checked here.
-}
-
 BOOST_AUTO_TEST_CASE(test_chordMetadata_per_frequency_arrays_are_never_empty) {
     // The byte format encodes "unset" in the first element of each per-frequency
     // array, which relies on a set array never being empty.
@@ -319,24 +260,6 @@ BOOST_AUTO_TEST_CASE(test_chordMetadata_unused_coarse_freq_stays_set) {
     restored.set_from_bytes(bytes.data(), bytes.size());
     BOOST_REQUIRE(restored.has_coarse_freq());
     BOOST_CHECK(restored.get_coarse_freq() == std::vector<int>(2, CHORD_META_COARSE_FREQ_UNUSED));
-}
-
-BOOST_AUTO_TEST_CASE(test_chordMetadata_unset_array_description) {
-    // A default-constructed object has dims == -1; to_json used to build vectors
-    // from an inverted iterator range.
-    chordMetadata meta;
-    BOOST_TEST(meta.dims == -1);
-    check_round_trips(meta);
-}
-
-BOOST_AUTO_TEST_CASE(test_chordMetadata_max_dims) {
-    // dims == CHORD_META_MAX_DIM is a legal rank
-    chordMetadata meta;
-    meta.dims = CHORD_META_MAX_DIM;
-    for (int d = 0; d < CHORD_META_MAX_DIM; ++d)
-        meta.set_array_dimension(d, d + 2, "d" + std::to_string(d), 1);
-    meta.set_strides_simple();
-    check_round_trips(meta);
 }
 
 BOOST_AUTO_TEST_CASE(test_chordMetadata_atomic_add_lost_timesamples) {

@@ -276,15 +276,9 @@ void CountLostPLSamplesScalar::main_thread() {
         // Start with a copy
         meta_out->deepCopy(meta_in);
 
-        // Set NDArray fields
-        meta_out->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
-
         // Set non-NDArray things.
         meta_out->set_time_downsampling_fpga(
             div_noremainder(meta_in->get_time_downsampling_fpga(), 128) * _sub_integration_ntime);
-
-        // test that things are consistent
-        meta_out->check_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         in_buf->mark_frame_empty(unique_name, in_frame_id++);
         out_buf->mark_frame_full(unique_name, out_frame_id++);

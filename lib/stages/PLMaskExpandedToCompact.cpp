@@ -175,9 +175,6 @@ void PLMaskExpandedToCompact::main_thread() {
         // Start by copying all fields from in_meta
         out_meta->deepCopy(in_meta);
 
-        // Set NDArray meta from the frame descriptor
-        out_meta->set_from_frame_desc(out_buf->get_frame_desc<kotekan::GenericNDArray>());
-
         // Other updates from in_meta
         // Compact mask covers 128 baseband samples per uint64 (vs 64 for expanded)
         out_meta->set_time_downsampling_fpga(in_meta->get_time_downsampling_fpga() * 2);

@@ -68,9 +68,10 @@ using namespace HighFive;
  *
  * A file written with `record_per_frame_metadata` holds the metadata of every frame in the
  * group `frame_metadata`. Such a file is replayed frame by frame in either mode, each frame
- * with its own metadata, and without the constraints of a single file. Among per-frame files
- * the reader then goes on to the file named for the frame after the last one it read, so
- * files of several frames each (`frames_per_file`) are read as one stream.
+ * with its own metadata and the axis-0 extent declared for @c out_buf, and without the other
+ * constraints of a single file. Among per-frame files the reader then goes on to the file
+ * named for the frame after the last one it read, so files of several frames each
+ * (`frames_per_file`) are read as one stream.
  *
  * In both modes the attributes @c chord_metadata_version, @c name, @c type, @c dim_names
  * and @c dim_scalings are mandatory (a missing one is fatal, naming the attribute), the
@@ -342,24 +343,6 @@ public:
     void set_metadata(const DataSet& dataset, const std::shared_ptr<chordMetadata>& meta,
                       const std::vector<std::size_t>& frame_dims,
                       const std::int64_t frame_index) const {
-        meta->set_name(dataset.getAttribute("name").read<std::string>());
-        meta->type = kotekan::string_to_type(dataset.getAttribute("type").read<std::string>());
-        if (frame_dims.size() > CHORD_META_MAX_DIM)
-            FATAL_ERROR("Dataset \"{:s}\" has rank {:d} > CHORD_META_MAX_DIM ({:d})", file_name,
-                        frame_dims.size(), std::size_t(CHORD_META_MAX_DIM));
-        meta->dims = int(frame_dims.size());
-        const auto dim_names = dataset.getAttribute("dim_names").read<std::vector<std::string>>();
-        const auto dim_scalings =
-            dataset.getAttribute("dim_scalings").read<std::vector<std::ptrdiff_t>>();
-        if (dim_names.size() != frame_dims.size() || dim_scalings.size() != frame_dims.size())
-            FATAL_ERROR("Dataset \"{:s}\": dim_names ({:d}) and dim_scalings ({:d}) do not match "
-                        "rank {:d}",
-                        file_name, dim_names.size(), dim_scalings.size(), frame_dims.size());
-        for (int d = 0; d < meta->dims; ++d)
-            meta->set_array_dimension(d, frame_dims.at(d), dim_names.at(d), dim_scalings.at(d));
-        meta->set_strides_simple();
-        meta->offset = 0;
-
         if (dataset.hasAttribute("fpga_seq_num")) {
             std::int64_t fpga_seq_num = dataset.getAttribute("fpga_seq_num").read<std::int64_t>();
             if (frame_index > 0) {
@@ -414,6 +397,10 @@ public:
         const auto dim_names = dataset.getAttribute("dim_names").read<std::vector<std::string>>();
         const auto dim_scalings =
             dataset.getAttribute("dim_scalings").read<std::vector<std::ptrdiff_t>>();
+        if (dim_names.size() != frame_dims.size() || dim_scalings.size() != frame_dims.size())
+            FATAL_ERROR("Dataset \"{:s}\": dim_names ({:d}) and dim_scalings ({:d}) do not match "
+                        "rank {:d}",
+                        file_name, dim_names.size(), dim_scalings.size(), frame_dims.size());
         const std::vector<std::ptrdiff_t> dimensions(frame_dims.begin(), frame_dims.end());
         const std::vector<kotekan::Symbol> dimnames(dim_names.begin(), dim_names.end());
         const std::vector<std::ptrdiff_t> dimscalings(dim_scalings.begin(), dim_scalings.end());
@@ -431,8 +418,8 @@ public:
     /**
      * @brief Read the frames of a file that holds per-frame metadata
      *
-     * The metadata of every frame comes from its row of the `frame_metadata` group, and its
-     * `dim[0]` gives the frame's extent along axis 0 of the dataset.
+     * The metadata of every frame comes from its row of the `frame_metadata` group. The
+     * frame's extent along axis 0 of the dataset is the first extent declared for @c out_buf.
      *
      * @param file         The open file
      * @param full_path    Its path, for the error messages
@@ -457,6 +444,15 @@ public:
         if (rows.empty())
             FATAL_ERROR("{:s} holds no frames", full_path);
 
+        // One frame's axis-0 extent comes from the destination buffer declaration
+        std::vector<std::size_t> frame_dims(dims);
+        frame_dims.at(0) =
+            std::size_t(buffer->require_frame_desc<kotekan::GenericNDArray>()->get_extent(0));
+        require_frame_desc_from(dataset, frame_dims);
+        if (rows.size() * frame_dims.at(0) > dims.at(0))
+            FATAL_ERROR("{:s}: the dataset holds fewer than the {:d} frames in its frame metadata",
+                        full_path, rows.size());
+
         std::size_t start = 0; // of the frame along axis 0 of the dataset
         for (const nlohmann::json& row : rows) {
             if (stop_thread)
@@ -478,15 +474,6 @@ public:
                 FATAL_ERROR("{:s}: the metadata of frame {:d} is not valid: {:s}", full_path,
                             frame_index, ex.what());
             }
-
-            if (meta->dims != int(dims.size()) || meta->dim[0] <= 0
-                || start + meta->dim[0] > dims.at(0))
-                FATAL_ERROR("{:s}: the metadata of frame {:d} does not match the dataset",
-                            full_path, frame_index);
-            std::vector<std::size_t> frame_dims(dims);
-            frame_dims.at(0) = meta->dim[0];
-            require_frame_desc_from(dataset, frame_dims);
-            meta->check_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
 
             std::vector<std::size_t> offset(dims.size(), 0);
             offset.at(0) = start;
@@ -596,8 +583,6 @@ public:
 
                 /* new style array description */
                 require_frame_desc_from(dataset, dims);
-                /* test that things are consistent */
-                meta->check_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
 
                 // Read buffer
                 DEBUG("[{:s}/{:d}] Filling buffer...", buffer->buffer_name, frame_index);
@@ -705,7 +690,6 @@ public:
                                 buffer->buffer_name, frame_id);
                 const std::shared_ptr<chordMetadata> meta = get_chord_metadata(metadata);
                 set_metadata(dataset, meta, frame_dims, frame_index);
-                meta->check_frame_desc(buffer->get_frame_desc<kotekan::GenericNDArray>());
 
                 // Read this frame's hyperslab
                 DEBUG("[{:s}/{:d}] Filling buffer...", buffer->buffer_name, frame_index);

@@ -6,7 +6,7 @@
 #include "StageFactory.hpp"    // for REGISTER_KOTEKAN_STAGE
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHOR...
 #include "div.hpp"             // for div_noremainder
 #include "kotekanLogging.hpp"  // for FATAL_ERROR, INFO
 #include "metadata.hpp"        // for metadataObject
@@ -179,7 +179,6 @@ void gpuSimulateN2kPLExpand::main_thread() {
         meta_out->deepCopy(meta_in);
 
         // frame_desc set in constructor
-        meta_out->set_from_frame_desc(output_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Update changes
         meta_out->set_fpga_seq_num(meta_in->get_fpga_seq_num());
@@ -203,9 +202,6 @@ void gpuSimulateN2kPLExpand::main_thread() {
         meta_out->set_freq_upchan_factor(freq_upchan_factor);
         meta_out->set_freq_upchan_index(freq_upchan_index);
         assert(meta_out->get_nfreq() <= CHORD_META_MAX_FREQ);
-
-        /* test that things are consistent */
-        meta_out->check_frame_desc(output_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         input_buf->mark_frame_empty(unique_name, input_frame_id);
         output_buf->mark_frame_full(unique_name, output_frame_id);

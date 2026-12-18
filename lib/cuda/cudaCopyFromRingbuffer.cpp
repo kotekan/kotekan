@@ -154,8 +154,13 @@ cudaEvent_t cudaCopyFromRingbuffer::execute(cudaPipelineState& pipestate,
     out_meta->set_fpga_seq_num(initial_fpga_seq_num
                                + out_meta->get_time_downsampling_fpga()
                                      * (input_cursor / granularity));
-    assert(out_meta->dims > 0);
-    out_meta->dim[0] = out_extent0;
+
+    // The output has the ring's layout, with `out_extent0` in the slowest dimension
+    std::vector<std::ptrdiff_t> extents = ring_desc->get_extents();
+    extents.at(0) = out_extent0;
+    const auto out_desc = kotekan::GenericNDArray::describe(
+        ring_desc->get_value_datatype(), ring_desc->get_quantity_name(), extents,
+        ring_desc->get_dimnames(), ring_desc->get_dimscalings());
 
     size_t start = input_cursor % _ring_buffer_size;
     size_t ncopy = _output_size;
@@ -179,15 +184,7 @@ cudaEvent_t cudaCopyFromRingbuffer::execute(cudaPipelineState& pipestate,
                                           cuda_stream_id, nullptr, nullptr, nullptr);
 
         out_buffer->set_metadata(out_id, out_meta);
-        // The output frame has the ring's layout, with `out_extent0` in the slowest dimension
-        std::vector<std::ptrdiff_t> extents = ring_desc->get_extents();
-        extents.at(0) = out_extent0;
-        out_buffer->ensure_frame_desc(kotekan::GenericNDArray::describe(
-            ring_desc->get_value_datatype(), ring_desc->get_quantity_name(), extents,
-            ring_desc->get_dimnames(), ring_desc->get_dimscalings()));
-        /* test that things are consistent */
-        out_meta->check_frame_desc(out_buffer->get_frame_desc<kotekan::GenericNDArray>());
-
+        out_buffer->ensure_frame_desc(out_desc);
     } else {
         int out_id = gpu_frame_id % _gpu_buffer_depth;
         void* output_memory = device.get_gpu_memory_array(_gpu_mem_output, gpu_frame_id,
@@ -202,6 +199,7 @@ cudaEvent_t cudaCopyFromRingbuffer::execute(cudaPipelineState& pipestate,
                                              device.getStream(cuda_stream_id)));
 
         device.claim_gpu_memory_array_metadata(_gpu_mem_output, out_id, out_meta);
+        device.ensure_gpu_memory_desc(_gpu_mem_output, out_desc);
     }
     return record_end_event();
 }

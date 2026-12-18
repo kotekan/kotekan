@@ -785,15 +785,16 @@ cudaPilotProxyDetector::cudaPilotProxyDetector(kotekan::Config& config,
                                           num_polarizations, num_dishes},
             std::array<std::string, 4>{"T", "F", "P", "D"},
             std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this),
-    // The output time scaling comes from the input metadata in execute().
+    // One output row covers one detector block of voltage samples
     dtv_mask(dtv_mask_name, "dtv_mask", std::array<std::ptrdiff_t, 2>{1, num_frequencies},
-             std::array<std::string, 2>{"T", "F"}, std::array<std::ptrdiff_t, 2>{1, 1}, *this),
+             std::array<std::string, 2>{"T", "F"},
+             std::array<std::ptrdiff_t, 2>{samples_per_detector_frame, 1}, *this),
     dtv_powers(dtv_powers_name, "dtv_powers", std::array<std::ptrdiff_t, 3>{1, num_frequencies, 3},
-               std::array<std::string, 3>{"T", "F", "W"}, std::array<std::ptrdiff_t, 3>{1, 1, 1},
-               *this),
+               std::array<std::string, 3>{"T", "F", "W"},
+               std::array<std::ptrdiff_t, 3>{samples_per_detector_frame, 1, 1}, *this),
     dtv_stat(dtv_stat_name, "dtv_stat", std::array<std::ptrdiff_t, 3>{1, num_frequencies, 2},
-             std::array<std::string, 3>{"T", "F", "S"}, std::array<std::ptrdiff_t, 3>{1, 1, 1},
-             *this)
+             std::array<std::string, 3>{"T", "F", "S"},
+             std::array<std::ptrdiff_t, 3>{samples_per_detector_frame, 1, 1}, *this)
 //
 {
     const auto permanent = config.get_default<nlohmann::json>(
@@ -825,8 +826,8 @@ cudaPilotProxyDetector::cudaPilotProxyDetector(kotekan::Config& config,
         dtv_fine_support = std::make_unique<NDArrayBuffer<std::int32_t, 3>>(
             dtv_fine_support_name, "dtv_fine_support",
             std::array<std::ptrdiff_t, 3>{1, num_frequencies, 2},
-            std::array<std::string, 3>{"T", "F", "S"}, std::array<std::ptrdiff_t, 3>{1, 1, 1},
-            *this);
+            std::array<std::string, 3>{"T", "F", "S"},
+            std::array<std::ptrdiff_t, 3>{samples_per_detector_frame, 1, 1}, *this);
         dtv_fine_support->register_producer();
     }
     if (!dtv_fine_powers_name.empty()) {
@@ -844,7 +845,7 @@ cudaPilotProxyDetector::cudaPilotProxyDetector(kotekan::Config& config,
             dtv_fine_powers_name, "dtv_fine_powers",
             std::array<std::ptrdiff_t, 4>{1, dtv_fine_powers_rows, 3, 256},
             std::array<std::string, 4>{"T", "F", "W", "B"},
-            std::array<std::ptrdiff_t, 4>{1, 1, 1, 1}, *this);
+            std::array<std::ptrdiff_t, 4>{samples_per_detector_frame, 1, 1, 1}, *this);
         dtv_fine_powers->register_producer();
     }
 
@@ -1047,6 +1048,11 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
              || in_metadata->get_coarse_freq() != state.bound_coarse_freq)
         FATAL_ERROR("voltage coarse_freq changed or disappeared after first-frame binding");
 
+    // The output time axis assumes the voltage layout's time step
+    if (in_metadata->get_time_downsampling_fpga() != voltage.get_ndarray().dimscaling(0))
+        FATAL_ERROR("voltage has time_downsampling_fpga {:d}, but its layout has a time step of "
+                    "{:d}",
+                    in_metadata->get_time_downsampling_fpga(), voltage.get_ndarray().dimscaling(0));
     // Recover the absolute FPGA sequence and scale the singleton time axis by the block period.
     dtv_mask.set_metadata(in_metadata);
     dtv_powers.set_metadata(in_metadata);
@@ -1059,7 +1065,6 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
         metadata->set_fpga_seq_num(block_seq);
         metadata->set_time_downsampling_fpga(in_metadata->get_time_downsampling_fpga()
                                              * samples_per_detector_frame);
-        metadata->dim_scaling[0] = metadata->get_time_downsampling_fpga();
     }
     if (dtv_fine_support) {
         dtv_fine_support->set_metadata(in_metadata);
@@ -1067,7 +1072,6 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
         metadata->set_fpga_seq_num(block_seq);
         metadata->set_time_downsampling_fpga(in_metadata->get_time_downsampling_fpga()
                                              * samples_per_detector_frame);
-        metadata->dim_scaling[0] = metadata->get_time_downsampling_fpga();
     }
     if (dtv_fine_powers) {
         dtv_fine_powers->set_metadata(in_metadata);
@@ -1083,7 +1087,6 @@ cudaEvent_t cudaPilotProxyDetector::execute(cudaPipelineState& /*pipestate*/,
         metadata->set_fpga_seq_num(block_seq);
         metadata->set_time_downsampling_fpga(in_metadata->get_time_downsampling_fpga()
                                              * samples_per_detector_frame);
-        metadata->dim_scaling[0] = metadata->get_time_downsampling_fpga();
     }
 
     std::int8_t* const mask_memory = dtv_mask.get_ndarray().data();

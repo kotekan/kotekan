@@ -191,18 +191,6 @@ cudaEvent_t cuda{{{kernel_name}}}::execute(cudaPipelineState& /*pipestate*/, con
                 std::shared_ptr<metadataObject> const {{{name}}}_mc =
                     device.get_gpu_memory_array_metadata({{{name}}}_memname, gpu_frame_id);
                 assert({{{name}}}_mc && metadata_is_chord({{{name}}}_mc));
-                const std::shared_ptr<chordMetadata> {{{name}}}_meta = get_chord_metadata({{{name}}}_mc);
-                DEBUG("input {{{name}}} array: {:s} {:s}",
-                      {{{name}}}_meta->get_type_string(),
-                      {{{name}}}_meta->get_dimensions_string());
-                assert({{{name}}}_meta->type == {{{name}}}_type);
-                assert({{{name}}}_meta->dims == {{{name}}}_rank);
-                for (std::size_t dim = 0; dim < {{{name}}}_rank; ++dim) {
-                    assert({{{name}}}_meta->get_dimension_name(dim)
-                           == {{{name}}}_labels[{{{name}}}_rank - 1 - dim]);
-                    assert({{{name}}}_meta->dim[dim] == int({{{name}}}_lengths[{{{name}}}_rank - 1 - dim]));
-                    assert({{{name}}}_meta->stride[dim] == int({{{name}}}_lengths[{{{name}}}_rank - 1 - dim]));
-                }
                 //
             {{/isoutput}}
             {{#isoutput}}
@@ -211,16 +199,6 @@ cudaEvent_t cuda{{{kernel_name}}}::execute(cudaPipelineState& /*pipestate*/, con
                     device.create_gpu_memory_array_metadata({{{name}}}_memname, gpu_frame_id, Ein_mc->parent_pool);
                 std::shared_ptr<chordMetadata> const {{{name}}}_meta = get_chord_metadata({{{name}}}_mc);
                 {{{name}}}_meta->deepCopy(E_meta);
-                {{{name}}}_meta->type = {{{name}}}_type;
-                {{{name}}}_meta->dims = {{{name}}}_rank;
-                for (std::size_t dim = 0; dim < {{{name}}}_rank; ++dim) {
-                    {{{name}}}_meta->set_dimension_name(dim, {{{name}}}_labels[{{{name}}}_rank - 1 - dim]);
-                    {{{name}}}_meta->dim[dim] = {{{name}}}_lengths[{{{name}}}_rank - 1 - dim];
-                    {{{name}}}_meta->stride[dim] = {{{name}}}_lengths[{{{name}}}_rank - 1 - dim];
-                }
-                DEBUG("output {{{name}}} array: {:s} {:s}",
-                      {{{name}}}_meta->get_type_string(),
-                      {{{name}}}_meta->get_dimensions_string());
                 //
             {{/isoutput}}
         {{/hasbuffer}}

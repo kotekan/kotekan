@@ -223,7 +223,6 @@ void bufferGains::main_thread() {
 
         out_buf->allocate_new_metadata_object(frame_id);
         const std::shared_ptr<chordMetadata> meta = get_chord_metadata(out_buf, frame_id);
-        meta->set_from_frame_desc(frame_desc);
         meta->set_coarse_freq(coarse_freq);
         out_buf->mark_frame_full(unique_name, frame_id);
         ++frame_index;

@@ -41,9 +41,9 @@ FREQ_IDS = [2408, 1600, 2623, 4000]
 NUM_INPUT_FRAMES = 8
 
 # Current chordMetadataFormat on the little-endian, 64-bit capture hosts.
-CHORD_METADATA_SIZE = 148888
-CHORD_METADATA_LIMITS = (10, 24, 24, 12288, 128, 8)
-CHORD_METADATA_PREFIX = struct.Struct("<7i4xqq")
+CHORD_METADATA_SIZE = 148400
+CHORD_METADATA_LIMITS = (12288, 128, 8)
+CHORD_METADATA_PREFIX = struct.Struct("<5i4xqq")
 
 
 @dataclass
@@ -77,9 +77,9 @@ def read_raw_frames(pattern, frame_size):
                 raise ValueError(
                     f"{path}: unsupported CHORD metadata size {metadata_size}"
                 )
-            # Six layout limits, frame counter, ABI padding, then FPGA timing.
+            # Three layout limits, frame counter, beam, ABI padding, then FPGA timing.
             prefix = CHORD_METADATA_PREFIX.unpack_from(metadata)
-            if prefix[:6] != CHORD_METADATA_LIMITS:
+            if prefix[:3] != CHORD_METADATA_LIMITS:
                 raise ValueError(f"{path}: unsupported CHORD metadata layout")
             sequence, downsampling = prefix[-2:]
             if sequence < 0 or downsampling <= 0:

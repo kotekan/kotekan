@@ -6,7 +6,7 @@
 #include "Stage.hpp"           // for Stage
 #include "buffer.hpp"          // for Buffer
 #include "bufferContainer.hpp" // for bufferContainer
-#include "chordMetadata.hpp"   // for chordMetadata, get_chord_metadata, metadata_is_chord, CHO...
+#include "chordMetadata.hpp"   // for chordMetadata, metadata_is_chord, get_chord_metadata, CHOR...
 #include "errors.h"            // for TEST_FAILED, TEST_PASSED
 #include "kotekanLogging.hpp"  // for INFO, ERROR, DEBUG, FATAL_ERROR
 #include "metadata.hpp"        // for metadataObject
@@ -93,38 +93,6 @@
                     (ERR_COUNT)++;                                                                 \
                 }                                                                                  \
             }                                                                                      \
-        }                                                                                          \
-    } while (0)
-
-#define CHECK_META_ARR1_INT_DIRECT(FIELD, LEN, META1, META2, ERR_COUNT, BUF_NAME1, FRAME_ID1,      \
-                                   BUF_NAME2, FRAME_ID2)                                           \
-    do {                                                                                           \
-        DEBUG2("Checking meta field {:s}", #FIELD);                                                \
-        for (int meta_idx = 0; meta_idx < (LEN); meta_idx++) {                                     \
-            if ((META1)->FIELD[meta_idx] != (META2)->FIELD[meta_idx]) {                            \
-                ERROR(                                                                             \
-                    "metadata {:s}[{:d}] {:s}[{:d}] != {:s}[{:d}] {:s}[{:d}]; values: {:d} {:d}",  \
-                    (BUF_NAME1), (FRAME_ID1), #FIELD, meta_idx, (BUF_NAME2), (FRAME_ID2), #FIELD,  \
-                    meta_idx, (META1)->FIELD[meta_idx], (META2)->FIELD[meta_idx]);                 \
-                (ERR_COUNT)++;                                                                     \
-            }                                                                                      \
-        }                                                                                          \
-    } while (0)
-
-#define CHECK_META_SCALAR_STR(FIELD, META1, META2, ERR_COUNT, BUF_NAME1, FRAME_ID1, BUF_NAME2,     \
-                              FRAME_ID2)                                                           \
-    do {                                                                                           \
-        DEBUG2("Checking meta field {:s}", #FIELD);                                                \
-        if ((META1)->has_##FIELD() != (META2)->has_##FIELD()) {                                    \
-            ERROR("metadata {:s}[{:d}] {:s} != {:s}[{:d}] {:s}; exists: {} {}", (BUF_NAME1),       \
-                  (FRAME_ID1), #FIELD, (BUF_NAME2), (FRAME_ID2), #FIELD, (META1)->has_##FIELD(),   \
-                  (META2)->has_##FIELD());                                                         \
-            (ERR_COUNT)++;                                                                         \
-        } else if ((META1)->has_##FIELD() && ((META1)->get_##FIELD() != (META2)->get_##FIELD())) { \
-            ERROR("metadata {:s}[{:d}] {:s} != {:s}[{:d}] {:s}; values: {:s} {:s}", (BUF_NAME1),   \
-                  (FRAME_ID1), #FIELD, (BUF_NAME2), (FRAME_ID2), #FIELD, (META1)->get_##FIELD(),   \
-                  (META2)->get_##FIELD());                                                         \
-            (ERR_COUNT)++;                                                                         \
         }                                                                                          \
     } while (0)
 
@@ -428,11 +396,6 @@ int testDataCheck<A_Type>::check_chord_metadata(const std::shared_ptr<const chor
     CHECK_META_SCALAR_INT(frame_counter, meta1, meta2, num_errors, first_buf->buffer_name,
                           first_buf_id, second_buf->buffer_name, second_buf_id);
     */
-    // char name[CHORD_META_MAX_NAME]; // "E", "J", "I", etc
-    CHECK_META_SCALAR_STR(name, meta1, meta2, num_errors, first_buf->buffer_name, first_buf_id,
-                          second_buf->buffer_name, second_buf_id);
-    // kotekan::DataType type;
-
     // int lost_timesamples;
     /*
     CHECK_META_SCALAR_INT(lost_timesamples,
@@ -447,40 +410,6 @@ int testDataCheck<A_Type>::check_chord_metadata(const std::shared_ptr<const chor
                           first_buf->buffer_name, first_buf_id,
                           second_buf->buffer_name, second_buf_id);
     */
-    // int dims;
-    CHECK_META_SCALAR_INT_DIRECT(dims, meta1, meta2, num_errors, first_buf->buffer_name,
-                                 first_buf_id, second_buf->buffer_name, second_buf_id);
-
-    int num_dim = meta1->dims;
-
-    // int dim[CHORD_META_MAX_DIM];
-    CHECK_META_ARR1_INT_DIRECT(dim, num_dim, meta1, meta2, num_errors, first_buf->buffer_name,
-                               first_buf_id, second_buf->buffer_name, second_buf_id);
-
-    // char dim_name[CHORD_META_MAX_DIM][CHORD_META_MAX_DIMNAME]; // "F", "T", "D", etc
-    DEBUG2("Checking meta field {:s}", "dim_name");
-    for (int meta_idx = 0; meta_idx < num_dim; meta_idx++) {
-        // The fields are not NUL-terminated; get_dimension_name() bounds the length
-        const std::string dim_name1 = meta1->get_dimension_name(meta_idx);
-        const std::string dim_name2 = meta2->get_dimension_name(meta_idx);
-        if (dim_name1 != dim_name2) {
-            ERROR("metadata {:s}[{:d}] {:s}[{:d}] != {:s}[{:d}] {:s}[{:d}]; values: {:s} {:s}",
-                  first_buf->buffer_name, first_buf_id, "dim_name", meta_idx,
-                  second_buf->buffer_name, second_buf_id, "dim_name", meta_idx, dim_name1,
-                  dim_name2);
-            num_errors++;
-        }
-    }
-
-    // int64_t stride[CHORD_META_MAX_DIM];
-    CHECK_META_ARR1_INT_DIRECT(stride, num_dim, meta1, meta2, num_errors, first_buf->buffer_name,
-                               first_buf_id, second_buf->buffer_name, second_buf_id);
-
-    // int64_t offset;
-    CHECK_META_SCALAR_INT_DIRECT(offset, meta1, meta2, num_errors, first_buf->buffer_name,
-                                 first_buf_id, second_buf->buffer_name, second_buf_id);
-
-
     // int nfreq;
     CHECK_META_SCALAR_INT(nfreq, meta1, meta2, num_errors, first_buf->buffer_name, first_buf_id,
                           second_buf->buffer_name, second_buf_id);

@@ -197,7 +197,6 @@ bool sumBBBeamPower::send_frame(BeamSum& beam, const int b) {
     out_buf->allocate_new_metadata_object(out_id);
     const auto out_meta = get_chord_metadata(out_buf, out_id);
     out_meta->deepCopy(beam.meta);
-    out_meta->set_from_frame_desc(out_desc);
     out_meta->set_fpga_seq_num(beam.fpga_seq_num);
     out_meta->set_time_downsampling_fpga(k * in_time_downsampling);
     out_meta->set_beam_id(b);
@@ -221,7 +220,6 @@ void sumBBBeamPower::main_thread() {
         if (!meta)
             FATAL_ERROR("sumBBBeamPower: {:s}[{:d}] has no chordMetadata", in_buf->buffer_name,
                         (int)in_id);
-        meta->check_frame_desc(in_desc);
         if (!meta->has_fpga_seq_num() || !meta->has_time_downsampling_fpga()
             || !meta->has_coarse_freq())
             FATAL_ERROR("sumBBBeamPower: {:s} frames need fpga_seq_num, time_downsampling_fpga "

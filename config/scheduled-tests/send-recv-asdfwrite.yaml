@@ -50,6 +50,7 @@ buffer_send:
     send:
         kotekan_stage: bufferSend
         buf: send_buffer
+        use_frame_desc: true
         server_port: 11024
 
 buffer_recv:
@@ -57,6 +58,7 @@ buffer_recv:
     recv:
         kotekan_stage: bufferRecv
         buf: recv_buffer
+        use_frame_desc: true
         listen_port: 11024
         cpu_affinity: [5, 6]
         num_threads: 2

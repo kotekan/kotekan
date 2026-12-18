@@ -130,14 +130,14 @@ stream. ``hdf5FileWrite`` enforces that and aborts otherwise:
 * dimension 0 must be a time axis --- by kotekan convention a dimension is a
   time axis iff its name starts with ``T`` (``T``, ``Tc``, ``Tbar``,
   ``Ttilde``, ``Thi64``, ``T8hi128``, ...);
-* ``dim_scaling[0]`` must equal ``time_downsampling_fpga`` (1 when the
+* ``dim_scalings[0]`` must equal ``time_downsampling_fpga`` (1 when the
   metadata does not carry that field). This is the general kotekan
   convention, so a *split* time axis --- one whose slow and fast halves are
   separate dimensions, e.g. ``Thi``/``T`` or ``Ttildehi256``/``Ttildelo256``
   --- satisfies it as well, as long as ``time_downsampling_fpga`` describes
   the slow half and hence includes the fast half's factor;
-* consecutive frames must advance ``fpga_seq_num`` by exactly ``dim[0] *
-  time_downsampling_fpga``, and must not change the frame shape or the
+* consecutive frames must advance ``fpga_seq_num`` by exactly the frame's
+  axis-0 extent times ``time_downsampling_fpga``, and must not change the frame shape or the
   downsampling factor;
 * frame decimation (``write_x_frames``/``per_y_frames``) must not be
   combined with ``create_single_file`` (rejected at startup).
@@ -179,9 +179,9 @@ The metadata is in the group ``frame_metadata``, as one dataset per metadata
 value with one row per frame, in the order the frames were appended. The
 datasets are named for the keys of the metadata's json form: the metadata
 fields in upper case (``FPGA_SEQ_NUM``, ``COARSE_FREQ``,
-``TIME_DOWNSAMPLING_FPGA``, ...) and the array description in lower case
-(``name``, ``type``, ``dims``, ``dim``, ``dim_name``, ``dim_scaling``,
-``stride``, ``offset``). A nested value is a subgroup, such as
+``TIME_DOWNSAMPLING_FPGA``, ...) and the serialization limit ``max_freq``. The
+array description is that of the dataset attributes; every frame has the
+axis-0 extent declared for the reading buffer. A nested value is a subgroup, such as
 ``FIRST_PACKET_RECV_TIME/TV_SEC``. A field that the frames do not carry has no
 dataset.
 
@@ -326,7 +326,7 @@ Configuration
      - false
      - Append all frames to one file (CHORD mode only) instead of one file
        per frame. Only for buffers that satisfy the
-       `Single-file constraints`_ (time axis first, ``dim_scaling[0] ==
+       `Single-file constraints`_ (time axis first, ``dim_scalings[0] ==
        time_downsampling_fpga``, contiguous ``fpga_seq_num``, no
        decimation); every other writer has to keep the default.
    * - ``frames_per_file``

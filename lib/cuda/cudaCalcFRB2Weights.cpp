@@ -267,7 +267,6 @@ public:
             assert(W2_element == 0);
             const auto W2_meta = std::make_shared<chordMetadata>();
             W2_meta->deepCopy(positions_meta);
-            W2_meta->dim[0] = 1; // one weights matrix per positions frame
             W2_meta->set_fpga_seq_num(positions_meta->get_fpga_seq_num());
             W2_meta->set_time_downsampling_fpga(frb2_weights_lifetime_in_samples);
             W2_meta->set_coarse_freq(coarse_freq);

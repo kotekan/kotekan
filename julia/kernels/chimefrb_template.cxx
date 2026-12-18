@@ -504,40 +504,7 @@ cudaEvent_t cuda{{{kernel_name}}}::execute(cudaPipelineState& /*pipestate*/, con
         {{#kernel_arguments}}
             {{#hasbuffer}}
                 {{^isoutput}}
-                    if (args::{{{name}}} == args::Ebar && cuda_upchannelization_factor == 1) {
-                        // Replace "Ebar" with "E" etc. because we don't run the upchannelizer for U=1
-                        // {{{name}}}_buffer.check_metadata();
-                        const std::string quantity = "E";
-                        const std::array<std::string, 4> dimname = {"T", "F", "P", "D"};
-                        const std::shared_ptr<const chordMetadata> metadata = Ebar_buffer.get_metadata();
-                        // A mismatch here means the kernel would index the buffer with a layout
-                        // the producer did not use, silently producing wrong results, so these
-                        // checks must hold in release builds as well.
-                        if (!(metadata->get_name() == quantity))
-                            FATAL_ERROR("buffer name: {:s}, quantity: {:s}, metadata name: {:s}", Ebar_buffer.get_buffer_name(),
-                                        quantity, metadata->get_name());
-                        const auto& ndarray = Ebar_buffer.get_ndarray();
-                        if (!(metadata->type == ndarray.value_datatype))
-                            FATAL_ERROR("buffer name: {:s}, metadata type: {:s}, ndarray type: {:s}", Ebar_buffer.get_buffer_name(),
-                                        kotekan::type_to_string(metadata->type), kotekan::type_to_string(ndarray.value_datatype));
-                        if (!(metadata->dims == int(ndarray.rank)))
-                            FATAL_ERROR("buffer name: {:s}, metadata rank: {:d}, ndarray rank: {:d}", Ebar_buffer.get_buffer_name(),
-                                        metadata->dims, int(ndarray.rank));
-                        for (std::size_t d = 0; d < ndarray.rank; ++d) {
-                            if (!(metadata->get_dimension_name(d) == dimname[d]))
-                                FATAL_ERROR("buffer name: {:s}, dimension: {:d}: metadata dimension name: {:s}, expected: {:s}",
-                                            Ebar_buffer.get_buffer_name(), d, metadata->get_dimension_name(d), dimname[d]);
-                            // The ring buffer direction is special
-                            if (d > 0 && !(metadata->dim[d] == int(ndarray.extent(d))))
-                                FATAL_ERROR("buffer name: {:s}, dimension: {:d}: metadata extent: {:d}, ndarray extent: {:d}",
-                                            Ebar_buffer.get_buffer_name(), d, metadata->dim[d], int(ndarray.extent(d)));
-                            if (!(metadata->stride[d] == ndarray.stride(d)))
-                                FATAL_ERROR("buffer name: {:s}, dimension: {:d}: metadata stride: {:d}, ndarray stride: {:d}",
-                                            Ebar_buffer.get_buffer_name(), d, metadata->stride[d], ndarray.stride(d));
-                        }
-                    } else {
-                        {{{name}}}_buffer.check_metadata();
-                    }
+                    {{{name}}}_buffer.check_metadata();
                 {{/isoutput}}
                 {{#isoutput}}
                     if (args::{{{name}}} != args::I)
@@ -565,7 +532,7 @@ cudaEvent_t cuda{{{kernel_name}}}::execute(cudaPipelineState& /*pipestate*/, con
         auto I_meta = I_buffer.get_metadata();
 
         const auto Ebar_nfreq = Ebar_meta->get_nfreq();
-        const auto I_nfreq = I_meta->dim[I_rank - 1 - I_index_Fbar];
+        const auto I_nfreq = I_buffer.get_ndarray().extent(I_rank - 1 - I_index_Fbar);
         if (I_nfreq < 0)
             FATAL_ERROR("Output buffer I reports a negative number of frequencies ({:d})", I_nfreq);
 

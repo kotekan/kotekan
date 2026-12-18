@@ -1,9 +1,11 @@
 #include "fmt.hpp" // for compile_string_to_view
 
 #include <Config.hpp>              // for Config
-#include <DataType.hpp>            // for type_total_bytes, type_to_string
+#include <DataType.hpp>            // for type_total_bytes, type_to_string, DataType
+#include <NDArray.hpp>             // for GenericNDArray
 #include <Stage.hpp>               // for Stage
 #include <StageFactory.hpp>        // for REGISTER_KOTEKAN_STAGE
+#include <Symbol.hpp>              // for Symbol
 #include <Telescope.hpp>           // for Telescope
 #include <array>                   // for array
 #include <atomic>                  // for __atomic_base, atomic
@@ -129,6 +131,11 @@ public:
                             buffer->buffer_name, frame_id);
             assert(metadata_is_chord(mc));
             const std::shared_ptr<const chordMetadata> meta = get_chord_metadata(mc);
+            const auto frame_desc = buffer->require_frame_desc<kotekan::GenericNDArray>();
+            const kotekan::Symbol quantity_name = frame_desc->get_quantity_name();
+            const std::string array_name =
+                quantity_name.valid() ? quantity_name.get_string() : std::string();
+            const kotekan::DataType value_type = frame_desc->get_value_datatype();
 
             const double this_time = current_time();
             const double elapsed_time = this_time - start_time;
@@ -224,18 +231,17 @@ public:
                 }
 
                 {
-                    const std::string name_value = meta->get_name();
                     const auto name_datatype =
-                        GDALExtendedDataType::CreateString(name_value.size());
+                        GDALExtendedDataType::CreateString(array_name.size());
                     const auto name =
                         group->CreateAttribute("name", std::vector<GUInt64>{}, name_datatype);
                     assert(name);
-                    const bool success = name->Write(name_value.c_str());
+                    const bool success = name->Write(array_name.c_str());
                     assert(success);
                 }
 
                 {
-                    const std::string type_value = type_to_string(meta->type);
+                    const std::string type_value = type_to_string(value_type);
                     const auto type_datatype =
                         GDALExtendedDataType::CreateString(type_value.size());
                     const auto type =
@@ -322,42 +328,46 @@ public:
                 std::shared_ptr<GDALDimension> dishM, dishN;
 
                 // Array rank
-                const int ndims = meta->dims;
+                const int ndims = frame_desc->get_rank();
+                std::vector<std::string> dimnames(ndims);
+                for (int d = 0; d < ndims; ++d) {
+                    const kotekan::Symbol dimname = frame_desc->get_dimname(d);
+                    dimnames.at(d) = dimname.valid() ? dimname.get_string() : std::string();
+                }
 
-                DEBUG("name={} type={} typesize={} ndims={} dims={}", meta->get_name(),
-                      meta->get_type_string(), type_total_bytes(meta->type), meta->dims,
-                      meta->get_dimensions_string());
+                DEBUG("name={} type={} typesize={} ndims={}", array_name,
+                      type_to_string(value_type), type_total_bytes(value_type), ndims);
                 for (int d = 0; d < ndims; ++d)
-                    DEBUG("    [{}] name={} size={}", d, meta->get_dimension_name(d), meta->dim[d]);
+                    DEBUG("    [{}] name={} size={}", d, dimnames.at(d), frame_desc->get_extent(d));
                 DEBUG("    buffer addr={} size={}", (const void*)frame, buffer->frame_size);
 
                 // Array element type
-                const auto datatype = GDALExtendedDataType::Create(chord2gdal(meta->type));
-                const std::int64_t datatypesize = GDALGetDataTypeSizeBytes(chord2gdal(meta->type));
-                assert(datatypesize == std::int64_t(type_total_bytes(meta->type)));
+                const auto datatype = GDALExtendedDataType::Create(chord2gdal(value_type));
+                const std::int64_t datatypesize = GDALGetDataTypeSizeBytes(chord2gdal(value_type));
+                assert(datatypesize == std::int64_t(type_total_bytes(value_type)));
 
                 // Array size
                 std::vector<std::shared_ptr<GDALDimension>> dimensions(ndims);
                 for (int d = 0; d < ndims; ++d) {
                     const std::string type;      // unused
                     const std::string direction; // unused
-                    if (meta->get_dimension_name(d) == "dishM" && dishM)
+                    if (dimnames.at(d) == "dishM" && dishM)
                         dimensions.at(d) = dishM;
-                    else if (meta->get_dimension_name(d) == "dishN" && dishN)
+                    else if (dimnames.at(d) == "dishN" && dishN)
                         dimensions.at(d) = dishN;
                     else
-                        dimensions.at(d) = group->CreateDimension(meta->get_dimension_name(d), type,
-                                                                  direction, meta->dim[d]);
+                        dimensions.at(d) = group->CreateDimension(dimnames.at(d), type, direction,
+                                                                  frame_desc->get_extent(d));
                     assert(dimensions.at(d));
                 }
 
                 // Choose chunk (block) size
                 std::vector<std::int64_t> blocksize(ndims);
                 for (int d = 0; d < ndims; ++d)
-                    blocksize.at(d) = meta->dim[d];
+                    blocksize.at(d) = frame_desc->get_extent(d);
                 std::int64_t size = datatypesize;
                 for (int d = 0; d < ndims; ++d)
-                    size *= meta->dim[d];
+                    size *= frame_desc->get_extent(d);
                 const std::int64_t maxsize = std::int64_t(1024) * 1024 * 1024; // 1 GByte
                 if (size > maxsize) {
                     const std::int64_t ratio = (size + maxsize - 1) / maxsize;
@@ -376,8 +386,8 @@ public:
                     "BLOSC_SHUFFLE=BIT", "BLOSC_CNAME=zstd",
                 };
                 const auto array_options_c = convert_to_cstring_list(array_options);
-                const auto mdarray = group->CreateMDArray(meta->get_name(), dimensions, datatype,
-                                                          array_options_c.data());
+                const auto mdarray =
+                    group->CreateMDArray(array_name, dimensions, datatype, array_options_c.data());
                 assert(mdarray);
 
                 // Write data
@@ -385,14 +395,14 @@ public:
                     const std::vector<GUInt64> arrayStart(ndims, 0);
                     std::vector<std::size_t> count(ndims);
                     for (int d = 0; d < ndims; ++d)
-                        count.at(d) = meta->dim[d];
+                        count.at(d) = frame_desc->get_extent(d);
                     std::vector<GPtrDiff_t> bufferStride(ndims);
                     for (int d = 0; d < ndims; ++d)
-                        bufferStride.at(d) = meta->stride[d];
+                        bufferStride.at(d) = frame_desc->get_stride(d);
 
-                    const bool success = mdarray->Write(
-                        arrayStart.data(), count.data(), nullptr, bufferStride.data(), datatype,
-                        frame + datatypesize * meta->offset, frame, buffer->frame_size);
+                    const bool success = mdarray->Write(arrayStart.data(), count.data(), nullptr,
+                                                        bufferStride.data(), datatype, frame, frame,
+                                                        buffer->frame_size);
                     assert(success);
                 }
 

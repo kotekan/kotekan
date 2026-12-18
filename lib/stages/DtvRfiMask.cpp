@@ -316,16 +316,15 @@ public:
             }
             const auto rm = get_chord_metadata(rfi, rfi_id);
             const auto dm = get_chord_metadata(dtv, dtv_id);
-            rm->check_frame_desc(rfi->get_frame_desc<kotekan::GenericNDArray>());
             if (!started)
-                ensure_product_desc(dtv, Product::mask, dm->dims, dm->get_time_downsampling_fpga());
-            dm->check_frame_desc(dtv->get_frame_desc<kotekan::GenericNDArray>());
+                ensure_product_desc(dtv, Product::mask,
+                                    dtv->require_frame_desc<kotekan::GenericNDArray>()->get_rank(),
+                                    dm->get_time_downsampling_fpga());
             const auto seq = rm->get_fpga_seq_num();
             const auto rp = rm->get_time_downsampling_fpga();
             const auto dp = dm->get_time_downsampling_fpga();
             if (seq < 0 || dp <= 0 || rp <= 0 || rp % 1024 || dp % mask_rows || rp != dp / mask_rows
-                || seq > std::numeric_limits<int64_t>::max() - dp || seq != dm->get_fpga_seq_num()
-                || (dm->dims == 2 && dm->dim_scaling[0] != dp))
+                || seq > std::numeric_limits<int64_t>::max() - dp || seq != dm->get_fpga_seq_num())
                 FATAL_ERROR("DtvRfiMask time alignment mismatch");
             if (!rm->has_coarse_freq() || !dm->has_coarse_freq()
                 || rm->get_coarse_freq().size() != size_t(frequencies)
@@ -351,12 +350,13 @@ public:
             if (support) {
                 const auto sm = get_chord_metadata(support, support_id);
                 if (!started)
-                    ensure_product_desc(support, Product::support, sm->dims,
-                                        sm->get_time_downsampling_fpga());
-                sm->check_frame_desc(support->get_frame_desc<kotekan::GenericNDArray>());
+                    ensure_product_desc(
+                        support, Product::support,
+                        support->require_frame_desc<kotekan::GenericNDArray>()->get_rank(),
+                        sm->get_time_downsampling_fpga());
                 if (sm->get_fpga_seq_num() != seq || sm->get_time_downsampling_fpga() != dp
-                    || (sm->dims == 3 && sm->dim_scaling[0] != dp) || !sm->has_coarse_freq()
-                    || sm->get_coarse_freq() != freq || !sm->has_freq_upchan_factor()
+                    || !sm->has_coarse_freq() || sm->get_coarse_freq() != freq
+                    || !sm->has_freq_upchan_factor()
                     || sm->get_freq_upchan_factor() != std::vector<int>(frequencies, 1)
                     || (sm->has_freq_upchan_index()
                         && sm->get_freq_upchan_index() != std::vector<int>(frequencies, 0)))
@@ -365,12 +365,12 @@ public:
             if (stat) {
                 const auto tm = get_chord_metadata(stat, stat_id);
                 if (!started)
-                    ensure_product_desc(stat, Product::stat, tm->dims,
-                                        tm->get_time_downsampling_fpga());
-                tm->check_frame_desc(stat->get_frame_desc<kotekan::GenericNDArray>());
+                    ensure_product_desc(
+                        stat, Product::stat,
+                        stat->require_frame_desc<kotekan::GenericNDArray>()->get_rank(),
+                        tm->get_time_downsampling_fpga());
                 if (tm->get_fpga_seq_num() != seq || tm->get_time_downsampling_fpga() != dp
-                    || (tm->dims == 3 && tm->dim_scaling[0] != dp) || !tm->has_coarse_freq()
-                    || tm->get_coarse_freq() != freq)
+                    || !tm->has_coarse_freq() || tm->get_coarse_freq() != freq)
                     FATAL_ERROR("DtvRfiMask statistic identity mismatch");
             }
             {
@@ -440,7 +440,6 @@ public:
             output->allocate_new_metadata_object(out_id);
             const auto om = get_chord_metadata(output, out_id);
             om->deepCopy(rm);
-            om->check_frame_desc(output->get_frame_desc<kotekan::GenericNDArray>());
             started = true;
             next_seq = seq + dp;
             period = dp;

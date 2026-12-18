@@ -85,9 +85,10 @@ using namespace HighFive;
  *       they are reconstructed when replaying. Because of that a single file must hold a
  *       contiguous, uniformly sampled stream, which is enforced here (fatal otherwise):
  *       - dimension 0 must be a time axis (its name starts with "T");
- *       - `dim_scaling[0]` must equal `time_downsampling_fpga` (1 if that is not set);
+ *       - the frame descriptor's dimension scaling of dimension 0 must equal
+ *         `time_downsampling_fpga` (1 if that is not set);
  *       - consecutive frames must advance `fpga_seq_num` by exactly
- *         `dim[0] * time_downsampling_fpga`, and must not change the frame shape;
+ *         `extent(0) * time_downsampling_fpga`, and must not change the frame shape;
  *       - frame decimation (@c write_x_frames / @c per_y_frames) must not be used.
  *       A writer whose buffer violates one of these has to use per-frame files
  *       (`create_single_file: false`), which have no such constraints.
@@ -353,7 +354,8 @@ public:
             // A file with multiple frames concatenates frames along axis 0 and stores the metadata
             // only once, so hdf5FileRead can only reconstruct the per-frame fpga_seq_num if axis 0
             // is a contiguous, uniformly sampled time axis.
-            const std::string dim0_name = meta->get_dimension_name(0);
+            const kotekan::Symbol dim0 = frame_desc->get_dimname(0);
+            const std::string dim0_name = dim0.valid() ? dim0.get_string() : std::string();
             if (!is_time_axis(dim0_name))
                 FATAL_ERROR(
                     "Buffer \"{:s}\": storing multiple frames per file requires a time axis "
@@ -364,26 +366,26 @@ public:
             const std::int64_t tds =
                 meta->has_time_downsampling_fpga() ? meta->get_time_downsampling_fpga() : 1;
 
-            if (meta->dim_scaling[0] != tds)
+            if (frame_desc->get_dimscaling(0) != tds)
                 FATAL_ERROR(
                     "Buffer \"{:s}\": storing multiple frames per file requires dim_scaling[0] "
                     "({:d}) == time_downsampling_fpga ({:d}); set create_single_file: false "
                     "and frames_per_file: 1 for this writer",
-                    buffer->buffer_name, meta->dim_scaling[0], tds);
+                    buffer->buffer_name, frame_desc->get_dimscaling(0), tds);
 
             if (do_create_dataset) {
-                multi_frame_file_dim0 = meta->dim[0];
+                multi_frame_file_dim0 = frame_desc->get_extent(0);
                 multi_frame_file_tds = tds;
                 // use the fpga sequence number to track sample contiguity
                 multi_frame_file_has_seq = meta->has_fpga_seq_num();
             } else {
-                if (std::size_t(meta->dim[0]) != multi_frame_file_dim0
+                if (std::size_t(frame_desc->get_extent(0)) != multi_frame_file_dim0
                     || tds != multi_frame_file_tds)
                     FATAL_ERROR("Buffer \"{:s}\": frame {:d} changes the frame shape/downsampling "
                                 "(dim[0] {:d}->{:d}, time_downsampling_fpga {:d}->{:d}) within a "
                                 "single file",
                                 buffer->buffer_name, frame_counter, multi_frame_file_dim0,
-                                meta->dim[0], multi_frame_file_tds, tds);
+                                frame_desc->get_extent(0), multi_frame_file_tds, tds);
 
                 if (meta->has_fpga_seq_num() != multi_frame_file_has_seq)
                     FATAL_ERROR("Buffer \"{:s}\": fpga_seq_num is present in some frames but not "
@@ -415,7 +417,7 @@ public:
 
             if (multi_frame_file_has_seq)
                 multi_frame_file_next_seq =
-                    meta->get_fpga_seq_num() + std::int64_t(meta->dim[0]) * tds;
+                    meta->get_fpga_seq_num() + std::int64_t(frame_desc->get_extent(0)) * tds;
         }
 
         if (do_create_dataset) {
@@ -427,7 +429,6 @@ public:
             initial_shape.at(0) = 0;
             maximum_shape.at(0) = DataSpace::UNLIMITED;
             const DataSpace space(initial_shape, maximum_shape);
-            assert(meta->offset == 0);
             assert(space.getNumberDimensions() == frame_desc->get_rank());
 
             // Choose datatype
@@ -475,7 +476,9 @@ public:
             // Write metadata (attributes)
 
             dataset.createAttribute("chord_metadata_version", chord_metadata_version);
-            dataset.createAttribute("name", meta->get_name());
+            const kotekan::Symbol quantity_name = frame_desc->get_quantity_name();
+            dataset.createAttribute("name", quantity_name.valid() ? quantity_name.get_string()
+                                                                  : std::string());
             dataset.createAttribute("type",
                                     kotekan::type_to_string(frame_desc->get_value_datatype()));
             const auto dimnames = frame_desc->get_dimnames();
@@ -538,15 +541,15 @@ public:
         const auto dataspace = dataset.getSpace();
         const auto old_dims = dataspace.getDimensions();
         std::vector<std::size_t> new_dims(old_dims);
-        assert(meta->dims > 0);
-        new_dims.at(0) = old_dims.at(0) + meta->dim[0];
+        assert(frame_desc->get_rank() > 0);
+        new_dims.at(0) = old_dims.at(0) + frame_desc->get_extent(0);
         dataset.resize(new_dims);
 
         // Choose hpyerslab
         std::vector<std::size_t> offset(new_dims.size(), 0);
         std::vector<std::size_t> count(new_dims);
         offset.at(0) = old_dims.at(0);
-        count.at(0) = meta->dim[0];
+        count.at(0) = frame_desc->get_extent(0);
         auto hyperslab = dataset.select(offset, count);
 
         // Write data

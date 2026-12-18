@@ -1,7 +1,8 @@
 #include "gpuCommand.hpp"
 
-#include "Config.hpp"          // for Config
-#include "kotekanTrackers.hpp" // for KotekanTrackers
+#include "Config.hpp"             // for Config
+#include "gpuDeviceInterface.hpp" // for gpuDeviceInterface
+#include "kotekanTrackers.hpp"    // for KotekanTrackers
 
 #include "fmt.hpp" // for format, format_string
 
@@ -85,7 +86,7 @@ void gpuCommand::register_gpu_buffer_user(const gpu_buffer_descriptor& desc) {
     gpu_buffers_used.push_back(
         std::make_tuple(desc.name, desc.is_array, desc.does_read, desc.does_write));
     if (desc.frame_desc)
-        gpu_buffer_descs[desc.name] = desc.frame_desc;
+        dev.ensure_gpu_memory_desc(desc.name, desc.frame_desc);
     if (!desc.signal_buffer.empty())
         gpu_buffer_signals[desc.name] = desc.signal_buffer;
 }

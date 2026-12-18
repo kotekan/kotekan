@@ -238,7 +238,6 @@ private:
         // Set metadata
         W2_buffer->allocate_new_metadata_object(W2_frame_id);
         const auto& W2_meta = get_chord_metadata(W2_buffer->get_metadata(W2_frame_id));
-        W2_meta->set_from_frame_desc(W2_buffer->get_frame_desc<kotekan::GenericNDArray>());
         W2_meta->set_fpga_seq_num(positions_meta->get_fpga_seq_num());
         W2_meta->set_time_downsampling_fpga(frb2_weights_lifetime_in_samples);
         W2_meta->set_coarse_freq(coarse_freq);

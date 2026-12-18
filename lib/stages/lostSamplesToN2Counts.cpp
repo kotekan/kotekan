@@ -158,12 +158,10 @@ void lostSamplesToN2Counts::main_thread() {
         if (rfi_mask_frame == nullptr)
             break;
 
-        // Get the RFI mask low num samples, which is the last dimension
-        std::shared_ptr<chordMetadata> rfi_meta =
-            get_chord_metadata(rfi_mask_buf, rfi_mask_buf_frame_id);
         // rfi_mask fine time samples (last dimension). Note that this
         // is in *bytes*, not bits
-        size_t _rfi_t_lo = rfi_meta->dim[rfi_meta->dims - 1];
+        const auto rfi_desc = rfi_mask_buf->require_frame_desc<kotekan::GenericNDArray>();
+        size_t _rfi_t_lo = rfi_desc->get_extent(rfi_desc->get_rank() - 1);
         size_t _rfi_t_lo_bits = BITS_PER_BYTE * _rfi_t_lo;
         // Stride between coarse time samples, also in bytes
         size_t _rfi_f_stride = _rfi_t_lo;
@@ -258,18 +256,11 @@ void lostSamplesToN2Counts::main_thread() {
             lost_samples_frame_id++;
         }
 
-        // Update metadata from the frame description
         std::shared_ptr<chordMetadata> meta =
             get_chord_metadata(n2k_counts_buf, n2k_counts_buf_frame_id);
-        meta->set_from_frame_desc(n2k_counts_buf->get_frame_desc<kotekan::GenericNDArray>());
 
-        // Set additional metadata not handled by the helper, including
-        // the name and FPGA time-sample downsampling
-        meta->set_name("n2k_counts");
+        // Set the FPGA time-sample downsampling
         meta->set_time_downsampling_fpga(sub_integration_ntime);
-
-        // Check that frame desc and metadata match
-        meta->check_frame_desc(n2k_counts_buf->get_frame_desc<kotekan::GenericNDArray>());
 
         // Release the current frames and increment to the next frame ID
         n2k_counts_buf->mark_frame_full(unique_name, n2k_counts_buf_frame_id);

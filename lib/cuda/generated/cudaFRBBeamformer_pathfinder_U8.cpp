@@ -696,7 +696,7 @@ cudaFRBBeamformer_pathfinder_U8::execute(cudaPipelineState& /*pipestate*/,
                         "FRBBeamformer_pathfinder_U8: input [{:d},{:d}), output [{:d},{:d})",
                         Fbar_in_min, Fbar_in_max, Fbar_out_min, Fbar_out_max);
         const auto Ebar_nfreq = Ebar_meta->get_nfreq();
-        const auto I_all_nfreq = I_meta->dim[I_rank - 1 - I_index_Fbar];
+        const auto I_all_nfreq = I_buffer.get_ndarray().extent(I_rank - 1 - I_index_Fbar);
         const auto I_nfreq = Fbar_out_max - Fbar_out_min;
         if (!(I_nfreq >= 0 && I_nfreq <= I_all_nfreq))
             FATAL_ERROR(
