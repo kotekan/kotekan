@@ -151,6 +151,13 @@ struct GnssCudaDespread::Impl {
     bool psi_stop = false;
     int psi_in_flight = 0; ///< requests not yet in psi_done; psi_landed signals each fall
     std::condition_variable psi_landed;
+    /// Uploaded builds' tables, handed back for the builder to rebuild into: freeing them on the
+    /// enqueue thread and reallocating per build made glibc return the memory to the kernel
+    /// each time (TLB shootdowns across the process). At most one per slot, as many as can be
+    /// in flight at once, under psi_mtx.
+    std::vector<gnss_cuda::PsiSplit> psi_spare;
+    gnss_cuda::PsiBuildWork psi_work; ///< the builder thread's
+
     std::mutex code_mtx;            ///< the bank's code table (set_prn vs the builder's copy)
     std::vector<uint32_t> slot_gen; ///< [n_prn] bumped by set_prn, under code_mtx
     std::vector<int> psi_P_builder; ///< [n_prn] the builder's primary period per slot; 0 =
@@ -522,6 +529,13 @@ struct GnssCudaDespread::Impl {
                 psi_reqs.pop_front();
             }
             PsiDone d;
+            {
+                std::lock_guard<std::mutex> lk(psi_mtx);
+                if (!psi_spare.empty()) {
+                    d.S = std::move(psi_spare.back());
+                    psi_spare.pop_back();
+                }
+            }
             d.p = r.p;
             d.doppler = r.doppler;
             d.gen = r.gen;
@@ -557,8 +571,8 @@ struct GnssCudaDespread::Impl {
                 }
                 if (!stale) {
                     const int G = gnss_cuda::psi_grid_for(1.0 / cps);
-                    d.S =
-                        gnss_cuda::build_psi_split_from(bank, r.p, all_chans, r.doppler, fs, G, cs);
+                    gnss_cuda::build_psi_split_into(d.S, psi_work, bank, r.p, all_chans, r.doppler,
+                                                    fs, G, cs);
                     // The table holds the near carrier image only. Refuse a channel whose far
                     // image is the nearer one (a carrier above fs/2) or is not far enough to be
                     // negligible.
@@ -705,6 +719,16 @@ struct GnssCudaDespread::Impl {
         return true;
     }
 
+    /// Drop a finished build from psi_ready_q, handing its tables back to the builder.
+    void psi_retire(std::deque<PsiDone>::iterator it) {
+        {
+            std::lock_guard<std::mutex> lk(psi_mtx);
+            if (psi_spare.size() < (size_t)n_prn)
+                psi_spare.push_back(std::move(it->S));
+        }
+        psi_ready_q.erase(it);
+    }
+
     /// GnssCudaDespread::psi_ready.
     bool psi_ready(int p, double doppler, cudaStream_t st) {
         psi_drain();
@@ -714,16 +738,16 @@ struct GnssCudaDespread::Impl {
             if (it->p != p)
                 continue;
             if (it->gen != slot_gen[(size_t)p]) {
-                psi_ready_q.erase(it);
+                psi_retire(it);
                 psi_pending[(size_t)p] = 0;
             } else if (!it->error.empty()) {
                 const std::string e = it->error;
-                psi_ready_q.erase(it);
+                psi_retire(it);
                 psi_pending[(size_t)p] = 0;
                 throw std::runtime_error(e);
             } else if (psi_uploads_left > 0 && psi_upload(*it, st)) {
                 --psi_uploads_left;
-                psi_ready_q.erase(it);
+                psi_retire(it);
                 psi_pending[(size_t)p] = 0;
             }
             break;
