@@ -115,13 +115,17 @@ runtime:
     # cudaProcess stages. pool[0] is the core of the GPU's merged cudaProcess (dual_core).
     # Nor a sibling of production's voltage transposes (cpus 2, 3, 17, 18: 34, 35, 49, 50),
     # the busiest production threads (70% each) and the ones that empty the DPDK workers'
-    # frames; 45, 46, 52 and 56 take their place.
-    cpu_affinity_gpu0: [44, 32, 33, 36, 40, 41, 42, 43, 45, 46]
-    cpu_affinity_gpu1: [48, 52, 56, 57, 58, 59, 60, 61, 62, 63]
+    # frames; 45, 46 and 56 take their place. 36 and 52 are the siblings of the DPDK frame
+    # service's cpus (4, 20: frame_prefetch, ~17% each), so each sits at its GPU's telemetry
+    # slot, pool[gpu + 5], the lightest.
+    cpu_affinity_gpu0: [44, 32, 33, 45, 46, 36, 40, 41, 42, 43]
+    cpu_affinity_gpu1: [48, 56, 57, 58, 59, 60, 52, 61, 62, 63]
     # Cores of the node's REST server and the cube archiver, and the default for the aggregator
-    # and gather (--aggregator-cores, --gather-cores): GPU1's pool, clear of production's cores
-    # on the same rule.
-    cpu_affinity: [48, 52, 56, 57, 58, 59, 60, 61, 62, 63]
+    # and gather (--aggregator-cores, --gather-cores): both pools, so the scheduler spreads
+    # them over the two NUMA nodes. On GPU1's pool alone they added to the load of the node
+    # whose DPDK port dropped the most packets (2026-12-17: 5 to 40 times port 0's count on
+    # cx19, cx27, cx42 and cx47).
+    cpu_affinity: [44, 32, 33, 45, 46, 36, 40, 41, 42, 43, 48, 56, 57, 58, 59, 60, 52, 61, 62, 63]
     # Production's port: our kotekan replaces production's on these nodes. choco skips them
     # (maintenance mode), so the site tools push /earth_rotation_data (eop_push.sh) and
     # /updatable_config/bad_inputs (bad_inputs_cron.py) to 12048, hard-coded. A node whose EOP
