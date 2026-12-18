@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222, #192 residual; opened #267, #268 and #269. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222, #192 residual; opened #267, #268 and #269. 12-18 (thinking): opened #270 and #271. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -28,12 +28,12 @@ re-sync that file, or label it as a mirror.
 date the flip differently (11-21 or 12-02 21:40Z).
 
 **Tags** (in each heading; 2026-12-17, KV):
-- `[quick]` a few hours of our own work: no sky, no node cycle: #269, #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
-- `[offline]` analysis on data already archived: #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
+- `[quick]` a few hours of our own work: no sky, no node cycle: #270, #269, #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
+- `[offline]` analysis on data already archived: #271, #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
-- `[cycle]` ships only with a node binary cycle: #268, #225, #217, #187, #158, #156.
+- `[cycle]` ships only with a node binary cycle: #271, #268, #225, #217, #187, #158, #156.
 - `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
-- `[external]` waits on someone outside: Jim, hardware, upstream: #255, #236, #165, #120.
+- `[external]` waits on someone outside: Jim, hardware, upstream: #270, #255, #236, #165, #120.
 - `[parked]` set aside by KV: #265, #250.
 
 **How to read the marks.** `[tree]` = checked against the working tree, with the check named.
@@ -110,6 +110,20 @@ the aggregator and gather. #184–#187 below are what the removal left for later
 ---
 
 ## Open — the fix is in the BROKER or a script (ships today, no node cycle)
+
+### #270 [quick, external] — GPS L1 C/A's TEC coverage is 82% of DRAO's, against 96-99% on the pilot pairs: its unwiped nav bits make the coherent C/N0 read ~27 dB low, so the TEC tool's gate cuts healthy samples (2026-12-18, thinking; KV: "put the c/a ... on the todo list")
+**What [archive; memory chord-tec-night-20261214, fixtures/tec_1218]:** night 12-17 02-13Z. `gnss_tec_chord.py`'s
+`--cn0-min 15` gate on `cn0_kcoh_dbhz` drops 38.1% of gps_l1ca grid rows (L5 2.2%, L2C 0.6%, L1C 3.4%); the dropped
+rows' prompt C/N0 is 40.5 dB-Hz (p50), and prompt minus kcoh is 26.9 dB on L1 C/A against 7-12 dB on the pilots
+(`l1ca_gate.py`). L1 C/A's own fleet arcs restart only 6 times; L5 x L1CA arcs end at gate holes instead. Against DRAO
+(`truth_cmp.py`, hourly day 351): gate 15 -> 82% of DRAO's sat-epochs, shape 0.27 TECU; gate 5 -> 92%, 0.31; gate -5 ->
+93%, 0.31; 1-s noise 0.010-0.011 TECU throughout (`gate_test.sh`). What is left is the squared fold's half-cycle steps
+(256 repaired, 871 short pieces cut at steps; more short pieces at the lower gate).
+**Fix now [quick]:** gate data chains (gps_l1ca, bds_b1i, bds_b3i) lower, or on the prompt C/N0, in the tool;
+`--max-noise-tecu` still drops a replica on noise.
+**Fix for good [external]:** wipe L1 C/A's LNAV bits from a site bit source, as GLONASS L2OF's are, which also lifts the
+squaring. KV 12-18: no C/A bit source until the new year and new standalone hardware.
+**Check:** L5 x L1CA holds >= 95% of DRAO's sat-epochs with shape <= 0.3 TECU.
 
 ### #269 [quick] — a joint clock rate that goes NaN kills the chains that read it: gx10's broker lost 13 of 15 chains
 for 43 h (2026-12-17, gx10)
@@ -702,6 +716,19 @@ test with Jim.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
+### #271 [cycle, offline] — GLONASS L1OF tracks 18 slots of DRAO's 24: the slots on k = -4/-3 (R02 R06 R18 R22) straddle the F-engine's 1600 MHz Nyquist edge and those on k = -7 (R10 R14) share channels with k = 0's folded image, so the glo_l1of chain leaves all six out (2026-12-18, thinking; KV: "put the ... glonass straddle bands on the todo list")
+**What [archive + reasoning]:** L2OF x L1OF TEC on 12-17 is the best GLONASS pair against DRAO (shape 0.35 TECU, noise
+0.022) but holds 66% of DRAO's sat-epochs (55 vs 89 sat-h). The exclusions date from the 12-10 tracker build (memory
+chord-glonass-l1-tracker-20261210): each channel is flagged wholly direct or wholly second-zone (conj_flip/conj_mask).
+**Why it should work (reasoning, unmeasured):** the part of a straddling signal above 1600 MHz folds back conjugated
+and mirrored, ~0.5 MHz from the replica's carrier and moving against its Doppler, so a 1 ms correlation rejects it: k = -4
+tracks as a direct chain and k = -3 as a second-zone chain, each losing the folded sideband (~1 dB) plus a little
+self-noise; a widely linear replica (x and x*) would recover that too. k = -7 and k = 0's image share the C/A code but sit
+62.5 kHz apart, which the correlator separates; it needs its own chain over the shared channels, not new physics.
+**Next:** test offline on a voltage capture holding freq_ids 8162-8191 if one exists; then chains for k = -4, -3, -7
+(fleet build, regen, node cycle).
+**Check:** L2OF x L1OF on all 24 slots DRAO sees, the new slots' shape vs DRAO within 0.1 TECU of the others'.
+
 ### #268 [KV, cycle] — the generator gives time-multiplexed chains half their band: L2C and L6 lanes miss the outer
 half of the main lobe, and J09's L6 leaks there at coherence 0.98 (2026-12-17, #245's check)
 **What [tree; archive, cf06 n2_1217n43/n2_1216n43]:** `chord_band_plan.chain_covering_channels` takes the descriptor's
@@ -872,6 +899,10 @@ PRN.
 not run yet.
 **Next:** `fixtures/tec_1205/absn/run_night.sh` on 12-06..12-11 (DRAO days on cf06; fetch 340/341/345) to date the step,
 then match it against that week's cycles and site work.
+**12-18, the Galileo noise (thinking, KV asked):** a three-cornered hat over E5a/E1C/E6 (`fixtures/tec_1214/gal_hat.py`,
+robust sigma) puts it on E6: own carrier noise 0.35-0.46 mm on 12-05..12-10, 0.53-0.70 mm on 12-11..12-15, 0.50 on 12-17
+(E5a and E1C ~20% up, then back). C/N0 unchanged and every satellite raised together: an instrument floor, ~5x thermal.
+Onset 12-10 ~20Z..12-11 04Z, recovered 12-16 04-06Z (F-engine restart + fresh setup). Mechanism not found; no longer present.
 **Check:** the step dated to one change.
 
 ### #259 [offline] — the E6 projected residual is up 33% on every node since the 12-17 F-engine start, and cx19's control 4x since the 12-16 start, neither explained (2026-12-17, thinking)
