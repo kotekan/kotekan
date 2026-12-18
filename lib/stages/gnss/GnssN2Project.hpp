@@ -266,6 +266,27 @@
  * @conf lane_dump_max_cand Int. Candidates recorded per channel (96); lane_dump_buf's frame must
  *                          hold a slot per live channel.
  *
+ * Measured lanes. With lane_meas_buf (and lane_inchannel), every transfer lane_inchannel replaced
+ * is recorded as measured, before lane_protect, for beam maps: a lane whenever its direction has
+ * moved lane_meas_move since its last record on the channel, or lane_meas_max_age_s has passed.
+ * The records are packed into frames in arrival order; a frame is written when the next records
+ * do not fit, or lane_meas_max_age_s after its first. The stage never waits: with no empty frame
+ * the records are dropped and counted (lane_meas_dropped_total). Layout, little-endian, version 1:
+ *  - header, 64 bytes: int32 version, n (stations), n_rec, rec_bytes, magic 0x5341454d ("MEAS"),
+ *    then 44 zero bytes; then int32 stations[n], zero-padded to a multiple of 8 bytes;
+ *  - n_rec records of 160 + 8 n bytes: char owner[64]; double t_utc (the integration's data
+ *    time), los[3] (at t_utc), los_rate[3], z (the gate statistic; -1 without
+ *    lane_inchannel_successive, or for a lane measured on lane_inchannel_memory_s's mean), mu
+ *    (the anchor's noise edge); int32 freq_id, rank (the order measured on the channel, 0
+ *    first; -1 where z is), n_native (lanes
+ *    deflated before the transfers, 0 without lane_inchannel_native_deflate), src; float
+ *    overlap (|carried^H measured|^2, both unit norm); 4 zero bytes; complex<float> v[n], the
+ *    measured lane (stations axis, unit norm).
+ *
+ * @buffer lane_meas_buf      Optional. The measured lane records, no metadata.
+ * @conf lane_meas_move       Double. Direction change between records of a lane, rad (4.4e-3).
+ * @conf lane_meas_max_age_s  Double. Longest time between records of a lane, s (60).
+ *
  * Basis record. With basis_buf, every frame also carries the directions each live channel was
  * projected with, so N2Accumulate can average the projector over its bins (in_proj_basis_buf).
  * The output's live block is (I - Q Q^H) V (I - Q Q^H), Q the slot's k orthonormal columns
@@ -475,7 +496,7 @@ private:
         int src = 0;               ///< 0 board, 1 fleet, 2 model
         int xfer = 0, fid_src = 0; ///< the board entry's (ProjEntry)
         bool carried = false;      ///< ... and whether its publisher carried it
-        // Kept only for the lane dump
+        // Kept only for the lane dump and the measured lanes
         double held_s = 0.0, t_utc = 0.0;
         double los[3] = {0.0, 0.0, 0.0}, los_rate[3] = {0.0, 0.0, 0.0};
         std::string owner;
@@ -519,6 +540,7 @@ private:
         gnss_n2proj::XhandLane xl;
         std::vector<cd> xv;    ///< lane_inchannel: the basis' lanes, measured where detected [k][n]
         std::vector<char> xup; ///< ... per lane: replaced
+        std::vector<int> xc;   ///< ... per lane: its candidate in cand
         std::vector<int32_t> xf;        ///< lane_inchannel_successive: per lane, a transfer
         gnss_n2proj::XhandSucc xs;      ///< ... and its scratch
         gnss_n2proj::XhandSuccFull xsf; ///< ... with whole-vector deflation
@@ -556,10 +578,28 @@ private:
     Buffer* dump_buf = nullptr;
     const double lane_dump_period_s;
     const int lane_dump_max_cand;
+    const double lane_meas_move;
+    const double lane_meas_max_age_s;
     size_t dump_cand_bytes = 0, dump_slot_bytes = 0;
     int dump_slots = 0;
     /// Write channel f's slot: the raw block V and build_lanes' candidates in @p w.
     void dump_channel(uint8_t* slot, const Scratch& w, int f, const cd* V) const;
+
+    // Measured lanes
+    Buffer* meas_buf = nullptr;
+    size_t meas_head_bytes = 0, meas_rec_bytes = 0;
+    struct MeasLast {
+        double t;
+        double u[3];
+    };
+    /// Per local channel: each owner's last record (time, direction), and the frame's records.
+    /// Only the worker on the channel touches them.
+    std::vector<std::map<std::string, MeasLast>> meas_last;
+    std::vector<std::vector<uint8_t>> meas_ch;
+    /// Append channel f's replaced transfers among the first @p k_meas lanes of `w.xv` that are
+    /// due to meas_ch[f]; @p z and @p order are the measuring step's.
+    void record_measured(Scratch& w, int f, int k_meas, double t_int, const std::vector<double>& z,
+                         const std::vector<int>& order);
 
     // Basis record
     Buffer* basis_buf = nullptr;
@@ -740,8 +780,10 @@ private:
     void measure_models(Scratch& w, int f, const cd* V);
     /// lane_inchannel: measure the transfers in the basis build_lanes left in @p w for channel
     /// @p f from the block @p V less the noise model as applied (w.nd, w.ns), and rebuild it.
-    /// @p dt_int is the integration's length, s, and @p frame the frame's count.
-    void inchannel_lanes(Scratch& w, int f, const cd* V, double dt_int, uint64_t frame);
+    /// @p dt_int is the integration's length, s, @p frame the frame's count and @p t_int the
+    /// integration's data time (0 = unknown) for lane_meas_buf.
+    void inchannel_lanes(Scratch& w, int f, const cd* V, double dt_int, uint64_t frame,
+                         double t_int);
 };
 
 #endif

@@ -11,6 +11,8 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstring>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -1444,6 +1446,40 @@ inline int protect_dirs(int n, int k0, const cd* q0, int n_src, const cd* w,
     }
     ar.resize((size_t)m * n);
     return m;
+}
+
+/// lane_meas_buf's record size for @p n stations (GnssN2Project.hpp gives the layout).
+inline size_t meas_rec_bytes(int n) {
+    return 160 + 8 * (size_t)n;
+}
+
+/// lane_meas_buf: whether a lane's next record is due at time @p t in unit direction @p u, given
+/// its last record's (@p last_u, @p last_t; @p last_t < 0 for none): it has turned by more than
+/// acos(@p cos_move), or @p max_age_s has passed.
+inline bool meas_due(const double* u, double t, const double* last_u, double last_t,
+                     double cos_move, double max_age_s) {
+    if (last_t < 0.0)
+        return true;
+    const double dot = u[0] * last_u[0] + u[1] * last_u[1] + u[2] * last_u[2];
+    return dot <= cos_move || t - last_t >= max_age_s;
+}
+
+/// lane_meas_buf: write one record at @p r: @p owner (at most 63 bytes), @p d (t_utc, los[3],
+/// los_rate[3], z, mu), @p k4 (freq_id, rank, n_native, src), @p overlap and the lane @p v [n]
+/// scaled to unit norm. The record's other bytes are left as they are.
+inline void meas_write(uint8_t* r, const std::string& owner, const double* d, const int32_t* k4,
+                       float overlap, int n, const std::complex<double>* v) {
+    std::memcpy(r, owner.data(), std::min(owner.size(), (size_t)63));
+    std::memcpy(r + 64, d, 9 * sizeof(double));
+    std::memcpy(r + 136, k4, 4 * sizeof(int32_t));
+    std::memcpy(r + 152, &overlap, sizeof(overlap));
+    double e = 0.0;
+    for (int i = 0; i < n; ++i)
+        e += std::norm(v[i]);
+    const double inv = e > 0.0 ? 1.0 / std::sqrt(e) : 0.0;
+    std::complex<float>* out = (std::complex<float>*)(r + 160);
+    for (int i = 0; i < n; ++i)
+        out[i] = std::complex<float>(v[i] * inv);
 }
 
 } // namespace gnss_n2proj

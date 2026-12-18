@@ -4,8 +4,10 @@
 
 #include <boost/test/included/unit_test.hpp>
 #include <complex> // for complex, conj, norm
-#include <cstdint> // for int32_t
+#include <cstdint> // for int32_t, uint8_t
+#include <cstring> // for memcpy
 #include <random>  // for mt19937, normal_distribution
+#include <string>
 #include <vector>
 using cd = std::complex<double>;
 
@@ -472,4 +474,57 @@ BOOST_AUTO_TEST_CASE(extract_by_table) {
     BOOST_REQUIRE_EQUAL(tab.size(), (size_t)n * (n + 1) / 2);
     gnss_n2proj::extract(tab.data(), f.data(), n, T.data());
     BOOST_CHECK(V == T);
+}
+
+BOOST_AUTO_TEST_CASE(meas_due_turn_and_age) {
+    const double u0[3] = {0.0, 0.0, 1.0};
+    const double move = 4.4e-3, cm = std::cos(move);
+    // No record yet
+    BOOST_CHECK(gnss_n2proj::meas_due(u0, 10.0, u0, -1.0, cm, 60.0));
+    // Same direction, young record
+    BOOST_CHECK(!gnss_n2proj::meas_due(u0, 10.0, u0, 5.0, cm, 60.0));
+    // Turned by half and by twice the threshold
+    const double a1 = 0.5 * move, a2 = 2.0 * move;
+    const double u1[3] = {std::sin(a1), 0.0, std::cos(a1)},
+                 u2[3] = {std::sin(a2), 0.0, std::cos(a2)};
+    BOOST_CHECK(!gnss_n2proj::meas_due(u1, 10.0, u0, 5.0, cm, 60.0));
+    BOOST_CHECK(gnss_n2proj::meas_due(u2, 10.0, u0, 5.0, cm, 60.0));
+    // Same direction, old record
+    BOOST_CHECK(gnss_n2proj::meas_due(u0, 65.0, u0, 5.0, cm, 60.0));
+}
+
+BOOST_AUTO_TEST_CASE(meas_write_layout) {
+    const int n = 5;
+    std::vector<cd> v(n);
+    for (auto& x : v)
+        x = cd(g(rng), g(rng));
+    std::vector<uint8_t> r(gnss_n2proj::meas_rec_bytes(n), 0xff);
+    std::fill(r.begin(), r.begin() + 64, 0);
+    const double d[9] = {1797000000.5, 0.1, 0.2, 0.97, 1e-4, -2e-4, 3e-5, 12.5, 0.031};
+    const int32_t k4[4] = {6497, 2, 3, 1};
+    gnss_n2proj::meas_write(r.data(), "plan/gw_1202/lane/1941", d, k4, 0.87f, n, v.data());
+    BOOST_CHECK_EQUAL(r.size(), 160u + 8u * n);
+    BOOST_CHECK_EQUAL(std::string((const char*)r.data()), "plan/gw_1202/lane/1941");
+    double dd[9];
+    std::memcpy(dd, r.data() + 64, sizeof(dd));
+    for (int i = 0; i < 9; ++i)
+        BOOST_CHECK_EQUAL(dd[i], d[i]);
+    int32_t kk[4];
+    std::memcpy(kk, r.data() + 136, sizeof(kk));
+    for (int i = 0; i < 4; ++i)
+        BOOST_CHECK_EQUAL(kk[i], k4[i]);
+    float ov;
+    std::memcpy(&ov, r.data() + 152, sizeof(ov));
+    BOOST_CHECK_EQUAL(ov, 0.87f);
+    // The vector is v at unit norm, in complex<float>
+    double e = 0.0;
+    for (const cd& x : v)
+        e += std::norm(x);
+    const std::complex<float>* out = (const std::complex<float>*)(r.data() + 160);
+    double eo = 0.0;
+    for (int i = 0; i < n; ++i) {
+        eo += std::norm(std::complex<double>(out[i]));
+        BOOST_CHECK_SMALL(std::abs(cd(out[i]) - v[i] / std::sqrt(e)), 1e-6);
+    }
+    BOOST_CHECK_CLOSE(eo, 1.0, 1e-4);
 }

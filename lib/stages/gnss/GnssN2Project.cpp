@@ -97,6 +97,8 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
     lane_probe(config.get_default<bool>(unique_name, "lane_probe", false)),
     lane_dump_period_s(config.get_default<double>(unique_name, "lane_dump_period_s", 2.0)),
     lane_dump_max_cand(config.get_default<int>(unique_name, "lane_dump_max_cand", 96)),
+    lane_meas_move(config.get_default<double>(unique_name, "lane_meas_move", 4.4e-3)),
+    lane_meas_max_age_s(config.get_default<double>(unique_name, "lane_meas_max_age_s", 60.0)),
     fleet_lanes(config.get_default<bool>(unique_name, "fleet_lanes", false)),
     fleet_lane_max_age_s(config.get_default<double>(unique_name, "fleet_lane_max_age_s", 10.0)),
     fleet_lane_rebuild_s(config.get_default<double>(unique_name, "fleet_lane_rebuild_s", 0.25)),
@@ -361,6 +363,28 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
              "candidates",
              lane_dump_period_s, dump_buf->buffer_name, dump_slots, lane_dump_max_cand);
     }
+    if (config.exists(unique_name, "lane_meas_buf")) {
+        if (!lane_inchannel)
+            FATAL_ERROR("GnssN2Project: lane_meas_buf needs lane_inchannel");
+        if (!(lane_meas_move > 0.0) || !(lane_meas_max_age_s > 0.0))
+            FATAL_ERROR("GnssN2Project: lane_meas_move {:g} and lane_meas_max_age_s {:g} must be "
+                        "> 0",
+                        lane_meas_move, lane_meas_max_age_s);
+        meas_buf = get_buffer("lane_meas_buf");
+        meas_buf->register_producer(unique_name);
+        meas_head_bytes = 64 + ((4 * (size_t)n + 7) / 8) * 8;
+        meas_rec_bytes = gnss_n2proj::meas_rec_bytes(n);
+        if ((size_t)meas_buf->frame_size < meas_head_bytes + meas_rec_bytes)
+            FATAL_ERROR("GnssN2Project: {:s}'s frame of {:d} bytes holds no record of {:d}",
+                        meas_buf->buffer_name, (int)meas_buf->frame_size, (int)meas_rec_bytes);
+        meas_last.resize(num_local_freq);
+        meas_ch.resize(num_local_freq);
+        INFO("GnssN2Project: measured lanes into {:s}, {:d} per frame, a lane again after {:g} rad "
+             "or {:g} s",
+             meas_buf->buffer_name,
+             (int)(((size_t)meas_buf->frame_size - meas_head_bytes) / meas_rec_bytes),
+             lane_meas_move, lane_meas_max_age_s);
+    }
     if (config.exists(unique_name, "basis_buf")) {
         if (use_lanes && use_residual)
             FATAL_ERROR("GnssN2Project: basis_buf needs source eigen or lanes, not {:s}", source);
@@ -540,7 +564,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.xfer = e.xfer;
             c.fid_src = e.fid_src;
             c.carried = e.carried;
-            if (dump || probe || lane_one_per_sat_coh > 0.0)
+            if (dump || probe || meas_buf || lane_one_per_sat_coh > 0.0)
                 c.owner = e.owner;
             c.v.assign((size_t)n, cd(0.0, 0.0));
             for (int el = 0; el < e.n; ++el) {
@@ -609,9 +633,9 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.coh = fleet[l].coh;
             c.v = v;
             c.src = 1;
-            if (dump || probe || lane_one_per_sat_coh > 0.0)
+            if (dump || probe || meas_buf || lane_one_per_sat_coh > 0.0)
                 c.owner = fleet[l].id;
-            if (dump) {
+            if (dump || meas_buf) {
                 c.t_utc = fleet[l].t_utc;
                 std::copy(fleet[l].los, fleet[l].los + 3, c.los);
                 std::copy(fleet[l].los_rate, fleet[l].los_rate + 3, c.los_rate);
@@ -637,7 +661,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             std::copy(pv.los_rate, pv.los_rate + 3, c.los_rate);
             if (lane_resteer && t_utc > 0.0)
                 turn_lane(w, c, t_utc, f_hz);
-            if (dump || probe || lane_one_per_sat_coh > 0.0)
+            if (dump || probe || meas_buf || lane_one_per_sat_coh > 0.0)
                 c.owner = "plan/" + pv.chain + "/lane/" + std::to_string(pv.prn);
         }
     // The modelled emitters' lanes last, as transfers: they take no other lane's place, and
@@ -657,7 +681,7 @@ int GnssN2Project::build_lanes(Scratch& w, int f, int freq_id, const cd* V, doub
             c.t_utc = model_src[s].t_utc;
             std::copy(model_src[s].los, model_src[s].los + 3, c.los);
             std::copy(model_src[s].los_rate, model_src[s].los_rate + 3, c.los_rate);
-            if (dump || probe || lane_one_per_sat_coh > 0.0)
+            if (dump || probe || meas_buf || lane_one_per_sat_coh > 0.0)
                 c.owner = "model/" + model_src[s].id;
         }
     if (cand.empty()) {
@@ -768,7 +792,8 @@ void GnssN2Project::probe_lanes(Scratch& w, int f, size_t i_cut) {
     lane_sats_cut[f] = (int)cut.size();
 }
 
-void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V, double dt_int, uint64_t frame) {
+void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V, double dt_int, uint64_t frame,
+                                    double t_int) {
     const int n = (int)stations.size();
     gnss_n2proj::LaneBasis& lanes = w.lanes;
     const int k = lanes.k;
@@ -791,10 +816,13 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V, double dt_in
     w.xup.assign((size_t)k, 0);
     w.xf.assign((size_t)k, 0);
     w.xrate.assign((size_t)k, 0.0);
+    w.xc.assign((size_t)k, -1);
     int j = 0, nu = 0, j_model = 0;
-    for (const LaneCand& c : w.cand) {
+    for (size_t ic = 0; ic < w.cand.size(); ++ic) {
+        const LaneCand& c = w.cand[ic];
         if (c.verdict != 1 || j >= k)
             continue;
+        w.xc[(size_t)j] = (int)ic;
         j_model += c.src == 2;
         cd* v = &w.xv[(size_t)j * n];
         double e = 0.0;
@@ -848,6 +876,20 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V, double dt_in
     lap(w, PH_STEP);
     if (nu == 0)
         return;
+    if (meas_buf) {
+        // The gate statistics and order of the step that ran last
+        static const std::vector<double> no_z;
+        static const std::vector<int> no_order;
+        const bool full = mem_s > 0.0
+                          || (lane_inchannel_successive
+                              && (lane_inchannel_native_deflate || lane_inchannel_full_deflate));
+        if (full)
+            record_measured(w, f, j, t_int, w.xsf.z, w.xsf.order);
+        else if (lane_inchannel_successive)
+            record_measured(w, f, j, t_int, w.xs.z, w.xs.order);
+        else
+            record_measured(w, f, j, t_int, no_z, no_order);
+    }
     if (protect_on) {
         int n_src = 0;
         w.xw.resize(protect_v.size() * n);
@@ -868,6 +910,74 @@ void GnssN2Project::inchannel_lanes(Scratch& w, int f, const cd* V, double dt_in
     lanes.k = gnss_n2proj::orth_rows(n, k, w.xv.data(), gnss_n2proj::XHAND_ORTH_MIN, lanes.q.data(),
                                      w.xo, j - j_model, &w.k_lead);
     lap(w, PH_REORTH);
+}
+
+void GnssN2Project::record_measured(Scratch& w, int f, int k_meas, double t_int,
+                                    const std::vector<double>& z, const std::vector<int>& order) {
+    const int n = (int)stations.size();
+    std::map<std::string, MeasLast>& last = meas_last[(size_t)f];
+    std::vector<uint8_t>& out = meas_ch[(size_t)f];
+    const double cos_move = std::cos(lane_meas_move);
+    int n_native = 0;
+    if (lane_inchannel_native_deflate)
+        for (int j = 0; j < k_meas; ++j)
+            n_native += w.xf[(size_t)j] == 0;
+    for (int j = 0; j < k_meas; ++j) {
+        if (!w.xup[(size_t)j] || w.xc[(size_t)j] < 0)
+            continue;
+        const LaneCand& c = w.cand[(size_t)w.xc[(size_t)j]];
+        const double t = t_int > 0.0 ? t_int : c.t_utc;
+        double u[3], norm = 0.0;
+        for (int a = 0; a < 3; ++a) {
+            u[a] = c.los[a] + c.los_rate[a] * (t - c.t_utc);
+            norm += u[a] * u[a];
+        }
+        if (!(norm > 0.0))
+            continue;
+        norm = std::sqrt(norm);
+        for (int a = 0; a < 3; ++a)
+            u[a] /= norm;
+        auto it = last.find(c.owner);
+        if (it != last.end()
+            && !gnss_n2proj::meas_due(u, t, it->second.u, it->second.t, cos_move,
+                                      lane_meas_max_age_s))
+            continue;
+        MeasLast& m = last[c.owner];
+        m.t = t;
+        std::copy(u, u + 3, m.u);
+        const cd* v = &w.xv[(size_t)j * n];
+        double ev = 0.0, ec = 0.0;
+        cd dot(0.0, 0.0);
+        for (int i = 0; i < n; ++i) {
+            ev += std::norm(v[i]);
+            ec += std::norm(c.v[(size_t)i]);
+            dot += std::conj(c.v[(size_t)i]) * v[i];
+        }
+        const float overlap = ev > 0.0 && ec > 0.0 ? (float)(std::norm(dot) / (ev * ec)) : -1.0f;
+        int rank = -1;
+        for (size_t r = 0; r < order.size(); ++r)
+            if (order[r] == j)
+                rank = (int)r;
+        const double d[9] = {t,
+                             u[0],
+                             u[1],
+                             u[2],
+                             c.los_rate[0],
+                             c.los_rate[1],
+                             c.los_rate[2],
+                             (size_t)j < z.size() ? z[(size_t)j] : -1.0,
+                             w.xb.mu};
+        const int32_t k4[4] = {freq_ids[f], rank, n_native, c.src};
+        const size_t o = out.size();
+        out.resize(o + meas_rec_bytes, 0);
+        gnss_n2proj::meas_write(out.data() + o, c.owner, d, k4, overlap, n, v);
+    }
+    // Owners not seen for a while
+    for (auto it = last.begin(); it != last.end();)
+        if (t_int > 0.0 && t_int - it->second.t > 10.0 * lane_meas_max_age_s)
+            it = last.erase(it);
+        else
+            ++it;
 }
 
 void GnssN2Project::lane_memory_callback(kotekan::connectionInstance& conn,
@@ -1721,6 +1831,10 @@ void GnssN2Project::main_thread() {
         Metrics::instance().add_gauge("kotekan_gnss_n2project_inst_phase_age_s", unique_name);
     auto& c_dump_drop = Metrics::instance().add_counter(
         "kotekan_gnss_n2project_lane_dump_dropped_total", unique_name);
+    auto& c_meas_drop = Metrics::instance().add_counter(
+        "kotekan_gnss_n2project_lane_meas_dropped_total", unique_name);
+    auto& c_meas_rec = Metrics::instance().add_counter(
+        "kotekan_gnss_n2project_lane_meas_records_total", unique_name);
     auto& g_frame_ms =
         Metrics::instance().add_gauge("kotekan_gnss_n2project_frame_ms", unique_name);
     auto& g_phase =
@@ -1741,6 +1855,10 @@ void GnssN2Project::main_thread() {
     int64_t dump_block = -1;
     int dump_id = 0;
     int basis_id = 0;
+    // Measured lanes waiting for a frame, and the steady time of the first
+    std::vector<uint8_t> meas_stage;
+    double meas_t0 = 0.0;
+    int meas_id = 0;
     // The plan's report: the same frames on every node, as the dump's.
     const int64_t report_period_seq =
         std::max<int64_t>(1, std::llround(lane_report_period_s / (samples_per_data_set * tick_s)))
@@ -2081,7 +2199,7 @@ void GnssN2Project::main_thread() {
                     if (lane_inchannel) {
                         inch_k[f] = prot_k[f] = 0;
                         if (nm_warm && kl > 0) {
-                            inchannel_lanes(w, f, w.V.data(), dt_int, frame_count);
+                            inchannel_lanes(w, f, w.V.data(), dt_int, frame_count, t_int);
                             kl = w.lanes.k;
                         }
                     }
@@ -2255,6 +2373,39 @@ void GnssN2Project::main_thread() {
                         model_z2_ch[i] = 0.0;
                         model_n_ch[i] = 0;
                     }
+        }
+        if (meas_buf) {
+            for (std::vector<uint8_t>& ch : meas_ch) {
+                meas_stage.insert(meas_stage.end(), ch.begin(), ch.end());
+                ch.clear();
+            }
+            if (!meas_stage.empty() && meas_t0 <= 0.0)
+                meas_t0 = now_s;
+            const size_t cap =
+                ((size_t)meas_buf->frame_size - meas_head_bytes) / meas_rec_bytes * meas_rec_bytes;
+            while (meas_stage.size() >= cap
+                   || (!meas_stage.empty() && now_s - meas_t0 >= lane_meas_max_age_s)) {
+                const size_t take = std::min(cap, meas_stage.size());
+                const int n_rec = (int)(take / meas_rec_bytes);
+                // Never waits: a full buffer drops the records.
+                if (meas_buf->is_frame_empty(meas_id)) {
+                    uint8_t* fr = meas_buf->wait_for_empty_frame(unique_name, meas_id);
+                    if (fr == nullptr)
+                        break;
+                    std::memset(fr, 0, meas_buf->frame_size);
+                    const int32_t head[5] = {1, (int32_t)stations.size(), n_rec,
+                                             (int32_t)meas_rec_bytes, 0x5341454d};
+                    std::memcpy(fr, head, sizeof(head));
+                    std::memcpy(fr + 64, stations.data(), 4 * stations.size());
+                    std::memcpy(fr + meas_head_bytes, meas_stage.data(), take);
+                    meas_buf->mark_frame_full(unique_name, meas_id);
+                    meas_id = (meas_id + 1) % meas_buf->num_frames;
+                    c_meas_rec.inc((double)n_rec);
+                } else
+                    c_meas_drop.inc((double)n_rec);
+                meas_stage.erase(meas_stage.begin(), meas_stage.begin() + take);
+                meas_t0 = meas_stage.empty() ? 0.0 : now_s;
+            }
         }
         if (dump) {
             std::memcpy(dump + 24, &live_slots, sizeof(live_slots));
