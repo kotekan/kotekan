@@ -122,10 +122,14 @@ updatable_config:
         start_time: 1752451200.
         update_id: "initial_flags"
     # Calibration gains, POSTed to /updatable_config/gains (eigencal via choco); see bufferGains
-    # for the format. Every update must carry all six keys; freq_id and gain are read, the rest
-    # accepted. gain {} means unit gains, so after a restart the files record unit gains until
-    # choco posts the latest solution. Gains switch when a posted update arrives, within one
-    # correlation frame, not at start_time.
+    # for the format. Every update must carry all six keys, with gains for the frequencies of
+    # both halves and a unique update_id; transition_interval and weight are accepted and
+    # ignored. gain {} means unit gains. Gains apply by FPGA time, from the first correlation
+    # frame starting at or after start_time (a float; 0. for the next frame). bufferGains runs
+    # at most four frames (~170 ms) ahead, so a start_time a second ahead lands exactly. Time
+    # switches between N2 bins (21 s, in ERA): N2Accumulate warns about a change within a bin.
+    # A rejected update returns 400 (503 before the stage has its frequencies) and leaves
+    # /config unchanged.
     gains:
         kotekan_update_endpoint: json
         update_id: "initial_gains"
@@ -184,18 +188,20 @@ host_bf_mask_buffer{{ n.sfx }}:
 {% endfor %}
 
 # Calibration gains from /updatable_config/gains: bufferGains output, float32 "gain"
-# [F, P, D, C] in [P][D] order, one frame per posted update plus one at startup, with this
-# half's frequencies. N2Accumulate polls it and records the newest frame in its gain field.
-# Never cross the halves: the halves have different frequencies, which N2Accumulate checks.
+# [Tg=1, F, P, D, C] in [P][D] order, one frame per correlation frame, with this half's
+# frequencies, stamped with the FPGA seq it applies from and the update_id of the gains.
+# N2Accumulate reads it 1:1 with the correlation frames and records the gains of each bin's
+# last frame. Never cross the halves: the halves have different frequencies, which
+# N2Accumulate checks.
 {% for n in numa_halves %}
 host_gains_buffer{{ n.sfx }}:
     kotekan_buffer: ndarray
     num_frames: 4
     value_type: float32
-    extents: [num_local_freq, num_polarizations, num_dishes, 2]
+    extents: [1, num_local_freq, num_polarizations, num_dishes, 2]
     quantity_name: "gain"
-    dimnames: ["F", "P", "D", "C"]
-    dimscalings: [1, 1, 1, 1]
+    dimnames: ["Tg", "F", "P", "D", "C"]
+    dimscalings: [samples_per_data_set, 1, 1, 1, 1]
     metadata_pool: main_pool
     numa_node: {{ n.id }}
 {% endfor %}
@@ -776,8 +782,10 @@ set_bf_mask:
 {% endfor %}
 
 # Calibration gains from /updatable_config/gains (fed by eigencal via choco). One instance per
-# NUMA half, taking that half's frequencies from its voltage buffer (see host_gains_buffer_<n>).
+# NUMA half, clocked to that half's voltage buffer and taking its frequencies from it (see
+# host_gains_buffer_<n>). An update is accepted by both halves or rejected by both.
 set_gains:
+    gains_lifetime_in_samples: samples_per_data_set
 {% for n in numa_halves %}
     gains_{{ n.id }}:
         kotekan_stage: bufferGains

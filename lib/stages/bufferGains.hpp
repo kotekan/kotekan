@@ -12,73 +12,90 @@
 #include "Stage.hpp"             // for Stage
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
+#include "configUpdater.hpp"     // for configUpdater
 #include "prometheusMetrics.hpp" // for Counter
 
 #include "json.hpp" // for json
 
-#include <atomic>             // for atomic
-#include <complex>            // for complex
-#include <condition_variable> // for condition_variable
-#include <memory>             // for shared_ptr
-#include <mutex>              // for mutex
-#include <optional>           // for optional
-#include <stddef.h>           // for size_t
-#include <string>             // for string
-#include <vector>             // for vector
+#include <atomic>   // for atomic
+#include <complex>  // for complex
+#include <map>      // for map
+#include <memory>   // for shared_ptr, unique_ptr
+#include <mutex>    // for mutex
+#include <stddef.h> // for size_t
+#include <stdint.h> // for int64_t
+#include <string>   // for string
+#include <time.h>   // for timespec
+#include <vector>   // for vector
+
+// Not included here: its visUtil.hpp would clash with N2Accumulate.hpp, which includes this file.
+template<class T>
+class updateQueue;
 
 /**
  * @class bufferGains
- * @brief Turn posted per-input complex gains into frames of a gains buffer.
+ * @brief Turn posted per-input complex gains into a stream of gains frames.
  *
  * Subscribes to an updatable config block, fed by the calibration service through choco. An
  * update carries the gains of every input at a list of frequencies; this stage keeps the ones
- * for its own frequencies and writes them as one frame of @c out_buf, where N2Accumulate and the
- * beamformer weight stages pick them up. The stage writes a frame at startup and keeps only
- * the newest pending update. Consumers wait for the first frame, then poll the buffer and keep
- * the newest frame. A posted `start_time` is ignored. Unlike loadFeedGains, which reads the
- * gains from files named in the update, this stage takes them inline.
+ * for its own frequencies. Unlike loadFeedGains, which reads the gains from files named in the
+ * update, this stage takes them inline.
+ *
+ * As bufferBadInputs does for the bad feed mask, the stage writes one frame per
+ * @c gains_lifetime_in_samples FPGA samples, starting at the FPGA sequence number of the first
+ * frame of @c metadata_source, so that consumer frame `k` reads gains frame `k`. A consumer with
+ * another cadence needs its own instance. Each frame holds the gains of the newest update whose
+ * start time is at or before the frame's start (through the telescope; by the wall clock
+ * without GPS time), or @c default_gains before any. The frame metadata carry the update's
+ * `update_id`, `"default"` for @c default_gains.
+ *
+ * Frames are produced whenever the output buffer has room, so the stage runs ahead of its
+ * consumers by the buffer depth. An update whose start time precedes a frame already produced
+ * is late: it is counted, logged and applied from the next frame produced. An update without a
+ * start time, or with one at or before FPGA sample 0, applies from the next frame produced.
  *
  * An update is a JSON object with these keys (every key of the config block must be present in
- * every POST; keys this stage does not read, such as `start_time` and `weight`, are accepted
- * and ignored):
- * - `update_id`: String, named in log messages.
- * - `freq_id`: One non-negative integer per row of `gain`. Include every local frequency
- *   in any order. The stage ignores extra frequencies.
+ * every POST; keys this stage does not read, such as `weight`, are accepted and ignored):
+ * - `update_id`: Non-empty string. It identifies the gains in the frames and in log messages.
+ * - `start_time`: Unix seconds, posted as a float. See above.
+ * - `freq_id`: One non-negative integer per row of `gain`. Include every local frequency once,
+ *   in any order. Extra frequencies are allowed.
  * - `gain`: Object `{"shape": [num_freq, num_elements], "dtype": "complex64",
  *   "encoding": "base64", "data": String}`: the gains, row-major, as base64 of the
  *   little-endian complex64 array. Elements are in the frame's [P][D] order, the order of the
  *   telescope's dish_inputs table. Every value must be finite; bad inputs belong in the bad
  *   feed mask. An empty object `{}` means @c default_gains.
  *
- * The block's initial values arrive through the same path at startup, so a block whose `gain`
- * is `{}` gives @c default_gains until the first POST, and one carrying gains starts from
- * them. A POSTed update that is malformed, has the wrong number of elements, holds a value
- * that is not finite, or lacks one of this stage's frequency ids is logged, counted and
- * ignored, so the previous gains stay in force; a bad initial block stops kotekan.
+ * A POST is validated before any subscriber of the endpoint applies it (see configUpdater), so
+ * the instances of all NUMA halves accept it or none does, and a rejected one does not reach the
+ * config. It is rejected with HTTP 503 until this stage knows its frequencies, and with HTTP 400
+ * if it is malformed, lacks a local frequency, or starts before the newest queued update. The
+ * initial block of the config arrives through the same path at startup; a bad one stops kotekan.
  *
  * The frequency ids of this stage are the `coarse_freq` of the first frame of
- * @c metadata_source, as for bufferBadInputs; the frames of @c out_buf carry them as
- * `coarse_freq`. The first output uses the latest queued POST if it covers these frequencies.
- * Otherwise it uses the initial block.
+ * @c metadata_source; the frames of @c out_buf carry them as `coarse_freq`.
  *
  * @par Buffers
  * @buffer metadata_source  Any buffer with chordMetadata; only its first frame is read.
  *     @buffer_metadata chordMetadata
- * @buffer out_buf  The gains, one frame per update, elements in [P][D] order.
- *     @buffer_format NDArray float32 [num_local_freq, num_polarizations, num_dishes, 2]
- *     @buffer_metadata chordMetadata (quantity "gain", coarse_freq)
+ * @buffer out_buf  The gains, one frame per lifetime, elements in [P][D] order.
+ *     @buffer_format NDArray float32 [1, num_local_freq, num_polarizations, num_dishes, 2]
+ *     @buffer_metadata chordMetadata (quantity "gain", fpga_seq_num, time_downsampling_fpga,
+ *                      coarse_freq, update_id)
  *
  * @conf num_local_freq      Int. Number of frequency ids of this stage.
  * @conf num_polarizations   Int.
  * @conf num_dishes          Int.
+ * @conf gains_lifetime_in_samples  Int. Number of FPGA samples one gains frame is valid for.
  * @conf default_gains       Array of two Floats, default [1, 0]. The (real, imag) gain of every
- *                           input until gains are posted.
+ *                           input before the first update applies.
+ * @conf num_kept_updates    Int. Default 5. Number of updates kept in the queue.
  * @conf updatable_config/gains  String. Path of the updatable config block.
  *
  * @par Metrics
- * @metric kotekan_buffergains_update_count  Frames produced, i.e. updates applied.
- * @metric kotekan_buffergains_invalid_update_count  POSTed updates ignored as malformed or
- *     without gains for every frequency id of this stage.
+ * @metric kotekan_buffergains_update_count  Updates that took effect.
+ * @metric kotekan_buffergains_late_update_count  Updates applied after their start time.
+ * @metric kotekan_buffergains_invalid_update_count  POSTed updates rejected with HTTP 400.
  *
  * @author James Mertens
  */
@@ -86,26 +103,32 @@ class bufferGains : public kotekan::Stage {
 public:
     bufferGains(kotekan::Config& config, const std::string& unique_name,
                 kotekan::bufferContainer& buffer_container);
+    ~bufferGains() override;
 
     void main_thread() override;
 
-    /// Callback for the updatable config block; see the class comment for the format.
+    /// Checks a POSTed update; see the class comment.
+    kotekan::configUpdater::validation validate_gains(const nlohmann::json& json);
+    /// Queues an update; see the class comment.
     bool receive_gains(nlohmann::json& json);
 
 private:
     /// A parsed update.
     struct gainUpdate {
         std::string update_id;
-        std::vector<int> freq_id;
-        /// [freq_id.size()][num_elements], row-major; empty for default_gains.
+        /// The row of `gain` of each frequency id
+        std::map<int, size_t> row;
+        /// [row.size()][num_elements], row-major; empty for default_gains.
         std::vector<std::complex<float>> gain;
+        /// False if posted without a start time, or with one at or before FPGA sample 0
+        bool has_start_time = false;
     };
 
-    /// Parse a posted update; throws std::invalid_argument or std::runtime_error on a malformed
-    /// one.
-    gainUpdate parse_update(const nlohmann::json& json) const;
-    /// A missing local frequency is fatal in the initial block and rejects a POST.
-    bool check_frequencies(const gainUpdate& update, bool initial);
+    /// Parse an update and its start time; throws std::invalid_argument or
+    /// std::runtime_error on a malformed one.
+    gainUpdate parse_update(const nlohmann::json& json, timespec& start_ts) const;
+    /// The first local frequency the update has no gains for, or -1.
+    int missing_frequency(const gainUpdate& update) const;
 
     Buffer* out_buf;
     Buffer* metadata_source;
@@ -113,36 +136,38 @@ private:
     int num_polarizations;
     int num_dishes;
     size_t num_elements;
+    int64_t gains_lifetime_in_samples;
     std::complex<float> default_gain;
+
+    /// Apply updates by FPGA time; false without GPS time.
+    bool use_fpga_time;
+
+    /// Posted updates, keyed by their start time.
+    std::unique_ptr<updateQueue<gainUpdate>> updates;
 
     /// The frequency ids of this stage; empty until main_thread() reads them from
     /// metadata_source.
     std::vector<int> coarse_freq;
-    /// Keep the initial gains until the first frame supplies the local frequencies.
-    gainUpdate initial_gains;
-    /// The newest update not yet written.
-    std::optional<gainUpdate> pending;
-    /// Guards coarse_freq, initial_gains and pending.
-    std::mutex mtx;
-    std::condition_variable pending_cv;
+    /// Guards coarse_freq.
+    mutable std::mutex mtx;
 
-    /// subscribe() delivers the initial block on the first call to receive_gains().
-    std::atomic<bool> first_update = true;
+    /// The time, in ns, at which the last produced frame looked up its update; an update
+    /// without a start time is queued just after it.
+    std::atomic<int64_t> last_ref_time_ns = 0;
 
     kotekan::prometheus::Counter& updates_counter;
+    kotekan::prometheus::Counter& late_updates_counter;
     kotekan::prometheus::Counter& invalid_updates_counter;
 };
 
-/// The frame layout of a gains buffer, as bufferGains writes it: float32 "gain" [F][P][D][C].
-std::shared_ptr<const kotekan::FrameDesc> gains_frame_desc(int num_freq, int num_polarizations,
-                                                           int num_dishes);
+/// The frame layout of a gains buffer, as bufferGains writes it: float32 "gain"
+/// [Tg=1][F][P][D][C], each frame valid for @p lifetime FPGA samples.
+std::shared_ptr<const kotekan::FrameDesc> gains_frame_desc(int64_t lifetime, int num_freq,
+                                                           int num_polarizations, int num_dishes);
 
 /**
  * @class gainsReader
- * @brief The newest gains of a bufferGains output buffer, for a stage that polls it.
- *
- * A stage takes every frame produced since it last looked and keeps the newest. The first call to
- * update() waits for a frame, so the stage never starts without gains; later calls do not wait.
+ * @brief Reads a bufferGains output stream in step with the consumer's own frames.
  */
 class gainsReader {
 public:
@@ -150,15 +175,24 @@ public:
     gainsReader(Buffer* buf, const std::string& consumer);
 
     /**
-     * @brief Take the frames produced since the last call and keep the newest in @p gains.
+     * @brief Read the next gains frame, which must start at FPGA sample @p seq.
      *
      * @param coarse_freq  The caller's frequencies, in its order; a frame with others is fatal.
+     * @param seq          The first FPGA sample of the caller's frame; a frame starting at
+     *                     another is fatal.
      * @param gains        [F][P][D] complex, sized by the caller to the frame.
-     * @return The number of frames taken, or -1 at shutdown.
+     * @return False at shutdown.
      */
-    int update(const std::vector<int>& coarse_freq, std::vector<std::complex<float>>& gains);
+    bool read(const std::vector<int>& coarse_freq, int64_t seq,
+              std::vector<std::complex<float>>& gains);
 
-    /// The frame the current gains came from; valid once update() has taken one.
+    /// The `update_id` of the frame read last; empty if the frame had none, as for frames read
+    /// from files.
+    const std::string& update_id() const {
+        return id;
+    }
+
+    /// The frame read last.
     int frame_id() const {
         return last_frame_id;
     }
@@ -168,6 +202,7 @@ private:
     std::string consumer;
     int next_frame_id = 0;
     int last_frame_id = -1;
+    std::string id;
 };
 
 #endif // BUFFER_GAINS_HPP

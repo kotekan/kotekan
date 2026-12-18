@@ -159,13 +159,13 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  * all good.
  *         @buffer_format   NDArray int8 [1, num_polarizations, num_dishes]
  *         @buffer_metadata chordMetadata
- * @buffer  in_gains_buf  Optional per-input complex gains, as produced by bufferGains: one
- * frame per posted update in the telescope's fiducial [P][D] order, independent of
- * @c input_order. The stage waits for the first frame, then polls at each correlation frame.
- * It records the newest gains in @c output_order when it writes a bin. It does not apply them
- * to the visibilities.
- * Without this input `gain` holds the sentinel -1+0j.
- *         @buffer_format   NDArray float32 [num_freq_per_n2k_frame, num_polarizations,
+ * @buffer  in_gains_buf  Optional per-input complex gains, as produced by bufferGains, in the
+ * telescope's fiducial [P][D] order, independent of @c input_order. Consumed 1:1 with the
+ * correlation frames and checked against them by FPGA sequence number. A bin records the gains
+ * of its last frame in @c output_order. A bin should see one set of gains: a change of the
+ * gains' update_id within a bin is logged and counted. The gains are not applied to the
+ * visibilities. Without this input `gain` holds the sentinel -1+0j.
+ *         @buffer_format   NDArray float32 [1, num_freq_per_n2k_frame, num_polarizations,
  *                          num_dishes, 2]
  *         @buffer_metadata chordMetadata, with the correlation frames' coarse_freq
  * @buffer  out_buf         The accumulated and tagged data. The metadata carries k, in either
@@ -394,9 +394,9 @@ private:
     void fold_bad_feed_mask_into_accum(const uint8_t* bad_feed_mask);
     /// Map the gains buffer's fiducial [P][D] order to the output element order.
     std::vector<int> _gain_reorder;
-    /// The newest gains frame taken from @c in_gains_buf, [freq][element], fiducial order
+    /// The gains of the current correlation frame, [freq][element], fiducial order
     std::vector<N2::cfloat> _gains;
-    /// Takes the newest frame of @c in_gains_buf; set when it is wired
+    /// Reads @c in_gains_buf; set when it is wired
     std::optional<gainsReader> _gains_reader;
     int64_t _vis_samples_in_out_frame;
     /// FPGA ticks of the current bin during which first-stage RFI excision was enabled
