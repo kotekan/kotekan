@@ -663,7 +663,9 @@ dpdk:
     # lcore 1 -> cpu 21 (NUMA 1) so port-1's RX lcore is local to its NIC a0:00.0 (NUMA 1)
     lcore_cpu_map: [5, 21, 7, 6, 22, 23] # [5,6,7]
     main_lcore_cpu: 0
-    num_mbufs: 16384
+    # Per port. Must cover the NIC's receive ring, the port's two worker rings and the lcores'
+    # caches: 4096 + 2 * 4096 + 3 * 512.
+    num_mbufs: 32768
     rx_ring_size: 4096
     mbuf_cache_size: 512
     packet_size: 7488
@@ -683,13 +685,16 @@ dpdk:
         - "0000:b5:00.0"
         - "0000:b5:00.1"
     # Two worker rings per half (2n, 2n+1), on that half's socket.
+    # A ring takes 781000 packets a second: 4096 slots hold 5 ms. At 512 (0.7 ms) a worker
+    # that stalled for a millisecond or two lost a few hundred packets, a few times an hour
+    # on each node (2026-12-18).
     worker_ring_map:
 {% for n in numa_halves %}
         - name: worker_ring_{{ 2 * n.id }}
-          num_slots: 512
+          num_slots: 4096
           socket_id: {{ n.id }}
         - name: worker_ring_{{ 2 * n.id + 1 }}
-          num_slots: 512
+          num_slots: 4096
           socket_id: {{ n.id }}
 {% endfor %}
     # Format is index = lcore, value = array of port IDs
