@@ -258,7 +258,8 @@
  *                          lane_report_buf.
  * @conf lane_report_period_s Double. Seconds between reports (1.0), in whole frames.
  * @conf lane_plan_max_age_s  Double. The oldest plan used, from the frame it answers (3.0).
- * @conf lane_plan_node       String. This node's name in the reports.
+ * @conf lane_plan_node       String. This node's name in the reports. Default: the short
+ *                           hostname.
  * @conf lane_plan_gpu        Int. This GPU's index in the reports.
  * @conf lane_plan_wants      Array of strings "chain:lo-hi,lo-hi,..." (freq_id ranges; a bare
  *                            id is one channel): where the plan's lanes of each chain are

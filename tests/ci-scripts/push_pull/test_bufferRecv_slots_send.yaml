@@ -1,0 +1,39 @@
+# bufferRecv slots test: sender. Every sender runs this same config.
+
+type: config
+log_level: info
+
+cpu_affinity: [1, 2]
+
+# Every kotekan mode instantiates the Telescope singleton, so even a test that
+# only moves opaque frames needs a minimal one.
+telescope:
+    num_polarizations: 2
+    num_dishes: 2
+
+buffer_depth: 4
+
+main_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 2 * buffer_depth
+
+send_buffer:
+    kotekan_buffer: standard
+    num_frames: buffer_depth
+    frame_size: 2048
+    metadata_pool: main_pool
+
+gen_data:
+    kotekan_stage: testDataGen
+    type: random_signed
+    value: 1532
+    out_buf: send_buffer
+    array_shape: [2048]
+    dim_name: ["S"]
+
+send:
+    kotekan_stage: bufferSend
+    buf: send_buffer
+    server_ip: 127.0.0.1
+    server_port: 19361
+    reconnect_time: 1

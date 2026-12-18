@@ -53,21 +53,31 @@ class connInstance;
  * higher bandwidth than one thread alone could support.  In libevent terms there is one base
  * thread, and @c num_threads worker threads which handle the libevent callbacks.
  *
+ * With @c bufs instead of @c buf, each connection is given its own buffer (slot) for as long
+ * as it stays open: the lowest-index slot not held by another connection. A connection that
+ * arrives when every slot is held is closed. Slot connections use TCP keepalive, so the slot of
+ * a sender that vanished without closing its connection is released.
+ *
  * @par buffers
- * @buffer buf The buffer which accepts new frames (producer)
+ * @buffer buf The buffer which accepts new frames from every connection (producer).
+ *        Give exactly one of @c buf and @c bufs.
+ *        @buffer_format any
+ *        @buffer_metadata any
+ * @buffer bufs Array of buffers, one per connection slot (producer)
  *        @buffer_format any
  *        @buffer_metadata any
  *
  * @conf listen_port         Int, default 11024.  The port to listen for new connections
  * @conf num_threads         Int, default 1.  The number of worker threads to use
- * @conf connection_timeout  Int, default 60.  Number of seconds before timeout on transfer
+ * @conf connection_timeout  Int, default 60.  Number of seconds before timeout on transfer.
+ *        With @c bufs, also the idle time before the first keepalive probe.
  * @conf drop_frames         Bool, default true.  Whether to drop frames when buffer fills.
  * @conf allow_short_frames  Bool, default false.  Accept non-empty frames smaller than
  *        @c buf's frame size, for producers whose payload records its own length. The rest of
  *        the frame is zeroed. Otherwise a frame of a different size closes the connection.
- *        @c buf must not declare a frame shape (no N2 or ndarray buffer type), its metadata
- *        must not be chordMetadata, and @c use_frame_desc must be false; the stage refuses to
- *        start otherwise.
+ *        @c buf (or each of @c bufs) must not declare a frame shape (no N2 or ndarray buffer
+ *        type), its metadata must not be chordMetadata, and @c use_frame_desc must be false;
+ *        the stage refuses to start otherwise.
  * @conf upstream_rest_port  Int, default: this instance's own REST port. The
  *        REST port to reach a sender on when fetching config-tracker state.
  *        Nothing on the wire carries the sender's REST port, so it has to be
@@ -113,7 +123,7 @@ private:
      *
      * @return A buffer ID that no one else is using, but which must be filled and returned.
      */
-    int get_next_frame();
+    int get_next_frame(size_t buf_index);
 
     /**
      * @brief Increases the dropped frame count by one, and updates the
@@ -133,8 +143,30 @@ private:
      */
     bool get_worker_stop_thread();
 
-    /// The output buffer
-    Buffer* buf;
+    /**
+     * @brief Gives a connection the lowest free slot.
+     * @return The slot index, or -1 if every slot is held.
+     */
+    int acquire_slot(const std::string& client_ip, int port);
+
+    /// Frees a slot when its connection instance is deleted.
+    void release_slot(size_t slot, const std::string& client_ip, int port);
+
+    /// The output buffers: @c buf alone, or the @c bufs slots
+    std::vector<Buffer*> out_bufs;
+
+    /// True when @c bufs is given
+    bool use_slots;
+
+    /// Which slots are held by a connection
+    std::vector<bool> slot_in_use;
+
+    /// Lock for @c slot_in_use
+    std::mutex slot_lock;
+
+    /// Refused connections since the last refusal was logged, and when that was
+    uint64_t refused_unlogged = 0;
+    double refused_logged_at = 0.0;
 
     /// The port to listen for new connections on
     uint32_t listen_port;
@@ -142,8 +174,8 @@ private:
     /// How long to wait before timing out a transfer
     int connection_timeout;
 
-    /// The current frame to use next
-    int current_frame_id = 0;
+    /// The frame to use next, per output buffer
+    std::vector<int> current_frame_id;
 
     /// Whether to drop frames when buffer starts filling up
     bool drop_frames;
@@ -257,9 +289,6 @@ struct acceptArgs {
     /// The libevent base to use.
     struct event_base* base;
 
-    /// The output buffer to attach to
-    Buffer* buf;
-
     /// The main buffer recv object needs to be called to manage
     /// the frame ID to use (corrdinate between workers)
     bufferRecv* buffer_recv;
@@ -283,10 +312,10 @@ struct acceptArgs {
 class connInstance : public kotekan::kotekanLogging {
 public:
     /// Constructor
-    connInstance(const std::string& producer_name, Buffer* buf, bufferRecv* buffer_recv,
-                 const std::string& client_ip, int port, struct timeval read_timeout,
-                 bool use_config_tracker, bool use_frame_desc, bool allow_short_frames,
-                 uint16_t upstream_rest_port);
+    connInstance(const std::string& producer_name, Buffer* buf, size_t buf_index,
+                 bufferRecv* buffer_recv, const std::string& client_ip, int port,
+                 struct timeval read_timeout, bool use_config_tracker, bool use_frame_desc,
+                 bool allow_short_frames, uint16_t upstream_rest_port);
 
     /// Destructor
     ~connInstance();
@@ -325,6 +354,9 @@ public:
 
     /// The kotekan buffer to transfer data into
     Buffer* buf;
+
+    /// Index of @c buf in bufferRecv::out_bufs, which is also its slot when @c bufs is used
+    size_t buf_index;
 
     /// Pointer to the parient kotekan_stage which owns this instance
     bufferRecv* buffer_recv;
