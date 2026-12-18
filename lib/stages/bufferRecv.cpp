@@ -25,7 +25,8 @@
 #include <event2/thread.h> // for evthread_use_pthreads
 #include <functional>      // for bind, ref, function, placeholders
 #include <memory>          // for shared_ptr, __shared_ptr_access, dynamic_pointer_cast
-#include <netinet/in.h>    // for sockaddr_in, in_addr
+#include <netinet/in.h>    // for sockaddr_in, in_addr, IPPROTO_TCP
+#include <netinet/tcp.h>   // for TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL
 #include <pthread.h>       // for pthread_setaffinity_np, pthread_setname_np
 #include <queue>           // for queue
 #include <sched.h>         // for cpu_set_t, CPU_SET, CPU_ZERO
@@ -110,15 +111,27 @@ bufferRecv::bufferRecv(Config& config, const std::string& unique_name,
         }
     }
 
-    buf = get_buffer("buf");
-    buf->register_producer(unique_name);
+    use_slots = config.exists(unique_name, "bufs");
+    const bool has_buf = config.get_default<std::string>(unique_name, "buf", "") != "";
+    if (use_slots == has_buf)
+        FATAL_ERROR("Exactly one of buf and bufs must be given");
+    out_bufs = use_slots ? get_buffer_array("bufs") : std::vector<Buffer*>{get_buffer("buf")};
+    if (out_bufs.empty())
+        FATAL_ERROR("bufs must list at least one buffer");
+    slot_in_use.assign(out_bufs.size(), false);
+    current_frame_id.assign(out_bufs.size(), 0);
 
-    // A frame descriptor, declared in config or received with use_frame_desc, and the shape in
-    // chordMetadata all describe a full frame, so they would mislabel or refuse a short one.
-    if (allow_short_frames
-        && (use_frame_desc || buf->get_frame_desc() || metadata_is_chord(buf, 0)))
-        FATAL_ERROR("allow_short_frames cannot be used with use_frame_desc, chordMetadata, or a "
-                    "buffer with a frame descriptor");
+    for (Buffer* buf : out_bufs) {
+        buf->register_producer(unique_name);
+
+        // A frame descriptor, declared in config or received with use_frame_desc, and the shape
+        // in chordMetadata all describe a full frame, so they would mislabel or refuse a short
+        // one.
+        if (allow_short_frames
+            && (use_frame_desc || buf->get_frame_desc() || metadata_is_chord(buf, 0)))
+            FATAL_ERROR("allow_short_frames cannot be used with use_frame_desc, chordMetadata, or "
+                        "a buffer with a frame descriptor");
+    }
 }
 
 bufferRecv::~bufferRecv() {}
@@ -190,6 +203,24 @@ void bufferRecv::set_transfer_time_seconds(const std::string& source_label, cons
     transfer_time_seconds.labels({source_label}).set(elapsed);
 }
 
+int bufferRecv::acquire_slot(const std::string& client_ip, int port) {
+    std::lock_guard<mutex> lock(slot_lock);
+    for (size_t k = 0; k < slot_in_use.size(); k++) {
+        if (!slot_in_use[k]) {
+            slot_in_use[k] = true;
+            INFO("slot {:d} <- {:s}:{:d}", k, client_ip, port);
+            return (int)k;
+        }
+    }
+    return -1;
+}
+
+void bufferRecv::release_slot(size_t slot, const std::string& client_ip, int port) {
+    std::lock_guard<mutex> lock(slot_lock);
+    slot_in_use[slot] = false;
+    INFO("slot {:d} released by {:s}:{:d}", slot, client_ip, port);
+}
+
 void bufferRecv::internal_accept_connection(evutil_socket_t listener, short event, void* arg) {
 
     // Unused parameters required by libevent, suppress warnings.
@@ -229,6 +260,33 @@ void bufferRecv::internal_accept_connection(evutil_socket_t listener, short even
 
     INFO("New connection from client: {:s}:{:d}", ip_str, port);
 
+    size_t buf_index = 0;
+    if (use_slots) {
+        // Without keepalive, a sender that vanishes without closing its connection (a host
+        // crash or a cut link) would hold its slot for good, since this side never writes.
+        int keepalive = 1;
+        int keepidle = connection_timeout;
+        int keepintvl = 5;
+        int keepcnt = 3;
+        if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &keepalive, sizeof(keepalive)) < 0
+            || setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &keepidle, sizeof(keepidle)) < 0
+            || setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &keepintvl, sizeof(keepintvl)) < 0
+            || setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &keepcnt, sizeof(keepcnt)) < 0) {
+            ERROR("Could not set TCP keepalive on the connection from {:s}:{:d}", ip_str, port);
+            close(fd);
+            return;
+        }
+
+        const int slot = acquire_slot(ip_str, port);
+        if (slot < 0) {
+            ERROR("Refusing connection from {:s}:{:d}: all {:d} slots are in use", ip_str, port,
+                  out_bufs.size());
+            close(fd);
+            return;
+        }
+        buf_index = (size_t)slot;
+    }
+
     // New connection instance
     // Resolve per-connection upstream REST port (override by client IP if configured)
     uint16_t conn_upstream_rest_port = default_upstream_rest_port;
@@ -240,9 +298,9 @@ void bufferRecv::internal_accept_connection(evutil_socket_t listener, short even
     }
 
     connInstance* instance =
-        new connInstance(accept_args->unique_name, accept_args->buf, accept_args->buffer_recv,
-                         ip_str, port, read_timeout, use_config_tracker, use_frame_desc,
-                         allow_short_frames, conn_upstream_rest_port);
+        new connInstance(accept_args->unique_name, out_bufs[buf_index], buf_index,
+                         accept_args->buffer_recv, ip_str, port, read_timeout, use_config_tracker,
+                         use_frame_desc, allow_short_frames, conn_upstream_rest_port);
 
     // Setup logging for the instance object.
     instance->set_log_prefix(accept_args->unique_name + "/instance");
@@ -343,7 +401,6 @@ void bufferRecv::main_thread() {
 
     struct acceptArgs args;
     args.base = base;
-    args.buf = buf;
     args.buffer_recv = this;
     args.unique_name = unique_name;
     args.log_level = config.get_default<std::string>(
@@ -419,17 +476,19 @@ void bufferRecv::main_thread() {
     close(listener);
 }
 
-int bufferRecv::get_next_frame() {
+int bufferRecv::get_next_frame(size_t buf_index) {
     std::lock_guard<std::mutex> lock(next_frame_lock);
+    Buffer* buf = out_bufs[buf_index];
+    int& frame_id = current_frame_id[buf_index];
 
     // If the frame is full for some reason (items not being consumed fast enough)
     // Then return -1;
-    if (drop_frames && buf->is_frame_empty(current_frame_id) == 0) {
+    if (drop_frames && buf->is_frame_empty(frame_id) == 0) {
         return -1;
     }
 
-    int last_frame_id = current_frame_id;
-    current_frame_id = (current_frame_id + 1) % buf->num_frames;
+    int last_frame_id = frame_id;
+    frame_id = (frame_id + 1) % buf->num_frames;
 
     return last_frame_id;
 }
@@ -444,14 +503,15 @@ void bufferRecv::add_graph_details(kotekan::PipelineGraph& graph) const {
     graph.add_edge(source_id, get_unique_name());
 }
 
-connInstance::connInstance(const std::string& producer_name, Buffer* buf, bufferRecv* buffer_recv,
-                           const std::string& client_ip, int port, struct timeval read_timeout,
-                           bool use_config_tracker, bool use_frame_desc, bool allow_short_frames,
+connInstance::connInstance(const std::string& producer_name, Buffer* buf, size_t buf_index,
+                           bufferRecv* buffer_recv, const std::string& client_ip, int port,
+                           struct timeval read_timeout, bool use_config_tracker,
+                           bool use_frame_desc, bool allow_short_frames,
                            uint16_t upstream_rest_port) :
-    producer_name(producer_name), buf(buf), buffer_recv(buffer_recv), client_ip(client_ip),
-    port(port), read_timeout(read_timeout), use_config_tracker(use_config_tracker),
-    use_frame_desc(use_frame_desc), allow_short_frames(allow_short_frames),
-    upstream_rest_port(upstream_rest_port) {
+    producer_name(producer_name), buf(buf), buf_index(buf_index), buffer_recv(buffer_recv),
+    client_ip(client_ip), port(port), read_timeout(read_timeout),
+    use_config_tracker(use_config_tracker), use_frame_desc(use_frame_desc),
+    allow_short_frames(allow_short_frames), upstream_rest_port(upstream_rest_port) {
 
     frame_space = buffer_malloc(buf->aligned_frame_size, buf->numa_node, buf->use_hugepages,
                                 buf->mlock_frames, false);
@@ -477,6 +537,8 @@ connInstance::~connInstance() {
     event_free(event_read);
     buffer_free(frame_space, buf->aligned_frame_size, buf->use_hugepages);
     free(metadata_space);
+    if (buffer_recv->use_slots)
+        buffer_recv->release_slot(buf_index, client_ip, port);
 }
 
 void connInstance::increment_ref_count() {
@@ -701,7 +763,7 @@ void connInstance::internal_read_callback() {
         if (state == connState::finished) {
             // Get empty frame if one exists.
             DEBUG2("Finished state");
-            int frame_id = buffer_recv->get_next_frame();
+            int frame_id = buffer_recv->get_next_frame(buf_index);
             if (frame_id == -1) {
                 DEBUG("No free buffer frames, dropping data from {:s}", client_ip);
 

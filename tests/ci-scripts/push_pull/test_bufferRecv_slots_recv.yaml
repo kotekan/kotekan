@@ -1,0 +1,50 @@
+# bufferRecv slots test: receiver. One listen port with three slot buffers;
+# each sender that connects is given the lowest free slot.
+
+type: config
+log_level: info
+
+cpu_affinity: [1, 2]
+
+telescope:
+    num_polarizations: 2
+    num_dishes: 2
+
+buffer_depth: 4
+
+main_pool:
+    kotekan_metadata_pool: chordMetadata
+    num_metadata_objects: 6 * buffer_depth
+
+slot_buffer_0:
+    kotekan_buffer: standard
+    num_frames: buffer_depth
+    frame_size: 2048
+    metadata_pool: main_pool
+slot_buffer_1:
+    kotekan_buffer: standard
+    num_frames: buffer_depth
+    frame_size: 2048
+    metadata_pool: main_pool
+slot_buffer_2:
+    kotekan_buffer: standard
+    num_frames: buffer_depth
+    frame_size: 2048
+    metadata_pool: main_pool
+
+recv:
+    kotekan_stage: bufferRecv
+    bufs: [slot_buffer_0, slot_buffer_1, slot_buffer_2]
+    listen_port: 19361
+    num_threads: 2
+    instance_log_level: debug
+
+drop_0:
+    kotekan_stage: dropAllFrames
+    in_buf: slot_buffer_0
+drop_1:
+    kotekan_stage: dropAllFrames
+    in_buf: slot_buffer_1
+drop_2:
+    kotekan_stage: dropAllFrames
+    in_buf: slot_buffer_2
