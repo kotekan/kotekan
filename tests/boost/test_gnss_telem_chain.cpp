@@ -134,3 +134,16 @@ BOOST_AUTO_TEST_CASE(inst_from_hostname) {
     BOOST_CHECK_EQUAL(c.inst(), host + ".1");
     BOOST_CHECK_EQUAL(get_hostname().compare(0, host.size(), host), 0);
 }
+
+BOOST_AUTO_TEST_CASE(inst_from_parent_scope) {
+    json cfg;
+    cfg["log_level"] = "warn";
+    cfg["pack"] = {{"inst", "cx19.0"}};
+    cfg["pack"]["row"] = {{"chain", "gps_l1"},       {"channel_ids", {6033}},     {"fft_len", FFT},
+                          {"hops_per_record", HOPS}, {"max_prn", N_PRN},          {"n_chan", 1},
+                          {"n_prn", N_PRN},          {"records_per_frame", N_REC}};
+    Config config;
+    config.update_config(cfg);
+    gnss::TelemChain c(config, "/pack/row", "/pack/row");
+    BOOST_CHECK_EQUAL(c.inst(), "cx19.0");
+}

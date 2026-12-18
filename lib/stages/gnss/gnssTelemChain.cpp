@@ -16,10 +16,10 @@ TelemChain::TelemChain(Config& config, const std::string& cfg_path, const std::s
     set_log_level(config.get<std::string>(cfg_path, "log_level"));
     set_log_prefix(name);
     _chain = config.get<std::string>(cfg_path, "chain");
-    _inst =
-        config.exists(cfg_path, "inst")
-            ? config.get<std::string>(cfg_path, "inst")
-            : get_short_hostname() + "." + std::to_string(config.get<int>(cfg_path, "inst_gpu"));
+    // get_default, not exists: inst is usually set on a parent scope of the row.
+    _inst = config.get_default<std::string>(cfg_path, "inst", "");
+    if (_inst.empty())
+        _inst = get_short_hostname() + "." + std::to_string(config.get<int>(cfg_path, "inst_gpu"));
     _n_prn = config.get<int>(cfg_path, "n_prn");
     _n_elem = config.get_default<int>(cfg_path, "n_elements", 0);
     _max_prn = config.get<int>(cfg_path, "max_prn");
