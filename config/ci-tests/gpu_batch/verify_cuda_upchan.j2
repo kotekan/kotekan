@@ -155,16 +155,21 @@ gen_voltage:
     frequency_channels: [{% for f in range(48) %}{{ f }}{{ ", " if not loop.last }}{% endfor %}]
     voltage: host_voltage_buffer
 
-# Gain 2.6, not the 1 every production config uses. The kernel's window is normalized so a
-# CW tone passes with unit gain, which leaves noise-like input under-loaded by ~sqrt(U): with
-# gain 1 the int4 output here uses only 9 of its 15 levels, 39% of components are exactly
-# zero, and the +-7 clamp is never reached -- so most of the comparison would be zeros
-# matching zeros, and the saturation path would go untested. Gain 2.6 gives sigma ~ 2.5 LSB,
-# 16% zeros, all 15 levels and ~0.9% of components clamping.
+# The kernel's window is normalized so a CW tone passes with unit gain, which leaves
+# noise-like input under-loaded by ~sqrt(U): with gain 1 the int4 output here uses only 9 of
+# its 15 levels, 39% of components are exactly zero, and the +-7 clamp is never reached -- so
+# most of the comparison would be zeros matching zeros, and the saturation path would go
+# untested. The gain is 2.2 times the U = 16 row of config/fengine/include/upchan_noise_gain.j2,
+# so that the check also covers a gain that differs between fine channels. The random input
+# here has no F-engine droop, so the output sigma follows the gain: 2.1 LSB at the coarse
+# centre, 3.0 LSB at the edges. Overall 16% of components are zero, all 15 levels are used
+# and 0.9% of components clamp.
+{% set upchan_noise_gain = [1.4056, 1.3209, 1.2101, 1.1180, 1.0567, 1.0221, 1.0058, 1.0000,
+                            1.0000, 1.0058, 1.0221, 1.0567, 1.1180, 1.2101, 1.3209, 1.4056] %}
 set_upchan_gain:
     kotekan_stage: setUpchanGain
     upchan_factor: {{ upchan_factor }}
-    upchan_gain: [{% for u in range(upchan_factor) %}2.6{{ ", " if not loop.last }}{% endfor %}]
+    upchan_gain: [{% for g in upchan_noise_gain %}{{ (2.2 * g) | round(4) }}{{ ", " if not loop.last }}{% endfor %}]
     upchan_gain_buffer: host_upchan_gain_buffer
     metadata_source: host_voltage_buffer
 
