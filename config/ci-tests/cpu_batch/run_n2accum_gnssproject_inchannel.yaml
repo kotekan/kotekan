@@ -3,8 +3,9 @@
 # and lane_protect: the board publishes transfers (xfer 1) for freq_ids 6 and 7, and the stage
 # measures them again in their own channel from the block less the noise model. The threshold is
 # 0 so every transfer is replaced and the basis rebuilt; lane_protect parses and holds no sources,
-# as nothing posts set_lanes here. Smoke test: it runs to the writer's exit; the arithmetic is
-# covered by tests/boost/test_gnss_lane_inchannel.cpp.
+# as nothing posts set_lanes here. The stage also masks the stations /bad_inputs flags (input 3).
+# Smoke test: it runs to the writer's exit; the arithmetic is covered by
+# tests/boost/test_gnss_lane_inchannel.cpp and the mask by tests/boost/test_gnss_n2project_mask.cpp.
 type: config
 log_level: INFO
 buffer_depth: 4
@@ -334,6 +335,8 @@ gnss_n2_project:
         in_buf: fake_correlation_buffer
         out_buf: gnss_n2_proj_buffer
         mode: live
+        updatable_config:
+            bad_inputs: /bad_inputs
         # The known directions from the board (GnssProjBoardTestPub below publishes them).
         source: lanes
         basis_buf: gnss_proj_basis_buf
