@@ -70,6 +70,7 @@
  * @conf chain             String. Chain tag carried on every frame ("gps_l5", "gal_e5a", ...).
  *                           Shorter than gnss::TELEM_NAME.
  * @conf inst              String. Instance tag ("<node>.<gpu>"), shorter than gnss::TELEM_NAME.
+ * @conf inst_gpu          Int. Without @c inst, the tag is "<short hostname>.<inst_gpu>".
  *                           With @c chain it identifies the sender, so it must be unique within
  *                           a chain.
  * @conf n_prn             Int. PRN slots in the source record frame.

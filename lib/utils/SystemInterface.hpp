@@ -23,4 +23,11 @@ const std::string get_username();
  **/
 const std::string get_hostname();
 
+/**
+ * @brief Get the hostname up to its first dot.
+ *
+ * @returns Short host name as a string.
+ **/
+const std::string get_short_hostname();
+
 #endif // SYSTEM_INTERFACE_HPP

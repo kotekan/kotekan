@@ -3,6 +3,7 @@
 #include "Config.hpp"              // for Config
 #include "NDArray.hpp"             // for GenericNDArray, Config
 #include "StageFactory.hpp"        // for REGISTER_KOTEKAN_STAGE
+#include "SystemInterface.hpp"     // for get_hostname, get_short_hostname
 #include "buffer.hpp"              // for Buffer
 #include "bufferContainer.hpp"     // for bufferContainer
 #include "errors.h"                // for ReturnCode, exit_kotekan
@@ -27,7 +28,7 @@
 #include <stdlib.h>   // for exit
 #include <string.h>   // for strerror
 #include <string>     // for string, stoull
-#include <unistd.h>   // for write, close, gethostname, ssize_t
+#include <unistd.h>   // for write, close, ssize_t
 
 
 using kotekan::bufferContainer;
@@ -49,6 +50,7 @@ rawFileWrite::rawFileWrite(Config& config, const std::string& unique_name,
     _file_ext = config.get<std::string>(unique_name, "file_ext");
     _num_frames_per_file = config.get_default<uint32_t>(unique_name, "num_frames_per_file", 1);
     _prefix_hostname = config.get_default<bool>(unique_name, "prefix_hostname", true);
+    _short_hostname = config.get_default<bool>(unique_name, "short_hostname", false);
     _exit_after_n_files = config.get_default<uint32_t>(unique_name, "exit_after_n_files", 0);
     _continue_numbering = config.get_default<bool>(unique_name, "continue_numbering", false);
     // Opt-in escape from the NDArray refusal below. The refusal exists because the frame
@@ -77,8 +79,7 @@ void rawFileWrite::main_thread() {
     uint32_t frame_id = 0;
     uint32_t frame_ctr = 0;
     uint8_t* frame = nullptr;
-    char hostname[64];
-    gethostname(hostname, 64);
+    const std::string hostname = _short_hostname ? get_short_hostname() : get_hostname();
     bool isFileOpen = false;
 
     const int full_path_len = 200;
@@ -149,8 +150,8 @@ void rawFileWrite::main_thread() {
                             _base_dir);
 
             if (_prefix_hostname) {
-                snprintf(full_path, full_path_len, "%s/%s_%s_%07u.%s", _base_dir.c_str(), hostname,
-                         _file_name.c_str(), file_num, _file_ext.c_str());
+                snprintf(full_path, full_path_len, "%s/%s_%s_%07u.%s", _base_dir.c_str(),
+                         hostname.c_str(), _file_name.c_str(), file_num, _file_ext.c_str());
             } else {
                 snprintf(full_path, full_path_len, "%s/%s_%07u.%s", _base_dir.c_str(),
                          _file_name.c_str(), file_num, _file_ext.c_str());

@@ -2,6 +2,7 @@
 
 #include "N2Util.hpp"            // for frameID
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
+#include "SystemInterface.hpp"   // for get_short_hostname
 #include "Telescope.hpp"         // for Telescope
 #include "chordMetadata.hpp"     // for chordMetadata
 #include "configUpdater.hpp"     // for configUpdater
@@ -276,7 +277,8 @@ GnssN2Project::GnssN2Project(Config& config, const std::string& unique_name,
         report_buf = get_buffer("lane_report_buf");
         report_buf->register_producer(unique_name);
         lane_report_period_s = config.get_default<double>(unique_name, "lane_report_period_s", 1.0);
-        plan_node = config.get<std::string>(unique_name, "lane_plan_node");
+        plan_node =
+            config.get_default<std::string>(unique_name, "lane_plan_node", get_short_hostname());
         plan_gpu = config.get<int>(unique_name, "lane_plan_gpu");
         if (!(lane_report_period_s > 0.0))
             FATAL_ERROR("GnssN2Project: lane_report_period_s {:f} must be > 0",

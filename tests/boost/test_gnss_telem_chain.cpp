@@ -1,6 +1,7 @@
 #define BOOST_TEST_MODULE "test_gnss_telem_chain"
 
 #include "Config.hpp"                // for Config
+#include "SystemInterface.hpp"       // for get_hostname, get_short_hostname
 #include "gnssRecord.hpp"            // for frame_floats, record_stride, REC_P_ENERGY, REC_PRN
 #include "gnssTelem.hpp"             // for TelemHeader, telem_frame_bytes, telem_row_offset
 #include "gnssTelemChain.hpp"        // for TelemChain
@@ -116,4 +117,20 @@ BOOST_AUTO_TEST_CASE(windows) {
     BOOST_CHECK(c.window_changes(9 * WIN));
     BOOST_CHECK(c.window_changes(2 * WIN + REC));
     BOOST_CHECK(c.window_changes(0));
+}
+
+BOOST_AUTO_TEST_CASE(inst_from_hostname) {
+    json cfg;
+    cfg["log_level"] = "warn";
+    cfg["telem"] = {{"chain", "gps_l1"}, {"inst_gpu", 1},           {"channel_ids", {6033}},
+                    {"fft_len", FFT},    {"hops_per_record", HOPS}, {"max_prn", N_PRN},
+                    {"n_chan", 1},       {"n_prn", N_PRN},          {"records_per_frame", N_REC}};
+    Config config;
+    config.update_config(cfg);
+    gnss::TelemChain c(config, "/telem", "/telem");
+    const std::string host = get_short_hostname();
+    BOOST_CHECK(!host.empty());
+    BOOST_CHECK_EQUAL(host.find('.'), std::string::npos);
+    BOOST_CHECK_EQUAL(c.inst(), host + ".1");
+    BOOST_CHECK_EQUAL(get_hostname().compare(0, host.size(), host), 0);
 }
