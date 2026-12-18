@@ -73,6 +73,10 @@ static_assert(sizeof(bufferFrameHeader) == 12, "bufferFrameHeader should be 12 b
  *                         to empty frames exceeds this value.  A value of 1.0 means only drop
  *                         frames if the connection is down, otherwise generate back-pressure
  *                         This setting has no effect if drop_frames is false
+ * @conf max_pacing_rate_mbps  Float, default 0 (off). Cap the send rate, in Mbit/s, with the
+ *                         SO_MAX_PACING_RATE socket option, so that a frame leaves spread over
+ *                         time instead of in one burst at line rate.
+ *                         The rate must be less than 34,359 Mbit/s.
  *
  * @par Metrics
  * @metric kotekan_buffer_send_dropped_frame_count
@@ -120,6 +124,9 @@ private:
 
     /// Threshold to drop frames
     float drop_threshold;
+
+    /// SO_MAX_PACING_RATE in bytes/s, or 0 to leave the socket unpaced
+    uint32_t max_pacing_rate;
 
     /// Flag to indicate if config tracker header data should be sent
     bool use_config_tracker;
