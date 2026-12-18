@@ -44,6 +44,9 @@
  * @conf band_freq_ids Int list, optional. The feed's band over every comb: each frame names its
  *                     channels (GnssChanMetadata::freq_ids), which must be in it.
  * @conf max_chan      Int, with band_freq_ids: n_channels, the most channels one comb has.
+ * @conf mirror_freq_ids Int, with band_freq_ids, optional. Rename each channel f as
+ *                     mirror_freq_ids - f on the way out (16384 for a second-Nyquist-zone band,
+ *                     whose search names the physical channel). Default 0, names unchanged.
  *
  * Both buffers carry GnssChanMetadata; each frame's sample_seq and channel names are copied to
  * its output.
@@ -62,6 +65,7 @@ private:
     int _n_hops;
     bool _conjugate;
     std::vector<int> _band; ///< band_freq_ids, sorted; empty without
+    int _mirror = 0;        ///< mirror_freq_ids, or 0
 };
 
 #endif // GNSS_CHORD_DEQUANTIZE_HPP

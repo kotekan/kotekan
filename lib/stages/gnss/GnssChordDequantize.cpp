@@ -36,6 +36,10 @@ GnssChordDequantize::GnssChordDequantize(Config& config, const std::string& uniq
         if (config.get<int>(unique_name, "max_chan") != _n_chan)
             FATAL_ERROR("GnssChordDequantize[{:s}]: max_chan must be n_channels ({:d})",
                         unique_name, _n_chan);
+        _mirror = config.get_default<int>(unique_name, "mirror_freq_ids", 0);
+        if (_mirror < 0)
+            FATAL_ERROR("GnssChordDequantize[{:s}]: mirror_freq_ids {:d} must be >= 0", unique_name,
+                        _mirror);
     }
     // Only the single-element decode exists; refuse a config asking for another.
     if (config.get_default<int>(unique_name, "n_elements", 1) != 1
@@ -101,6 +105,10 @@ void GnssChordDequantize::main_thread() {
         GnssChanMetadata* out_md = get_gnss_chan_metadata(out_buf, out_id);
         out_md->sample_seq = in_md->sample_seq;
         out_md->freq_ids = in_md->freq_ids;
+        if (_mirror > 0)
+            for (int& f : out_md->freq_ids)
+                if (f >= 0)
+                    f = _mirror - f;
 
         in_buf->mark_frame_empty(unique_name, in_id++);
         out_buf->mark_frame_full(unique_name, out_id++);
