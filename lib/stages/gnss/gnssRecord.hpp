@@ -247,7 +247,7 @@ constexpr int CMB_COH_FRAC = 21;   ///< coherence fraction |sum A|/sum|A| of the
 /// code phase), the commanded NCO increments, the covering-channel count and the replica
 /// energies are element-independent: one replica is correlated against every antenna, so the
 /// E, P, L and P_HEAD energies are shared and stay in the header. On path B
-/// (GnssN2RecordAssemble) the N^2 correlator's antenna x replica tiles fill the element blocks,
+/// (gnss_gpu::assemble_epl) the N^2 correlator's antenna x replica tiles fill the element blocks,
 /// and the header energies are cudaGnssInject's replica energies, not the quantised
 /// replica x replica tiles.
 ///

@@ -41,7 +41,7 @@ int assemble_epl(const CtlView& ctl, const TilesView& tiles, uint8_t* out, size_
 
     // One output record per sub-integration: with sub_integration_ntime = hops_per_record
     // the N^2 emits n_rec visibilities per frame, one per record the injector synthesised
-    // (see GnssN2RecordAssemble).
+    // (gnssEplAssemble.hpp, Cadence).
     ohdr->n_rec = n_rec;
     ohdr->n_prn = n_prn;
     ohdr->n_chan = n_chan;
@@ -126,7 +126,7 @@ int assemble_epl(const CtlView& ctl, const TilesView& tiles, uint8_t* out, size_
                         const int mix_k = (ihi - na16) * nlive16 + jhi;
                         const int32_t* tv = slice + (size_t)mix_k * 512 + 32 * ilo + 2 * jlo;
                         // The replica is conjugated in the pack, so V needs no conjugate
-                        // here (see GnssN2RecordAssemble), except on a second-zone channel
+                        // here (gnssEplAssemble.hpp, Orientation), except on a second-zone channel
                         // (conj_mask): its replica is packed as is and the tile is the
                         // conjugate of the tracker's sum (launch_pack44's conj_flip).
                         const size_t oi = ((orow * n_chan + c) * (size_t)n_live + e) * 2;

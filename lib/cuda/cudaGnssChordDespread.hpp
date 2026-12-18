@@ -16,7 +16,7 @@
  *
  * Replica energy is element-independent and goes in the per-PRN record header; correlations
  * are per antenna and go in the element blocks (gnssRecord.hpp). Path B's assembler
- * (GnssN2RecordAssemble) fills the same layout from the N^2 tiles.
+ * (gnss_gpu::assemble_epl) fills the same layout from the N^2 tiles.
  */
 
 #ifndef CUDA_GNSS_CHORD_DESPREAD_HPP
@@ -139,7 +139,7 @@ cudaError_t launch_correlate_nm(const unsigned char* data, const float* chan_sca
  * uncovered channels and the gated head region get 0x88 (0+0j). Values clamp to [-7,7]: -8
  * corrupts the N^2 (n2k's negate_4bit).
  * The scale is 7/(3*rms) per (lane, channel), rms = sqrt(energy row / n_hops), the P_HEAD lane
- * taking the P lane's (row 1). The path-B consumer (GnssN2RecordAssemble) recomputes the scale
+ * taking the P lane's (row 1). The path-B consumer (gnss_gpu::assemble_epl) recomputes the scale
  * from the energy rows over hops_per_record, row 1 for P_HEAD, and divides it out, so every lane
  * comes back exact (the head too, as the tracker's sum over its hops).
  *

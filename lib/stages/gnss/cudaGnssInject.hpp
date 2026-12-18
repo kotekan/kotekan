@@ -55,8 +55,8 @@
  * order (E/P/L/P_HEAD with four lanes per slot, P/P_HEAD with two), fixed per slot as
  * satellites rise and set; slots without a seed are written as 0x88, so their tiles read
  * exactly 0. Requires lanes_per_slot*n_prn <= num_synth. The pack quantizes each lane and channel
- * with its own scale (see launch_pack44), which the consumer, GnssN2RecordAssemble, undoes using
- * the replica energies in the control block.
+ * with its own scale (see launch_pack44), which the record assembler (gnss_gpu::assemble_epl)
+ * undoes using the replica energies in the control block.
  *
  * The voltage ring is consumed for its time reference only (the frame's absolute hop); no
  * voltage bytes are read. That makes the injector a flow-control participant of the ring, which
@@ -68,7 +68,7 @@
  * @conf  num_synth            Int. Lanes this chain writes (lanes_per_slot per PRN slot).
  * @conf  lanes_per_slot       Int, default 4. Synth lanes per PRN slot: 4 packs E, P, L and
  *                             P_HEAD; 2 packs P and P_HEAD and carries the kernel's per-channel
- *                             rotation in PrnCtl::rot, from which GnssN2RecordAssemble forms the
+ *                             rotation in PrnCtl::rot, from which the record assembler forms the
  *                             E and L rows. 2 needs epl_from_prompt and at most
  *                             gnss_gpu::MAX_ROT_CHAN covering channels.
  * @conf  synth_lane_base      Int. First lane of this chain in the synth array, a multiple of
@@ -180,7 +180,7 @@ private:
 
     NDArrayRingBuffer<kotekan::int4x2_swapped_withoffset_t, 4> voltage;
 
-    /// The control blocks this command publishes for GnssN2RecordAssemble, one per row: the
+    /// The control blocks this command publishes for the record assembler, one per row: the
     /// gnssGpuChain.hpp layout without corr, [FrameHdr][window_start x MAX_REC]
     /// [PrnCtl x MAX_REC x n_prn][energy x max_jobs x n_chan]. The consumer fills corr from the
     /// N^2 tiles and needs the replica energies to undo the pack's per-lane scale.

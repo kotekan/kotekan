@@ -282,10 +282,9 @@ if(FFTW_FOUND)
     endif()
 
     # The host stages of three GNSS chains replayed from synthetic control blocks and tiles,
-    # digested for determinism, liveness and mutation controls. GnssN2RecordAssemble and
-    # GnssGpuRecordAssemble build under FFTW_FOUND. Not named test_*, so run_boost_tests.sh (and
-    # with it CI) skips it: in a Test build it runs past CI's 30 s limit. Run it by hand as
-    # tests/boost/gnss_chain_replay.
+    # digested for determinism, liveness and mutation controls. GnssGpuRecordAssemble builds under
+    # FFTW_FOUND. Not named test_*, so run_boost_tests.sh (and with it CI) skips it: in a Test build
+    # it runs past CI's 30 s limit. Run it by hand as tests/boost/gnss_chain_replay.
     add_executable(gnss_chain_replay test_gnss_chain_replay.cpp)
     target_link_libraries(gnss_chain_replay PRIVATE libexternal kotekan_stages kotekan_libs
                                                     kotekan_utils kotekan_core kotekan_metadata)

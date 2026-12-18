@@ -46,14 +46,15 @@
  * its last row has written its record there, so a frame is full once every row has. Every row
  * must write the same records per frame.
  *
- * A row reads its gnssGpuChain frames from @c in_buf (GnssN2RecordAssemble's output), or, with
- * @c tiles_buf and @c ctl_buf, assembles each one itself from the tiles and the control block
- * into its own frame, as GnssN2RecordAssemble does, and releases both before its first record.
+ * A row reads its gnssGpuChain frames from @c in_buf, or, with @c tiles_buf and @c ctl_buf,
+ * assembles each one itself from the tiles and the control block into its own frame
+ * (gnssEplAssemble.hpp), and releases both before its first record.
  *
  * @conf in_buf   gnssGpuChain frames from the cudaProcess chain
- * @conf tiles_buf, ctl_buf  instead of in_buf: GnssN2RecordAssemble's inputs, with its
- *                num_elements, num_synth, lanes_per_slot and hops_per_record, and fft_len, the
- *                hop length in samples. Each tiles frame must start on its control block's seq0.
+ * @conf tiles_buf, ctl_buf  instead of in_buf: the N^2 tiles and cudaGnssInject's control
+ *                blocks, with num_elements, num_synth, lanes_per_slot and hops_per_record, and
+ *                fft_len, the hop length in samples. Each tiles frame must start on its control
+ *                block's seq0.
  * @conf gnss_row, fg_total  with tiles_buf and ctl_buf, when they are a GPU half's shared
  *                arrays: the row's gnss_rows entry (gnssGpuRows.hpp) and the tiles' channel
  *                count. The row reads its channels at fg_offset and its control block at

@@ -29,7 +29,7 @@
  * never leaves the GPU: each gather copies the tiles of its chain's comb channels into a small
  * tile buffer. The standard N^2 comes from cudaCorrelator, not from here.
  *
- * Tile list (fixed at construction; GnssN2RecordAssemble recomputes it from its own config).
+ * Tile list (fixed at construction; the record assembler recomputes it from its own config).
  * Per channel of a gather, up to three blocks in this order, each row-major. The gather's
  * synthetic tile rows are ihi in [na16 + lane_base/16, na16 + (lane_base + lanes)/16), with
  * na16 = num_elements/16.

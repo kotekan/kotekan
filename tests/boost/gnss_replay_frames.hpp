@@ -5,8 +5,8 @@
 /// @brief The synthetic sky and the frame writers for test_gnss_chain_replay.
 ///
 /// write_ctl() writes the control block as cudaGnssInject does (gnssGpuChain.hpp), and
-/// write_tiles() writes the gathered N^2 tiles as the exact inverse of GnssN2RecordAssemble's
-/// read, so a planted voltage comes out of the adapter as itself.
+/// write_tiles() writes the gathered N^2 tiles as the exact inverse of gnss_gpu::assemble_epl's
+/// read, so a planted voltage comes out of the assembler as itself.
 
 #include "gnssElemSteer.hpp"
 #include "gnssGpuChain.hpp"
@@ -23,7 +23,8 @@
 
 namespace gnss_replay {
 
-/// One chain: its numbers and its four stage blocks (adapter, assembler, combiner, telemetry).
+/// One chain: its numbers and its config blocks: the adapter (the N^2 tiles and control blocks the
+/// assembler reads), assembler, combiner and telemetry.
 struct ChainSpec {
     std::string pre; ///< e.g. "gnss0_syn_a"; the stages are "/" + pre + "_n2assemble" etc.
     int idx = 0;     ///< position in the chain list, by which the scenario names chains
@@ -95,10 +96,7 @@ struct Scenario {
     /// true: every chain's assembler, combiner and telemetry pack run as rows of one host stage
     /// each (a `chains:` block), instead of as one stage per chain.
     bool rows = false;
-    /// true: every chain's assembler reads the tiles and the control block itself (tiles_buf and
-    /// ctl_buf), without GnssN2RecordAssemble, and its epl digests are read from its own frame.
-    bool fold = false;
-    /// true, with fold: the chains are rows of one GPU half (gnssGpuRows.hpp). Each tiles and
+    /// true: the chains are rows of one GPU half (gnssGpuRows.hpp). Each tiles and
     /// control-block frame holds every chain's, the tiles on one channel axis in chain order,
     /// and each assembler reads its row of its own buffers' frames, one chain after another as
     /// without it.
@@ -320,13 +318,13 @@ inline void write_ctl(uint8_t* f, size_t bytes, const ChainSpec& s, const Sky& s
     hdr->n_jobs = n_spec * ROWS_PLAIN;
 }
 
-/// Mixed tiles per channel in the gather (GnssN2RecordAssemble's _n_tile).
+/// Mixed tiles per channel in the gather (gnss_gpu::EplShape::n_tile).
 inline int n_tile(const ChainSpec& s) {
     return ((s.num_elements + s.num_synth) / 16 - s.num_elements / 16) * ((s.n_live + 15) / 16);
 }
 
 /// int32 index of element @p e's real part in synth lane @p lane, channel @p c, record @p r: the
-/// inverse of GnssN2RecordAssemble's tile read.
+/// inverse of gnss_gpu::assemble_epl's tile read.
 inline size_t tile_index(const ChainSpec& s, int r, int c, int lane, int e) {
     const int gi = s.num_elements + lane, ihi = gi >> 4, ilo = gi & 15;
     const int mix_k = (ihi - s.num_elements / 16) * ((s.n_live + 15) / 16) + (e >> 4);

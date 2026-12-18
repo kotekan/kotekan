@@ -6,7 +6,7 @@
 
 /**
  * Frame layout of the GNSS GPU chain: cudaGnssInject writes the control block (this layout
- * without corr), GnssN2RecordAssemble the full frame, and GnssGpuRecordAssemble reads it.
+ * without corr), and GnssGpuRecordAssemble fills in corr from the N^2 tiles and reads it.
  *
  * One frame carries everything the host assembler needs to build tracker records, the
  * per-record control decisions and the per-channel correlations, so the assembler keeps no
@@ -53,7 +53,7 @@ struct FrameHdr {
     /// Synth lanes the pack wrote per PRN slot: LANES_FULL (E, P, L, P_HEAD) or LANES_PROMPT
     /// (P, P_HEAD; the E and L rows are the prompt rotated by PrnCtl::rot, which the
     /// assembler applies). A frame from before this field carries 0; lanes_per_slot_of reads
-    /// that as LANES_FULL. The epl frame GnssN2RecordAssemble emits always has ROWS_PLAIN rows
+    /// that as LANES_FULL. The epl frame gnss_gpu::assemble_epl writes always has ROWS_PLAIN rows
     /// per PRN whatever the lane count, so nothing downstream of it reads this.
     int32_t lanes_per_slot;
     /// 0, or in a GPU half's shared control array the row tag of the block's writer
@@ -143,7 +143,7 @@ struct PrnCtl {
     /// applied (Doppler and trim included) and ds the E/L spacing (GnssCudaDespread's
     /// epl_from_prompt path; cudaGnssInject copies what the despread handed the kernel). With
     /// the replica conjugated in the pack, the record rows are corr_E = corr_P e^{-i rot} and
-    /// corr_L = corr_P e^{+i rot}, which GnssN2RecordAssemble forms under LANES_PROMPT. All
+    /// corr_L = corr_P e^{+i rot}, which gnss_gpu::assemble_epl forms under LANES_PROMPT. All
     /// zero when the chain packs LANES_FULL. Indexed by covering channel, local order.
     float rot[MAX_ROT_CHAN];
 };
@@ -183,7 +183,7 @@ constexpr size_t ctl_bytes(int n_prn, int n_chan) {
 constexpr size_t off_energy(int n_prn, int n_chan, int rows_spec, int n_elem) {
     return off_corr(n_prn) + sizeof(double) * 2 * max_jobs(n_prn, rows_spec) * n_chan * n_elem;
 }
-/// Total frame size; GnssN2RecordAssemble requires its out_buf frame_size to be at least this.
+/// Total frame size.
 constexpr size_t frame_bytes(int n_prn, int n_chan, int rows_spec, int n_elem) {
     return off_energy(n_prn, n_chan, rows_spec, n_elem)
            + sizeof(double) * max_jobs(n_prn, rows_spec) * n_chan;

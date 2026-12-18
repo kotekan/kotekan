@@ -375,7 +375,7 @@ void cudaGnssInject::enqueue_row(Row& row, const cudaPipelineState& pipestate, l
                                                   (size_t)gnss_gpu::ROWS_PLAIN * n_rec * S.n_prn
                                                       * S.n_chan * sizeof(double));
     // The quantizer scale rows per slot, [n_prn][4][n_chan]: a slot's pack scales every record
-    // of the frame by the energy of its first running record, as GnssN2RecordAssemble undoes it.
+    // of the frame by the energy of its first running record, as gnss_gpu::assemble_epl undoes it.
     auto* d_energy0 = (double*)device.get_gpu_memory(
         row.name + "_energy0", (size_t)4 * S.n_prn * S.n_chan * sizeof(double));
     auto* d_chan_map =

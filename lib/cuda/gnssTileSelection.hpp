@@ -19,7 +19,7 @@
 // [lane_base, lane_base + n_lanes). Several chains can share one correlator pass: each gather
 // holds only its own chain's rows, so its buffer has the layout a one-chain correlator with
 // num_synth = n_lanes would produce. The order is the tile list in cudaCorrelatorDual.hpp, and
-// GnssN2RecordAssemble recomputes it.
+// gnss_gpu::EplShape recomputes it.
 template<class Sel>
 std::vector<Sel> build_tile_selection(const std::vector<std::int32_t>& comb,
                                       const std::vector<std::int32_t>& chans, int num_elements,
@@ -38,7 +38,7 @@ std::vector<Sel> build_tile_selection(const std::vector<std::int32_t>& comb,
                                      + std::to_string(chans[ci])
                                      + ", which is not in gnss_local_channels");
         const std::int32_t f = (std::int32_t)(it - comb.begin());
-        // Mixed (synth row x live antenna column) first. GnssN2RecordAssemble reads the tile
+        // Mixed (synth row x live antenna column) first. gnss_gpu::assemble_epl reads the tile
         // of row ihi and list position slot at mix_k = (ihi - row_lo)*n_live_cols + slot. The
         // slot is the position in live_cols, not the column, so the gather order defines the
         // record's element axis and the consumer needs no knowledge of which columns are live.
@@ -46,9 +46,9 @@ std::vector<Sel> build_tile_selection(const std::vector<std::int32_t>& comb,
         for (int ihi = row_lo; ihi < row_hi; ihi++)
             for (size_t k = 0; k < live_cols.size(); k++)
                 sel.push_back({f, 512 * (ihi * (ihi + 1) / 2 + live_cols[k])});
-        // The tile count is one contract stated in three places: here, GnssN2RecordAssemble's
-        // _n_tile (mixed only), and config/gen_chord_gnss_config.py's n2_tiles_per_chan, which
-        // sizes the tiles buffer. A mismatch is fatal: GnssN2RecordAssemble checks the frame
+        // The tile count is one contract stated in three places: here, gnss_gpu::EplShape's
+        // n_tile() (mixed only), and config/gen_chord_gnss_config.py's n2_tiles_per_chan, which
+        // sizes the tiles buffer. A mismatch is fatal: the record assembler checks the frame
         // size at startup, and gpuDeviceInterface's size check catches this side when
         // cudaOutputData first copies the buffer out.
         //

@@ -1,7 +1,7 @@
 #define BOOST_TEST_MODULE "test_gnss_chain_replay"
 
-// Replays synthetic control blocks and tiles through the four host stages of a GNSS chain
-// (GnssN2RecordAssemble -> GnssGpuRecordAssemble -> GnssCoherentCombiner + GnssTelemPack), three
+// Replays synthetic control blocks and tiles through the three host stages of a GNSS chain
+// (GnssGpuRecordAssemble -> GnssCoherentCombiner + GnssTelemPack), three
 // chains in one process as on a node, one frame at a time, and digests everything they emit:
 // buffers, REST replies at checkpoints, the ProjBoard and the REST surface. Each run is a forked
 // child, which isolates the process singletons (ProjBoard, ChanPower, restServer, metrics) and the
@@ -15,17 +15,15 @@
 // also runs each chain's PRN swap references (Scenario::cold_ref), and the zero-amplitude
 // control run; GNSS_REPLAY_FULL=1 adds the determinism, mutation and prefill
 // controls, a run whose combiners have no out_buf and one whose combiners keep slot state across
-// a PRN swap. Every run also replays the chains as rows of three host stages (Scenario::rows), and
-// with assemblers that read the tiles and control blocks themselves (Scenario::fold), also on
-// workers (Scenario::workers), and with the combiners on workers (Scenario::cmb_workers); each must
-// give the baseline's digests. workers_stall, and with GNSS_REPLAY_FULL=1 combine_workers_stall,
-// hold one worker with the frames or records running free.
+// a PRN swap. Every run also replays the chains as rows of three host stages (Scenario::rows), also
+// on workers (Scenario::workers), and with the combiners on workers (Scenario::cmb_workers); each
+// must give the baseline's digests. workers_stall, and with GNSS_REPLAY_FULL=1
+// combine_workers_stall, hold one worker with the frames or records running free.
 
 #include "Config.hpp"                // for Config
 #include "GnssChanMetadata.hpp"      // for GnssChanMetadata, get_gnss_chan_metadata
 #include "GnssCoherentCombiner.hpp"  // for GnssCoherentCombiner
 #include "GnssGpuRecordAssemble.hpp" // for GnssGpuRecordAssemble
-#include "GnssN2RecordAssemble.hpp"  // for GnssN2RecordAssemble
 #include "GnssTelemPack.hpp"         // for GnssTelemPack
 #include "Stage.hpp"                 // for Stage
 #include "buffer.hpp"                // for Buffer
@@ -458,34 +456,28 @@ json build_config(const std::vector<ChainSpec>& cs, const Scenario& sc,
         std::swap(gpu_rows[0], gpu_rows[1]);
     for (size_t i = 0; i < cs.size(); ++i) {
         const ChainSpec& s = cs[i];
-        json ad = s.adapter, as = s.assemble, cb = s.combine, tp = s.telem;
+        const json& ad = s.adapter;
+        json as = s.assemble, cb = s.combine, tp = s.telem;
         if (sc.learn_coh_min > 0.0)
             as["elem_sum_shared_learn_coh_min"] = sc.learn_coh_min;
         if (sc.ref_frame0 > 0)
             as["elem_sum_shared_ref_frame0"] = sc.ref_frame0;
         if (sc.reseed_s > 0.0)
             as["elem_sum_shared_reseed_s"] = sc.reseed_s;
-        ad["ctl_buf"] = buf_name(s, "n2ctl_buf");
-        ad["tiles_buf"] = buf_name(s, "n2tiles_buf");
-        ad["out_buf"] = buf_name(s, "n2epl_buf");
-        if (sc.fold) {
-            as.erase("in_buf");
-            as["ctl_buf"] = buf_name(s, "n2ctl_buf");
-            as["tiles_buf"] = buf_name(s, "n2tiles_buf");
-            for (const char* k : {"num_elements", "num_synth", "lanes_per_slot", "hops_per_record"})
-                if (ad.contains(k))
-                    as[k] = ad[k];
-            as["fft_len"] = s.fft_len;
-            if (sc.gpu_rows_shared) {
-                as["ctl_buf"] = rows_buf(cs, "ctl_buf");
-                as["tiles_buf"] = rows_buf(cs, "tiles_buf");
-            }
-            if (sc.gpu_rows) {
-                as["gnss_row"] = gpu_rows[i];
-                as["fg_total"] = fg_total(cs);
-            }
-        } else {
-            as["in_buf"] = buf_name(s, "n2epl_buf");
+        as.erase("in_buf");
+        as["ctl_buf"] = buf_name(s, "n2ctl_buf");
+        as["tiles_buf"] = buf_name(s, "n2tiles_buf");
+        for (const char* k : {"num_elements", "num_synth", "lanes_per_slot", "hops_per_record"})
+            if (ad.contains(k))
+                as[k] = ad[k];
+        as["fft_len"] = s.fft_len;
+        if (sc.gpu_rows_shared) {
+            as["ctl_buf"] = rows_buf(cs, "ctl_buf");
+            as["tiles_buf"] = rows_buf(cs, "tiles_buf");
+        }
+        if (sc.gpu_rows) {
+            as["gnss_row"] = gpu_rows[i];
+            as["fg_total"] = fg_total(cs);
         }
         as["out_buf"] = buf_name(s, "n2rec_buf");
         as["cube_buf"] = buf_name(s, "cube_buf");
@@ -498,10 +490,8 @@ json build_config(const std::vector<ChainSpec>& cs, const Scenario& sc,
             cb["reset_on_prn_change"] = false;
         tp["in_buf"] = buf_name(s, "n2rec_buf");
         tp["out_buf"] = buf_name(s, "telem_buf");
-        for (json* b : {&ad, &as, &cb, &tp})
+        for (json* b : {&as, &cb, &tp})
             (*b)["cpu_affinity"] = cpus;
-        if (!sc.fold)
-            cfg[s.pre + "_n2assemble_tiles"] = ad;
         if (sc.rows) {
             rows_as[s.pre] = as;
             rows_as[s.pre]["chain"] = tp.at("chain");
@@ -853,9 +843,7 @@ void capture(ChainRun* R, int kind) {
             return;
         const int n = R->count[kind].load();
         uint64_t h = 0;
-        if (kind == EPL) {
-            take_epl(*R, f, n);
-        } else if (kind == REC) {
+        if (kind == REC) {
             const GnssChanMetadata* m = get_gnss_chan_metadata(b, id);
             if (!take_rec(*R, f, b->frame_size, m ? m->sample_seq : -1))
                 return;
@@ -871,8 +859,7 @@ void capture(ChainRun* R, int kind) {
             if (kind == TELEM)
                 check_telem(*R, b, id);
         }
-        if (kind != EPL)
-            R->hashes[kind].push_back(h);
+        R->hashes[kind].push_back(h);
         b->mark_frame_empty(name, id);
         id = (id + 1) % b->num_frames;
         R->count[kind].store(n + 1);
@@ -909,12 +896,11 @@ bool combined(ChainRun& R, int k) {
 /// (records_read).
 bool quiescent(ChainRun& R, int k) {
     const int n_rec = R.s->n_rec;
-    const bool epl = R.sc->fold || (R.buf[EPL]->is_frame_empty(0) && R.count[EPL].load() == k + 1);
     if (R.sc->rec_shared)
-        return R.ctl->is_frame_empty(0) && R.tiles->is_frame_empty(0) && epl
+        return R.ctl->is_frame_empty(0) && R.tiles->is_frame_empty(0)
                && R.buf[CUBE]->get_num_full_frames() == 0
                && R.as->records_done(R.as_row) == (uint64_t)n_rec * (k + 1);
-    return R.ctl->is_frame_empty(0) && R.tiles->is_frame_empty(0) && epl
+    return R.ctl->is_frame_empty(0) && R.tiles->is_frame_empty(0)
            && R.buf[CUBE]->get_num_full_frames() == 0 && R.count[REC].load() == n_rec * (k + 1)
            && (R.sc->telem_workers > 0 || R.count[TELEM].load() == k + 1)
            && (R.sc->cmb_workers > 0 || R.sc->telem_workers > 0 || combined(R, k))
@@ -942,7 +928,7 @@ void capture_scratch(ChainRun& R, int k) {
     R.count[CMB].store(n + 1);
 }
 
-/// With Scenario::fold: a frame released is the GPU's to overwrite, so the feeder fills each with
+/// A frame released is the GPU's to overwrite, so the feeder fills each with
 /// 0xA5 as soon as the assembler releases it, whichever comes first. An assembler that reads one
 /// after releasing it reads this instead.
 void refill_released(ChainRun& R, int k) {
@@ -962,7 +948,7 @@ void refill_released(ChainRun& R, int k) {
     }
 }
 
-/// With Scenario::fold, fails unless the released tiles and ctl frames still hold refill_released's
+/// Fails unless the released tiles and ctl frames still hold refill_released's
 /// 0xA5: in production cudaOutputData's next frame lands there.
 void check_released(const ChainRun& R, int k) {
     for (const Buffer* b : {R.ctl, R.tiles})
@@ -973,8 +959,8 @@ void check_released(const ChainRun& R, int k) {
                                            R.s->pre, b->buffer_name, j, k));
 }
 
-/// With Scenario::fold, digests the assembler's own epl frame of frame @p k.
-void capture_fold(ChainRun& R, int k) {
+/// Digests the assembler's own epl frame of frame @p k.
+void capture_epl(ChainRun& R, int k) {
     take_epl(R, R.as->epl_frame(R.as_row), k);
     R.count[EPL].store(k + 1);
 }
@@ -1590,9 +1576,6 @@ int child_main(const std::vector<ChainSpec>& cs, const Scenario& sc, const std::
     }
     for (auto& R : runs) {
         const ChainSpec& s = *R->s;
-        if (!sc.fold)
-            R->stages.emplace_back(
-                new GnssN2RecordAssemble(config, "/" + s.pre + "_n2assemble_tiles", bc));
         if (sc.rows) {
             // The host's rows are in key order.
             R->as = as_host;
@@ -1620,11 +1603,10 @@ int child_main(const std::vector<ChainSpec>& cs, const Scenario& sc, const std::
         for (auto& st : R->stages)
             st->start();
         // An assembler's own epl frame is prefilled as the buffers are.
-        if (sc.fold)
-            std::memset(R->as->epl_frame(R->as_row), sc.prefill, R->buf[EPL]->frame_size);
+        std::memset(R->as->epl_frame(R->as_row), sc.prefill, R->buf[EPL]->frame_size);
         for (int k = 0; k < N_KIND; ++k)
-            if ((k != CMB || sc.combiner_out_buf) && (k != EPL || !sc.fold)
-                && (k != TELEM || !sc.telem_shared) && (k != REC || !sc.rec_shared))
+            if ((k != CMB || sc.combiner_out_buf) && k != EPL && (k != TELEM || !sc.telem_shared)
+                && (k != REC || !sc.rec_shared))
                 R->cap[k] = std::thread(capture, R.get(), k);
     }
     std::vector<ChainRun*> rs;
@@ -1652,15 +1634,13 @@ int child_main(const std::vector<ChainSpec>& cs, const Scenario& sc, const std::
         for (auto& R : runs) {
             const ChainSpec& s = *R->s;
             if (!sc.gpu_rows_shared) {
-                if (sc.fold && k > 0)
+                if (k > 0)
                     check_released(*R, k - 1);
                 feed(runs, *R, layout, sky, sc, k, d);
-                if (sc.fold)
-                    refill_released(*R, k);
+                refill_released(*R, k);
             }
             wait_quiescent(*R, k);
-            if (sc.fold)
-                capture_fold(*R, k);
+            capture_epl(*R, k);
             if (!sc.combiner_out_buf && !combined_after)
                 capture_scratch(*R, k);
             if (!sc.rec_shared)
@@ -1681,8 +1661,7 @@ int child_main(const std::vector<ChainSpec>& cs, const Scenario& sc, const std::
                     read_side_slots(*R, port, k, d);
             }
             if (sc.refill_a5)
-                std::memset(sc.fold ? R->as->epl_frame(R->as_row) : R->buf[EPL]->frames[0], 0xA5,
-                            R->buf[EPL]->frame_size);
+                std::memset(R->as->epl_frame(R->as_row), 0xA5, R->buf[EPL]->frame_size);
         }
         // With rec_shared, the records' digests and side combiners of the frame, as above.
         if (sc.rec_shared)
@@ -1763,9 +1742,9 @@ int child_main(const std::vector<ChainSpec>& cs, const Scenario& sc, const std::
             for (const auto& p : ep.value(verb, std::vector<std::string>{}))
                 for (size_t i = 0; i < cs.size(); ++i) {
                     const std::string& pre = cs[i].pre;
-                    const std::vector<std::string> names = {
-                        "/" + pre + "_n2assemble_tiles/", assembler_name(cs[i], (int)i, sc) + "/",
-                        "/" + pre + "_n2combine/", "/" + pre + "_telem_pack/"};
+                    const std::vector<std::string> names = {assembler_name(cs[i], (int)i, sc) + "/",
+                                                            "/" + pre + "_n2combine/",
+                                                            "/" + pre + "_telem_pack/"};
                     for (const auto& n : names)
                         if (p.compare(0, n.size(), n) == 0)
                             lines.push_back(std::string(verb) + " " + p);
@@ -1779,9 +1758,8 @@ int child_main(const std::vector<ChainSpec>& cs, const Scenario& sc, const std::
         d.streams["endpoints"] = {fnv1a64(all.data(), all.size())};
     }
 
-    if (sc.fold)
-        for (auto& R : runs)
-            check_released(*R, sc.n_frames - 1);
+    for (auto& R : runs)
+        check_released(*R, sc.n_frames - 1);
 
     json out = {{"streams", d.streams},
                 {"strings", d.strings},
@@ -1894,7 +1872,7 @@ void stall_child(const std::vector<ChainSpec>& cs, Hold hold, const std::string&
     const std::vector<int> cpus = allowed_cpus();
     kotekan::restServer::instance().start("127.0.0.1", 0);
     Scenario sc = base_scenario();
-    sc.fold = sc.gpu_rows = sc.gpu_rows_shared = sc.rows = true;
+    sc.gpu_rows = sc.gpu_rows_shared = sc.rows = true;
     sc.workers = 2;
     const Sky sky = sky_for(sc);
     const json layout = gpu_rows_of(cs);
@@ -2185,7 +2163,7 @@ void rec_stall_child(const std::vector<ChainSpec>& cs, RecHold hold, const std::
     const std::vector<int> cpus = allowed_cpus();
     kotekan::restServer::instance().start("127.0.0.1", 0);
     Scenario sc = base_scenario();
-    sc.fold = sc.gpu_rows = sc.gpu_rows_shared = sc.rows = sc.rec_shared = true;
+    sc.gpu_rows = sc.gpu_rows_shared = sc.rows = sc.rec_shared = true;
     sc.workers = sc.cmb_workers = sc.telem_workers = 2;
     const Sky sky = sky_for(sc);
     const json layout = gpu_rows_of(cs);
@@ -2501,7 +2479,7 @@ bool full_run() {
     return false;
 }
 
-/// 1/s as GnssN2RecordAssemble computes it from a replica energy.
+/// 1/s as gnss_gpu::assemble_epl computes it from a replica energy.
 double adapter_inv_scale(const ChainSpec& s, double e) {
     const double rms = std::sqrt(e / (double)s.hops_per_record);
     return 1.0 / (7.0 / (3.0 * rms));
@@ -2823,7 +2801,7 @@ Scenario half_rec_node(bool rec_shared) {
     Scenario sc = base_scenario();
     const int n = (int)chains().size();
     sc.cold_ref = true;
-    sc.rows = sc.fold = sc.gpu_rows = sc.telem_shared = true;
+    sc.rows = sc.gpu_rows = sc.telem_shared = true;
     sc.workers = sc.cmb_workers = sc.telem_workers = n;
     sc.rec_shared = rec_shared;
     return sc;
@@ -2947,30 +2925,20 @@ BOOST_AUTO_TEST_CASE(rows) {
     BOOST_CHECK(base.slots == d.slots);
 }
 
-/// The assemblers reading the tiles and control blocks themselves give the baseline's digests,
-/// their epl frames included; with GNSS_REPLAY_FULL=1 also as rows of one host, and with their
-/// epl frames left stale between frames.
-BOOST_AUTO_TEST_CASE(fold) {
+/// With GNSS_REPLAY_FULL=1: the assemblers' epl frames left stale between frames give the
+/// baseline's digests.
+BOOST_AUTO_TEST_CASE(stale_epl_frames) {
+    if (!full_run())
+        return;
     const Digests& base = baseline();
     Scenario sc = base_scenario();
     sc.cold_ref = true;
-    sc.fold = true;
-    std::vector<Scenario> runs = {sc};
-    if (full_run()) {
-        runs.push_back(sc);
-        runs.back().rows = true;
-        runs.push_back(sc);
-        runs.back().refill_a5 = false;
-    }
-    for (const Scenario& x : runs) {
-        const Digests d = run_scenario(chains(), x);
-        BOOST_CHECK_MESSAGE(changed(base, d).empty(), "fold, rows " << x.rows << ", refill "
-                                                                    << x.refill_a5 << ": "
-                                                                    << join(changed(base, d)));
-        BOOST_CHECK(base.live == d.live);
-        BOOST_CHECK(base.pins == d.pins);
-        BOOST_CHECK(base.slots == d.slots);
-    }
+    sc.refill_a5 = false;
+    const Digests d = run_scenario(chains(), sc);
+    BOOST_CHECK_MESSAGE(changed(base, d).empty(), "stale epl frames: " << join(changed(base, d)));
+    BOOST_CHECK(base.live == d.live);
+    BOOST_CHECK(base.pins == d.pins);
+    BOOST_CHECK(base.slots == d.slots);
 }
 
 /// The chains as rows of one GPU half, each assembler reading its row of whole-half tiles and
@@ -2982,7 +2950,6 @@ BOOST_AUTO_TEST_CASE(gpu_rows) {
     const Digests& base = baseline();
     Scenario sc = base_scenario();
     sc.cold_ref = true;
-    sc.fold = true;
     sc.gpu_rows = true;
     std::vector<Scenario> runs = {sc};
     if (full_run()) {
@@ -3007,8 +2974,8 @@ BOOST_AUTO_TEST_CASE(gpu_rows) {
 
 /// The chains as rows of one GPU half on one host whose rows run on workers, each reading its
 /// rows' tiles and control blocks as one consumer, give the baseline's digests with one worker
-/// per row, with more rows than workers and with one worker; with GNSS_REPLAY_FULL=1 also as
-/// rows reading the adapters' epl frames. With one pair of buffers that every worker reads, as on
+/// per row, with more rows than workers and with one worker; with GNSS_REPLAY_FULL=1 also on two
+/// workers without gpu_rows. With one pair of buffers that every worker reads, as on
 /// a node, the workers process each frame concurrently, so only the epl frames can be compared,
 /// except with one worker, which runs every row of the frame in turn.
 BOOST_AUTO_TEST_CASE(workers) {
@@ -3017,7 +2984,6 @@ BOOST_AUTO_TEST_CASE(workers) {
     for (int w : {n, 2, 1}) {
         Scenario sc = base_scenario();
         sc.cold_ref = true;
-        sc.fold = true;
         sc.gpu_rows = true;
         sc.rows = true;
         sc.workers = w;
@@ -3044,7 +3010,7 @@ BOOST_AUTO_TEST_CASE(workers) {
     sc.workers = 2;
     const Digests d = run_scenario(chains(), sc);
     BOOST_CHECK_MESSAGE(changed(base, d).empty(),
-                        "unfolded, 2 workers: " << join(changed(base, d)));
+                        "2 workers, no gpu rows: " << join(changed(base, d)));
     BOOST_CHECK(base.live == d.live);
     BOOST_CHECK(base.slots == d.slots);
 }
@@ -3137,7 +3103,7 @@ BOOST_AUTO_TEST_CASE(combine_workers) {
         for (int w : {n, 2}) {
             runs.push_back(runs[0]);
             runs.back().cmb_workers = runs.back().workers = w;
-            runs.back().fold = runs.back().gpu_rows = true;
+            runs.back().gpu_rows = true;
         }
     }
     for (const Scenario& x : runs) {
@@ -3310,8 +3276,8 @@ BOOST_AUTO_TEST_CASE(half_rec_buf) {
 }
 
 /// The POSTs through the hosts by chain, and the GETs there, ?chain=<c>, give the baseline's
-/// digests, as a node with --half-rec-buf; with GNSS_REPLAY_FULL=1 also with the rows reading the
-/// adapters' epl frames, each naming its chain without a gnss_row.
+/// digests, as a node with --half-rec-buf; with GNSS_REPLAY_FULL=1 also with the rows each naming
+/// its chain without a gnss_row.
 BOOST_AUTO_TEST_CASE(by_chain) {
     const Digests& base = baseline();
     std::vector<Scenario> runs(1, half_rec_node(true));
@@ -3524,7 +3490,6 @@ BOOST_AUTO_TEST_CASE(gpu_rows_refuse_a_mismatch) {
     for (const Mutation m : {Mutation::ctl_offset_swap_AB, Mutation::fg_offset_swap_AB,
                              Mutation::row_tag_B3, Mutation::row_swap_AB}) {
         Scenario sc = base_scenario();
-        sc.fold = true;
         sc.gpu_rows = true;
         // Both rows of a swap FATAL, so they are fed one after the other: two at once can leave
         // the child's SIGTERM handler without either message.
@@ -3567,7 +3532,6 @@ BOOST_AUTO_TEST_CASE(fold_refuses_a_mismatch) {
         {Mutation::lanes_B3, "lanes per slot"}};
     for (const auto& [m, want] : cases) {
         Scenario sc = base_scenario();
-        sc.fold = true;
         sc.mut = m;
         char path[] = "/tmp/gnss_replay_XXXXXX";
         const int fd = mkstemp(path);
@@ -3792,7 +3756,7 @@ BOOST_AUTO_TEST_CASE(current_behaviour_pins) {
                                                                   << since - 2 << " (" << since
                                                                   << " since the swap)");
     }
-    // PIN_B2: in the dark_r0 frame, where the energies differ by record, GnssN2RecordAssemble
+    // PIN_B2: in the dark_r0 frame, where the energies differ by record, gnss_gpu::assemble_epl
     // dequantises each slot in the later records with the energy of its first running record, as
     // the pack scaled it: record dark_r0_join's for the slot dark before it, not record 0's job-0
     // energy (another slot's), and record 0's for slot 0, not the record's own.
