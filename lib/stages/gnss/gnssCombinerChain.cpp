@@ -31,6 +31,9 @@ static constexpr double DEEP_RATE_MAX_HZ = 25.0;
 static constexpr double ADR_MAX_GAP_S = 0.050;
 // Peak/median the rate search must reach before its rate is applied.
 static constexpr double DEEP_RATE_MIN_Q = 10.0;
+/// Windows (integration_length records) without a despread after which a PRN's moving averages
+/// are set to zero.
+static constexpr int EMA_ZERO_WINDOWS = 32;
 
 namespace {
 /// Counter @p metric of stage @p name, labelled chain=@p chain unless that is empty.
@@ -213,6 +216,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _navutc.assign(_n_prn, {});
     _navhead.assign(_n_prn, {});
     _nav_idle.assign(_n_prn, 0);
+    _ema_idle.assign(_n_prn, 0);
     _bit_export = config.get_default<bool>(cfg_path, "bit_export", false);
     _bit_export_track = config.get_default<int>(cfg_path, "bit_export_track", 0);
     _reset_on_prn_change = config.get_default<bool>(cfg_path, "reset_on_prn_change", true);
@@ -373,6 +377,7 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 _navutc[p].clear();
                 _navhead[p].clear();
                 _nav_idle[p] = 0;
+                _ema_idle[p] = 0;
                 for (int el = 0; el < _n_elements; ++el) {
                     const size_t k = (size_t)p * _n_elements + el;
                     _acc_epow_el[k] = _acc_ear[k] = _acc_eai[k] = 0.0;
@@ -595,6 +600,23 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
             _navutc[p].clear();
             _navhead[p].clear();
             _nav_idle[p] = 0;
+        }
+        // The averages of a PRN that is no longer despread decay towards zero and stall at a
+        // subnormal (acc + alpha * (0 - acc) stops changing near 2e-322, 12 minutes of records
+        // after the last despread at alpha = 1/100), and every later update of the ~780 values a
+        // slot holds then runs at the subnormal's cost. After EMA_ZERO_WINDOWS windows they are
+        // e^-32 of what they were and are set to zero, where the update is exact.
+        if (energy > 0.0) {
+            _ema_idle[p] = 0;
+        } else if (_ema_idle[p] < EMA_ZERO_WINDOWS * _integration_length
+                   && ++_ema_idle[p] == EMA_ZERO_WINDOWS * _integration_length) {
+            acc_pow[p] = acc_pow2[p] = acc_epow[p] = acc_lpow[p] = acc_ppow[p] = 0.0;
+            acc_he[p] = acc_pe[p] = acc_ar[p] = acc_ai[p] = acc_nchan[p] = 0.0;
+            for (int el = 0; el < _n_elements; ++el) {
+                const size_t k = (size_t)p * _n_elements + el;
+                _acc_epow_el[k] = _acc_ear[k] = _acc_eai[k] = 0.0;
+                _acc_eu_r[k] = _acc_eu_i[k] = _acc_euq[k] = 0.0;
+            }
         }
         if (_rec_export > 0 && energy > 0.0)
             push_recex(p, cur_hop, ar, ai, energy);

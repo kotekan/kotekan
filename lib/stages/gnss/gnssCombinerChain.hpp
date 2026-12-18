@@ -215,6 +215,9 @@ private:
     /// Per-PRN records in a row that were not despread, counted while the deep window holds
     /// records. At _integration_length the window is dropped.
     std::vector<int> _nav_idle;
+    /// Per-PRN records in a row that were not despread, up to the count at which the moving
+    /// averages are set to zero (gnssCombinerChain.cpp, EMA_ZERO_WINDOWS).
+    std::vector<int> _ema_idle;
     std::vector<std::vector<std::complex<double>>> _navbuf; ///< per-PRN per-record A, deep window
     /// Per-PRN per-record sky-phase-corrected A (record slots 24/25, gnssElemCal.hpp's
     /// leave-one-element-out derotation), parallel to _navbuf. All zero when the producer does
