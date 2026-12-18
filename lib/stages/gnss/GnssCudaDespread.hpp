@@ -158,12 +158,12 @@ public:
     /// (lib/cuda/cudaGnssPsiSynth.hpp): per PRN slot a Doppler-bucketed table of the replica
     /// on a chip grid, rebuilt when the slot's Doppler moves more than @c refresh_hz and
     /// invalidated by @ref set_prn like the Phi cache. The tables are the full PFB span (the
-    /// bank must not truncate it; build_psi_split refuses), so the cap set by
+    /// bank must not truncate it; build_psi_split_from refuses), so the cap set by
     /// @ref set_max_chips does not apply on this path. Does not touch the Phi path.
     ///
     /// The builds run on one builder thread per engine (started by the first @ref psi_ready,
     /// joined by the destructor), never on the caller's thread: a build is milliseconds of
-    /// CPU per PRN (gnss_cuda::build_psi_split), and the first seeds of a chain ask for every
+    /// CPU per PRN (gnss_cuda::build_psi_split_from), and the first seeds of a chain ask for every
     /// slot's at once. Startup therefore fills in PRN by PRN: each slot is dark (left out of
     /// the record, as a slot without a seed) until its tables are built and uploaded, one
     /// upload per record, so full coverage of a chain's 12 slots takes about 12 records at
@@ -197,8 +197,8 @@ public:
     /// Spec; @ref enqueue_psi_pack refuses a spec whose slot has no tables.
     bool psi_ready(int p, double doppler_hz, void* stream /*cudaStream_t*/);
 
-    /// Store the Psi tables as __half2 from now on (storage error ~1.8e-4 relative per sample,
-    /// cudaGnssPsiBench) and take the __half2 table kernel. Off until called; no way back.
+    /// Store the Psi tables as __half2 from now on (storage error ~1.8e-4 relative per sample)
+    /// and take the __half2 table kernel. Off until called; no way back.
     /// Independent of @ref set_phi_fp16: the Psi path never reads Phi.
     void set_psi_fp16();
 

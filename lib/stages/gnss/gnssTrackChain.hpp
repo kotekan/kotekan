@@ -72,7 +72,7 @@ namespace gnss {
  *                       80-chip Phi replica: every absolute SNR gate sees that step at a
  *                       cutover. Default false.
  * @conf psi_fp16        Bool. Under psi_synth, store the tables as fp16 (storage error
- *                       ~1.8e-4 per sample, cudaGnssPsiBench). Default true.
+ *                       ~1.8e-4 per sample). Default true.
  * @conf psi_refresh_hz  Double. Under psi_synth, rebuild a slot's table when its Doppler moves
  *                       further than this from the table's. Default 30.
  * @conf psi_sync_build  Bool. Under psi_synth, for tests only: wait for each Psi build on the

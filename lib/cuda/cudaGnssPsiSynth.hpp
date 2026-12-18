@@ -1,6 +1,6 @@
 /**
  * @file
- * @brief Prototype: code-phase-table ("Psi") replica synthesis for the CHORD waveform path.
+ * @brief Code-phase-table ("Psi") replica synthesis for the CHORD waveform path.
  *
  * The production synthesis (gnss_waveform_kernel, cudaGnssChordDespread.cu) rebuilds every
  * replica sample from the chip sequence: per (PRN, channel, hop) it walks 80-212 chips of the
@@ -24,12 +24,10 @@
  * far image (A, at off_c + wc, ~1.7 rad/sample) is a rect-chip-sampled-at-3.2 GS/s artefact that
  * the band-limited sky signal does not contain, and it is 1e-3..4e-2 of B per channel.
  *
- * Output contract, grid shape and job struct are gnss_waveform_kernel's, so the N x M
- * correlator and path B's pack consume the result unchanged. The replica is NOT the production
- * replica: it is the full-span, B-only, fractional-chip-edge model (see build_psi_table), which
- * differs from the 80-chip, two-image, sample-snapped production replica by ~1e-1 per sample
- * (span), with the correlation-level effect of ~1%. Compare at the correlation level, never per
- * sample (cudaGnssPsiBench.cpp).
+ * The job struct is gnss_waveform_kernel's. The replica is NOT that kernel's: it is the
+ * full-span, B-only, fractional-chip-edge model (see build_psi_split_from), which differs from the
+ * 80-chip, two-image, sample-snapped replica by ~1e-1 per sample (span), with the
+ * correlation-level effect of ~1%. Compare at the correlation level, never per sample.
  *
  * Tiled codes (the *_NH / *_CS descriptors, every production chain but two) are handled by the
  * Psi_plain / Psi_prev / sec[] split of PsiJob: a table over one primary period P plus the
@@ -56,7 +54,7 @@ namespace gnss_cuda {
 /// Entries of PsiJob::nav: code-period wraps a record can span (<= ~11 at CHORD).
 constexpr int PSI_NAV_N = 16;
 
-/// Per-job table geometry for @ref launch_psi_waveform. The code phase, carrier, spacing,
+/// Per-job table geometry for @ref launch_psi_pack. The code phase, carrier, spacing,
 /// chan_mask and m_head come from the matching @ref DespreadJob (the production struct, so the
 /// host builds one set of jobs for both kernels); only the tables differ.
 struct PsiJob {
@@ -71,7 +69,7 @@ struct PsiJob {
     int Ns;            ///< periods tiled into the code (code_len = Ns * P); 1 = plain
     int G;             ///< grid points per combined chip
     int n_prev;        ///< entries per channel of psi_prev, G*(n_chips-1); 0 when nullptr
-    // Fixed-point per-hop phases (launch_psi_waveform's fixed = 1), filled by
+    // Fixed-point per-hop phases (launch_psi_pack's fixed = 1), filled by
     // @ref psi_fixed_setup from the DespreadJob: the code phase in grid units (chips * G) as
     // int64 in 2^-shift units, the carrier in 2^-64 turns.
     int shift = 0;
@@ -92,75 +90,57 @@ struct PsiJob {
 };
 
 /**
- * @brief Synthesise E/P/L replicas from Psi tables: the same grid, block, output layout and
- *        energy rows as @ref launch_waveform.
+ * @brief Fused synthesis + pack: E/P/L replicas synthesised from Psi tables, written straight
+ *        into the N^2 synthetic lanes, replacing launch_waveform + launch_pack44 and the wave
+ *        buffer.
  *
- * @param jobs    [n_job] device DespreadJob (ds, cp_ref, cps, inv_cps, wc, ang0, code_len,
- *                chan_mask, m_head read; the Phi pointers, n_chips and d_first ignored)
- * @param pjobs   [n_job] device PsiJob
- * @param theta   [n_job][n_chan] float: theta_B * inv_cps / G per (job, channel), theta_B
- *                reduced to (-pi, pi] on the host (see @ref psi_theta)
- * @param p       batch geometry (fft_len, n_hops, phi_half selects __half2 tables)
- * @param rot     nullptr: three table lookups per hop (E/P/L at C-ds, C, C+ds, each with its
- *                own energy row); else [n_job][n_chan] radians and E/L are the rotated prompt
- *                with the prompt's energy, exactly as launch_waveform's ROT contract
- * @param fixed   0: per-hop code and carrier phase in fp64 as the production kernel; 1: the
- *                per-hop advances in 64-bit fixed point (PsiJob's shift, 2^-64 turns), no
- *                fp64 in the hop loop
- * @param wave    out [3*n_job][n_chan][n_hops] float2
- * @param energy  out [4*n_job][n_chan] double rows E/P/L/P_HEAD
- */
-cudaError_t launch_psi_waveform(const DespreadJob* jobs, const PsiJob* pjobs, const float* theta,
-                                int n_job, int n_chan, const DespreadParams& p, const float* rot,
-                                int fixed, float2* wave, double* energy, cudaStream_t stream);
-
-/**
- * @brief Fused synthesis + pack: @ref launch_psi_waveform's replica written straight into the
- *        N^2 synthetic lanes, replacing launch_waveform + launch_pack44 and the wave buffer.
- *
- * jobs, pjobs, theta, rot, fixed and p are @ref launch_psi_waveform's (jobs indexed by spec);
  * slot2spec, n_slot, lanes_per_slot, n_chan, chan_map, frame_chan_stride, n_lanes, lane_base,
- * lane_pitch and synth are @ref launch_pack44's. The bytes written are those launch_psi_waveform
- * followed by launch_pack44 would write, for every byte of this record's rows: lane =
- * lanes_per_slot*slot + tl for every lane in [0, n_lanes), at
- * synth[((m*frame_chan_stride + chan_map[c])*lane_pitch + lane_base + lane)]; lanes whose slot
- * is >= n_slot or whose slot2spec is -1, uncovered channels (chan_mask) and the P_HEAD lane at
- * hops >= m_head are 0x88. The quantisation is gnss_pack44_kernel's: s = 7/(3*rms), rms =
- * sqrt(E_row/n_hops) (the P_HEAD lane: the P lane's, row 1), qr = rn(s*w.x),
- * qi = rn(-s*w.y) (the conjugate), clamped to [-7,7], byte ((qr+8)<<4)|((qi+8)&0xf). Under
- * lanes_per_slot 2 lane 0 packs the prompt and lane 1 the prompt gated to hops < m_head with
- * the prompt's scale; under 4 the lanes are E, P, L, P_HEAD.
+ * lane_pitch and synth are @ref launch_pack44's: lane = lanes_per_slot*slot + tl for every lane
+ * in [0, n_lanes), at synth[((m*frame_chan_stride + chan_map[c])*lane_pitch + lane_base +
+ * lane)]; lanes whose slot is >= n_slot or whose slot2spec is -1, uncovered channels
+ * (chan_mask) and the P_HEAD lane at hops >= m_head are 0x88. The quantisation is
+ * gnss_pack44_kernel's: s = 7/(3*rms), rms = sqrt(E_row/n_hops) (the P_HEAD lane: the P
+ * lane's, row 1), qr = rn(s*w.x), qi = rn(-s*w.y) (the conjugate), clamped to [-7,7], byte
+ * ((qr+8)<<4)|((qi+8)&0xf). Under lanes_per_slot 2 lane 0 packs the prompt and lane 1 the
+ * prompt gated to hops < m_head with the prompt's scale; under 4 the lanes are E, P, L, P_HEAD.
  *
- * Grid: one block per (slot, channel) with the hop lanes of launch_psi_waveform (so the energy
- * rows are reduced in the same order and are bit-identical to that kernel's), plus sweeper
+ * Grid: one block per (slot, channel) with the hop lanes of launch_waveform, plus sweeper
  * blocks that write the lanes beyond the last slot; blocks of inactive slots only write 0x88.
  * A block without a set scale row synthesises its hops into registers (<= 4 hops per thread:
  * more is refused with cudaErrorInvalidValue), reduces the energy, broadcasts the scale
  * through shared memory and quantises; with the row set the scale is known up front and each
  * hop is quantised inside the synthesis loop. A hop's lanes_per_slot bytes go out as one 16- or
  * 32-bit store when synth, lane_base and lane_pitch are multiples of lanes_per_slot (byte stores
- * otherwise). Under lanes_per_slot 2 the 512-thread variant runs (PSI_PACK_T512, two blocks per SM;
- * the bytes and energy rows are the same), under 4 the 1024-thread one; see
- * @ref launch_psi_pack_opts. At 12 slots x 7 channels x 2048 hops on an A40: 28.7 us (lanes 2,
- * fp16 tables, fixed phases; 26.6 us for records whose scale rows are set) against 47.1 us for
- * launch_psi_waveform + launch_pack44 and 122.9 us for launch_waveform + launch_pack44
- * (fixtures/gpu_budget/psi_fused_cx52_20261021.txt).
+ * otherwise). Under lanes_per_slot 2 with fixed phases and n_hops in [1024, 2048] a 512-thread
+ * variant runs (two blocks per SM; the bytes and energy rows are the same), otherwise the
+ * 1024-thread one. At 12 slots x 7 channels x 2048 hops on an A40: 28.7 us (lanes 2, fp16
+ * tables, fixed phases; 26.6 us for records whose scale rows are set) against 122.9 us for
+ * launch_waveform + launch_pack44 (fixtures/gpu_budget/psi_fused_cx52_20261021.txt).
  *
+ * @param jobs    [n_spec] device DespreadJob (ds, cp_ref, cps, inv_cps, wc, ang0, code_len,
+ *                chan_mask, m_head read; the Phi pointers, n_chips and d_first ignored)
+ * @param pjobs   [n_spec] device PsiJob
+ * @param theta   [n_spec][n_chan] float: theta_B * inv_cps / G per (spec, channel), theta_B
+ *                reduced to (-pi, pi] on the host (see @ref psi_theta)
+ * @param rot     nullptr: three table lookups per hop (E/P/L at C-ds, C, C+ds); else
+ *                [n_spec][n_chan] radians and E/L are the rotated prompt with the prompt's
+ *                energy, exactly as launch_waveform's ROT contract
+ * @param fixed   0: per-hop code and carrier phase in fp64 as launch_waveform; 1: the per-hop
+ *                advances in 64-bit fixed point (PsiJob's shift, 2^-64 turns), no fp64 in the
+ *                hop loop
+ * @param p       batch geometry (fft_len, n_hops, phi_half selects __half2 tables)
  * @param energy_scale nullptr: the scale comes from this launch's own energy reduction. Else
  *                     in/out [n_slot][4][n_chan] double, rows E/P/L/P_HEAD per slot
  *                     (cudaGnssInject's d_energy0): a slot's set rows give its scale, as
  *                     launch_pack44's energy_scale, the head lane on row 1 (P's);
  *                     rows still NaN (unset) are scaled from this launch's own
  *                     energy and set to it (an uncovered channel's to 0).
- * @param energy       out [4*n_spec][n_chan] double rows E/P/L/P_HEAD as launch_psi_waveform
- *                     writes them (an uncovered channel's rows are 0), for every spec an
- *                     active slot maps to. rot != nullptr: E/L rows = P's (the ROT contract).
- *                     rot == nullptr with lanes_per_slot 4: exact E/L lookups with their own
- *                     energies. rot == nullptr with lanes_per_slot 2: the E/L rows are never
- *                     packed and their exact lookups would be wasted, so the E/L energy rows
- *                     are written EQUAL TO P's (this is the one departure from
- *                     launch_psi_waveform + launch_pack44, which would hold the exact E/L
- *                     energies in rows nobody reads).
+ * @param energy       out [4*n_spec][n_chan] double rows E/P/L/P_HEAD (an uncovered
+ *                     channel's rows are 0), for every spec an active slot maps to.
+ *                     rot != nullptr: E/L rows = P's (the ROT contract). rot == nullptr with
+ *                     lanes_per_slot 4: exact E/L lookups with their own energies.
+ *                     rot == nullptr with lanes_per_slot 2: the E/L rows are never packed, so
+ *                     the E/L energy rows are written EQUAL TO P's.
  * @param lanes_per_slot 2 (P, P_HEAD) or 4 (E, P, L, P_HEAD); anything else is refused
  */
 cudaError_t launch_psi_pack(const DespreadJob* jobs, const PsiJob* pjobs, const float* theta,
@@ -170,27 +150,7 @@ cudaError_t launch_psi_pack(const DespreadJob* jobs, const PsiJob* pjobs, const 
                             int lane_pitch, double* energy_scale, double* energy,
                             unsigned char* synth, cudaStream_t stream);
 
-/// Kernel variants of @ref launch_psi_pack_opts (cudaGnssPsiBench's fused bench measures them).
-/// @ref launch_psi_pack picks PSI_PACK_T512 under lanes_per_slot 2 and the 1024-thread kernel
-/// under 4, where the bench showed each winning.
-enum : int {
-    /// 512-thread blocks, two per SM, so one block's store drain overlaps another's synthesis;
-    /// the 1024-thread kernel's reduction order is emulated, so the energy rows and the bytes
-    /// are unchanged. Fixed-point phases and n_hops in [1024, 2048] only; else the 1024-thread
-    /// kernel runs.
-    PSI_PACK_T512 = 1,
-};
-
-/// @ref launch_psi_pack with explicit kernel variants (@c opts: PSI_PACK_*).
-cudaError_t launch_psi_pack_opts(const DespreadJob* jobs, const PsiJob* pjobs, const float* theta,
-                                 const float* rot, int fixed, const int* slot2spec, int n_slot,
-                                 int lanes_per_slot, int n_chan, const DespreadParams& p,
-                                 const int* chan_map, int frame_chan_stride, int n_lanes,
-                                 int lane_base, int lane_pitch, double* energy_scale,
-                                 double* energy, unsigned char* synth, int opts,
-                                 cudaStream_t stream);
-
-/// The primary period of a tiled code for @ref build_psi_split: the smallest divisor P of @c L
+/// The primary period of a tiled code for @ref build_psi_split_from: the smallest divisor P of @c L
 /// with P >= n_chips + 1 (the PFB span must not reach back more than one period) such that
 /// every period of @c code equals +-1 times the first; a period of zeros does not qualify. L
 /// itself for a plain code (every code is a sign tiling of itself), 0 when no divisor
@@ -211,48 +171,11 @@ int psi_grid_for(double inv_cps);
 /// hop. Computed in long double as GnssCudaDespread's references are.
 void psi_fixed_setup(const DespreadJob& j, PsiJob& pj, int fft_len, int n_hops);
 
-/// Host-side float2 -> __half2 conversion of @c n table entries into @c dst (n * 4 bytes).
-void psi_to_half(const float2* src, void* dst, size_t n);
-
 /// theta_B = off_c - wc reduced to (-pi, pi], radians per sample, for channel bin @c chan at
 /// carrier rate @c wc (the job's wc, rad/sample). The far image's |theta_A| is returned through
 /// @c theta_far when non-null, so a caller can refuse a chain whose far image is the near one
 /// (above fs/2) or too strong (|theta_far| * inv_cps < ~50).
 double psi_theta(int chan, int fft_len, double wc, double* theta_far = nullptr);
-
-/// One channel set's Psi tables for one PRN at one Doppler, built from the bank.
-struct PsiTable {
-    int G = 1;
-    int L = 0;       ///< combined code length (grid entries per channel = G*L)
-    int n_chips = 0; ///< chips of the PFB span (the full span: the bank must have max_chips 0)
-    double inv_cps = 0.0;
-    double wc = 0.0;            ///< carrier the filter was built at, rad/sample
-    std::vector<double> theta;  ///< [n_chan] theta_B reduced to (-pi, pi]
-    std::vector<float2> psi;    ///< [n_chan][G*L]
-    double build_seconds = 0.0; ///< wall time of the build (the amortised cost)
-};
-
-/**
- * @brief Build Psi for PRN slot @c prn_index of @c bank over @c chans at @c doppler_hz.
- *
- * PhiB comes from bank.hoprate_filter (full span: the bank must have max_chips 0, since a
- * centred truncation anchored to floor(C) is not interpolable). The per-chip kernel is
- *     frac = true:  K_d(phi) = Phi_lin((phi+d) inv + 1/2) - Phi_lin((phi+d-1) inv + 1/2),
- *                   Phi_lin the linear interpolation of the double prefix sum at the
- *                   fractional tap index, clamped to [0, Lf]: chip edges at their true
- *                   fractional sample positions, the edge tap weighted by the fraction of it
- *                   inside the chip. The +1/2 makes it the zero-mean-delay smoothing of the
- *                   rect model (whose exclusive edge floor(x)+1 averages to x + 1/2).
- *     frac = false: K_d(phi) = PhiB[t_d] - PhiB[t_{d-1}], t_d = clamp(floor((phi+d) inv)+1,
- *                   0, Lf): the production kernel's own sample-snapped cell boundaries, which
- *                   make S_B(C) a staircase in C (1.8e-4 at the carrier channel, 2e-2 at the
- *                   comb edges per one-sample shift) that no interpolation reproduces.
- * Psi[m*G + g] = sum_{d=0}^{n_chips-1} code[(m-d) mod L] K_d(g/G), accumulated in
- * complex<double> and stored float2. @c sample_rate gives cps exactly as the bank does.
- */
-PsiTable build_psi_table(const gnss::ChannelizedReplicaBank& bank, int prn_index,
-                         const std::vector<int>& chans, double doppler_hz, double sample_rate,
-                         int G, bool frac = true);
 
 /// The tiled-code split of a Psi table (PsiJob::psi, psi_prev, sec): one primary period plus
 /// the lookback, for a code of Ns periods that differ only by a sign.
@@ -270,20 +193,9 @@ struct PsiSplit {
     std::vector<int8_t> sec;       ///< [Ns] sign of period q relative to the first
     double build_seconds = 0.0;
     /// The double accumulators psi_plain / psi_prev were rounded from, filled only when
-    /// @ref build_psi_split_from is asked to keep them (cuda_gnss_psi_bench compares the FFT
-    /// and the direct builds here, below float resolution).
+    /// @ref build_psi_split_from is asked to keep them.
     std::vector<std::complex<double>> plain_d, prev_d;
 };
-
-/// @ref build_psi_table's tables for a tiled code of primary period @c P: Psi_plain over the
-/// first period (which defines sec[0] = +1), Psi_prev[m'] = sum_{d > floor(m'/G)}
-/// prim[(m'-d) mod P] K_d, and sec[]. Throws unless every period is a sign of the first and
-/// the PFB span is shorter than a period. The kernel reconstructs
-/// Psi[q*P + m'] = sec[q] Psi_plain[m'] + (sec[q-1] - sec[q]) Psi_prev[m'] exactly.
-/// @ref psi_split_code followed by @ref build_psi_split_from with the FFT method.
-PsiSplit build_psi_split(const gnss::ChannelizedReplicaBank& bank, int prn_index,
-                         const std::vector<int>& chans, double doppler_hz, double sample_rate,
-                         int G, int P, bool frac = true);
 
 /// A slot's code as @ref build_psi_split_from consumes it: the first primary period and the
 /// sign of every period against it. This is the only part of a table build that reads the
@@ -308,13 +220,36 @@ enum class PsiBuildMethod : int {
     /// as IFFT(FFT(prim) . FFT(K zero-padded to P)) in double (FFTW): one transform of the
     /// code per build plus two per (channel, grid point). The production path.
     FFT = 0,
-    /// The direct O(G * n_chips * P) sum per channel: the reference the bench holds the FFT
-    /// build against (agreement ~1e-13 relative in double; the float2 tables round the same).
+    /// The direct O(G * n_chips * P) sum per channel: the reference for the FFT build
+    /// (agreement ~1e-13 relative in double; the float2 tables round the same).
     DIRECT = 1,
 };
 
-/// @ref build_psi_split from an already split code: reads the bank's geometry and filter
-/// (const) and never its code table. @c keep_double fills PsiSplit::plain_d / prev_d.
+/**
+ * @brief Build the Psi tables of PRN slot @c prn_index of @c bank over @c chans at
+ *        @c doppler_hz from an already split code: reads the bank's geometry and filter (const)
+ *        and never its code table.
+ *
+ * Psi_plain over the first period (which defines sec[0] = +1), Psi_prev[m'] =
+ * sum_{d > floor(m'/G)} prim[(m'-d) mod P] K_d, and sec[]. Throws unless the PFB span is
+ * shorter than a period. The kernel reconstructs
+ * Psi[q*P + m'] = sec[q] Psi_plain[m'] + (sec[q-1] - sec[q]) Psi_prev[m'] exactly.
+ *
+ * PhiB comes from bank.hoprate_filter (full span: the bank must have max_chips 0, since a
+ * centred truncation anchored to floor(C) is not interpolable). The per-chip kernel is
+ *     frac = true:  K_d(phi) = Phi_lin((phi+d) inv + 1/2) - Phi_lin((phi+d-1) inv + 1/2),
+ *                   Phi_lin the linear interpolation of the double prefix sum at the
+ *                   fractional tap index, clamped to [0, Lf]: chip edges at their true
+ *                   fractional sample positions, the edge tap weighted by the fraction of it
+ *                   inside the chip. The +1/2 makes it the zero-mean-delay smoothing of the
+ *                   rect model (whose exclusive edge floor(x)+1 averages to x + 1/2).
+ *     frac = false: K_d(phi) = PhiB[t_d] - PhiB[t_{d-1}], t_d = clamp(floor((phi+d) inv)+1,
+ *                   0, Lf): the production kernel's own sample-snapped cell boundaries, which
+ *                   make S_B(C) a staircase in C (1.8e-4 at the carrier channel, 2e-2 at the
+ *                   comb edges per one-sample shift) that no interpolation reproduces.
+ * Accumulated in complex<double> and stored float2. @c sample_rate gives cps exactly as the
+ * bank does. @c keep_double fills PsiSplit::plain_d / prev_d.
+ */
 PsiSplit build_psi_split_from(const gnss::ChannelizedReplicaBank& bank, int prn_index,
                               const std::vector<int>& chans, double doppler_hz, double sample_rate,
                               int G, const PsiCodeSplit& cs, bool frac = true,

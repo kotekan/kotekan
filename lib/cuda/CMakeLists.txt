@@ -242,12 +242,3 @@ target_include_directories(cuda_gnss_pw_fill_test PRIVATE . ../stages/gnss)
 add_executable(cuda_dtv_subtract_test cudaDtvSubtractTest.cpp)
 target_link_libraries(cuda_dtv_subtract_test PRIVATE kotekan_cuda)
 target_include_directories(cuda_dtv_subtract_test PRIVATE .)
-
-# Prototype code-phase-table (Psi) replica synthesis vs the production waveform kernel at CHORD
-# geometry, with timings. The kernel is part of the bench, not of kotekan_cuda.
-# Run: ./lib/cuda/cuda_gnss_psi_bench [all|bench|tiled] [n_prn]
-add_executable(cuda_gnss_psi_bench cudaGnssPsiBench.cpp)
-target_link_libraries(cuda_gnss_psi_bench PRIVATE kotekan_cuda kotekan_stages kotekan_core
-                                                  kotekan_libs libexternal)
-target_include_directories(cuda_gnss_psi_bench PRIVATE . ../stages ../stages/gnss ../core
-                                                       ../utils ../metadata)

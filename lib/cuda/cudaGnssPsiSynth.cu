@@ -8,9 +8,8 @@
 #include <stdexcept>
 #include <string>
 
-// The prototype of docs/gnss_gpu_search.md's code-phase-table synthesis. Nothing here is shared
-// with the production kernels: cudaGnssChordDespread.cu stays as it is, and this kernel is
-// judged against it at the correlation level by cudaGnssPsiBench.cpp.
+// docs/gnss_gpu_search.md's code-phase-table synthesis. Nothing here is shared with the
+// waveform kernel (cudaGnssChordDespread.cu).
 
 namespace {
 
@@ -63,10 +62,7 @@ __device__ inline void lagrange4(float f, float w[4]) {
     w[3] = fp1 * f * fm1 * (1.f / 6.f);
 }
 
-/// Per-block constants of the Psi evaluation, hoisted once per (job, channel). The waveform
-/// kernel and the fused pack (gnss_psi_pack_kernel) share this and the per-hop functions below,
-/// so the two synthesise bit-identical samples and the pack's bytes equal launch_psi_waveform's
-/// rows put through launch_pack44.
+/// Per-block constants of the Psi evaluation, hoisted once per (job, channel).
 template<class TAB>
 struct PsiBlk {
     const TAB* tab;
@@ -209,131 +205,6 @@ __device__ __forceinline__ float psi_e2(float2 r) {
     return r.x * r.x + r.y * r.y;
 }
 
-/// Block reduction of the four energy accumulators over the hop lanes: warp shuffles, one
-/// barrier, warp 0 finishes and lane 0 writes energy_row[j * stride]. The production kernel's
-/// shared tree takes 44 barriers for the four rows, which at two hops per thread was the
-/// largest stall in the profile. blockDim.x must be a multiple of 32.
-template<int MAXT>
-__device__ __forceinline__ void psi_reduce(double e[4], int m, double (*sh_w)[4],
-                                           double* energy_row, size_t stride) {
-    const int lane = m & 31, warp = m >> 5, n_warp = blockDim.x >> 5;
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-        e[j] = warp_sum(e[j]);
-        if (lane == 0)
-            sh_w[warp][j] = e[j];
-    }
-    __syncthreads();
-    if (warp == 0) {
-#pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const double v = warp_sum(lane < n_warp ? sh_w[lane][j] : 0.0);
-            if (lane == 0)
-                energy_row[(size_t)j * stride] = v;
-        }
-    }
-}
-
-/// grid.x = job (PRN), grid.y = covering channel, block.x = hop lane (grid-stride): the shape
-/// of gnss_waveform_kernel, so the output rows, energy rows and hop order are identical.
-template<int MAXT, bool ROT, class TAB, bool FIXED>
-__global__ __launch_bounds__(MAXT) void gnss_psi_waveform_kernel(
-    const gnss_cuda::DespreadJob* __restrict__ jobs, const gnss_cuda::PsiJob* __restrict__ pjobs,
-    const float* __restrict__ theta, // [n_job][nchan]
-    gnss_cuda::DespreadParams p,
-    const float* __restrict__ rot, // ROT only: [n_job][nchan]
-    float2* __restrict__ wave,     // [3*n_job][nchan][n_hops]
-    double* __restrict__ energy) { // [4*n_job][nchan]
-    const int b = blockIdx.x;
-    const int ci = blockIdx.y;
-    const int m = threadIdx.x;
-    const int n_chan = gridDim.y;
-    const gnss_cuda::DespreadJob job = jobs[b];
-    const gnss_cuda::PsiJob pj = pjobs[b];
-
-    // E, P, L, P_HEAD. The fixed-point path sums its few hops per thread in float (2 at CHORD
-    // geometry, 6e-8 relative) and widens once: a double add per hop runs on GA102's 1/32-rate
-    // fp64 pipe, which the profile showed busy 40% of the launch.
-    double e[4] = {0.0, 0.0, 0.0, 0.0};
-    float ef[4] = {0.f, 0.f, 0.f, 0.f};
-    const bool covered = (job.chan_mask >> ci) & 1ULL;
-
-    PsiBlk<TAB> B;
-    psi_blk_setup<TAB>(job, pj, theta[(size_t)b * n_chan + ci], ci, B);
-    float2 rotE = make_float2(1.f, 0.f), rotL = rotE;
-    if (ROT) {
-        float sr, cr;
-        sincosf(rot[(size_t)b * n_chan + ci], &sr, &cr);
-        rotE = make_float2(cr, sr);
-        rotL = make_float2(cr, -sr);
-    }
-    const size_t row_stride = (size_t)n_chan * p.n_hops; // wave rows E, P, L
-
-    for (int mh = m; mh < p.n_hops; mh += blockDim.x) {
-        // An uncovered channel still writes zero replica rows (launch_correlate_nm and the
-        // pack read every channel's rows) and must not touch a table not built for it.
-        if (!covered) {
-#pragma unroll
-            for (int t = 0; t < 3; ++t)
-                wave[((size_t)(3 * b + t) * n_chan + ci) * p.n_hops + mh] = make_float2(0.f, 0.f);
-            continue;
-        }
-        double CGr;
-        long long Cfr;
-        float2 pb;
-        psi_hop<FIXED, TAB>(job, pj, B, p.fft_len, mh, CGr, Cfr, pb);
-        const bool in_head = (mh < job.m_head);
-
-        // Trial order {P, E, L} as the production kernel: rows 1, 0, 2 = C, C-ds, C+ds.
-        constexpr int NT = ROT ? 1 : 3;
-#pragma unroll
-        for (int tt = 0; tt < NT; ++tt) {
-            const int t = (tt == 0) ? 1 : (tt == 1) ? 0 : 2;
-            const float2 r = psi_trial<FIXED, TAB>(pj, B, CGr, Cfr, tt, pb);
-            const size_t o = ((size_t)(3 * b + t) * n_chan + ci) * p.n_hops + mh;
-            const float eef = psi_e2(r);
-            const double ee = (double)eef;
-            if (ROT) {
-                wave[o - row_stride] = cmulf(r, rotE);
-                wave[o] = r;
-                wave[o + row_stride] = cmulf(r, rotL);
-                if (FIXED) {
-                    ef[1] += eef;
-                    if (in_head)
-                        ef[3] += eef;
-                } else {
-                    e[1] += ee;
-                    if (in_head)
-                        e[3] += ee;
-                }
-            } else {
-                wave[o] = r;
-                if (FIXED) {
-                    ef[t] += eef;
-                    if (t == 1 && in_head)
-                        ef[3] += eef;
-                } else {
-                    e[t] += ee;
-                    if (t == 1 && in_head)
-                        e[3] += ee;
-                }
-            }
-        }
-    }
-
-    if (FIXED) {
-#pragma unroll
-        for (int j = 0; j < 4; ++j)
-            e[j] = (double)ef[j];
-    }
-    if (ROT) {
-        e[0] = e[1];
-        e[2] = e[1];
-    }
-    __shared__ double sh_w[MAXT / 32][4];
-    psi_reduce<MAXT>(e, m, sh_w, energy + (size_t)(4 * b) * n_chan + ci, (size_t)n_chan);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Fused synthesis + 4+4b pack (launch_psi_pack).
 // ---------------------------------------------------------------------------------------------
@@ -383,11 +254,10 @@ __device__ __forceinline__ void fill88(unsigned char* row, int lo, int hi, bool 
 }
 
 /// grid.x = PRN slot, then the sweeper blocks for the lanes beyond the last slot; grid.y =
-/// covering channel; block.x = hop lane. The hop -> thread map and the energy reduction are
-/// the waveform kernel's at 1024 threads, so the energy rows are bit-identical to its; a
-/// 512-thread block (MAXT 512, two blocks per SM) emulates two of the 1024-thread kernel's
-/// threads per thread (virtual thread m and m + 512) and reduces in the same order, so its
-/// rows are bit-identical too.
+/// covering channel; block.x = hop lane (grid-stride, as gnss_waveform_kernel). A 512-thread
+/// block (MAXT 512, two blocks per SM) emulates two of the 1024-thread kernel's threads per
+/// thread (virtual thread m and m + 512) and reduces in the same order, so its energy rows are
+/// bit-identical to the 1024-thread kernel's.
 ///
 /// A block whose scale row is unset (energy_scale nullptr or NaN) synthesises its HPT hops
 /// into registers (the prompt, plus the exact E/L under LPS 4 without rot), the block reduces
@@ -397,7 +267,7 @@ __device__ __forceinline__ void fill88(unsigned char* row, int lo, int hi, bool 
 /// loop (the stores drain under the next hop's work) and the energy rows are still reduced and
 /// written.
 /// Blocks of inactive slots and of uncovered channels only write 0x88 (an uncovered channel's
-/// energy rows are 0, as the waveform kernel's). The sweeper blocks write the lanes beyond
+/// energy rows are 0). The sweeper blocks write the lanes beyond
 /// the last slot, one (hop, 16-lane chunk) unit per thread, spread over as many blocks as the
 /// units need (one block per channel serialised 2048 x 40 B on one SM and cost 17 us).
 /// @c flags bit 0: synth, lane_base and lane_pitch are multiples of LPS (vector lane stores);
@@ -519,7 +389,7 @@ __global__ __launch_bounds__(MAXT, MAXT == 512 ? 2 : 1) void gnss_psi_pack_kerne
             float2 pb;
             psi_hop<FIXED, TAB>(job, pj, B, p.fft_len, mh, CGr, Cfr, pb);
             const bool in_head = (mh < job.m_head);
-            // The waveform kernel's accumulation order per row: P first, hops ascending.
+            // The accumulation order per row: P first, hops ascending.
             const float2 r = psi_trial<FIXED, TAB>(pj, B, CGr, Cfr, 0, pb);
             const float eP = psi_e2(r);
             if (FIXED) {
@@ -696,47 +566,6 @@ cudaError_t pack_rot(const PackArgs& a, int fixed, int hpt) {
     return a.rot ? pack_tab<LPS, true>(a, fixed, hpt) : pack_tab<LPS, false>(a, fixed, hpt);
 }
 
-int block_ceiling_psi(const void* fn) {
-    cudaFuncAttributes at{};
-    return cudaFuncGetAttributes(&at, fn) == cudaSuccess ? at.maxThreadsPerBlock : 256;
-}
-
-template<bool ROT, class TAB, bool FIXED>
-cudaError_t launch_psi_t(const gnss_cuda::DespreadJob* jobs, const gnss_cuda::PsiJob* pjobs,
-                         const float* theta, dim3 grid, int threads,
-                         const gnss_cuda::DespreadParams& p, const float* rot, float2* wave,
-                         double* energy, cudaStream_t stream) {
-    if (threads > 512) {
-        static const int k10 =
-            block_ceiling_psi((const void*)gnss_psi_waveform_kernel<1024, ROT, TAB, FIXED>);
-        if (threads <= k10) {
-            gnss_psi_waveform_kernel<1024, ROT, TAB, FIXED>
-                <<<grid, threads, 0, stream>>>(jobs, pjobs, theta, p, rot, wave, energy);
-            return cudaGetLastError();
-        }
-        threads = 512;
-    }
-    static const int k5 =
-        block_ceiling_psi((const void*)gnss_psi_waveform_kernel<512, ROT, TAB, FIXED>);
-    if (threads > k5)
-        threads = k5;
-    gnss_psi_waveform_kernel<512, ROT, TAB, FIXED>
-        <<<grid, threads, 0, stream>>>(jobs, pjobs, theta, p, rot, wave, energy);
-    return cudaGetLastError();
-}
-
-template<class TAB, bool FIXED>
-cudaError_t launch_psi_rot(const gnss_cuda::DespreadJob* jobs, const gnss_cuda::PsiJob* pjobs,
-                           const float* theta, dim3 grid, int threads,
-                           const gnss_cuda::DespreadParams& p, const float* rot, float2* wave,
-                           double* energy, cudaStream_t stream) {
-    return rot ? launch_psi_t<true, TAB, FIXED>(jobs, pjobs, theta, grid, threads, p, rot, wave,
-                                                energy, stream)
-               : launch_psi_t<false, TAB, FIXED>(jobs, pjobs, theta, grid, threads, p, rot, wave,
-                                                 energy, stream);
-}
-
-
 double reduce_pi(double x) {
     double t = std::fmod(x + M_PI, 2.0 * M_PI);
     if (t < 0.0)
@@ -748,40 +577,17 @@ double reduce_pi(double x) {
 
 namespace gnss_cuda {
 
-cudaError_t launch_psi_waveform(const DespreadJob* jobs, const PsiJob* pjobs, const float* theta,
-                                int n_job, int n_chan, const DespreadParams& p, const float* rot,
-                                int fixed, float2* wave, double* energy, cudaStream_t stream) {
-    int threads = p.n_hops < 1024 ? p.n_hops : 1024;
-    int pow2 = 1;
-    while (pow2 * 2 <= threads)
-        pow2 *= 2;
-    threads = pow2;
-    if (threads < 32)
-        return cudaErrorInvalidValue; // the warp-shuffle reduction needs whole warps
-    const dim3 grid(n_job, n_chan);
-    if (p.phi_half)
-        return fixed ? launch_psi_rot<__half2, true>(jobs, pjobs, theta, grid, threads, p, rot,
-                                                     wave, energy, stream)
-                     : launch_psi_rot<__half2, false>(jobs, pjobs, theta, grid, threads, p, rot,
-                                                      wave, energy, stream);
-    return fixed ? launch_psi_rot<float2, true>(jobs, pjobs, theta, grid, threads, p, rot, wave,
-                                                energy, stream)
-                 : launch_psi_rot<float2, false>(jobs, pjobs, theta, grid, threads, p, rot, wave,
-                                                 energy, stream);
-}
-
-cudaError_t launch_psi_pack_opts(const DespreadJob* jobs, const PsiJob* pjobs, const float* theta,
-                                 const float* rot, int fixed, const int* slot2spec, int n_slot,
-                                 int lanes_per_slot, int n_chan, const DespreadParams& p,
-                                 const int* chan_map, int frame_chan_stride, int n_lanes,
-                                 int lane_base, int lane_pitch, double* energy_scale,
-                                 double* energy, unsigned char* synth, int opts,
-                                 cudaStream_t stream) {
+cudaError_t launch_psi_pack(const DespreadJob* jobs, const PsiJob* pjobs, const float* theta,
+                            const float* rot, int fixed, const int* slot2spec, int n_slot,
+                            int lanes_per_slot, int n_chan, const DespreadParams& p,
+                            const int* chan_map, int frame_chan_stride, int n_lanes, int lane_base,
+                            int lane_pitch, double* energy_scale, double* energy,
+                            unsigned char* synth, cudaStream_t stream) {
     if (lanes_per_slot != 4 && lanes_per_slot != 2)
         return cudaErrorInvalidValue;
     if (n_lanes <= 0 || n_chan <= 0 || n_slot < 0 || p.n_hops <= 0)
         return cudaErrorInvalidValue;
-    // The waveform kernel's block: the energy rows reduce in its order and are bit-identical.
+    // The largest power of two up to n_hops and 1024.
     int threads = p.n_hops < 1024 ? p.n_hops : 1024;
     int pow2 = 1;
     while (pow2 * 2 <= threads)
@@ -793,9 +599,13 @@ cudaError_t launch_psi_pack_opts(const DespreadJob* jobs, const PsiJob* pjobs, c
     const int hpt = (p.n_hops + threads - 1) / threads;
     if (hpt > 4)
         return cudaErrorInvalidValue;
-    // 512-thread blocks emulate the 1024-thread reduction only where that would be the
-    // reference block (n_hops >= 1024) and four hops per thread cover the record.
-    if ((opts & PSI_PACK_T512) && fixed && threads == 1024 && p.n_hops <= 2048)
+    // 512-thread blocks, two per SM, so one block's store drain overlaps another's synthesis.
+    // They emulate the 1024-thread reduction, only where that would be the reference block
+    // (n_hops >= 1024) and four hops per thread cover the record. They win at every slot count
+    // under lanes 2 (28.7 vs 33.8 us at 12 slots, 68.6 vs 82.8 at 36, cx52) and only from ~24
+    // slots under lanes 4 (43.0 vs 34.8 us at 12 slots, 48.1 vs 61.4 at 24):
+    // fixtures/gpu_budget/psi_fused_cx52_20261021.txt.
+    if (lanes_per_slot == 2 && fixed && threads == 1024 && p.n_hops <= 2048)
         threads = 512;
     PackArgs a;
     a.jobs = jobs;
@@ -827,21 +637,6 @@ cudaError_t launch_psi_pack_opts(const DespreadJob* jobs, const PsiJob* pjobs, c
     a.threads = threads;
     a.stream = stream;
     return lanes_per_slot == 4 ? pack_rot<4>(a, fixed, hpt) : pack_rot<2>(a, fixed, hpt);
-}
-
-cudaError_t launch_psi_pack(const DespreadJob* jobs, const PsiJob* pjobs, const float* theta,
-                            const float* rot, int fixed, const int* slot2spec, int n_slot,
-                            int lanes_per_slot, int n_chan, const DespreadParams& p,
-                            const int* chan_map, int frame_chan_stride, int n_lanes, int lane_base,
-                            int lane_pitch, double* energy_scale, double* energy,
-                            unsigned char* synth, cudaStream_t stream) {
-    // The 512-thread kernel wins at every slot count under lanes 2 (28.7 vs 33.8 us at 12
-    // slots, 68.6 vs 82.8 at 36, cx52) and only from ~24 slots under lanes 4 (43.0 vs 34.8 us
-    // at 12 slots, 48.1 vs 61.4 at 24): fixtures/gpu_budget/psi_fused_cx52_20261021.txt.
-    const int opts = (lanes_per_slot == 2) ? PSI_PACK_T512 : 0;
-    return launch_psi_pack_opts(jobs, pjobs, theta, rot, fixed, slot2spec, n_slot, lanes_per_slot,
-                                n_chan, p, chan_map, frame_chan_stride, n_lanes, lane_base,
-                                lane_pitch, energy_scale, energy, synth, opts, stream);
 }
 
 int psi_primary_period(const int8_t* code, long L, int n_chips) {
@@ -879,12 +674,6 @@ int psi_primary_period(const int8_t* code, long L, int n_chips) {
 int psi_grid_for(double inv_cps) {
     const long g = std::lround(inv_cps / 312.8);
     return g < 1 ? 1 : (int)g;
-}
-
-void psi_to_half(const float2* src, void* dst, size_t n) {
-    __half2* d = (__half2*)dst;
-    for (size_t i = 0; i < n; ++i)
-        d[i] = __floats2half2_rn(src[i].x, src[i].y);
 }
 
 double psi_theta(int chan, int fft_len, double wc, double* theta_far) {

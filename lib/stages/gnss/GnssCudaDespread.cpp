@@ -113,8 +113,8 @@ struct GnssCudaDespread::Impl {
     std::vector<float> h_theta;             ///< [n_prn][n_chan] staging
 
     // ---- The Psi table builder: one thread per engine, started by the first request, joined
-    // by the destructor. A build (build_psi_split: 12-25 ms per PRN by the direct sum, a few ms
-    // by FFT, at L5 geometry) must never run on the enqueue thread: on 10-23 the first seeds of
+    // by the destructor. A build (build_psi_split_from: 12-25 ms per PRN by the direct sum, a few
+    // ms by FFT, at L5 geometry) must never run on the enqueue thread: on 10-23 the first seeds of
     // ~11 chains x 12 PRNs built their tables synchronously there (~2.6 s), the DPDK voltage
     // ring (8 frames, ~0.3 s) overflowed and the node died. The enqueue thread only queues
     // requests (psi_request), drains finished builds (psi_drain) and uploads them (psi_upload,
