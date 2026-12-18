@@ -8,6 +8,32 @@ this plan. The previous version is `ed66a2ede:docs/CHORD_UPSTREAM_PR_PLAN.md`.
 PRs target `develop`. `chord` is Jim's `develop` plus open PRs; `kv/chord-gnss` is `chord` plus
 our work, and is what the CHORD GNSS nodes run.
 
+## 0. Update 2026-12-18
+
+The plan below stands; the prep did not happen, and the branch kept growing.
+
+- **Prep (§2) not landed.** The descriptor rework (item 1, 5e838f569) stayed on
+  `kv/upstream-prep` and is not in `kv/chord-gnss`. Since then 9 commits touched
+  `gnssChannelizedReplica.cpp` and 8 touched `gnssSignal.hpp`, and new signals arrived (GPS
+  P(Y), QZSS L6D/L6E), so item 1 is redone on the current signals, not rebased.
+  `GnssN2RecordAssemble`, `cudaGnssPsiBench` and the legacy REST counter are all still in.
+- **Size.** Against `chord` (merge base 11ed171d6, 12-17) the kotekan-bound part is 325 files,
+  +85.8k lines (262 files, +70.4k on 12-02). The edits to files `develop` already has are 43 files,
+  ~3k lines. Most of the growth is new GNSS code for G and P: the SVN 49 mirror stages, the P(Y)
+  code and receiver, the fleet lane plan, rows subtract, the nav mask, in-channel lanes, and
+  more of the projector record in `N2Accumulate`.
+- **New generic (X) items.** Per-subscription validators in `configUpdater` (core kotekan, own
+  PR), and the interface registry (already listed).
+- **Open PRs.** #1922 approved 12-10, not merged. #1881 still shows changes requested; nothing
+  since the 12-02 re-review request. #1809 still waits on André. New: draft #2016 (bufferSend
+  bounded connect, ends on a stop), held for KV's review of the diff.
+- **`chord`** is 2 commits ahead of our merge base, so syncing stays cheap.
+- **Projection** is still changing (mirror, rows subtract, in-channel lanes): P stays last.
+
+Next, in order: land §2 items 1, 3 and 6 on `kv/chord-gnss` and run them through a node
+cycle; get #1922 merged and move #1881 and #1809; open the `configUpdater` and interface-registry
+PRs; then cut GNSS PR 1 (signals).
+
 ## 1. Where it stands
 
 | PR | What | State |
