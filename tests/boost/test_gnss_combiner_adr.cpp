@@ -151,3 +151,46 @@ BOOST_AUTO_TEST_CASE(adr_signs_spans_unwiped_records) {
     BOOST_CHECK_EQUAL(r.arcs, 1);
     BOOST_CHECK_LT(r.err_max, 1e-4);
 }
+
+// A PRN that is no longer despread (replica energy 0: it set, or left the plan) gives up its
+// deep window after a whole window of such records, so the emits stop working on it.
+BOOST_AUTO_TEST_CASE(deep_window_expires_when_the_prn_stops) {
+    const int win = 20;
+    kotekan::Config config;
+    config.update_config(json{
+        {"log_level", "warn"},
+        {"c", {{"n_elements", 1}, {"n_prn", 1}, {"fft_len", 64}, {"integration_length", win}}}});
+    gnss::CombinerChain chain(config, "/c", "c_expire");
+    const gnss::RestGet status = chain.rest_verbs().at(0).get;
+    const int stride = gnss::record_stride(1);
+    std::vector<float> rec(stride), out(stride);
+    // @p n records from record @p k0, despread or not; the deep window's length at the last emit.
+    auto feed = [&](int k0, int n, bool despread) {
+        int deep = -1;
+        for (int k = k0; k < k0 + n; ++k) {
+            std::fill(rec.begin(), rec.end(), 0.0f);
+            rec[gnss::REC_PRN] = 5.0f;
+            if (despread) {
+                const cd a = std::polar(1.0, 2.0 * M_PI * phase(k));
+                rec[gnss::REC_P_RE] = (float)a.real();
+                rec[gnss::REC_P_IM] = (float)a.imag();
+                rec[gnss::REC_P_ENERGY] = 1.0f;
+                rec[gnss::REC_NCHAN] = 1.0f;
+            }
+            const double utc = T0 + k * DT;
+            std::memcpy(&rec[gnss::RECORD_UTC_SLOT], &utc, sizeof(utc));
+            if (!chain.ingest(rec.data(), k))
+                continue;
+            chain.emit(out.data());
+            deep = status({}).at(0).at("deep_records").get<int>();
+        }
+        return deep;
+    };
+    BOOST_CHECK_EQUAL(feed(0, 5 * win, true), win);
+    // A gap shorter than the window keeps it: the PRN is despread again before it expires.
+    BOOST_CHECK_EQUAL(feed(5 * win, win / 2, false), win);
+    BOOST_CHECK_EQUAL(feed(6 * win, win, true), win);
+    BOOST_CHECK_EQUAL(feed(7 * win, 2 * win, false), 0);
+    // The PRN returns: the window starts again from nothing.
+    BOOST_CHECK_EQUAL(feed(9 * win, 5 * win, true), win);
+}

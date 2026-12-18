@@ -212,6 +212,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _navsky.assign(_n_prn, {});
     _navutc.assign(_n_prn, {});
     _navhead.assign(_n_prn, {});
+    _nav_idle.assign(_n_prn, 0);
     _bit_export = config.get_default<bool>(cfg_path, "bit_export", false);
     _bit_export_track = config.get_default<int>(cfg_path, "bit_export_track", 0);
     _reset_on_prn_change = config.get_default<bool>(cfg_path, "reset_on_prn_change", true);
@@ -371,6 +372,7 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 _navsky[p].clear();
                 _navutc[p].clear();
                 _navhead[p].clear();
+                _nav_idle[p] = 0;
                 for (int el = 0; el < _n_elements; ++el) {
                     const size_t k = (size_t)p * _n_elements + el;
                     _acc_epow_el[k] = _acc_ear[k] = _acc_eai[k] = 0.0;
@@ -582,6 +584,17 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 _navutc[p].erase(_navutc[p].begin());
                 _navhead[p].erase(_navhead[p].begin());
             }
+            _nav_idle[p] = 0;
+        } else if (!_navbuf[p].empty() && ++_nav_idle[p] >= _integration_length) {
+            // Not despread for a whole window (the satellite set, or left the plan): none of
+            // the buffered records is among the last _integration_length. Without this the
+            // slot keeps its last window until another PRN takes it, and every emit runs the
+            // deep estimators on it.
+            _navbuf[p].clear();
+            _navsky[p].clear();
+            _navutc[p].clear();
+            _navhead[p].clear();
+            _nav_idle[p] = 0;
         }
         if (_rec_export > 0 && energy > 0.0)
             push_recex(p, cur_hop, ar, ai, energy);

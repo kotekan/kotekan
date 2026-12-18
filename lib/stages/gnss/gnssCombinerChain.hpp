@@ -212,6 +212,9 @@ private:
     /// absolute sample index, into the absolute hop index the rest of the chain uses (the fleet
     /// DLL groups on it; docs/CHORD_GNSS_SHARED_DLL.md).
     int _fft_len = 0;
+    /// Per-PRN records in a row that were not despread, counted while the deep window holds
+    /// records. At _integration_length the window is dropped.
+    std::vector<int> _nav_idle;
     std::vector<std::vector<std::complex<double>>> _navbuf; ///< per-PRN per-record A, deep window
     /// Per-PRN per-record sky-phase-corrected A (record slots 24/25, gnssElemCal.hpp's
     /// leave-one-element-out derotation), parallel to _navbuf. All zero when the producer does
