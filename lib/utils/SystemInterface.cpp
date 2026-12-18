@@ -18,3 +18,8 @@ const std::string get_hostname() {
 
     return hostname.c_str();
 }
+
+const std::string get_short_hostname() {
+    const std::string hostname = get_hostname();
+    return hostname.substr(0, hostname.find('.'));
+}

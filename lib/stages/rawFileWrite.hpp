@@ -24,6 +24,8 @@
  * @conf num_frames_per_file Int. No of frames to write into a single file.
  * @conf exit_after_n_files  Int. Stop writing after this many files, Default 0 = unlimited files.
  * @conf prefix_hostname    Bool. Prefix the filename with the hostname. Default true.
+ * @conf short_hostname     Bool. Use the hostname up to its first dot as the prefix. Default
+ *                          false.
  * @conf allow_ndarray      Bool. Write an NDArray buffer's raw bytes instead of failing.
  *                          Default false. The frame descriptor is NOT written, so the
  *                          reader has to know the shape out of band.
@@ -64,6 +66,7 @@ private:
     bool _continue_numbering = false;
     // Prefix file name with hostname or not
     bool _prefix_hostname;
+    bool _short_hostname;
 };
 
 #endif
