@@ -507,6 +507,39 @@ ChannelizedReplicaBank::hoprate_filter(const std::vector<int>& want, double dopp
     return f;
 }
 
+void ChannelizedReplicaBank::hoprate_filter_b(const std::vector<int>& want, double doppler_hz,
+                                              int prn_index, HopRateFilter& f) const {
+    if (_chz.complex_input || _chz.time_order_fold) {
+        // hoprate_filter weights both images in one loop, whose rounding a B-only loop need
+        // not reproduce: build both and keep B.
+        HopRateFilter full = hoprate_filter(want, doppler_hz, prn_index);
+        full.PhiA.clear();
+        f = std::move(full);
+        return;
+    }
+    std::vector<std::vector<std::complex<double>>> keep = std::move(f.PhiB);
+    f = hoprate_header(doppler_hz, prn_index);
+    f.PhiB = std::move(keep);
+    const double wc = f.wc_built;
+    const int Lf = _fft_len * _num_taps;
+    const int nw = (int)want.size();
+    f.PhiB.resize(nw);
+    // hoprate_filter's loop with the A image dropped (real input: no image weights).
+    for (int ci = 0; ci < nw; ++ci) {
+        const double off = 2.0 * M_PI * (double)want[ci] / (double)_fft_len;
+        auto& B = f.PhiB[ci];
+        B.resize(Lf + 1);
+        B[0] = 0.0;
+        std::complex<double> sb = 0.0;
+        hoprate_channel_taps(
+            _proto.data(), Lf, off, wc,
+            [&](int k, const std::complex<double>&, const std::complex<double>& eb) {
+                sb = sb + eb;
+                B[k + 1] = sb;
+            });
+    }
+}
+
 ChannelizedReplicaBank::HopRateFilter
 ChannelizedReplicaBank::hoprate_filter_f32(const std::vector<int>& want, double doppler_hz,
                                            int prn_index, float* phiA, float* phiB) const {

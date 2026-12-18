@@ -160,6 +160,13 @@ public:
     HopRateFilter hoprate_filter(const std::vector<int>& want, double doppler_hz,
                                  int prn_index = -1) const;
 
+    /// @ref hoprate_filter's PhiB alone (bit-identical), written into @c f, whose PhiB storage
+    /// is reused; PhiA is left empty. For a caller that rebuilds the filter often and reads only
+    /// the -carrier image (the Psi table builder). Under I/Q input or a time-order fold both
+    /// images are built, as hoprate_filter builds them, and PhiB kept.
+    void hoprate_filter_b(const std::vector<int>& want, double doppler_hz, int prn_index,
+                          HopRateFilter& f) const;
+
     /// @ref hoprate_filter's Phi tables written into caller storage as float (re, im) pairs,
     /// laid out [channel][Lf+1] like the GPU tables. Each entry is the double-precision prefix
     /// sum rounded once, so no complex<double> tables are allocated. @c phiA and @c phiB each
