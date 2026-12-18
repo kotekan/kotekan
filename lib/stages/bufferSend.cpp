@@ -260,6 +260,8 @@ void bufferSend::main_thread() {
 }
 
 void bufferSend::end_connect_thread(std::thread& connect_thread) {
+    // main_thread() also ends on a buffer shutdown, which does not set stop_thread.
+    stop_thread = true;
     // Taking the lock first means a wait that has just seen stop_thread unset is asleep when
     // notified.
     { std::lock_guard<std::mutex> connection_lock(connection_state_mutex); }
@@ -295,10 +297,12 @@ void bufferSend::connect_to_server() {
         }
 
         if (!connect_socket()) {
+            // WARN logs twice, and the first call can change errno.
+            const int err = errno;
             if (!stop_thread)
                 WARN("Could not connect to server {:s}:{:d}, error: {:s}({:d}), waiting {:d} "
                      "seconds to retry...",
-                     server_ip, server_port, strerror(errno), errno, reconnect_time);
+                     server_ip, server_port, strerror(err), err, reconnect_time);
             close(socket_fd);
             socket_fd = -1;
             // A stop ends this wait early: main_thread() notifies before it joins this thread.

@@ -106,6 +106,10 @@ struct record_warnings {
         return false;
     }
     record_warnings() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            messages.clear();
+        }
         kotekan::log_event_hook.store(&handle);
     }
     ~record_warnings() {
@@ -223,9 +227,12 @@ BOOST_AUTO_TEST_CASE(test_stop_during_connect, *boost::unit_test::timeout(10)) {
     bufferContainer bc;
     bc.add_buffer("send_buf", &buf);
     bufferSend send(config, "/send_black_hole", bc);
+    record_warnings warnings;
     send.start();
 
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    // The attempt is still in flight, not refused and waiting to reconnect.
+    BOOST_CHECK(!warnings.any_contains("Could not connect"));
 
     const auto stop_start = std::chrono::steady_clock::now();
     send.stop();
@@ -279,6 +286,10 @@ BOOST_AUTO_TEST_CASE(test_connect_after_timeout, *boost::unit_test::timeout(10))
     BOOST_REQUIRE(poll(&pfd, 1, 5000) == 1);
     const int conn = accept(listener, nullptr, nullptr);
     BOOST_REQUIRE(conn >= 0);
+    // The stage keeps this connection: an attempt it gave up on would be closed by now.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    char byte;
+    BOOST_CHECK(recv(conn, &byte, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
 
     send.stop();
     buf.send_shutdown_signal();

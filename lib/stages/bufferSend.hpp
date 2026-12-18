@@ -171,15 +171,15 @@ private:
     /// Closes the open connection and starts the process of trying to reconnect
     void close_connection();
 
-    /// On a stop, wakes and joins @p connect_thread, then closes its socket: until the thread
-    /// exits it may still write socket_fd.
+    /// Sets stop_thread, wakes and joins @p connect_thread, then closes its socket: until the
+    /// thread exits it may still write socket_fd.
     void end_connect_thread(std::thread& connect_thread);
 
     /// Thread for connecting to the remote server
     void connect_to_server();
 
     /// Connects socket_fd to the server within connect_timeout, or sooner on a stop. Returns
-    /// false with errno set on a failure.
+    /// false with errno set on a failure, and with ETIMEDOUT on a stop.
     bool connect_socket();
 };
 
