@@ -22,8 +22,8 @@ frb2_n_per_node: 200
 
 # old grid FRB beam layouts for calcFRB2Weights
 frb_rad2deg: 57.29577951308232  # 180/pi
-frb2_num_beams_x: 16
-frb2_num_beams_y: 16
+#frb2_num_beams_x: 16
+#frb2_num_beams_y: 16
 #
 #frb2_num_beams: frb2_num_beams_x * frb2_num_beams_y
 frb2_beam_separation_x: 0.0020 * frb_rad2deg
@@ -68,13 +68,13 @@ frb1_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
 frb_search_nodes: [
   {'ip': '127.0.0.1',
    'port': 5000,
-   'beamset': 42,
+#   'beamset': 42,
    'beam_index_min': 0,
    'beam_index_max': 200,
   },
   {'ip': '127.0.0.1',
    'port': 5001,
-   'beamset': 43,
+#   'beamset': 43,
    'beam_index_min': 200,
    'beam_index_max': 400,
   },
@@ -338,14 +338,17 @@ run_set_frb2_beams:
     out_pos_buf: host_frb2_beam_positions_buffer
     out_id_buf: host_frb2_beam_ids_buffer
     time_downsampling_fpga: frb2_weights_lifetime_in_samples
-    mode: grid_degrees
+    #
+    mode: seth
     num_beams: frb2_num_beams
-    num_x: frb2_num_beams_x
-    num_y: frb2_num_beams_y
-    x_min: -frb2_beam_separation_x * (frb2_num_beams_x - 1) / 2.0
-    x_max: frb2_beam_separation_x * (frb2_num_beams_x - 1) / 2.0
-    y_min: -frb2_beam_separation_y * (frb2_num_beams_y - 1) / 2.0
-    y_max: frb2_beam_separation_y * (frb2_num_beams_y - 1) / 2.0
+    # mode: grid_degrees
+    # num_beams: frb2_num_beams
+    # num_x: frb2_num_beams_x
+    # num_y: frb2_num_beams_y
+    # x_min: -frb2_beam_separation_x * (frb2_num_beams_x - 1) / 2.0
+    # x_max: frb2_beam_separation_x * (frb2_num_beams_x - 1) / 2.0
+    # y_min: -frb2_beam_separation_y * (frb2_num_beams_y - 1) / 2.0
+    # y_max: frb2_beam_separation_y * (frb2_num_beams_y - 1) / 2.0
 
 # Calculate the weights on the GPU, one matrix per positions frame. This runs once per
 # frb2_weights_lifetime_in_samples, so a single command instance suffices. The frequencies come

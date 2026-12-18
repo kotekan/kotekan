@@ -8,6 +8,7 @@
 #include "kotekanLogging.hpp" // for DEBUG2, ERROR, INFO, DEBUG, WARN
 #include "metadata.hpp"       // for metadataObject
 #include "pirate/XEngineMetadata.hpp"
+#include "CHORDTelescope.hpp"
 
 #include "fmt.hpp"  // for compile_string_to_view, format, format_string, fmt
 #include "json.hpp" // for json, basic_json, iter_impl
@@ -158,7 +159,7 @@ void pirateFrbSend::main_thread() {
     uint8_t* beam_ids_ptr = nullptr;
     uint8_t* beam_pos_ptr = nullptr;
     float* beam_pos = nullptr;
-    int16_t* beam_ids = nullptr;
+    uint64_t* beam_ids = nullptr;
     __attribute__((unused)) size_t expect_size;
 
     beam_pos_ptr = beam_position_buf->wait_for_full_frame(unique_name, frame_id);
@@ -170,15 +171,21 @@ void pirateFrbSend::main_thread() {
     if (beam_ids_ptr == nullptr)
         goto cleanup;
 
+    INFO("Saving beam_pos...");
     // Pull out beam positions and ids...
     beam_pos = reinterpret_cast<float*>(beam_pos_ptr);
     assert(beam_pos);
     expect_size = sizeof(float) * 2 * n_beams;
     assert(beam_position_buf->frame_size == expect_size);
 
-    beam_ids = reinterpret_cast<int16_t*>(beam_ids_ptr);
+    INFO("Saving beam_ids...");
+    //beam_ids = reinterpret_cast<int16_t*>(beam_ids_ptr);
+    //assert(beam_ids);
+    //expect_size = sizeof(int16_t) * n_beams;
+    //assert(beam_id_buf->frame_size == expect_size);
+    beam_ids = reinterpret_cast<uint64_t*>(beam_ids_ptr);
     assert(beam_ids);
-    expect_size = sizeof(int16_t) * n_beams;
+    expect_size = sizeof(uint64_t) * n_beams;
     assert(beam_id_buf->frame_size == expect_size);
 
     // Save the subsets that we are going to send to each of our destinations.
@@ -193,6 +200,7 @@ void pirateFrbSend::main_thread() {
                               beam_ids + dest->beam_index_max);
     }
 
+    INFO("Releasing beam pos & id buffers...");
     // Release beam position & id buffers
     beam_position_buf->mark_frame_empty(unique_name, frame_id);
     beam_id_buf->mark_frame_empty(unique_name, frame_id);
@@ -280,6 +288,7 @@ cleanup:
 bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsampling_fpga,
                                uint8_t* intensity_frame, uint8_t* offset_scale_frame,
                                std::shared_ptr<pirateDestination> dest) {
+    INFO("pirateFrbSend::send_frame {:d}", frame_id);
     if (!dest->sent_header) {
         INFO("Sending header");
 
@@ -316,6 +325,8 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
 
         int channel_low = 0;
         double freq_low = channel_low * adc_freq / samples_per_frame / MHz;
+        if (freq_low == 0.0)
+            freq_low = 1e-6;
         meta.zone_freq_edges.push_back(freq_low);
 
         // json upchan_ranges = config.get<std::vector<json> >(unique_name,
@@ -367,13 +378,16 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
             int nfreq = upchan_factor * (channel_high - lo);
             meta.zone_nfreq.push_back(nfreq);
 
+            // HACK
+            meta.noise_variance.push_back(1.0);
+
             // next one should have:
             channel_low = channel_high;
         }
 
         meta.freq_channels = config.get<std::vector<long>>(unique_name, "frequency_channels");
 
-        for (int16_t b : dest->beam_ids) {
+        for (uint64_t b : dest->beam_ids) {
             INFO("Dest {:s}:{:d} gets beam id {:d}", dest->server_ip, dest->server_port, b);
             meta.beam_ids.push_back(b);
         }
@@ -381,6 +395,33 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
             meta.beam_positions_x.push_back(dest->beam_positions[i * 2 + 0]);
             meta.beam_positions_y.push_back(dest->beam_positions[i * 2 + 1]);
         }
+
+        // Telescope
+        //const Telescope& telescope = Telescope::instance();
+        const CHORDTelescope& telescope = Telescope::instance().cast<CHORDTelescope>();
+
+        meta.unix_ns_at_seq_0 = telescope.to_time_ns(0);
+        meta.dt_ns_per_seq = telescope.seq_length_nsec();
+        meta.seq_per_frb_time_sample = config.get<int>(unique_name, "frb_downsampling_factor");
+
+        INFO("Unix_ns_at_seq_0: {:d}.  dt_ns_per_seq: {:d}.  seq_per_frb_time_sample: {:d}",
+             meta.unix_ns_at_seq_0,
+             meta.dt_ns_per_seq,
+             meta.seq_per_frb_time_sample);
+
+        // HACK - can we generalize this to the Telescope object, rather than CHORD?
+        // eg by using some of the GeoFrame accessors??
+        meta.tel_origin_itrs_lat_deg = telescope.get_itrs_lat_deg();
+        meta.tel_origin_itrs_lon_deg = telescope.get_itrs_lon_deg();
+        // telescope.get_grid_orientation() ??
+        std::string telname = "/telescope";
+        meta.tel_grid_x_axis = config.get<vec3d_t>(telname, "grid_x_axis");
+        meta.tel_grid_y_axis = config.get<vec3d_t>(telname, "grid_y_axis");
+        meta.tel_dish_elev_axis = config.get<vec3d_t>(telname, "dish_elev_axis");
+        meta.tel_dish_vert_axis = config.get<vec3d_t>(telname, "dish_vert_axis");
+        meta.tel_dish_coelev_deg = telescope.get_dish_coelev_deg();
+        meta.tel_dish_separation_x_m = telescope.get_feed_separation_x_m();
+        meta.tel_dish_separation_y_m = telescope.get_feed_separation_y_m();
 
         // meta.nbeams = dest->beam_ids.size();
         // meta.beamset = dest->beamset;

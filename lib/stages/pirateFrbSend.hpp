@@ -21,7 +21,7 @@ public:
     // Beam positions
     std::vector<float> beam_positions;
     // Beam ids
-    std::vector<int16_t> beam_ids;
+    std::vector<uint64_t> beam_ids;
 };
 
 class pirateFrbSend : public kotekan::Stage {

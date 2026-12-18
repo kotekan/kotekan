@@ -64,9 +64,7 @@ class cudaCalcFRB2Weights : public cudaCommand {
     const int frb1_num_beams_Q = 2 * num_dishes_N;
 
     // FRB2 beamformer setup
-    const int frb2_num_beams_x = config.get<int>(unique_name, "frb2_num_beams_x");
-    const int frb2_num_beams_y = config.get<int>(unique_name, "frb2_num_beams_y");
-    const int frb2_num_beams = frb2_num_beams_x * frb2_num_beams_y;
+    const int frb2_num_beams = config.get<int>(unique_name, "frb2_num_beams");
     const int frb2_num_frequencies = config.get<int>(unique_name, "frb2_num_frequencies");
 
     // Lifetime of a weights matrix in FPGA samples, and the number of matrices in the ring buffer

@@ -307,10 +307,12 @@ void setFRBBeams::main_thread() {
         return;
 
     // Grab the input buffer we're using for a clock.
+    INFO("waiting for metadata frame...");
     uint8_t* metadata_source_frame =
         (uint8_t*)metadata_source->wait_for_full_frame(unique_name, metadata_source_frame_id);
     if (metadata_source_frame == nullptr)
         return;
+    INFO("Got metadata frame");
 
     // Grab the metadata and ensure it has the fields we need.
     const std::shared_ptr<const chordMetadata> metadata_source_meta =
@@ -333,6 +335,7 @@ void setFRBBeams::main_thread() {
     // And unregister from the buffer entirely (otherwise would have to mark all frame as they come
     // in)
     metadata_source->unregister_consumer(unique_name);
+    INFO("Parsed metadata");
 
     // Start this stream where the FRB1 output begins, without rounding to our own cadence:
     // cudaFRBBeamReformer locates weights matrix `k` at `k * time_downsampling_fpga` FPGA samples
@@ -342,9 +345,11 @@ void setFRBBeams::main_thread() {
     const uint64_t seq0 = input_seq + output_offset; // seq number of 1st output frame
 
     while (!stop_thread) {
+        INFO("Waiting for empty beam-position frame...");
         float* beam_pos = (float*)out_pos_buf->wait_for_empty_frame(unique_name, pos_frame_id);
         if (beam_pos == nullptr)
             break;
+        INFO("Waiting for empty beam-id frame...");
         uint64_t* beam_id = (uint64_t*)out_id_buf->wait_for_empty_frame(unique_name, id_frame_id);
         if (beam_id == nullptr)
             break;
@@ -383,7 +388,9 @@ void setFRBBeams::main_thread() {
         // Increment frames so next loop gets a new seq_num
         num_frames++;
 
+        INFO("Set beam_pos frame {:d} and beam_id frame {:d}", pos_frame_id, id_frame_id);
         out_pos_buf->mark_frame_full(unique_name, pos_frame_id++);
         out_id_buf->mark_frame_full(unique_name, id_frame_id++);
     }
+    INFO("Exiting setFrbBeams loop");
 }
