@@ -139,12 +139,12 @@ struct pirateNetworkHeader {
     uint32_t magic_number;
     uint32_t flags;
     uint32_t config_length;
-};
+} __attribute__((packed));
 
 struct pirateMinichunkHeader {
     uint32_t magic_number;
     uint64_t fpga_seq;
-};
+} __attribute__((packed));
 
 void pirateFrbSend::main_thread() {
     int frame_id = 0;
