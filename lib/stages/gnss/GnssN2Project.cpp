@@ -2435,16 +2435,18 @@ void GnssN2Project::main_thread() {
                             &rank_s[(size_t)LANE_RANK_MODES * LANE_RANK_MODES * f], w.rank_y);
                         lap(w, PH_RANK);
                     }
-                    // With gpu the basis is applied from the next frame on: turned to its time.
+                    // The integration's data time; with gpu the basis is applied from the next
+                    // frame on, so build_lanes turns it to that frame's time instead.
+                    const double t_meas = t_frame <= 0.0 ? 0.0 : t_frame + (t + 0.5) * dt_int;
                     const double t_int = t_frame <= 0.0 ? 0.0
                                          : gpu ? t_frame + 1.5 * samples_per_data_set * tick_s
-                                               : t_frame + (t + 0.5) * dt_int;
+                                               : t_meas;
                     kl = build_lanes(w, f, freq_ids[f], w.V.data(), now_s, t_int, gauge_now, dump_f,
                                      t == 0 && f == probe_ch);
                     if (lane_inchannel) {
                         inch_k[f] = prot_k[f] = 0;
                         if (nm_warm && kl > 0) {
-                            inchannel_lanes(w, f, w.V.data(), dt_int, frame_count, t_int);
+                            inchannel_lanes(w, f, w.V.data(), dt_int, frame_count, t_meas);
                             kl = w.lanes.k;
                         }
                     }
