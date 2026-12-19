@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222, #192 residual; opened #267, #268 and #269. 12-18 (thinking): opened #270 and #271. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222, #192 residual; opened #267, #268 and #269. 12-18 (thinking): opened #270 and #271. 12-19 (thinking): opened #272. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -31,7 +31,7 @@ date the flip differently (11-21 or 12-02 21:40Z).
 - `[quick]` a few hours of our own work: no sky, no node cycle: #270, #269, #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
 - `[offline]` analysis on data already archived: #271, #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
-- `[cycle]` ships only with a node binary cycle: #271, #268, #225, #217, #187, #158, #156.
+- `[cycle]` ships only with a node binary cycle: #272, #271, #268, #225, #217, #187, #158, #156.
 - `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
 - `[external]` waits on someone outside: Jim, hardware, upstream: #270, #255, #236, #165, #120.
 - `[parked]` set aside by KV: #265, #250.
@@ -715,6 +715,17 @@ writer). gnss-mirror-relay's [Install] waits on KV's MIRR decision.
 test with Jim.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
+
+### #272 [cycle] — with gpu: true, GnssN2Project labels its measured lane vectors (lane_meas_buf, the lanemeas files) one frame late, ~42 ms, and extrapolates their directions to that time (2026-12-19, dtv found it, thinking confirmed; KV: "go ahead ... let's get this fixed and in")
+**What [tree]:** in process_frame one `t_int` serves two uses. With gpu it is t_frame + 1.5 frames, right for
+build_lanes, whose basis the GPU applies from the next frame; the same value went to inchannel_lanes ->
+record_measured, which labels the measured V and moves each candidate's los to that time, while the data centre is
+t_frame + 0.5 frames. The CPU path (t_frame + (t + 0.5) dt_int) was right.
+**Not the GW ~0.1 s lane offset:** too small and the wrong sign; dtv shows that one is a direction error, not a time
+label (12-19). Until the fix ships, analyses of gpu-path lanemeas records shift them back one frame.
+**Fix:** kotekan kv/gnss-lanemeas-time (on 5ee982ce9): the measurement time goes to inchannel_lanes, the next-frame time
+only to build_lanes. Ships with the next node binary.
+**Check:** lanemeas record times = frame centre (t_frame + 0.5 frame) on a gpu node.
 
 ### #271 [cycle, offline] — GLONASS L1OF tracks 18 slots of DRAO's 24: the slots on k = -4/-3 (R02 R06 R18 R22) straddle the F-engine's 1600 MHz Nyquist edge and those on k = -7 (R10 R14) share channels with k = 0's folded image, so the glo_l1of chain leaves all six out (2026-12-18, thinking; KV: "put the ... glonass straddle bands on the todo list")
 **What [archive + reasoning]:** L2OF x L1OF TEC on 12-17 is the best GLONASS pair against DRAO (shape 0.35 TECU, noise
