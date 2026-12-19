@@ -4,8 +4,7 @@
  *
  * This reference models packed complex int4 samples and natural matched-filter
  * weights. It computes the same x * conj(w) row sums as the CUDA kernel, the
- * frozen fxfft256 v1 fine power spectra over them, and the frame powers
- * P_r = sum_f S_r[f] that define the kernel's d_power_out (kernel core 3.0.0).
+ * frozen fxfft256 v1 fine power spectra over them.
  * CUDA timing and launch behavior are not modeled.
  */
 
@@ -62,15 +61,6 @@ void pilotproxy_ref_fine_powers_u64(
     const int* row_sums,
     int num_streams,
     unsigned long long out[PILOTPROXY_NUM_WEIGHT_TERMS][PILOTPROXY_FINE_NUM_BINS]);
-
-/**
- * Frame powers from fine power spectra, P[n] = sum_f fine[n][f], the exact
- * uint64 sum over all bins. This sum defines d_power_out of the fused
- * entries, and F = 2 P[0] / (P[1] + P[2]).
- */
-void pilotproxy_ref_powers_from_fine_u64(
-    const unsigned long long fine[PILOTPROXY_NUM_WEIGHT_TERMS][PILOTPROXY_FINE_NUM_BINS],
-    unsigned long long P[PILOTPROXY_NUM_WEIGHT_TERMS]);
 
 #ifdef __cplusplus
 }

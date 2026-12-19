@@ -24,9 +24,9 @@
  * when an entry point is removed or an output changes meaning. The minor
  * number changes when an entry point is added.
  */
-#define PILOTPROXY_CORE_VERSION_MAJOR 4
-#define PILOTPROXY_CORE_VERSION_MINOR 2
-#define PILOTPROXY_CORE_VERSION_PATCH 1
+#define PILOTPROXY_CORE_VERSION_MAJOR 6
+#define PILOTPROXY_CORE_VERSION_MINOR 0
+#define PILOTPROXY_CORE_VERSION_PATCH 0
 
 /* ===========================================================================
  * ALGORITHM PARAMETERS
@@ -60,12 +60,6 @@
 #define PILOTPROXY_LOWER_REFERENCE_WEIGHT_INDEX 1
 #define PILOTPROXY_UPPER_REFERENCE_WEIGHT_INDEX 2
 
-/*
- * The two-reference power ratio is F = 2*P_target/(P_ref1+P_ref2), where
- * each P_r is the frame power, the sum over all bins of that term's fine
- * spectrum. The library does not form the ratio or any float. The host forms
- * F from the exact uint64 frame powers.
- */
 
 /**
  * fxfft256 v1 fine-reduction geometry (frozen). The transform length along
@@ -112,14 +106,12 @@
  * ===========================================================================*/
 
 /**
- * Use uint64 integer accumulation for the fine and frame power sums.
+ * Use uint64 integer accumulation for the fine power sums.
  *
- * For the int4xint4 detector at any supported K, every fine bin S_r[f] and
- * every frame power P_r = sum_f S_r[f] fits uint64 up to the 65536-stream
- * capacity (closures asserted below). The kernel is fixed point from end to
- * end. The dot products, the frozen transform, the fine sums and their
- * reduction to frame powers are all exact integers, and the library produces
- * no float.
+ * For the int4xint4 detector at any supported K, every fine bin S_r[f] fits
+ * uint64 up to the 65536-stream capacity (closure asserted below). The kernel
+ * is fixed point from end to end. The dot products, the frozen transform and
+ * the fine sums are all exact integers, and the library produces no float.
  */
 #define PILOTPROXY_USE_UINT64_POWER_ACCUMULATION 1
 
@@ -217,7 +209,7 @@ typedef int8_t InputType;
  * The bound is conservative, and the true weight bound of 7 gives 112*K. The
  * admitted window lengths are set by the guard-bit list above (the #error
  * for an unsupported PILOTPROXY_DETECTOR_WINDOW_SAMPLES) and by the fxfft and
- * frame-power closures asserted below.
+ * fine-power closures asserted below.
  */
 #define PILOTPROXY_MAX_SAMPLE_COMPONENT 8
 #define PILOTPROXY_MAX_PRODUCT_COMPONENT \
@@ -258,56 +250,6 @@ constexpr int kFineStages = log2_exact(PILOTPROXY_FINE_NUM_BINS);
 constexpr double kMaxBinMagnitude =
     static_cast<double>(PILOTPROXY_MAX_ROW_SUM_COMPONENT) * PILOTPROXY_FINE_WINDOWS_PER_STREAM;
 
-/**
- * Frame-power closure. The frame power of one term is the sum over all bins
- * of its fine spectrum, P_r = sum_f S_r[f], held in uint64. For the exact
- * DFT X of one stream, Parseval over the zero-padded transform gives
- * sum_f |X_f|^2 = ||X||^2 = L_F * sum_m |z_m|^2. The frozen fixed-point
- * transform X~ obeys the 2-norm bound
- *
- *   ||X~|| <= (1 + d) ||X|| + c,   d <= 2.6e-4,   c <= 192,
- *
- * where d is the Q15 twiddle rounding and c is the round15 term. The
- * relative twiddle error is at most sqrt(2) * 2^-15 per stage, and only six
- * stages round, since stages 1 and 2 use the exact twiddles 1 and -i. The
- * round15 term is at most 0.5 per component per butterfly, or a 2-norm of
- * sqrt(128) per stage, and the error added at one stage grows by sqrt(2)
- * through each remaining stage.
- *
- * Because of the additive term, the ratio P_r / (L_F * sum |z|^2) is not
- * pinned near 1 at small amplitude, and unit-amplitude rows depart from
- * Parseval by tens of percent. The bound on P_r itself is monotone in ||X||,
- * so it is set by the maximum input norm, where the additive term is small.
- * At ||X|| = 2^22 per stream (K = 128) the factor on the power is
- * (1 + d + c / 2^22)^2 <= 1.00061, and at ||X|| = 2^21 (K = 64) it is
- * <= 1.00070. Both fit in the 1.001 slack applied below. Summed over
- * streams,
- *
- *   P_r <= L_F * 2 * R^2 * W * N_streams * 1.001
- *
- * with R = PILOTPROXY_MAX_ROW_SUM_COMPONENT, W = PILOTPROXY_FINE_WINDOWS_PER_STREAM
- * and L_F = PILOTPROXY_FINE_NUM_BINS. At K = 128 this is 2^60 * 1.001 for the
- * 65536-stream capacity (about 4 bits of margin to 2^64) and 2^55 * 1.001
- * at the 2048-stream CHIME frame (9 bits). The product is formed in
- * saturating integer arithmetic so the assertion itself cannot overflow at
- * compile time, and the 1.001 slack is applied as B + B/1000 without
- * widening.
- */
-constexpr unsigned long long kU64Max = 18446744073709551615ULL;
-constexpr unsigned long long mul_sat_u64(unsigned long long a, unsigned long long b) {
-    return (a != 0ULL && b > kU64Max / a) ? kU64Max : a * b;
-}
-constexpr unsigned long long kClosureStreams = 65536ULL;
-constexpr unsigned long long kRowSumComponent =
-    static_cast<unsigned long long>(PILOTPROXY_MAX_ROW_SUM_COMPONENT);
-constexpr unsigned long long kFramePowerBound = mul_sat_u64(
-    mul_sat_u64(
-        mul_sat_u64(
-            static_cast<unsigned long long>(PILOTPROXY_FINE_NUM_BINS),
-            mul_sat_u64(2ULL, mul_sat_u64(kRowSumComponent, kRowSumComponent))),
-        static_cast<unsigned long long>(PILOTPROXY_FINE_WINDOWS_PER_STREAM)),
-    kClosureStreams);
-
 } // namespace pilotproxy_geometry
 
 /* --- geometry consistency ------------------------------------------------ */
@@ -340,13 +282,6 @@ static_assert(
 static_assert(
     PILOTPROXY_MAX_ROW_SUM_COMPONENT <= 2147483647LL,
     "Completed dot-product components must fit the int32 row-sum storage.");
-static_assert(
-    pilotproxy_geometry::kFramePowerBound < pilotproxy_geometry::kU64Max
-        && pilotproxy_geometry::kFramePowerBound
-               <= pilotproxy_geometry::kU64Max - pilotproxy_geometry::kFramePowerBound / 1000ULL,
-    "Frame power sum_f S_r[f] must fit uint64, with the 1.001 fixed-point "
-    "Parseval slack, for stream counts up to 65536; reduce "
-    "detector_window_samples or the stream capacity.");
 static_assert(
     static_cast<double>(PILOTPROXY_MAX_ROW_SUM_COMPONENT)
             * pilotproxy_geometry::growth_after(pilotproxy_geometry::kFineStages)

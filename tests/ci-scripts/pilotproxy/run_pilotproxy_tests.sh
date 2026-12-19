@@ -41,7 +41,8 @@ for RECEIVER in chord chime; do
         --weight-coordinate-system post_nyquist_zone_normalization \
         --physical-channel-range 14:36 --output-dir "$WORK/pilotproxy_bundle_$RECEIVER"
 done
-# Only the tests that run the CUDA pipeline: the template tests run in the CPU jobs, and the
+# Only the tests that need this build: the CUDA pipeline tests and --check-config of the site
+# configs, which need DPDK and CUDA. The other template tests run in the CPU jobs, and the
 # production geometry soak is run by hand (dev_pilotproxy_testing.rst).
 export PILOTPROXY_TEST_BINARY="$BUILD/kotekan/kotekan"
 status=0
@@ -51,4 +52,7 @@ PILOTPROXY_TEST_BUNDLE="$WORK/pilotproxy_bundle_chord" \
 PILOTPROXY_TEST_BUNDLE="$WORK/pilotproxy_bundle_chime" \
     timeout --signal=TERM --kill-after=10s 3m python3 -m pytest -v -rs --durations=0 --basetemp "$WORK/pytest_chime" -o cache_dir="$WORK/pytest-cache" "$SRC/tests/test_dtv_rfi_mask.py" \
     -k 'chime_detector_mask' || status=1
+# With PILOTPROXY_TEST_BINARY set, a binary without DPDK or CUDA fails these instead of skipping.
+timeout --signal=TERM --kill-after=10s 3m python3 -m pytest -v -rs --durations=0 --basetemp "$WORK/pytest_check_config" -o cache_dir="$WORK/pytest-cache" "$SRC/tests/test_pilotproxy_pipeline.py" \
+    -k 'check_config' || status=1
 exit $status

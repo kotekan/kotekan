@@ -164,23 +164,3 @@ void pilotproxy_ref_fine_powers_u64(
         }
     }
 }
-
-void pilotproxy_ref_powers_from_fine_u64(
-    const unsigned long long fine[PILOTPROXY_NUM_WEIGHT_TERMS][PILOTPROXY_FINE_NUM_BINS],
-    unsigned long long P[PILOTPROXY_NUM_WEIGHT_TERMS])
-{
-    if (P == nullptr) {
-        return;
-    }
-    for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-        P[n] = 0ULL;
-    }
-    if (fine == nullptr) {
-        return;
-    }
-    for (int n = 0; n < PILOTPROXY_NUM_WEIGHT_TERMS; ++n) {
-        for (int f = 0; f < PILOTPROXY_FINE_NUM_BINS; ++f) {
-            P[n] += fine[n][f];
-        }
-    }
-}

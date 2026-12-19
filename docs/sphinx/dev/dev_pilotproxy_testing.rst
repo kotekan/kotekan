@@ -43,8 +43,10 @@ CHORD bundle is exported, and the tests are run:
 
 An exported development bundle is for testing only and is not calibrated.
 
-In the integration tests, every mask, frame power, and FPGA timestamp is
-compared with the CPU reference, using a synthetic calibration.
+In the integration tests, every mask, statistic, fine power, and FPGA
+timestamp is compared with the CPU reference, using a synthetic
+``fine_decision_v3`` calibration. A bundle with any other decision version must
+stop Kotekan at startup.
 
 For a sustained workload, the larger geometries are enabled after the soft and
 hard locked-memory limits of the test process are checked (``ulimit -Sl`` and
@@ -77,15 +79,16 @@ IDs with the 128-sample core. Synthetic packed voltage is written at the
 detector ring, so packet reception, the upstream transpose, and the live
 correlator are not covered.
 
-At every block, the full-rate fine-support product is compared with the
-independent CPU reference, along with the masks, frame powers, and FPGA
-timing. Unbound frequencies must keep the ``[-1, -1]`` support sentinel.
+At every block, the statistics and fine powers are compared with the
+independent CPU reference, along with the masks, the fine-support product and
+FPGA timing. Every mask row must be 0 and every support row ``[-1, -1]``, and
+unbound frequencies must keep the ``[0, 2^64 - 1]`` statistic.
 
 Each 2048-frame CHORD case passes 768 GiB of voltage through a four-frame
 ring, and each CHIME case passes 1024 GiB. Only the four repeated seed voltage
-frames are saved, together with every mask, power, and support output. Each
-case needs 3 GiB of scratch space, and failed fixtures should be kept until
-they are reviewed. By default, each pipeline has a timeout of 1800 seconds. A
+frames are saved, together with every mask, statistic, fine-power, and support
+output. Each case needs 3 GiB of scratch space, and failed fixtures should be
+kept until they are reviewed. By default, each pipeline has a timeout of 1800 seconds. A
 first run with ``PILOTPROXY_SOAK_FRAMES=8`` checks the local allocation and
 geometry before a sustained run.
 
@@ -103,8 +106,9 @@ For the mask stage, CPU-only Boost coverage is built with
 
     build/tests/boost/test_DtvRfiMask
 
-It covers both block sizes across buffer wrap, the mask intersection, invalid
-fine support, permanent masks, metadata preservation, and malformed inputs. For
+It covers both block sizes across buffer wrap, the mask intersection, the
+``fine_decision_v3`` keep test, permanent masks, metadata preservation, and
+malformed inputs. For
 the CUDA integration tests of visibilities and counts, the two environment
 variables above are used:
 
@@ -113,15 +117,15 @@ variables above are used:
     python3 -m pytest tests/test_dtv_rfi_mask.py -q
 
 
-Fine support and threshold limits
-=================================
+Words and threshold limits
+==========================
 
-When fine support and the two frequency lists are validated, the Kotekan
+When the words and the two frequency lists are validated, the Kotekan
 revision, vendor manifest, runtime bundle, and configuration must be recorded.
-The support product and the frequency lists are described in
-:ref:`pilotproxy`.
+The statistic and the frequency lists are described in :ref:`pilotproxy`.
 
-In the integration tests, a CUDA fine decision is run with invalid support and
-a permanent-mask limit, and the resulting visibilities and sample counts are
-checked. These tests validate the data path with synthetic inputs and do not
-cover telescope acceptance.
+In the integration tests, the CUDA detector and ``DtvRfiMask`` are run with a
+word that keeps every noise block and one that flags them, a silent block with
+no decision, and a permanent-mask limit, and the resulting visibilities and
+sample counts are checked. These tests validate the data path with synthetic
+inputs and do not cover telescope acceptance.
