@@ -243,10 +243,12 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         const double dm = request["dm"];
         const double dm_error = request["dm_error"];
         // Checked before any frequency is queued, so a bad list queues nothing
-        const auto freq_ids = requested_freq_ids(request);
+        auto freq_ids = requested_freq_ids(request);
 
         json response = json::object({});
         auto registry_lock = readout_registry.lock();
+        if (freq_ids)
+            freq_ids = whole_stages(*freq_ids, stage_freq_ids);
         for (auto& element : readout_registry) {
             const uint32_t freq_id = element.first;
             if (freq_ids && freq_ids->count(freq_id) == 0)
@@ -297,12 +299,27 @@ basebandApiManager::requested_freq_ids(const nlohmann::json& request) {
 }
 
 
+std::set<uint32_t>
+basebandApiManager::whole_stages(const std::set<uint32_t>& listed,
+                                 const std::map<uint32_t, std::vector<uint32_t>>& stage_freq_ids) {
+    std::set<uint32_t> freq_ids;
+    for (uint32_t freq_id : listed) {
+        const auto it = stage_freq_ids.find(freq_id);
+        if (it != stage_freq_ids.end())
+            freq_ids.insert(it->second.begin(), it->second.end());
+    }
+    return freq_ids;
+}
+
+
 std::vector<basebandReadoutManager*>
 basebandApiManager::register_readout_stage(const std::vector<uint32_t>& freq_ids) {
     std::vector<basebandReadoutManager*> mgrs;
     auto registry_lock = readout_registry.lock();
-    for (uint32_t freq_id : freq_ids)
+    for (uint32_t freq_id : freq_ids) {
         mgrs.push_back(&readout_registry[freq_id]);
+        stage_freq_ids[freq_id] = freq_ids;
+    }
     return mgrs;
 }
 
