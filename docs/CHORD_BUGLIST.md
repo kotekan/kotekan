@@ -716,6 +716,24 @@ test with Jim.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
 
+### #273 [cycle, measure first] — a choked network path cost N2 data: 12-18 00:30-05:30Z the GPU-1 GNSS instance of cx43, cx44 and cx51 ran ~4.5 s behind, and over the same span the N2 of exactly that GPU's comb phase lost 10-30% of its frames (2026-12-19, thinking; KV: "There was network work ... could that be data choking on the 1G line? (We've since moved off it.)" ... "Yes, go ahead.")
+**Seen:** broker FADR LATE from ~00:30Z 12-18: cx44.1, then cx43.1, then cx51.1 (by 00:40Z) fold every window
+without a sender, a steady ~106 windows (~4.5 s) behind with no telemetry gaps, until the 05:30Z fleet restart (the
+12:30 am ET network window). The N2 `lost` field on the same nodes' GPU-1 comb phase (cx43 ph14, cx44 ph13, cx51 ph15)
+is 10-30% for the same span, 0 elsewhere, and pbar_real drops those channels (the stripes in the 12-18 waterfall).
+**Reading:** the onset matches the end of Andre's cx42/cx47 network work (12-18 00:43Z) and the end matches the network
+window, so the three instances' traffic most likely moved onto a constrained (1G) path. GnssTelemSend does not block
+the GPU chain (drop_frames: true, drop_threshold 0.6 of 2592 frames), and ~4.3 s of queue at that threshold matches the
+lag, so the sender sat at its drop threshold. The N2 loss then most likely came from the same path, with our telemetry
+(up to ~36.6 kB x ~360 frames/s, ~100 Mbps per instance, an estimate; pacing cap 202 Mbps) a large share of its load.
+Not measured: which link those instances used, and its counters (KV/Andre).
+**Fix (to scope):** (1) our telemetry must never compete with N2 on a narrow path: pace it to what it needs, not 202
+Mbps, and decimate before dropping; (2) the broker alarms when an instance sits at a constant lag or folds every
+window without it (FADR LATE at 100% for minutes is not a transient); (3) a ~4 s queue is too deep for a live
+feed: drop_threshold or num_frames so the lag at the threshold is well under a second.
+**Check:** with a link capped at 1G in a bench test, N2 of the node's own comb phase loses nothing while telemetry
+decimates, and the broker alarm fires.
+
 ### #272 [cycle] — with gpu: true, GnssN2Project labels its measured lane vectors (lane_meas_buf, the lanemeas files) one frame late, ~42 ms, and extrapolates their directions to that time (2026-12-19, dtv found it, thinking confirmed; KV: "go ahead ... let's get this fixed and in")
 **What [tree]:** in process_frame one `t_int` serves two uses. With gpu it is t_frame + 1.5 frames, right for
 build_lanes, whose basis the GPU applies from the next frame; the same value went to inchannel_lanes ->
