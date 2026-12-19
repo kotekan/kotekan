@@ -278,6 +278,8 @@ def test_transpose(transpose):
     assert f_tr["flags/inputs"].shape == (n_elems, n_t)
     assert f_tr["flags/frac_lost"].shape == (n_f, n_t)
     assert f_tr["flags/frac_rfi"].shape == (n_f, n_t)
+    assert f_tr["flags/frac_dtv_mask_enabled"].shape == (n_f, n_t)
+    assert np.all(f_tr["flags/frac_dtv_mask_enabled"][:] == 0.0)
     assert f_tr["flags/dataset_id"].shape == (n_f, n_t)
 
     # visDrop quantizes seq_total/rfi_total to integer samples, so the recovered

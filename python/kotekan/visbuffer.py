@@ -23,6 +23,7 @@ class VisMetadata(ctypes.Structure):
         ("num_elements", ctypes.c_uint32),
         ("num_prod", ctypes.c_uint32),
         ("num_ev", ctypes.c_uint32),
+        ("dtv_mask_enabled_total", ctypes.c_uint32),
     ]
 
 

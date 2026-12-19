@@ -146,7 +146,7 @@ void visFileArchive::write_block(std::string name, size_t f_ind, size_t t_ind, s
             ds.select({f_ind, 0, 0, t_ind}, {chunk_f, length("ev"), length("input"), chunk_t});
         sel.write_raw(data, dtype);
     } else if (name == "erms" || name == "flags/frac_lost" || name == "flags/frac_rfi"
-               || name == "flags/dataset_id") {
+               || name == "flags/frac_dtv_mask_enabled" || name == "flags/dataset_id") {
         DEBUG2("writing {}...", name);
         auto sel = ds.select({f_ind, t_ind}, {chunk_f, chunk_t});
         sel.write_raw(data, dtype);
@@ -235,6 +235,8 @@ void visFileArchive::create_datasets() {
     create_dataset("gain", {"freq", "input", "time"}, create_datatype<cfloat>(), compress);
     create_dataset("flags/frac_lost", {"freq", "time"}, create_datatype<float>(), no_compress);
     create_dataset("flags/frac_rfi", {"freq", "time"}, create_datatype<float>(), no_compress);
+    create_dataset("flags/frac_dtv_mask_enabled", {"freq", "time"}, create_datatype<float>(),
+                   no_compress);
     create_dataset("flags/dataset_id", {"freq", "time"}, create_datatype<dset_id_str>(),
                    no_compress);
 

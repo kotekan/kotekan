@@ -86,6 +86,8 @@ public:
     uint32_t num_prod = 0;
     /// Number of eigenvectors and values calculated
     uint32_t num_ev = 0;
+    /// FPGA ticks of the frame with the DTV mask enabled (N2Accumulate)
+    uint32_t dtv_mask_enabled_total = 0;
 };
 
 /**
@@ -341,6 +343,8 @@ public:
 
     /// The number of lost samples due to RFI
     uint64_t& rfi_total;
+    /// FPGA ticks with the DTV mask enabled
+    uint32_t& dtv_mask_enabled_total;
 
     /// A reference to the frequency ID.
     uint32_t& freq_id;
