@@ -1,12 +1,14 @@
 #include "bladeRFInput.hpp"
 
 #include "Config.hpp"            // for Config
+#include "DataType.hpp"          // for cint8, type_to_string
 #include "GnssChanMetadata.hpp"  // for get_gnss_chan_metadata, metadata_is_gnss_chan
+#include "NDArray.hpp"           // for GenericNDArray
 #include "StageFactory.hpp"      // for REGISTER_KOTEKAN_STAGE
 #include "Telescope.hpp"         // for Telescope
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
-#include "kotekanLogging.hpp"    // for INFO, WARN, ERROR, FATAL_ERROR
+#include "kotekanLogging.hpp"    // for DEBUG, INFO, WARN, ERROR, FATAL_ERROR
 #include "prometheusMetrics.hpp" // for Metrics, Counter, Gauge
 #include "restServer.hpp"        // for connectionInstance, HTTP_RESPONSE, restServer
 
@@ -47,7 +49,9 @@ constexpr uint32_t MAX_BANDWIDTH = 56000000;
 const bladerf_channel RX_CH = BLADERF_CHANNEL_RX(0);
 /// Bytes per complex 8-bit sample.
 constexpr size_t BYTES_PER_SAMPLE = 2;
-// The most a read may start before the previous one ended, right after a dropout.
+// Bounds MHz settings well inside the 64-bit Hz values they are rounded to.
+constexpr double MAX_MHZ = 1e6;
+// The most a read may start before the read held after a dropout ended.
 constexpr uint64_t MAX_BACKSTEP_SAMPLES = 16;
 
 std::string version_string(const struct bladerf_version& v) {
@@ -69,27 +73,45 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
     }
     frame_samples = buf->frame_size / BYTES_PER_SAMPLE;
     // The buffer's cint8 descriptor is declared in config (kotekan_buffer: ndarray).
-    buf->require_frame_desc();
+    const auto desc = buf->require_frame_desc<kotekan::GenericNDArray>();
+    if (desc->get_value_datatype() != kotekan::cint8) {
+        FATAL_ERROR("bladeRFInput: out_buf must be declared with value_type cint8, not {:s}.",
+                    kotekan::type_to_string(desc->get_value_datatype()));
+        return;
+    }
 
     _serial = config.get_default<std::string>(unique_name, "serial", "");
     _fpga_image = config.get_default<std::string>(unique_name, "fpga_image", "");
-    _freq = config.get_default<double>(unique_name, "freq", 1225.0) * 1e6;
-    _sample_rate = config.get_default<double>(unique_name, "sample_bw", 122.88) * 1e6;
+    const double freq = config.get_default<double>(unique_name, "freq", 1225.0);
+    const double sample_bw = config.get_default<double>(unique_name, "sample_bw", 122.88);
+    const double ref_in_freq = config.get_default<double>(unique_name, "ref_in_freq", 0);
+    if (!(freq > 0) || !(sample_bw > 0) || ref_in_freq < 0 || sample_bw > UINT32_MAX / 1e6
+        || !(freq < MAX_MHZ) || !(ref_in_freq < MAX_MHZ)) {
+        FATAL_ERROR("bladeRFInput: freq and sample_bw must be positive, sample_bw below 4294 "
+                    "MHz, ref_in_freq not negative, and freq and ref_in_freq below 1e6 MHz.");
+        return;
+    }
+    _freq = std::llround(freq * 1e6);
+    _sample_rate = std::llround(sample_bw * 1e6);
     _oversample = _sample_rate > MAX_STANDARD_RATE;
-    _bandwidth = config.get_default<double>(unique_name, "bandwidth",
-                                            std::min(_sample_rate, MAX_BANDWIDTH) / 1e6)
-                 * 1e6;
+    // 0 when not set, in this block or a parent one.
+    const double bandwidth = config.get_default<double>(unique_name, "bandwidth", 0);
     _gain = config.get_default<int>(unique_name, "gain", 30);
     _bias_tee = config.get_default<bool>(unique_name, "bias_tee", false);
-    _ref_in_freq = config.get_default<double>(unique_name, "ref_in_freq", 0) * 1e6;
+    _ref_in_freq = std::llround(ref_in_freq * 1e6);
     _num_buffers = config.get_default<int>(unique_name, "num_buffers", 64);
     _buffer_size = config.get_default<int>(unique_name, "buffer_size", 32768);
     _num_transfers = config.get_default<int>(unique_name, "num_transfers", 32);
     _timeout_ms = config.get_default<int>(unique_name, "timeout_ms", 1000);
-    _max_gap_fill =
-        config.get_default<double>(unique_name, "max_gap_fill_ms", 1000) * 1e-3 * _sample_rate;
-    _startup_discard =
-        config.get_default<double>(unique_name, "startup_discard_ms", 100) * 1e-3 * _sample_rate;
+    const double max_gap_fill_ms = config.get_default<double>(unique_name, "max_gap_fill_ms", 1000);
+    const double startup_discard_ms =
+        config.get_default<double>(unique_name, "startup_discard_ms", 100);
+    if (!(max_gap_fill_ms >= 0) || !(startup_discard_ms >= 0)) {
+        FATAL_ERROR("bladeRFInput: max_gap_fill_ms and startup_discard_ms must not be negative.");
+        return;
+    }
+    _max_gap_fill = max_gap_fill_ms * 1e-3 * _sample_rate;
+    _startup_discard = startup_discard_ms * 1e-3 * _sample_rate;
     // As the GNSS stages take it: the config's value, else the telescope's time of sample 0.
     _frame0_utc = config.get_default<double>(unique_name, "frame0_utc", 0.0);
     if (_frame0_utc <= 0 && Telescope::instance().gps_time_enabled())
@@ -110,7 +132,7 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
     _force_filter_open = config.get_default<bool>(unique_name, "force_filter_open", false);
     _data_port_delay = config.get_default<int>(unique_name, "data_port_delay", -1);
     _max_stream_restarts = config.get_default<int>(unique_name, "max_stream_restarts", 3);
-    if (_data_port_delay > 0xff) {
+    if (_data_port_delay < -1 || _data_port_delay > 0xff) {
         FATAL_ERROR("bladeRFInput: data_port_delay must be -1 or a register value 0-255, not {:d}",
                     _data_port_delay);
         return;
@@ -140,20 +162,26 @@ bladeRFInput::bladeRFInput(Config& config, const std::string& unique_name,
         return;
     }
 
-    if (_sample_rate == 0 || _buffer_size <= 0 || _num_transfers <= 0
-        || _num_transfers >= _num_buffers || _timeout_ms <= 0 || _adcstat_timeout_ms <= 0) {
-        FATAL_ERROR("bladeRFInput: sample_bw, buffer_size, num_transfers, timeout_ms and "
-                    "adcstat_timeout_ms must be positive, and num_transfers less than "
-                    "num_buffers.");
+    if (_sample_rate == 0 || bandwidth < 0 || bandwidth > UINT32_MAX / 1e6 || _buffer_size <= 0
+        || _num_transfers <= 0 || _num_transfers >= _num_buffers || _timeout_ms <= 0
+        || _buffer_size % 1024 != 0 || _adcstat_timeout_ms <= 0) {
+        FATAL_ERROR(
+            "bladeRFInput: sample_bw, buffer_size, num_transfers, timeout_ms and "
+            "adcstat_timeout_ms must be positive, buffer_size a multiple of 1024, bandwidth not "
+            "negative or above 4294 MHz, and num_transfers less than num_buffers.");
         return;
     }
     // Forcing the filter open was measured from the filter libbladeRF tunes for 56 MHz.
-    _set_bandwidth = !_oversample || _force_filter_open || config.exists(unique_name, "bandwidth");
-    if (_force_filter_open && !config.exists(unique_name, "bandwidth"))
-        _bandwidth = MAX_BANDWIDTH;
+    _set_bandwidth = !_oversample || _force_filter_open || bandwidth > 0;
+    if (bandwidth > 0)
+        _bandwidth = std::llround(bandwidth * 1e6);
+    else
+        _bandwidth = _force_filter_open ? MAX_BANDWIDTH : std::min(_sample_rate, MAX_BANDWIDTH);
 }
 
 bladeRFInput::~bladeRFInput() {
+    // main_thread() leaves the reporter running when a FATAL_ERROR ends it.
+    stop_reporter();
     // Wake any REST callback waiting on a pending adcstat request, then remove the callbacks
     // (which waits for running ones) before the device goes away.
     adcstat_cv.notify_all();
@@ -234,7 +262,11 @@ bool bladeRFInput::open_device() {
         }
     }
     status = bladerf_is_fpga_configured(dev);
-    if (status <= 0) {
+    if (status < 0) {
+        FATAL_ERROR("bladerf_is_fpga_configured() failed: {:s}", bladerf_strerror(status));
+        return false;
+    }
+    if (status == 0) {
         FATAL_ERROR("The bladeRF has no FPGA image loaded. Set fpga_image, or install one "
                     "where libbladeRF autoloads it (e.g. /usr/local/share/Nuand/bladeRF/"
                     "hostedxA4.rbf).");
@@ -274,9 +306,15 @@ bool bladeRFInput::configure_device() {
             return false;
         }
         bool locked = false;
-        for (int i = 0; i < 20 && !locked && !stop_thread; i++) {
+        for (int i = 0; i < 20 && !locked; i++) {
+            if (stop_thread)
+                return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            bladerf_get_pll_lock_state(dev, &locked);
+            status = bladerf_get_pll_lock_state(dev, &locked);
+            if (status != 0) {
+                FATAL_ERROR("bladerf_get_pll_lock_state() failed: {:s}", bladerf_strerror(status));
+                return false;
+            }
         }
         if (!locked) {
             FATAL_ERROR("The VCTCXO did not lock to the {:.3f} MHz reference on REF IN within "
@@ -285,6 +323,13 @@ bool bladeRFInput::configure_device() {
             return false;
         }
         INFO("VCTCXO locked to the {:.3f} MHz reference", _ref_in_freq / 1e6);
+    } else {
+        // The PLL setting outlives a close, so an earlier session may have left it on.
+        status = bladerf_set_pll_enable(dev, false);
+        if (status != 0) {
+            FATAL_ERROR("Turning the REF IN PLL off failed: {:s}", bladerf_strerror(status));
+            return false;
+        }
     }
 
     // OVERSAMPLE must be on before the sample rate is set: libbladeRF applies its register
@@ -355,8 +400,12 @@ bool bladeRFInput::configure_device() {
         FATAL_ERROR("bladerf_set_bias_tee() failed: {:s}", bladerf_strerror(status));
         return false;
     }
-    INFO("Tuned to {:d} Hz, gain mode {:s}, gain {:d} dB, bias tee {:s}", _freq, _gain_mode_name,
-         _gain, _bias_tee ? "on" : "off");
+    if (_gain_mode == BLADERF_GAIN_MGC)
+        INFO("Tuned to {:d} Hz, gain {:d} dB, bias tee {:s}", _freq, _gain,
+             _bias_tee ? "on" : "off");
+    else
+        INFO("Tuned to {:d} Hz, gain mode {:s}, bias tee {:s}", _freq, _gain_mode_name,
+             _bias_tee ? "on" : "off");
 
     // The RX mux is an FPGA register that survives closing and re-opening the device.
     status = bladerf_set_rx_mux(dev, BLADERF_RX_MUX_BASEBAND);
@@ -364,6 +413,7 @@ bool bladeRFInput::configure_device() {
         FATAL_ERROR("bladerf_set_rx_mux() failed: {:s}", bladerf_strerror(status));
         return false;
     }
+    // The AD9361 is reset on every open, so its registers start from libbladeRF's values.
     if (_data_port_delay >= 0) {
         if (!write_rfic_register(0x006, _data_port_delay))
             return false;
@@ -467,6 +517,9 @@ void bladeRFInput::adcstat_callback(kotekan::connectionInstance& conn) {
     reply["railfrac"] = adc_railfrac;
     adcstat_ready = false;
     lock.unlock();
+    DEBUG("bladeRF ADC mean ({:.2f}, {:.2f}), RMS ({:.2f}, {:.2f}), rail fraction {:g}",
+          reply["mean_i"].get<float>(), reply["mean_q"].get<float>(), reply["rms_i"].get<float>(),
+          reply["rms_q"].get<float>(), reply["railfrac"].get<float>());
 
     conn.send_json_reply(reply);
 }
@@ -477,12 +530,12 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
     const bool has_freq = json_request.contains("freq");
     const bool has_gain = json_request.contains("gain");
     const bool has_bias_tee = json_request.contains("bias_tee");
-    uint64_t freq = 0;
+    double freq_mhz = 0;
     int gain = 0;
     bool bias_tee = false;
     try {
         if (has_freq)
-            freq = json_request["freq"].get<double>() * 1e6;
+            freq_mhz = json_request["freq"].get<double>();
         if (has_gain)
             gain = json_request["gain"].get<int>();
         if (has_bias_tee)
@@ -492,6 +545,12 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
                         kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
+    if (has_freq && !(freq_mhz > 0 && freq_mhz < MAX_MHZ)) {
+        conn.send_error("freq must be positive and below 1e6 MHz.",
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    const uint64_t freq = std::llround(freq_mhz * 1e6);
     if (!has_freq && !has_gain && !has_bias_tee) {
         conn.send_error("Expected one or more of freq, gain and bias_tee.",
                         kotekan::HTTP_RESPONSE::BAD_REQUEST);
@@ -504,11 +563,12 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
     }
 
     int status = 0;
-    std::string failed;
+    std::string failed, applied;
     if (has_freq) {
         status = bladerf_set_frequency(dev, RX_CH, freq);
         if (status == 0) {
             _freq = freq;
+            applied += " freq";
             INFO("Retuned to {:d} Hz", _freq);
         } else {
             failed = "freq";
@@ -517,8 +577,12 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
     if (status == 0 && has_gain) {
         status = bladerf_set_gain(dev, RX_CH, gain);
         if (status == 0) {
-            _gain = gain;
-            INFO("Gain set to {:d} dB", _gain);
+            // libbladeRF clamps a gain outside the device's range.
+            bladerf_gain actual = gain;
+            bladerf_get_gain(dev, RX_CH, &actual);
+            _gain = actual;
+            applied += " gain";
+            INFO("Gain set to {:d} dB ({:d} asked)", _gain, gain);
         } else {
             failed = "gain";
         }
@@ -533,7 +597,9 @@ void bladeRFInput::set_config_callback(kotekan::connectionInstance& conn,
         }
     }
     if (status != 0) {
-        conn.send_error(fmt::format("Setting {:s} failed: {:s}", failed, bladerf_strerror(status)),
+        conn.send_error(fmt::format("Setting {:s} failed: {:s}.{:s}", failed,
+                                    bladerf_strerror(status),
+                                    applied.empty() ? "" : " Already applied:" + applied),
                         kotekan::HTTP_RESPONSE::INTERNAL_ERROR);
         return;
     }
@@ -555,12 +621,53 @@ void bladeRFInput::main_thread() {
     rest_server.register_get_callback(unique_name + "/get_config",
                                       std::bind(&bladeRFInput::get_config_callback, this, _1));
 
+    drop_reporter = std::thread(&bladeRFInput::report_dropouts, this);
     stream();
+    stop_reporter();
+}
+
+void bladeRFInput::stop_reporter() {
+    {
+        std::lock_guard<std::mutex> lock(drop_mutex);
+        stream_done = true;
+    }
+    drop_cv.notify_all();
+    if (drop_reporter.joinable())
+        drop_reporter.join();
+}
+
+void bladeRFInput::report_dropouts() {
+    Dropouts logged;
+    std::unique_lock<std::mutex> lock(drop_mutex);
+    while (true) {
+        drop_cv.wait_for(lock, std::chrono::seconds(30), [this] { return stream_done; });
+        const Dropouts d = dropouts;
+        const bool done = stream_done;
+        lock.unlock();
+        if (d.samples > logged.samples)
+            WARN("The bladeRF dropped {:d} samples ({:d} in total, in {:d} gaps), usually because "
+                 "USB or this stage fell behind; they are zeros in the stream.",
+                 d.samples - logged.samples, d.samples, d.gaps);
+        const uint64_t kept = d.back_kept - logged.back_kept,
+                       zeroed = d.back_zeroed - logged.back_zeroed;
+        if (kept + zeroed > 0)
+            WARN("The bladeRF timestamp went back after {:d} dropouts (by {:d} samples the latest "
+                 "time): {:d} repeated the read before, which was kept, and {:d} differed from it, "
+                 "which was written as zeros ({:d} samples).",
+                 kept + zeroed, d.last_back, kept, zeroed,
+                 d.zeroed_samples - logged.zeroed_samples);
+        logged = d;
+        if (done)
+            return;
+        lock.lock();
+    }
 }
 
 void bladeRFInput::stream() {
     auto& dropped_metric =
         Metrics::instance().add_counter("kotekan_bladerfinput_dropped_samples_total", unique_name);
+    auto& zeroed_metric =
+        Metrics::instance().add_counter("kotekan_bladerfinput_zeroed_samples_total", unique_name);
     auto& discont_metric =
         Metrics::instance().add_counter("kotekan_bladerfinput_discontinuities_total", unique_name);
     auto& restart_metric =
@@ -571,25 +678,28 @@ void bladeRFInput::stream() {
         pll_metric->set(1);
     }
 
-    const auto report_interval = std::chrono::seconds(30);
-    auto next_drop_report = std::chrono::steady_clock::now();
-    auto next_pll_check = next_drop_report + std::chrono::seconds(1);
-    uint64_t n_dropped = 0, reported_dropped = 0, n_discont = 0;
-    bool pll_locked = true;
+    auto next_pll_check = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 
     std::vector<int8_t> chunk(BYTES_PER_SAMPLE * _buffer_size);
+    // After some dropouts the read that follows the first one starts a few samples before it
+    // ended. The first read after a dropout is therefore held until the next read shows
+    // whether its timestamp holds.
+    std::vector<int8_t> held(BYTES_PER_SAMPLE * _buffer_size);
+    size_t n_held = 0;
     bool have_timestamp = false;
     uint64_t next_timestamp = 0;
-    bool after_gap = false;
     // The first reads after enabling RX can hold stale samples from the previous session,
     // followed by a jump in the timestamps, so they are discarded.
     uint64_t to_discard = _startup_discard;
     bool any_samples = false;
     int consecutive_errors = 0;
+    // A restart leaves a gap as long as the failed reads and the discard after them took, so
+    // the gap allowed after one grows by the time since the last good read.
+    bool restarted = false;
+    auto last_read = std::chrono::steady_clock::now();
 
-    // RX is enabled only now, right before the first read. With seconds between the two the
-    // stream sometimes never starts: 3 of 8 sessions with 3 s, none of 10 without, on the
-    // first unit with FX3 2.6.0.
+    // RX is enabled only now, right before the first read: with seconds between the two the
+    // stream sometimes never starts.
     int status = bladerf_enable_module(dev, RX_CH, true);
     if (status != 0) {
         FATAL_ERROR("bladerf_enable_module() failed: {:s}", bladerf_strerror(status));
@@ -621,15 +731,16 @@ void bladeRFInput::stream() {
                  bladerf_strerror(status), consecutive_errors, _max_stream_restarts);
             restart_metric.inc();
             to_discard = _startup_discard;
+            restarted = true;
             continue;
         }
-        consecutive_errors = 0;
-        any_samples = true;
-
         if (to_discard > 0) {
             to_discard -= std::min<uint64_t>(to_discard, meta.actual_count);
             continue;
         }
+        // Only a kept read counts: stale reads after a restart do not end a run of failures.
+        consecutive_errors = 0;
+        any_samples = true;
         if (!have_timestamp) {
             have_timestamp = true;
             next_timestamp = meta.timestamp;
@@ -669,66 +780,90 @@ void bladeRFInput::stream() {
                     return;
             }
         }
-        size_t skip = 0;
-        bool gap_now = false;
-        if (meta.timestamp != next_timestamp) {
-            if (meta.timestamp < next_timestamp) {
-                // After a dropout the device can date the first read a few samples late, so the
-                // read after it starts before that one ended: its overlap is dropped. Any other
-                // step back means the counter cannot be trusted.
-                const uint64_t back = next_timestamp - meta.timestamp;
-                if (!after_gap || back > MAX_BACKSTEP_SAMPLES || back >= meta.actual_count) {
-                    FATAL_ERROR("The bladeRF timestamp went back from {:d} to {:d}.",
-                                next_timestamp, meta.timestamp);
-                    return;
-                }
-                WARN("The bladeRF timestamp went back {:d} samples after a dropout; dropping "
-                     "the overlap.",
-                     back);
-                skip = back;
-            } else {
-                const uint64_t gap = meta.timestamp - next_timestamp;
-                if (gap > _max_gap_fill) {
-                    FATAL_ERROR(
-                        "The bladeRF dropped {:d} samples at once, more than max_gap_fill_ms "
-                        "allows.",
-                        gap);
-                    return;
-                }
-                if (!write_samples(nullptr, gap))
-                    return;
-                n_dropped += gap;
-                n_discont++;
-                dropped_metric.inc(gap);
-                discont_metric.inc();
-                gap_now = true;
+        uint64_t back = 0;
+        if (meta.timestamp < next_timestamp) {
+            back = next_timestamp - meta.timestamp;
+            if (n_held == 0 || back > MAX_BACKSTEP_SAMPLES || back > n_held) {
+                FATAL_ERROR("The bladeRF timestamp went back from {:d} to {:d}.", next_timestamp,
+                            meta.timestamp);
+                return;
             }
         }
-        if (!write_samples(chunk.data() + BYTES_PER_SAMPLE * skip, meta.actual_count - skip))
+        size_t skip = 0;
+        if (n_held > 0) {
+            // The held read is kept only if this read starts where it ends, or overlaps it with
+            // the same samples. Otherwise it may be misdated, so it becomes zeros up to where
+            // this read starts.
+            const bool repeat = back > 0 && back <= meta.actual_count
+                                && memcmp(held.data() + BYTES_PER_SAMPLE * (n_held - back),
+                                          chunk.data(), BYTES_PER_SAMPLE * back)
+                                       == 0;
+            if (back > 0) {
+                std::lock_guard<std::mutex> lock(drop_mutex);
+                ++(repeat ? dropouts.back_kept : dropouts.back_zeroed);
+                dropouts.last_back = back;
+            }
+            if (meta.timestamp == next_timestamp || repeat) {
+                if (!write_samples(held.data(), n_held))
+                    return;
+                skip = back;
+            } else {
+                if (!write_samples(nullptr, n_held - back))
+                    return;
+                zeroed_metric.inc(n_held - back);
+                std::lock_guard<std::mutex> lock(drop_mutex);
+                dropouts.zeroed_samples += n_held - back;
+            }
+            n_held = 0;
+        }
+        bool gap_now = false;
+        if (meta.timestamp > next_timestamp) {
+            const uint64_t gap = meta.timestamp - next_timestamp;
+            uint64_t max_gap = _max_gap_fill;
+            if (restarted)
+                max_gap +=
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - last_read)
+                        .count()
+                    * _sample_rate;
+            if (gap > max_gap) {
+                FATAL_ERROR("The bladeRF dropped {:d} samples at once, more than max_gap_fill_ms "
+                            "allows.",
+                            gap);
+                return;
+            }
+            if (!write_samples(nullptr, gap))
+                return;
+            dropped_metric.inc(gap);
+            discont_metric.inc();
+            {
+                std::lock_guard<std::mutex> lock(drop_mutex);
+                dropouts.samples += gap;
+                ++dropouts.gaps;
+            }
+            gap_now = true;
+        }
+        if (gap_now) {
+            memcpy(held.data(), chunk.data(), BYTES_PER_SAMPLE * meta.actual_count);
+            n_held = meta.actual_count;
+        } else if (!write_samples(chunk.data() + BYTES_PER_SAMPLE * skip,
+                                  meta.actual_count - skip)) {
             return;
+        }
         next_timestamp = meta.timestamp + meta.actual_count;
-        after_gap = gap_now;
+        restarted = false;
 
         const auto now = std::chrono::steady_clock::now();
-        if (n_dropped > reported_dropped && now >= next_drop_report) {
-            WARN("The bladeRF dropped {:d} samples ({:d} in total, in {:d} gaps), usually because "
-                 "USB or this stage fell behind; they are zeros in the stream.",
-                 n_dropped - reported_dropped, n_dropped, n_discont);
-            reported_dropped = n_dropped;
-            next_drop_report = now + report_interval;
-        }
+        last_read = now;
         if (pll_metric != nullptr && now >= next_pll_check) {
             bool locked = false;
-            bladerf_get_pll_lock_state(dev, &locked);
-            pll_metric->set(locked ? 1 : 0);
-            if (locked != pll_locked) {
-                if (locked)
-                    INFO("The VCTCXO is locked to the reference again.");
-                else
-                    ERROR("The VCTCXO lost lock to the {:.3f} MHz reference; the sample clock is "
-                          "free running.",
-                          _ref_in_freq / 1e6);
-                pll_locked = locked;
+            // A failed read says nothing about the lock.
+            if (bladerf_get_pll_lock_state(dev, &locked) == 0) {
+                pll_metric->set(locked ? 1 : 0);
+                if (!locked) {
+                    FATAL_ERROR("The VCTCXO lost lock to the {:.3f} MHz reference on REF IN.",
+                                _ref_in_freq / 1e6);
+                    return;
+                }
             }
             next_pll_check = now + std::chrono::seconds(1);
         }
@@ -797,6 +932,4 @@ void bladeRFInput::publish_adcstat(const int8_t* frame, size_t n) {
         dump_adcstat = false;
     }
     adcstat_cv.notify_one();
-    INFO("bladeRF ADC mean ({:.2f}, {:.2f}), RMS ({:.2f}, {:.2f}), rail fraction {:g}", mean_i,
-         mean_q, rms_i, rms_q, railfrac);
 }

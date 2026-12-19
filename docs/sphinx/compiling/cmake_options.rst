@@ -58,6 +58,8 @@ Core & Runtime Features
 
 - ``USE_AIRSPY`` (``AUTO``): Build the Airspy capture stages when ``libairspy`` is present; defines
   ``-DWITH_AIRSPY``.
+- ``USE_BLADERF`` (``AUTO``): Build the bladeRF producer when ``libbladeRF`` 2.5 or later is present;
+  defines ``-DWITH_BLADERF``.
 - ``USE_JULIA`` (``AUTO``): Enable Julia-backed components when the Julia executable and C API are
   available.
 - ``USE_OMP`` (``AUTO``): Append OpenMP compile/link flags when OpenMP is supported. Automatically

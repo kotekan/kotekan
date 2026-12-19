@@ -22,6 +22,7 @@
 #include <stddef.h>           // for size_t
 #include <stdint.h>           // for int8_t, int64_t, uint64_t
 #include <string>             // for string
+#include <thread>             // for thread
 
 /**
  * @class bladeRFInput
@@ -42,9 +43,12 @@
  * Samples are read with timestamps (@c BLADERF_FORMAT_SC8_Q7_META). When the timestamps
  * show that the device dropped samples, the stage writes zeros in their place, so frame
  * @c k always holds samples @c k*N to @c (k+1)*N-1 of the stream, where N is the frame
- * length in samples. A gap longer than @c max_gap_fill_ms stops kotekan. After a dropout the
- * device can date the first read up to a few samples late; the next read's overlap with it is
- * dropped, and any other step back in the timestamps stops kotekan.
+ * length in samples. A gap longer than @c max_gap_fill_ms stops kotekan. After some dropouts
+ * the second read starts a few samples before the first one ended. The first read after a
+ * dropout is kept only if the next read follows it exactly or repeats the overlapping samples;
+ * otherwise it is written as zeros up to where the next read starts. Any other step back in the
+ * timestamps stops kotekan. The dropouts are logged every 30 s from a thread of their own: the
+ * reads never wait on the log, which may be a file on a network file system.
  *
  * This producer depends on ``libbladeRF`` 2.5 or later, and needs FPGA 0.15.1 or later
  * for correct timestamps with 8-bit samples.
@@ -80,10 +84,11 @@
  * @conf   bias_tee        Bool (default false). Power an active antenna on the RX port.
  * @conf   ref_in_freq     Float (default 0). Frequency of a reference on the REF IN
  *                         port, in MHz. Above 0, the VCTCXO is phase-locked to it; the stage
- *                         stops kotekan if it does not lock at startup, and logs an ERROR if
- *                         the lock is lost later. 0 leaves the VCTCXO free running.
+ *                         stops kotekan if it does not lock at startup or loses the lock
+ *                         later. 0 turns the PLL off, so the VCTCXO runs free.
  * @conf   num_buffers     Int (default 64). libbladeRF sync-interface buffers.
- * @conf   buffer_size     Int (default 32768). Samples per libbladeRF buffer, and per read.
+ * @conf   buffer_size     Int (default 32768). Samples per libbladeRF buffer, and per read; a
+ *                         multiple of 1024.
  * @conf   num_transfers   Int (default 32). USB transfers in flight; less than
  *                         @c num_buffers.
  * @conf   timeout_ms      Int (default 1000). How long a read may wait for samples.
@@ -119,6 +124,9 @@
  * @par Metrics
  * @metric kotekan_bladerfinput_dropped_samples_total
  *         Samples the device dropped, which the stage replaced with zeros.
+ * @metric kotekan_bladerfinput_zeroed_samples_total
+ *         Samples the device delivered after a dropout but the stage wrote as zeros, because
+ *         the next read did not confirm their timestamp.
  * @metric kotekan_bladerfinput_discontinuities_total
  *         Number of separate dropouts.
  * @metric kotekan_bladerfinput_stream_restarts_total
@@ -127,7 +135,9 @@
  *         1 while the VCTCXO is locked to the reference; only with @c ref_in_freq.
  *
  * A failed read restarts the stream, as libbladeRF intends, up to @c max_stream_restarts
- * times in a row. The bladeRF sometimes fails to start streaming at all, and then only
+ * times in a row. The samples lost meanwhile are zeros in the stream, as for a dropout, and
+ * the gap allowed after a restart is @c max_gap_fill_ms plus the time the restart took.
+ * The bladeRF sometimes fails to start streaming at all, and then only
  * re-opening it recovers, so the stage stops kotekan if no sample arrives after startup.
  * That failure followed a delay between enabling RX and the first read, so the stage enables
  * RX immediately before reading.
@@ -160,6 +170,10 @@ private:
     bool write_rfic_register(uint16_t addr, uint8_t val);
     /// Reads from the device until the stage stops, writing samples and zero-fill to frames.
     void stream();
+    /// Logs the dropouts @c stream() counts, every 30 s and when the stream ends.
+    void report_dropouts();
+    /// Ends @c report_dropouts() and waits for it.
+    void stop_reporter();
 
     /// Appends @p n samples (or zeros, when @p src is null) to the frame stream.
     /// False once the buffer has shut down.
@@ -236,6 +250,19 @@ private:
     std::atomic<bool> dump_adcstat{false};
     bool adcstat_ready = false;
     float adc_mean_i = 0, adc_mean_q = 0, adc_rms_i = 0, adc_rms_q = 0, adc_railfrac = 0;
+
+    /// The dropouts so far, counted by @c stream() under @c drop_mutex: samples dropped, gaps,
+    /// steps back after a dropout whose read was kept or written as zeros, and the samples of
+    /// those reads written as zeros.
+    struct Dropouts {
+        uint64_t samples = 0, gaps = 0, back_kept = 0, back_zeroed = 0, last_back = 0,
+                 zeroed_samples = 0;
+    };
+    std::mutex drop_mutex;
+    std::condition_variable drop_cv;
+    Dropouts dropouts;
+    bool stream_done = false;
+    std::thread drop_reporter;
 };
 
 #endif

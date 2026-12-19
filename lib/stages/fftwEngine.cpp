@@ -135,8 +135,6 @@ void fftwEngine::main_thread() {
     frame_in = 0;
     frame_out = 0;
 
-    constexpr int BYTES_PER_SAMPLE = 2; // int16_t
-
     while (!stop_thread) {
         int16_t* in_local = (int16_t*)in_buf->wait_for_full_frame(unique_name, frame_in);
         if (in_local == nullptr)
@@ -146,13 +144,15 @@ void fftwEngine::main_thread() {
         if (out_local == nullptr)
             break;
 
-        const int samples_per_input_frame = in_buf->frame_size / BYTES_PER_SAMPLE;
+        // Complex samples: 2 bytes each for int8 I/Q, 4 for int16.
+        const int complex_samples = in_buf->frame_size / (_int8_input ? 2 : 4);
 
         if (_int8_input) {
-            complex_transforms((const int8_t*)in_local, in_buf->frame_size / 2, out_local);
+            complex_transforms((const int8_t*)in_local, complex_samples, out_local);
         } else if (_real_input) {
             const int fft_len = _spectrum_length * 2;
-            for (int j = 0; j < samples_per_input_frame; j += fft_len) {
+            const int real_samples_in = in_buf->frame_size / sizeof(int16_t);
+            for (int j = 0; j < real_samples_in; j += fft_len) {
                 DEBUG("Running real FFT, {:d}", in_local[j]);
                 if (_num_taps > 1) {
                     for (int i = 0; i < fft_len; i++) {
@@ -171,7 +171,7 @@ void fftwEngine::main_thread() {
                 out_local += _spectrum_length;
             }
         } else {
-            complex_transforms(in_local, samples_per_input_frame / 2, out_local);
+            complex_transforms(in_local, complex_samples, out_local);
         }
 
         // The spectra start at the frame's first sample.
