@@ -17,7 +17,10 @@
 #include <iomanip>     // for operator<<, put_time
 #include <json.hpp>    // for json_ref, json, basic_json
 #include <memory>      // for shared_ptr, unique_ptr, __shared_ptr_access
+#include <optional>    // for optional, nullopt
+#include <set>         // for set
 #include <sstream>     // for basic_ostream, basic_ostringstream, ostringstream
+#include <stdexcept>   // for invalid_argument
 #include <string>      // for basic_string, char_traits, operator<, to_string
 #include <type_traits> // for enable_if<>::type  // IWYU pragma: keep
 #include <utility>     // for pair
@@ -239,11 +242,15 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         }
         const double dm = request["dm"];
         const double dm_error = request["dm_error"];
+        // Checked before any frequency is queued, so a bad list queues nothing
+        const auto freq_ids = requested_freq_ids(request);
 
         json response = json::object({});
         auto registry_lock = readout_registry.lock();
         for (auto& element : readout_registry) {
             const uint32_t freq_id = element.first;
+            if (freq_ids && freq_ids->count(freq_id) == 0)
+                continue;
             auto& readout_entry = element.second;
 
             const std::string readout_file_name =
@@ -265,6 +272,28 @@ void basebandApiManager::handle_request_callback(connectionInstance& conn, json&
         INFO_NON_OO("Bad baseband request: {:s}", ex.what());
         conn.send_empty_reply(HTTP_RESPONSE::BAD_REQUEST);
     }
+}
+
+
+std::optional<std::set<uint32_t>>
+basebandApiManager::requested_freq_ids(const nlohmann::json& request) {
+    const auto it = request.find("freq_ids");
+    if (it == request.end())
+        return std::nullopt;
+    if (!it->is_array())
+        throw std::invalid_argument("freq_ids must be a list of frequency indexes");
+    std::set<uint32_t> freq_ids;
+    for (const auto& f : *it) {
+        // Parsed JSON stores a non-negative integer as unsigned, a json built in code as signed
+        const bool is_index =
+            f.is_number_unsigned()
+                ? f.get<uint64_t>() <= UINT32_MAX
+                : f.is_number_integer() && f.get<int64_t>() >= 0 && f.get<int64_t>() <= UINT32_MAX;
+        if (!is_index)
+            throw std::invalid_argument("freq_ids must hold frequency indexes");
+        freq_ids.insert(f.get<uint32_t>());
+    }
+    return freq_ids;
 }
 
 
