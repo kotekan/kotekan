@@ -129,6 +129,11 @@ add_executable(test_restserver_bind test_restserver_bind.cpp)
 target_link_libraries(test_restserver_bind PRIVATE libexternal kotekan_libs kotekan_utils
                                                    kotekan_core)
 
+# configUpdater's validators, over its REST endpoint
+add_executable(test_configUpdater test_configUpdater.cpp)
+target_link_libraries(test_configUpdater PRIVATE libexternal kotekan_libs kotekan_utils
+                                                 kotekan_core)
+
 # test_bip_buffer needs fmt
 add_executable(test_bip_buffer test_bip_buffer.cpp)
 target_link_libraries(test_bip_buffer PRIVATE libexternal kotekan_libs kotekan_utils kotekan_core)
