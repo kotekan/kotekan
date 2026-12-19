@@ -318,26 +318,57 @@ def cs_group(obj, db_path, cospar_of):
 
 
 def cs_apply(db_path, norad, group, pilot_prn, data_prn, now):
-    """Add a satellite's pilot (P1) and data (P2) codes to cs_db.json: backup first (one a day),
-    atomic write. Returns (applied, why)."""
+    """Add a satellite's codes to cs_db.json: backup first (one a day), atomic write. Returns
+    (applied, why).
+
+    - pilot and data (a pair seen at one code phase): P1 and P2 of a satellite not in cs_db;
+    - pilot alone (data_prn None, a single that passed the gate): its P1 row only, so it is
+      tracked (every reader takes a P1-only satellite: a pilot without a pair);
+    - a satellite with only its P1 gets a later code as its P2 (pilot_prn = the new code, or a
+      pair one of whose codes is the P1 already there).
+    A PRN already in cs_db under another satellite is refused: the first claim stands."""
     db = read_json(db_path)
     if not db or "satellites" not in db:
         return False, "cs_db unreadable"
-    codes, _ = cs_codes(db_path)
-    if norad in codes:
+    codes, groups = cs_codes(db_path)
+    new = [p for p in (pilot_prn, data_prn) if p is not None]
+    have = codes.get(norad, {})
+    if "P2" in have or (have and len(new) == 2 and have.get("P1") not in new):
         return False, "norad %d already in cs_db" % norad
+    if have:  # P1 only: the other code becomes P2
+        add = [p for p in new if p != have["P1"]]
+        if not add:
+            return False, "norad %d already has PRN %d" % (norad, have["P1"])
+        rows = {"P2": add[0]}
+        group = groups.get(norad, group)
+    else:
+        rows = {"P1": pilot_prn} if data_prn is None else {"P1": pilot_prn, "P2": data_prn}
     used = {p: n for n, c in codes.items() for p in c.values()}
-    for prn in (pilot_prn, data_prn):
+    for prn in rows.values():
         if prn in used:
             return False, "PRN %d is %d's in cs_db" % (prn, used[prn])
     bak = "%s.bak_%s_discover" % (db_path, time.strftime("%Y%m%d", time.gmtime(now)))
     if not os.path.exists(bak):
         with open(db_path) as src, open(bak, "w") as dst:
             dst.write(src.read())
-    db["satellites"]["%s %d P1" % (group, norad)] = {"g2_phase": pilot_prn - 1, "norad": norad}
-    db["satellites"]["%s %d P2" % (group, norad)] = {"g2_phase": data_prn - 1, "norad": norad}
+    for role, prn in rows.items():
+        db["satellites"]["%s %d %s" % (group, norad, role)] = {"g2_phase": prn - 1, "norad": norad}
     write_json(db_path, db, indent=1)
-    return True, "added %s %d P1 (PRN %d) and P2 (PRN %d); backup %s" % (group, norad, pilot_prn, data_prn, bak)
+    return True, "added %s; backup %s" % (
+        " and ".join("%s %d %s (PRN %d)" % (group, norad, r, p) for r, p in rows.items()), bak)
+
+
+def single_gate(cand, args):
+    """(ok, why): may a CentiSpace code confirmed alone go into cs_db? Every detection (the hit
+    and the detecting re-checks) at SNR >= --single-min-snr, and the Doppler within
+    --single-max-offset-hz of the object's SGP4 prediction (a code heard far off it belongs to a
+    neighbour, as 484 at CS2 S1 +1840 Hz, which is CS2 S5's data code)."""
+    snrs = [cand["snr_hit"]] + [r[2] for r in cand["results"] if r[1]]
+    if min(snrs) < args.single_min_snr:
+        return False, "SNR %.1f < %.1f" % (min(snrs), args.single_min_snr)
+    if abs(cand["offset_hz"]) > args.single_max_offset_hz:
+        return False, "%+.0f Hz from the prediction (> %.0f)" % (cand["offset_hz"], args.single_max_offset_hz)
+    return True, ""
 
 
 def mean_snr(cand):
@@ -412,7 +443,9 @@ class Family:
         return {o["catnum"]: (el[i], dop[i]) for i, o in enumerate(self.cat.objs)}
 
     def uncoded(self, o):
-        return not o["codes"] and str(o["catnum"]) not in self.st["found"]
+        """No code yet, or (CentiSpace, two codes a satellite) only its pilot from a single."""
+        want = 2 if self.fam == "cs" else 1
+        return len(o["codes"]) < want and str(o["catnum"]) not in self.st["found"]
 
     def eligible(self, now, view):
         """Targets: uncoded objects above el_min not swept within resweep_s, highest first."""
@@ -594,8 +627,21 @@ class Family:
                 n_conf = sum(1 for x in self.st["cands"] if x["catnum"] == c["catnum"] and x["status"] == "confirmed")
                 kind = "single" if n_conf == 1 else "unpaired"
                 c["status"], c["t_status"] = kind, now
+                note = "confirmed, not applied: no pair at one code phase"
+                if kind == "single" and self.a.apply_cs and self.a.apply_single:
+                    ok, why = single_gate(c, self.a)
+                    if ok:
+                        group = cs_group(o, self.a.cs_db, {x["catnum"]: x["cospar"] for x in self.cat.objs}) \
+                            if "cospar" in o else "CS"
+                        ok, why = cs_apply(self.a.cs_db, c["catnum"], group, c["code"], None, now)
+                    if ok:
+                        c["status"], kind, note = "applied", "applied_single", why
+                    else:
+                        note = "confirmed, not applied: " + why
+                    log("%s %s %s (%d): PRN %d -- %s" % (self.fam, "APPLIED SINGLE" if ok else "SINGLE",
+                                                         o["name"], c["catnum"], c["code"], note))
                 self.out.record(now, self.fam, kind, o, code=c["code"], prn=c["code"], g2_phase=c["code"] - 1,
-                                chance_p=c["chance"]["p_rule"], note="confirmed, not applied: no pair at one code phase")
+                                chance_p=c["chance"]["p_rule"], note=note)
 
     # ---------------- sweep
     def start_sweep(self, now, catnum, view):
@@ -830,7 +876,7 @@ class Family:
 
 
 # The records the viewer lists for a week (state.json "recent").
-RECENT_KINDS = ("noticed", "confirmed", "applied", "paired", "single", "unpaired")
+RECENT_KINDS = ("noticed", "confirmed", "applied", "applied_single", "paired", "single", "unpaired")
 
 
 class Out:
@@ -1013,6 +1059,12 @@ def parse_args(argv=None):
     ap.add_argument("--resume-s", type=float, default=3600.0, help="a partial sweep resumes within this")
     ap.add_argument("--pass-interval-s", type=float, default=2.0)
     ap.add_argument("--no-apply-cs", dest="apply_cs", action="store_false", help="report CentiSpace pairs only")
+    ap.add_argument("--no-apply-single", dest="apply_single", action="store_false",
+                    help="with --apply-cs, still report CentiSpace codes confirmed alone (else gated in: single_gate)")
+    ap.add_argument("--single-min-snr", type=float, default=6.0,
+                    help="a single's every detection at least this SNR to be applied")
+    ap.add_argument("--single-max-offset-hz", type=float, default=1000.0,
+                    help="a single's Doppler within this of its object's prediction to be applied")
     ap.add_argument("--found-keep-s", type=float, default=7 * 86400.0,
                     help="a found object is not a target again for this long")
     ap.add_argument("--reload-s", type=float, default=60.0)

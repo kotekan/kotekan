@@ -283,6 +283,41 @@ class TestCsDb(Base):
         pilots, pairs = read_pairs(self.cs_db)
         self.assertEqual(pairs[1458], 231)
 
+    def test_single_then_its_data_code(self):
+        ok, why = D.cs_apply(self.cs_db, 62577, "CS2018", 24, None, T_CS)
+        self.assertTrue(ok, why)
+        db = load(self.cs_db)["satellites"]
+        self.assertEqual(db["CS2018 62577 P1"], {"g2_phase": 23, "norad": 62577})
+        self.assertNotIn("CS2018 62577 P2", db)
+        pilots, pairs = read_pairs(self.cs_db)
+        self.assertIn(24, pilots)
+        self.assertNotIn(24, pairs)
+        self.assertFalse(D.cs_apply(self.cs_db, 62577, "CS2018", 24, None, T_CS)[0])  # same code again
+        self.assertFalse(D.cs_apply(self.cs_db, 62578, "CS2018", 24, None, T_CS)[0])  # another's PRN
+        self.assertFalse(D.cs_apply(self.cs_db, 62577, "CSx", 700, 701, T_CS)[0])  # a pair without its P1
+        ok, why = D.cs_apply(self.cs_db, 62577, "CSx", 777, None, T_CS)  # a second single: its P2
+        self.assertTrue(ok, why)
+        db = load(self.cs_db)["satellites"]
+        self.assertEqual(db["CS2018 62577 P2"], {"g2_phase": 776, "norad": 62577})  # the group stays
+        self.assertEqual(read_pairs(self.cs_db)[1][24], 777)
+        self.assertFalse(D.cs_apply(self.cs_db, 62577, "CS2018", 778, None, T_CS)[0])  # full now
+
+    def test_pair_completes_a_single(self):
+        self.assertTrue(D.cs_apply(self.cs_db, 68354, "CS2026-060", 1556, None, T_CS)[0])
+        ok, why = D.cs_apply(self.cs_db, 68354, "CS2026-060", 1556, 484, T_CS)
+        self.assertTrue(ok, why)
+        self.assertEqual(read_pairs(self.cs_db)[1][1556], 484)
+
+    def test_single_gate(self):
+        class A:
+            single_min_snr, single_max_offset_hz = 6.0, 1000.0
+        good = dict(snr_hit=25.8, offset_hz=-833.0, results=[(0, True, 43.5), (0, False, 2.0), (0, True, 22.9)])
+        self.assertTrue(D.single_gate(good, A)[0])  # CS2 S10's 1320
+        weak = dict(good, snr_hit=3.66)  # CS1 S11's 299
+        self.assertFalse(D.single_gate(weak, A)[0])
+        far = dict(good, offset_hz=1840.4)  # 484 at CS2 S1: S5's
+        self.assertFalse(D.single_gate(far, A)[0])
+
     def test_group(self):
         cospar = {CS_A: "2026-138A", CS_D: "2026-138D", 68357: "2026-060H"}
         o = dict(name="CENTISPACE-1 GROUP 05 OBJECT D", cospar="2026-138D")
@@ -368,6 +403,26 @@ class TestReplay(Base):
         self.assertEqual(db["CS05 69585 P1"]["g2_phase"], 1457)
         self.assertEqual(db["CS05 69585 P2"]["g2_phase"], 230)
         self.assertEqual(read_pairs(self.cs_db)[1][1458], 231)
+
+    def test_cs_single_applied_when_it_sets(self):
+        d, stages, clock = self.daemon("cs", T_CS, "--max-wait-s", "60")
+        st = stages["cs"]
+        st.tx[1458] = (CS_D, 2.0, 0.0, 30.0, 700.0)  # the pilot alone, no data code heard
+        self.drive(d, stages, clock, T_CS, 1200)
+        got = self.records("applied_single")
+        self.assertEqual(len(got), 1, [r["kind"] for r in self.records()][-20:])
+        self.assertEqual(got[0]["prn"], 1458)
+        db = load(self.cs_db)["satellites"]
+        self.assertEqual(db["CS05 69585 P1"]["g2_phase"], 1457)
+        self.assertNotIn("CS05 69585 P2", db)
+
+    def test_cs_single_reported_with_no_apply_single(self):
+        d, stages, clock = self.daemon("cs", T_CS, "--max-wait-s", "60", "--no-apply-single")
+        stages["cs"].tx[1458] = (CS_D, 2.0, 0.0, 30.0, 700.0)
+        self.drive(d, stages, clock, T_CS, 1200)
+        self.assertEqual(len(self.records("applied_single")), 0)
+        self.assertEqual(len(self.records("single")), 1, [r["kind"] for r in self.records()][-20:])
+        self.assertNotIn("CS05 69585 P1", load(self.cs_db)["satellites"])
 
     def test_cs_code_phases_disagree(self):
         d, stages, clock = self.daemon("cs", T_CS, "--max-wait-s", "60")
