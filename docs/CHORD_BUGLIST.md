@@ -34,7 +34,7 @@ date the flip differently (11-21 or 12-02 21:40Z).
 - `[cycle]` ships only with a node binary cycle: #272, #271, #268, #225, #217, #187, #158, #156.
 - `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
 - `[external]` waits on someone outside: Jim, hardware, upstream: #270, #255, #236, #165, #120.
-- `[parked]` set aside by KV: #265, #250.
+- `[parked]` set aside by KV: #274, #265, #250.
 
 **How to read the marks.** `[tree]` = checked against the working tree, with the check named.
 `[live]` = measured on the running fleet, with the date and the number. `[bench]` / `[archive]` =
@@ -284,6 +284,26 @@ so weigh breaks prevented against seconds held.
 **12-17 [live, guowang; carried, coord]:** a real R04 flip at 01:55:57Z was caught 14 s late (its mark ~8 s late; guess:
 nav_decode's window chaining across the flip): 1 of 5 catches. A site anchor restart clears every hold and UNSTABLE mark (both in memory),
 so a hunting stream posts resolved again until its next re-anchor.
+
+### #274 [parked] — the site's code libraries have no single source of truth: unify GuoWang and CentiSpace into one library with one write path (2026-12-20, KV: "let's get the unified library plan into the todo", for after the holiday run; until then a person stays in the loop)
+**What [live, cx40 units and crontab, 12-20]:** the GuoWang library is `guowang_1202_db.json` on kv/gw1202
+(`~/gnss/gw1202-wt`): git-tracked, written under `/var/tmp/gnss-guowang-db/lock` by the census fold (gnss-gw-census-fold,
+every 30 min), which copies it to `standalone/run/gw/`. The site table (sa-gw-ephem-table), CHORD's table (crontab */2
+from gw1202-wt, then gnss-gw-navtable), code_discover and the orbit archive read it. The CentiSpace list is
+`standalone/run/cs/cs_db.json`: a plain file with `.bak` copies only, written in place by sa-code-discover
+(auto-apply since 12-19 19:02Z, KV), read by sa-cs-ephem-table, the site broker's prnmap and sa-cs-corr, whose table
+gnss-cs-site-table copies to CHORD. CHORD's cs_1176 `detectors-prns`, `detections-pair` and the aggregator's
+cs_1176_search are typed by hand (gnss-broker main `bc1c42a75cf`, 12-19).
+**Gaps:** (a) code_discover's GuoWang finds reach nothing (`--census-inbox=` empty since 12-12, over false-code fears);
+(b) gnss-broker main still carries an 11-21 GuoWang library (230 satellites against 235), the default path of
+`guowang_db.py` and `gnss_beam_cube.py`; (c) kv/gw1202 holds ~1036 commits that exist only on our disk; (d) gx10 keeps
+hand copies of both; (e) CHORD's CentiSpace lists drift with every automatic addition.
+**Plan (none approved):** (1) cs_db into git under the shared lock, code_discover writing proposals for the fold;
+(2) reconnect GuoWang discoveries to the census inbox behind the CentiSpace gate (SNR >= 6, |offset| <= 1 kHz);
+(3) retire the stale gnss-broker copy and point every default at the library; (4) generate CHORD's cs_1176 lists from
+the library (coord; needs a cycle for the aggregator); (5) gx10 reads the library at bring-up; (6) **KV decides:** push
+kv/gw1202 off-site (a private branch is fine). Two files, one place, one writer: merging the formats buys little.
+**Check:** none yet; the inventory above is the 12-20 read. Memory: guowang-library-unify-todo-after-holiday.
 
 ### #242 [offline] — in a boresight transit the trk chains fall back to the search-fed joint state and adopt its clock (2026-11-23, from the restart analysis)
 **What [live, cx40 broker.log 12-17, review A]:** the tracker-fed joint state (TRK_STATE) takes no updates while a
