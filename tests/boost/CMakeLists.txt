@@ -329,9 +329,10 @@ if(FFTW_FOUND)
 
     add_executable(test_gnss_host_rows test_gnss_host_rows.cpp)
     target_link_libraries(test_gnss_host_rows PRIVATE libexternal kotekan_stages kotekan_libs
-                                                      kotekan_utils kotekan_core kotekan_metadata)
+                                                      kotekan_core kotekan_metadata)
     target_include_directories(test_gnss_host_rows PRIVATE ../../lib/stages ../../lib/stages/gnss)
-    # kotekanMode needs the telescopes that kotekan_utils registers.
+    # kotekanMode needs the telescopes that kotekan_utils registers, so it is linked whole and
+    # only once: listed a second time, as a plain archive too, its symbols are defined twice.
     if(${CMAKE_SYSTEM_NAME} MATCHES "Darwin")
         target_link_libraries(test_gnss_host_rows PRIVATE -Wl,-all_load kotekan_utils)
     else()
