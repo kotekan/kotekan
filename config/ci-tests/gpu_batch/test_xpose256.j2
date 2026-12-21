@@ -1,0 +1,8 @@
+################################################################################
+# test_xpose2048.j2 with the HIRAX xpose256 kernel: 128 dishes, and input frames with 8
+# frequencies each, (T, F, E).
+################################################################################
+{% set num_dishes = 128 %}
+{% set num_freq_host_buf = 8 %}
+{% set xpose_kernel = "cudaTranspose256_hirax128" %}
+{% include "test_xpose2048.j2" %}

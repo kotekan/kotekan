@@ -1,0 +1,110 @@
+{#-
+  hirax_128_recv.j2
+
+  HIRAX-128 receiver: takes the visibilities the X-engine (hirax_128.j2) sends
+  and writes them to HDF5 N2 files.  Runs on the receiver node:
+
+    kotekan -c config/hirax/hirax_128_recv.j2
+-#}
+{% from "hirax_128_cabling.j2" import connected_inputs %}
+{% set connected_dishes = connected_inputs.values() | map(attribute="dish") | list %}
+---
+type: config
+log_level: info
+
+cpu_affinity: [24, 25, 26, 27]
+
+# Must match hirax_128.j2
+num_polarizations: 2
+num_dishes: 128
+num_elements: num_polarizations * num_dishes
+num_ev: 0
+
+# The FPGA controller's REST interface.  Referenced by /telescope/gps_host_info.
+fpga_controller:
+    host: 10.10.10.1
+    port: 54321
+
+# hdf5N2Write needs a CHORDTelescope.  The frequencies and the FPGA sample
+# length are those of the X-engine's ICETelescope.
+telescope:
+    name: CHORDTelescope
+    sampling_rate_MHz: 800.0
+    fft_length: 2048
+    nyquist_zone: 2
+    # All 1024 frequencies; an X-engine node sends 256 of them
+    min_science_freq_MHz: 400.390625
+    max_science_freq_MHz: 800.0
+    # As on the X-engine.  The file names and the frame0_unix_ns attribute use
+    # this time.
+    require_gps: false
+    query_gps: true
+    gps_host_info: /fpga_controller
+
+    # Dish A8, the south-west corner of the array, from the foundation setting
+    # out plan 1511-SO-001 rev 00 (Lo21 grid, Hartebeesthoek94)
+    origin_itrs_lat_deg: -30.695573866
+    origin_itrs_lon_deg: 21.572793830
+    # The plan sets the array out along the Lo21 grid, whose north is 0.2924
+    # degrees west of true north at the array
+    grid_x_axis: [0.9999869779490825, 0.005103325607988996, 0.0]
+    grid_y_axis: [-0.005103325607988996, 0.9999869779490825, 0.0]
+    dish_grid_size_x: 16
+    dish_grid_size_y: 8
+    dish_separation_x_m: 6.5
+    dish_separation_y_m: 8.5
+    # Columns A-P west to east, rows 1-8 north to south.  A dish is ArrayDish
+    # when hirax_128_cabling.j2 connects an input to it.
+    dish_inputs: [
+{%- for row in range(1, 9) %}{% for col in range(16) %}
+{%- set dish = 16 * (row - 1) + col %}
+        {dish_idx: {{ dish }}, grid_x_idx: {{ col }}, grid_y_idx: {{ 8 - row }}, feed_pos_disp_m: [0.0, 0.0, 0.0], coelev_disp_deg: 0.0, type: {{ "ArrayDish" if dish in connected_dishes else "Missing" }}, label: {{ "ABCDEFGHIJKLMNOP"[col] }}{{ row }}},
+{%- endfor %}{% endfor %}
+    ]
+
+# Each of the four X-engine nodes (hirax-corr-00 to 03) sends one frame per
+# frequency and accumulation: 4 x 256 frames every 10.07 s
+frames_per_accumulation: 1024
+
+n2_pool:
+    kotekan_metadata_pool: N2Metadata
+    num_metadata_objects: 33 * frames_per_accumulation
+
+# Must match vis_buffer_n<n> of the X-engine, bufferRecv checks it.
+# hdf5N2Write takes no frames while it writes a file, so the buffer holds 32
+# accumulations (13 GB).
+vis_recv_buffer:
+    kotekan_buffer: N2
+    num_ev: 0
+    n2_layout: "FullUpperTri"
+    num_frames: 32 * frames_per_accumulation
+    metadata_pool: n2_pool
+
+vis_recv:
+    kotekan_stage: bufferRecv
+    listen_port: 11024
+    use_frame_desc: true
+    buf: vis_recv_buffer
+
+# A file holds every frequency of the band and stays in memory until it is
+# written: 404 MB per accumulation.  The frequencies of an X-engine node that
+# is not running stay empty.
+vis_writer:
+    kotekan_stage: hdf5N2Write
+    # info logs a line for every frame
+    log_level: warn
+    in_buf: vis_recv_buffer
+    # Element = polarization * num_dishes + dish, as the X-engine's
+    # scatter_indices
+    input_order: CHORDBeamformer
+    # Must exist.  Each start makes an acquisition directory in it.
+    base_dir: /nfs/hirax-raid-data/kotekan
+    # About 2.5 minutes and 6 GB of memory per file
+    num_file_t: 15
+    # Uncompressed: deflate level 1 takes about 4 minutes for a full file,
+    # longer than the 2.5 minutes the file spans, and saves only 15 %.
+    compression: "none"
+    # Chunk /vis as [8 frequencies, all products, all times]
+    blocksize_f: 8
+    blocksize_p: 0
+    late_frame_grace_seconds: 30

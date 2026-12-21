@@ -854,6 +854,19 @@ int dpdkCore::lcore_rx(void* args) {
 
     const uint32_t num_local_ports = ports.size();
 
+    // The rx rings filled up when the ports started, which can be many seconds ago: drop
+    // those packets, so the handlers start with current ones.
+    for (uint32_t port : ports) {
+        uint32_t num_dropped = 0;
+        while (num_dropped < core->rx_ring_size) {
+            const uint16_t num_rx = rte_eth_rx_burst(port, 0, mbufs, burst_size);
+            if (num_rx == 0)
+                break;
+            rte_pktmbuf_free_bulk(mbufs, num_rx);
+            num_dropped += num_rx;
+        }
+    }
+
     // Enforce that all handlers on this lcore are either all distributors or all
     // non-distributors.
     const bool is_distributor_lcore = core->handlers[ports[0]]->is_distributor();
@@ -896,6 +909,8 @@ int dpdkCore::lcore_rx(void* args) {
                 record_poll(loop_stats[port], port, t0, t1, num_rx ? rte_rdtsc() : t1, num_rx,
                             burst_size);
 #endif
+                if (num_rx == 0 && local_handlers[i]->handle_idle() != 0)
+                    goto exit_lcore;
             }
         }
     } else {
@@ -919,6 +934,8 @@ int dpdkCore::lcore_rx(void* args) {
                 record_poll(loop_stats[port], port, t0, t1, num_rx ? rte_rdtsc() : t1, num_rx,
                             burst_size);
 #endif
+                if (num_rx == 0 && local_handlers[i]->handle_idle() != 0)
+                    goto exit_lcore;
             }
         }
     }

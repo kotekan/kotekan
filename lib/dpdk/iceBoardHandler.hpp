@@ -240,9 +240,9 @@ protected:
      */
     inline bool check_for_reset(int64_t diff) {
         if (unlikely(diff < -1000)) {
-            FATAL_ERROR(
-                "The FPGAs likely reset, kotekan stopping... (FPGA seq number was less than 1000 "
-                "of highest number seen.)");
+            FATAL_ERROR("Port {:d}: The FPGAs likely reset, kotekan stopping... (FPGA seq number "
+                        "{:d} was more than 1000 below the last one, {:d}.)",
+                        port, cur_seq, last_seq);
             return false;
         }
         return true;

@@ -1,0 +1,20 @@
+# -*-yaml-*-
+
+# HIRAX-128 read initial conditions
+
+################################################################################
+
+# Stages
+
+# Must match frequency_channels in fengine_hirax128.j2
+{% set frequency_channels = range(1025, 2048, 8) | list %}
+
+read_data:
+{% for id in range(16) %}   # num_frequencies / num_frequencies_per_frame = 16
+    read_voltage_{{ id }}:
+        kotekan_stage: hdf5FileReadSingleFile
+        file_name: voltage
+        frequency_channels: {{ frequency_channels[8 * id : 8 * id + 8] }}
+        combine_dishes_and_polarizations: true
+        out_buf: host_voltage_buffer_{{ id }}
+{% endfor %}
