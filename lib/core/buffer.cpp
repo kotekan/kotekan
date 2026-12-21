@@ -1,23 +1,24 @@
 #include "buffer.hpp"
 
-#include <algorithm>  // for fill, min
-#include <assert.h>   // for assert
-#include <atomic>     // for atomic
-#include <chrono>     // for duration, operator+, nanoseconds, seconds, system_clock
-#include <errno.h>    // for errno
-#include <exception>  // for exception_ptr, current_exception, rethrow_exception
-#include <json.hpp>   // for basic_json, json
-#include <limits>     // for numeric_limits
-#include <pthread.h>  // for pthread_create, pthread_detach, pthread_exit, pthread_seta...
-#include <sched.h>    // for CPU_SET, CPU_ZERO, cpu_set_t
-#include <sstream>    // for ostringstream
-#include <stdexcept>  // for runtime_error
-#include <stdlib.h>   // for free, malloc
-#include <string.h>   // for strerror, memset, memcpy
-#include <sys/mman.h> // for madvise, mlock, mmap, munmap, MAP_FAILED
-#include <thread>     // for thread
-#include <utility>    // for pair
-#include <vector>     // for vector
+#include <algorithm>    // for fill, min
+#include <assert.h>     // for assert
+#include <atomic>       // for atomic
+#include <chrono>       // for duration, operator+, nanoseconds, seconds, system_clock
+#include <errno.h>      // for errno
+#include <exception>    // for exception_ptr, current_exception, rethrow_exception
+#include <json.hpp>     // for basic_json, json
+#include <limits>       // for numeric_limits
+#include <pthread.h>    // for pthread_create, pthread_detach, pthread_exit, pthread_seta...
+#include <sched.h>      // for CPU_SET, CPU_ZERO, cpu_set_t
+#include <sstream>      // for ostringstream
+#include <stdexcept>    // for runtime_error
+#include <stdlib.h>     // for free, malloc
+#include <string.h>     // for strerror, memset, memcpy
+#include <sys/mman.h>   // for madvise, mlock, mmap, munmap, MAP_FAILED
+#include <system_error> // for system_error
+#include <thread>       // for thread
+#include <utility>      // for pair
+#include <vector>       // for vector
 
 // IWYU pragma: no_include <asm/mman-common.h>
 // IWYU pragma: no_include <asm/mman.h>
@@ -335,8 +336,12 @@ Buffer::Buffer(int num_frames, size_t len, std::shared_ptr<metadataPool> pool,
     const size_t num_threads = std::min({MAX_ALLOC_THREADS, size_t(num_frames),
                                          1 + num_frames * aligned_frame_size / ALLOC_THREAD_BYTES});
     std::vector<std::thread> threads;
-    for (size_t t = 1; t < num_threads; ++t)
-        threads.emplace_back(create_frames);
+    try {
+        for (size_t t = 1; t < num_threads; ++t)
+            threads.emplace_back(create_frames);
+    } catch (const std::system_error&) {
+        // The threads there are, and this one, create the frames
+    }
     create_frames();
     for (auto& thread : threads)
         thread.join();
