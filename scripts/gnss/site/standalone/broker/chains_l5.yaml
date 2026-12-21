@@ -156,14 +156,21 @@ chains:
         warm-search-min-snr: 8
     # BeiDou B2a pilot, dead-reckoned on the L5 chain's clock as gal_e5a: same carrier, so no
     # inter-band delay. `signal` sets constellation C and the BDS-3 capability gate. No
-    # probe-dark, as at CHORD: the satellites it excludes (C09, C10) are not in the tracker's
-    # slots, which hold enough PRNs below the horizon for the probes.
+    # probe-dark, as at CHORD: the BDS-2 satellites it excludes (C09, C10) get no slot from the
+    # dynamic map, which keeps enough PRNs below the horizon for the probes.
     bds_b2a:
         signal: bds_b2a
         # Noise probes only from PRNs the tracker holds, as bds_b3i: on 11-25 04:32 C56 (no
         # slot, the tracker's PRNs end at C42) became a probe, never reported, and the presence
         # gate admitted nobody until 07:10.
-        prn-reconfig: read
+        # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be
+        # seen"), as at CHORD and as cs_1176: the map follows the BRDC sky, a satellite admitted
+        # above 0 deg and evicted below -2 deg, one whole-map swap at most every 120 s. The tracker
+        # list is only the boot map; a fixed one left C09/C10 (B3I) and R09/R19 (L3OC) without slots.
+        prn-reconfig: apply
+        prn-reconfig-interval-s: 120
+        prn-reconfig-admit-deg: 0
+        prn-reconfig-evict-deg: -2
         probe-require-slot: true
         # Clock, rate and slew from the tracker-fed joint state, as at CHORD (11-21).
         joint-trk-feed: true
@@ -205,7 +212,14 @@ chains:
     bds_b2b:
         signal: bds_b2b
         # As bds_b2a (same PRN slots, same 11-25 C56 probe).
-        prn-reconfig: read
+        # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be
+        # seen"), as at CHORD and as cs_1176: the map follows the BRDC sky, a satellite admitted
+        # above 0 deg and evicted below -2 deg, one whole-map swap at most every 120 s. The tracker
+        # list is only the boot map; a fixed one left C09/C10 (B3I) and R09/R19 (L3OC) without slots.
+        prn-reconfig: apply
+        prn-reconfig-interval-s: 120
+        prn-reconfig-admit-deg: 0
+        prn-reconfig-evict-deg: -2
         probe-require-slot: true
         joint-trk-feed: true
         joint-source: trk
@@ -229,7 +243,14 @@ chains:
         # Noise probes only from PRNs the tracker holds: the darkest BeiDou can be C09/C10, which
         # it has no slot for, and on 11-23 07:58 probe 9 never reported, the presence gate had
         # 2 of its 3 probes and nobody was admitted for an hour.
-        prn-reconfig: read
+        # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be
+        # seen"), as at CHORD and as cs_1176: the map follows the BRDC sky, a satellite admitted
+        # above 0 deg and evicted below -2 deg, one whole-map swap at most every 120 s. The tracker
+        # list is only the boot map; a fixed one left C09/C10 (B3I) and R09/R19 (L3OC) without slots.
+        prn-reconfig: apply
+        prn-reconfig-interval-s: 120
+        prn-reconfig-admit-deg: 0
+        prn-reconfig-evict-deg: -2
         probe-require-slot: true
         joint-trk-feed: true
         joint-source: trk
@@ -496,7 +517,14 @@ chains:
     glo_l3oc:
         signal: glo_l3oc
         signal-capability: glo_l3oc
-        prn-reconfig: read
+        # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be
+        # seen"), as at CHORD and as cs_1176: the map follows the BRDC sky, a satellite admitted
+        # above 0 deg and evicted below -2 deg, one whole-map swap at most every 120 s. The tracker
+        # list is only the boot map; a fixed one left C09/C10 (B3I) and R09/R19 (L3OC) without slots.
+        prn-reconfig: apply
+        prn-reconfig-interval-s: 120
+        prn-reconfig-admit-deg: 0
+        prn-reconfig-evict-deg: -2
         probe-require-slot: true
         joint-source: trk
         joint-consume: clk,rate
@@ -518,7 +546,14 @@ chains:
         signal: glo_l2oc
         signal-capability: glo_l2oc
         probe-dark: true
-        prn-reconfig: read
+        # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be
+        # seen"), as at CHORD and as cs_1176: the map follows the BRDC sky, a satellite admitted
+        # above 0 deg and evicted below -2 deg, one whole-map swap at most every 120 s. The tracker
+        # list is only the boot map; a fixed one left C09/C10 (B3I) and R09/R19 (L3OC) without slots.
+        prn-reconfig: apply
+        prn-reconfig-interval-s: 120
+        prn-reconfig-admit-deg: 0
+        prn-reconfig-evict-deg: -2
         joint-source: trk
         joint-consume: clk,rate
         # The tracker-fed joint clock is the level, as on the other chains (11-25). GLONASS
