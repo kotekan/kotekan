@@ -7,10 +7,14 @@
 
 #include "json.hpp" // for json
 
+#include <any>
 #include <functional> // for function
 #include <map>        // for map, multimap
-#include <string>     // for string
-#include <vector>     // for vector
+#include <memory>
+#include <stdexcept>
+#include <string> // for string
+#include <utility>
+#include <vector> // for vector
 
 namespace kotekan {
 
@@ -165,8 +169,46 @@ public:
      */
     void subscribe(const std::string& name, std::function<bool(nlohmann::json&)> callback);
 
-    /// This should be called by restServer
-    void rest_callback(connectionInstance& con, nlohmann::json& json);
+    /// One decoder and schedule per endpoint. Attach the readers during stage construction.
+    /// New endpoint types handle a POST once and supply the accepted block for /config.
+    template<class T, class... Args>
+    std::shared_ptr<T> subscribe_shared(const std::string& path, const std::string& stage,
+                                        Args&&... args) {
+        if (_callbacks.count(path) || !_init_values.count(path))
+            throw std::runtime_error("Missing or incompatible shared endpoint " + path);
+        auto it = shared.find(path);
+        if (it == shared.end()) {
+            auto group = std::make_shared<T>(_init_values.at(path), std::forward<Args>(args)...);
+            sharedEndpoint endpoint{group,
+                                    [group](connectionInstance& con, const nlohmann::json& data) {
+                                        group->post(con, data);
+                                    },
+                                    [group]() { return group->snapshot(); }};
+            it = shared.emplace(path, std::move(endpoint)).first;
+            restServer::instance().register_get_callback(
+                path + "/status",
+                [group](connectionInstance& con) { con.send_json_reply(group->status()); });
+        }
+        auto group = std::any_cast<std::shared_ptr<T>>(&it->second.owner);
+        if (!group)
+            throw std::runtime_error("Conflicting subscribers for " + path);
+        if (!producers.emplace(stage, path).second)
+            throw std::runtime_error("Duplicate shared update producer " + stage);
+        return *group;
+    }
+
+    /// Called by a buffer reader after all stages have registered. A replay buffer
+    /// may have no live update producer.
+    template<class T>
+    std::shared_ptr<T> subscription(const std::string& producer) const {
+        auto it = producers.find(producer);
+        if (it == producers.end())
+            return {};
+        return std::any_cast<std::shared_ptr<T>>(shared.at(it->second).owner);
+    }
+
+    /// Snapshot accepted shared blocks over the config, including legacy updates.
+    nlohmann::json snapshot(const Config& config) const;
 
 private:
     /// Constructor, we don't want anyone to call this
@@ -185,6 +227,16 @@ private:
     /// mmap of all subscriber callback functions for the registered dynamic
     /// attributes
     std::multimap<std::string, std::function<bool(nlohmann::json&)>> _callbacks;
+
+    struct sharedEndpoint {
+        std::any owner;
+        std::function<void(connectionInstance&, const nlohmann::json&)> post;
+        std::function<nlohmann::json()> snapshot;
+    };
+    std::map<std::string, sharedEndpoint> shared;
+    std::map<std::string, std::string> producers;
+
+    void rest_callback(const std::string& path, connectionInstance& con, nlohmann::json& json);
 
     /// Initial values found in config yaml file
     std::map<std::string, nlohmann::json> _init_values;

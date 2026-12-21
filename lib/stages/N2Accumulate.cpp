@@ -575,15 +575,16 @@ void N2Accumulate::main_thread() {
             FATAL_ERROR("N2Accumulate coarse-frequency order changed between correlation frames");
         }
 
-        // The newest gains. The first frame is waited for, so that the record never starts on
-        // the sentinel: bufferGains produces it at startup. At shutdown the next buffer wait
-        // returns.
-        if (_gains_reader && _gains_reader->update(frame_coarse_freq, _gains) > 0)
-            INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
-                 _gains_reader->frame_id(), frame_metadata->get_fpga_seq_num());
-
-        // The even frame may be saved for the next iteration, so frames must be consecutive.
         const int64_t frame_seq = frame_metadata->get_fpga_seq_num();
+        if (_gains_reader) {
+            const int taken = _gains_reader->update(frame_coarse_freq, _gains, frame_seq);
+            if (taken < 0)
+                break;
+            if (taken > 0)
+                INFO("Recording the gains of {:s}[{:d}] from seq {:d}", in_gains_buf->buffer_name,
+                     _gains_reader->frame_id(), frame_seq);
+        }
+
         // Even/odd pairing requires frames to start on the global frame grid.
         if (frame_seq % _n_fpga_samples_per_n2k_frame != 0) {
             FATAL_ERROR("N2Accumulate unaligned correlation frame: sequence {:d} is not a multiple "

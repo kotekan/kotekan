@@ -122,10 +122,10 @@ updatable_config:
         start_time: 1752451200.
         update_id: "initial_flags"
     # Calibration gains, POSTed to /updatable_config/gains (eigencal via choco); see bufferGains
-    # for the format. Every update must carry all six keys; freq_id and gain are read, the rest
-    # accepted. gain {} means unit gains, so after a restart the files record unit gains until
-    # choco posts the latest solution. Gains switch when a posted update arrives, within one
-    # correlation frame, not at start_time.
+    # for the format. Post all six keys with gains for both halves. An empty gain object
+    # selects unit gains. Use start_time 0 for the next frame or Unix seconds for the first
+    # frame starting at or after that time. A POST before the frequency lists arrive returns
+    # 202. Check /updatable_config/gains/status for the result.
     gains:
         kotekan_update_endpoint: json
         update_id: "initial_gains"
@@ -184,8 +184,8 @@ host_bf_mask_buffer{{ n.sfx }}:
 {% endfor %}
 
 # Calibration gains from /updatable_config/gains: bufferGains output, float32 "gain"
-# [F, P, D, C] in [P][D] order, one frame per posted update plus one at startup, with this
-# half's frequencies. N2Accumulate polls it and records the newest frame in its gain field.
+# [F, P, D, C] in [P][D] order with this half's frequencies. Four slots hold the current
+# gains and up to three changes. N2Accumulate selects gains by FPGA sample.
 # Never cross the halves: the halves have different frequencies, which N2Accumulate checks.
 {% for n in numa_halves %}
 host_gains_buffer{{ n.sfx }}:

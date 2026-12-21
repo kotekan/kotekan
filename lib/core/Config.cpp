@@ -326,9 +326,13 @@ const json& Config::get_full_config_json() const {
 
 #ifdef WITH_SSL
 std::string Config::get_md5sum() const {
+    return get_md5sum(_json);
+}
+
+std::string Config::get_md5sum(const json& snapshot) {
     unsigned char md5sum[MD5_DIGEST_LENGTH];
 
-    vector<std::uint8_t> v_msgpack = json::to_msgpack(_json);
+    vector<std::uint8_t> v_msgpack = json::to_msgpack(snapshot);
 
     // The MD5 function is deprecated in openssl 3.0, but we want to
     // maintain compatibility.

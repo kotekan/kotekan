@@ -161,8 +161,8 @@ void from_json(const nlohmann::json& j, N2VarianceMode& m);
  *         @buffer_metadata chordMetadata
  * @buffer  in_gains_buf  Optional per-input complex gains, as produced by bufferGains: one
  * frame per posted update in the telescope's fiducial [P][D] order, independent of
- * @c input_order. The stage waits for the first frame, then polls at each correlation frame.
- * It records the newest gains in @c output_order when it writes a bin. It does not apply them
+ * @c input_order. The stage selects gains at the start of each correlation frame. It records
+ * those of the frame closing the bin in @c output_order. It does not apply them
  * to the visibilities.
  * Without this input `gain` holds the sentinel -1+0j.
  *         @buffer_format   NDArray float32 [num_freq_per_n2k_frame, num_polarizations,
@@ -396,7 +396,7 @@ private:
     std::vector<int> _gain_reorder;
     /// The newest gains frame taken from @c in_gains_buf, [freq][element], fiducial order
     std::vector<N2::cfloat> _gains;
-    /// Takes the newest frame of @c in_gains_buf; set when it is wired
+    /// Selects gains by FPGA sample when @c in_gains_buf is wired
     std::optional<gainsReader> _gains_reader;
     int64_t _vis_samples_in_out_frame;
     /// FPGA ticks of the current bin during which first-stage RFI excision was enabled
