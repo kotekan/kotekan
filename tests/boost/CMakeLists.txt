@@ -13,11 +13,12 @@ include_directories(SYSTEM ${Boost_INCLUDE_DIRS})
 # WITH_SSL in Config.hpp.
 link_libraries(kotekan_core_headers)
 
-# test_baseband_request_freq_ids - the optional freq_ids list of a baseband dump request. kotekan_core
-# comes before kotekan_utils: buffer.cpp in the core archive needs e_time and nt_memset.
+# test_baseband_request_freq_ids - the optional freq_ids list of a baseband dump request.
+# kotekan_core comes before kotekan_utils: buffer.cpp in the core archive needs e_time and
+# nt_memset.
 add_executable(test_baseband_request_freq_ids test_baseband_request_freq_ids.cpp)
 target_link_libraries(test_baseband_request_freq_ids PRIVATE libexternal kotekan_libs kotekan_core
-                                                     kotekan_utils)
+                                                             kotekan_utils)
 
 add_executable(test_truncate test_truncate.cpp)
 target_link_libraries(test_truncate PRIVATE kotekan_libs kotekan_utils)
