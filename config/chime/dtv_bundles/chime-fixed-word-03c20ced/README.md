@@ -1,21 +1,21 @@
-# chime-fixed-word-e54db645
+# chime-fixed-word-03c20ced
 
 CHIME `fine_decision_v3` bundle with the fixed words of channels 14, 16, 21, 23, 25 and 29 and the channel-37 control. Detect-only: no channel carries `mask_qualification`.
 
-Made with PilotProxy b94ecb0 (core 6.0.0):
+Made with PilotProxy 7ed8c7a (core 6.0.0):
 
 ```bash
-pilot-proxy export-runtime-weight-bundle \
+pilotproxy export-runtime-weight-bundle \
   --receiver-profile configs/receiver_profiles/chime_dtv_fengine.json \
   --detector-core-profile configs/detector_core/pilotproxy_cuda_local_reference_power_ratio.json \
   --weight-coordinate-system post_nyquist_zone_normalization \
   --physical-channel 14 --physical-channel 16 --physical-channel 21 --physical-channel 23 \
   --physical-channel 25 --physical-channel 29 --physical-channel 37 --output-dir exported
-pilot-proxy bind-fixed-words --bundle-dir exported --words projects/chime_atsc/fixed_word/words.json \
+pilotproxy bind-fixed-words --bundle-dir exported --words projects/chime_atsc/fixed_word/words.json \
   --reviewer "Dylan Gormley" \
-  --epoch "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)" \
-  --control-word-q16 77024 --output-dir bound
-pilot-proxy validate-runtime-weight-bundle --bundle-dir bound
+  --epoch "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)" \
+  --control-word-q16 76862 --output-dir bound
+pilotproxy validate-runtime-weight-bundle --bundle-dir bound
 ```
 
 Against the bundle added in kotekan#1880 (`chime-first-56005bb7`, 24 channels):
@@ -28,17 +28,18 @@ Against the bundle added in kotekan#1880 (`chime-first-56005bb7`, 24 channels):
 
 | Channel | `chime_freq_id` | Word (Q16) | eta | Status | Source |
 |---|---|---|---|---|---|
-| 14 | 844 | 83422 | 1.2729 | calibrated | word table, row 14 |
-| 16 | 813 | 82837 | 1.2640 | calibrated | word table, row 16 |
-| 21 | 736 | 77581 | 1.1838 | calibrated | word table, row 21 |
-| 23 | 706 | 76140 | 1.1618 | calibrated | word table, row 23 |
-| 25 | 675 | 75524 | 1.1524 | calibrated | word table, row 25 |
-| 29 | 614 | 76029 | 1.1601 | calibrated | word table, row 29 |
-| 37 | 491 | 77024 | 1.1753 | control | dissertation `words.json`, `measured` row 37 |
+| 14 | 844 | 83349 | 1.2718 | calibrated | word table, row 14 |
+| 16 | 813 | 82627 | 1.2608 | calibrated | word table, row 16 |
+| 21 | 736 | 77162 | 1.1774 | calibrated | word table, row 21 |
+| 23 | 706 | 76026 | 1.1601 | calibrated | word table, row 23 |
+| 25 | 675 | 75483 | 1.1518 | calibrated | word table, row 25 |
+| 29 | 614 | 75723 | 1.1554 | calibrated | word table, row 29 |
+| 37 | 491 | 76862 | 1.1728 | control | dissertation `words.json`, `measured` row 37 |
 
-- Word table: PilotProxy `projects/chime_atsc/fixed_word/words.json` at b94ecb0 (schema `pilotproxy-fixed-word-v10`, sha256 `aed7a1b2…b78b88`, `table_sha256` `9f9f8aec…02cfb0`). `fixed-words --summed-inputs 2048` on the committed inputs rewrites it byte for byte. Its rule and inputs are in PilotProxy `docs/FIXED_WORD.md`.
-- The six words equal the `measured` rows of dissertation `data/assembly/analytic/words.json` at 133ebb25 (sha256 `d96c4883…67f548`). All 23 DTV rows of the two tables agree.
-- The six channels are the ones within the 5-year observing budget at their words (`within_budget` in the table; 3.40, 2.46, 2.25, 2.38, 2.75 and 1.69 years).
+- Word table: PilotProxy `projects/chime_atsc/fixed_word/words.json` at 7ed8c7a (schema `pilotproxy-fixed-word-v10`, sha256 `eb19b29c…8cb446`, `table_sha256` `a87a7e1c…501df7`). `fixed-words --summed-inputs 2048` on the committed inputs rewrites it byte for byte. Its rule and inputs are in PilotProxy `docs/FIXED_WORD.md`.
+- The words take the pilot passband factor as the detector reads the pilot: the tone gain of the channelizer model at the measured pilot line, times the response of the stored four-bit target weight, less the pilot's leak into the reference, over the noise gain of the recorded control spectrum.
+- The six words equal the `measured` rows of dissertation `data/assembly/analytic/words.json` at 481b2e09 (sha256 `d23f1481…8f9463`). All 23 DTV rows of the two tables agree.
+- The six channels are the ones within the 5-year observing budget at their words (`within_budget` in the table; 3.41, 2.47, 2.29, 2.38, 2.76 and 1.71 years).
 - Control word: the same rule applied to channel 37 at the control's own noise, with random-phase coupling (no transmitter). The PilotProxy table has no channel-37 row, so the word is given with `--control-word-q16`. It is recorded, and masks only with `mask_control`.
 - `summed_inputs` is 2048, the receiver profile's input count, which the words assume.
 - Reviewer: the name `bind-fixed-words` requires. Without `--qualify` it is not written into any bundle file: `pilot_profiles.json` carries the reviewer only inside a channel's `mask_qualification` record, which this bundle has none of. The reviewer of this bundle is kept only in the command above.

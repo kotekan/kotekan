@@ -13,22 +13,22 @@
       "fine_calibration": {
         "status": "calibrated",
         "decision_version": "fine_decision_v3",
-        "cfar_multiplier_q16": 83422,
+        "cfar_multiplier_q16": 83349,
         "provenance": {
           "epochs": [
-            "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)"
+            "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)"
           ],
           "source_product_sha256": [
-            "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88"
+            "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446"
           ],
           "null_quantile": null,
           "summed_inputs": 2048,
           "note": "Fixed word from words.json: set from the tolerance, the coupling rule and the detector geometry, not calibrated.",
           "fixed_word": {
             "schema": "pilotproxy-fixed-word-binding-v3",
-            "words_sha256": "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88",
-            "table_sha256": "9f9f8aeca73d3b94bbed424946a7f02e25b3587921ecd61a377dbd88a302cfb0",
-            "word_q16": 83422,
+            "words_sha256": "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446",
+            "table_sha256": "a87a7e1c059e6fe547a075f2597673b677eed662a3b6448a3ca6e931a7501df7",
+            "word_q16": 83349,
             "worst_case": false,
             "over_budget_allowed": false
           }
@@ -55,22 +55,22 @@
       "fine_calibration": {
         "status": "calibrated",
         "decision_version": "fine_decision_v3",
-        "cfar_multiplier_q16": 82837,
+        "cfar_multiplier_q16": 82627,
         "provenance": {
           "epochs": [
-            "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)"
+            "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)"
           ],
           "source_product_sha256": [
-            "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88"
+            "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446"
           ],
           "null_quantile": null,
           "summed_inputs": 2048,
           "note": "Fixed word from words.json: set from the tolerance, the coupling rule and the detector geometry, not calibrated.",
           "fixed_word": {
             "schema": "pilotproxy-fixed-word-binding-v3",
-            "words_sha256": "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88",
-            "table_sha256": "9f9f8aeca73d3b94bbed424946a7f02e25b3587921ecd61a377dbd88a302cfb0",
-            "word_q16": 82837,
+            "words_sha256": "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446",
+            "table_sha256": "a87a7e1c059e6fe547a075f2597673b677eed662a3b6448a3ca6e931a7501df7",
+            "word_q16": 82627,
             "worst_case": false,
             "over_budget_allowed": false
           }
@@ -97,22 +97,22 @@
       "fine_calibration": {
         "status": "calibrated",
         "decision_version": "fine_decision_v3",
-        "cfar_multiplier_q16": 77581,
+        "cfar_multiplier_q16": 77162,
         "provenance": {
           "epochs": [
-            "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)"
+            "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)"
           ],
           "source_product_sha256": [
-            "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88"
+            "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446"
           ],
           "null_quantile": null,
           "summed_inputs": 2048,
           "note": "Fixed word from words.json: set from the tolerance, the coupling rule and the detector geometry, not calibrated.",
           "fixed_word": {
             "schema": "pilotproxy-fixed-word-binding-v3",
-            "words_sha256": "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88",
-            "table_sha256": "9f9f8aeca73d3b94bbed424946a7f02e25b3587921ecd61a377dbd88a302cfb0",
-            "word_q16": 77581,
+            "words_sha256": "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446",
+            "table_sha256": "a87a7e1c059e6fe547a075f2597673b677eed662a3b6448a3ca6e931a7501df7",
+            "word_q16": 77162,
             "worst_case": false,
             "over_budget_allowed": false
           }
@@ -139,22 +139,22 @@
       "fine_calibration": {
         "status": "calibrated",
         "decision_version": "fine_decision_v3",
-        "cfar_multiplier_q16": 76140,
+        "cfar_multiplier_q16": 76026,
         "provenance": {
           "epochs": [
-            "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)"
+            "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)"
           ],
           "source_product_sha256": [
-            "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88"
+            "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446"
           ],
           "null_quantile": null,
           "summed_inputs": 2048,
           "note": "Fixed word from words.json: set from the tolerance, the coupling rule and the detector geometry, not calibrated.",
           "fixed_word": {
             "schema": "pilotproxy-fixed-word-binding-v3",
-            "words_sha256": "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88",
-            "table_sha256": "9f9f8aeca73d3b94bbed424946a7f02e25b3587921ecd61a377dbd88a302cfb0",
-            "word_q16": 76140,
+            "words_sha256": "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446",
+            "table_sha256": "a87a7e1c059e6fe547a075f2597673b677eed662a3b6448a3ca6e931a7501df7",
+            "word_q16": 76026,
             "worst_case": false,
             "over_budget_allowed": false
           }
@@ -181,22 +181,22 @@
       "fine_calibration": {
         "status": "calibrated",
         "decision_version": "fine_decision_v3",
-        "cfar_multiplier_q16": 75524,
+        "cfar_multiplier_q16": 75483,
         "provenance": {
           "epochs": [
-            "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)"
+            "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)"
           ],
           "source_product_sha256": [
-            "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88"
+            "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446"
           ],
           "null_quantile": null,
           "summed_inputs": 2048,
           "note": "Fixed word from words.json: set from the tolerance, the coupling rule and the detector geometry, not calibrated.",
           "fixed_word": {
             "schema": "pilotproxy-fixed-word-binding-v3",
-            "words_sha256": "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88",
-            "table_sha256": "9f9f8aeca73d3b94bbed424946a7f02e25b3587921ecd61a377dbd88a302cfb0",
-            "word_q16": 75524,
+            "words_sha256": "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446",
+            "table_sha256": "a87a7e1c059e6fe547a075f2597673b677eed662a3b6448a3ca6e931a7501df7",
+            "word_q16": 75483,
             "worst_case": false,
             "over_budget_allowed": false
           }
@@ -223,22 +223,22 @@
       "fine_calibration": {
         "status": "calibrated",
         "decision_version": "fine_decision_v3",
-        "cfar_multiplier_q16": 76029,
+        "cfar_multiplier_q16": 75723,
         "provenance": {
           "epochs": [
-            "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)"
+            "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)"
           ],
           "source_product_sha256": [
-            "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88"
+            "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446"
           ],
           "null_quantile": null,
           "summed_inputs": 2048,
           "note": "Fixed word from words.json: set from the tolerance, the coupling rule and the detector geometry, not calibrated.",
           "fixed_word": {
             "schema": "pilotproxy-fixed-word-binding-v3",
-            "words_sha256": "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88",
-            "table_sha256": "9f9f8aeca73d3b94bbed424946a7f02e25b3587921ecd61a377dbd88a302cfb0",
-            "word_q16": 76029,
+            "words_sha256": "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446",
+            "table_sha256": "a87a7e1c059e6fe547a075f2597673b677eed662a3b6448a3ca6e931a7501df7",
+            "word_q16": 75723,
             "worst_case": false,
             "over_budget_allowed": false
           }
@@ -265,22 +265,22 @@
       "fine_calibration": {
         "status": "control",
         "decision_version": "fine_decision_v3",
-        "cfar_multiplier_q16": 77024,
+        "cfar_multiplier_q16": 76862,
         "provenance": {
           "epochs": [
-            "CHIME fixed words, pilotproxy b94ecb0 projects/chime_atsc/fixed_word (dissertation 133ebb25 analytic/words.json)"
+            "CHIME fixed words, pilotproxy 7ed8c7a projects/chime_atsc/fixed_word (dissertation 481b2e09 analytic/words.json)"
           ],
           "source_product_sha256": [
-            "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88"
+            "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446"
           ],
           "null_quantile": null,
           "summed_inputs": 2048,
           "note": "Control word given when binding words.json; it masks only with mask_control.",
           "fixed_word": {
             "schema": "pilotproxy-fixed-word-binding-v3",
-            "words_sha256": "aed7a1b246baa23efb85610da40a5355c51a060a58d60be474d417c243b78b88",
-            "table_sha256": "9f9f8aeca73d3b94bbed424946a7f02e25b3587921ecd61a377dbd88a302cfb0",
-            "word_q16": 77024,
+            "words_sha256": "eb19b29c451adf7b2bd1f88d16273d4c285df1166038cc0febde41a3938cb446",
+            "table_sha256": "a87a7e1c059e6fe547a075f2597673b677eed662a3b6448a3ca6e931a7501df7",
+            "word_q16": 76862,
             "worst_case": false,
             "over_budget_allowed": false
           }
