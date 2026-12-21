@@ -20,6 +20,9 @@ prefix_hostname: false
 prefix_host_rank: true
 input_dir: data/fengine_pathfinder_init
 
+# For the X-to-Pirate network protocol; Pirate wants minichunks aligned on this many fpgacounts.
+upchan_output_alignment: 49152
+
 {% include "include/defs.j2" %}
 {% include "include/fengine_pathfinder.j2" %}
 

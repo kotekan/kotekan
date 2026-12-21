@@ -9,6 +9,12 @@
 write_data:
     create_single_file: true
     skip_writing: true
+    #  If you want to save a voltage.h5 file for replaying later, uncomment this, and
+    #  comment-out the "skip_writing" line above.
+    # write_voltage:
+    #     kotekan_stage: hdf5FileWrite
+    #     in_buf: host_voltage_buffer
+    #     file_name: voltage
     write_rfi_RFImask:
         kotekan_stage: hdf5FileWrite
         in_buf: host_rfi_RFImask_buffer
