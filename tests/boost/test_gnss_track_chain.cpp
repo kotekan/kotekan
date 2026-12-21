@@ -19,6 +19,7 @@
 #include <csignal>
 #include <cuda_runtime_api.h>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -134,6 +135,64 @@ BOOST_AUTO_TEST_CASE(band_chain_idle_off_its_comb) {
     BOOST_CHECK_EQUAL(chain.prns[0], 4);
     BOOST_CHECK(chain.get_prns().at("pending") == false);
     BOOST_CHECK_EQUAL(chain.get_prns().at("last_hop").get<int64_t>(), 0);
+}
+
+// A seed posted with at_hop waits for the first frame at or after it, so every instance
+// switches on the same frame. One without at_hop is live at once, as is one whose deadline
+// cannot be on this node's hop axis.
+BOOST_AUTO_TEST_CASE(scheduled_seed_goes_live_on_its_frame) {
+    kotekan::Config config = chain_config("GPS_L1CA", 1575.42e6, {1, 2, 3}, L1CA_BAND, 1, true);
+    gnss::TrackChain chain(config, "/chain", true);
+    const long long F = chain.n_hops_frame;
+    std::vector<int> expired;
+    const auto stage = [&chain](int slot, double doppler_hz, long long at_hop) {
+        gnss::TrackChain::Seed sd;
+        sd.have = true;
+        sd.doppler_hz = doppler_hz;
+        sd.at_hop = at_hop;
+        std::lock_guard<std::mutex> lk(chain.prn_mtx);
+        chain.stage_seed(slot, sd);
+    };
+    const auto late = [&chain] { return chain.get_prns().at("seeds_late").get<int>(); };
+
+    // No frame seen yet, so no deadline clock: live at once.
+    stage(0, 1.0, 10 * F);
+    BOOST_CHECK_EQUAL(chain.snapshot_seeds(0, expired)[0].doppler_hz, 1.0);
+
+    chain.note_frame_hop(10 * F);
+    stage(0, 2.0, 12 * F);
+    stage(1, 5.0, -1);
+    BOOST_CHECK_EQUAL(chain.get_prns().at("seeds_staged").get<int>(), 1);
+    std::vector<gnss::TrackChain::Seed> s = chain.snapshot_seeds(11 * F, expired);
+    BOOST_CHECK_EQUAL(s[0].doppler_hz, 1.0);
+    BOOST_CHECK_EQUAL(s[1].doppler_hz, 5.0);
+    BOOST_CHECK_EQUAL(chain.snapshot_seeds(12 * F, expired)[0].doppler_hz, 2.0);
+    BOOST_CHECK_EQUAL(chain.get_prns().at("seeds_staged").get<int>(), 0);
+
+    // A deadline inside a frame is met by the next one; a seed that arrives after the frame
+    // it was due on is late.
+    chain.note_frame_hop(12 * F);
+    stage(0, 3.0, 12 * F + 100);
+    BOOST_CHECK_EQUAL(chain.snapshot_seeds(13 * F, expired)[0].doppler_hz, 3.0);
+    BOOST_CHECK_EQUAL(late(), 0);
+    chain.note_frame_hop(13 * F);
+    stage(0, 4.0, 13 * F);
+    BOOST_CHECK_EQUAL(chain.snapshot_seeds(14 * F, expired)[0].doppler_hz, 4.0);
+    BOOST_CHECK_EQUAL(late(), 1);
+
+    // A post without at_hop also drops the staged seed.
+    chain.note_frame_hop(14 * F);
+    stage(0, 6.0, 20 * F);
+    stage(0, 7.0, -1);
+    BOOST_CHECK_EQUAL(chain.snapshot_seeds(20 * F, expired)[0].doppler_hz, 7.0);
+
+    // Further ahead than a seed lives: another hop axis.
+    chain.note_frame_hop(20 * F);
+    const double hops_per_s = chain.sample_rate / chain.fft_len;
+    stage(0, 8.0, 20 * F + (long long)(2.0 * gnss::TrackChain::seed_ttl_s * hops_per_s));
+    BOOST_CHECK_EQUAL(chain.snapshot_seeds(21 * F, expired)[0].doppler_hz, 8.0);
+    BOOST_CHECK_EQUAL(late(), 1);
+    BOOST_CHECK(expired.empty());
 }
 
 BOOST_AUTO_TEST_CASE(band_chain_over_max_chan_is_fatal) {

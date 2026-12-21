@@ -469,7 +469,7 @@ void cudaGnssInject::enqueue_row(Row& row, const cudaPipelineState& pipestate, l
     }
 
     std::vector<int> expired;
-    const std::vector<gnss::TrackChain::Seed> seeds = S.snapshot_seeds(expired);
+    const std::vector<gnss::TrackChain::Seed> seeds = S.snapshot_seeds(hop0_frame, expired);
     for (int prn : expired)
         INFO("cudaGnssInject: {:s}PRN {:d} seed expired -- lane group goes dark", row.label, prn);
 

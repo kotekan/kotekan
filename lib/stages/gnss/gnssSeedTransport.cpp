@@ -390,7 +390,7 @@ SeedPropagation propagate_seed(const ChannelizedReplicaBank& bank, const SeedSta
     const int fft_len = bank.fft_len();
     const double dh = (double)(hop0 - sd.ref_hop);
     const double dt = dh * (double)fft_len / sample_rate;
-    out.doppler_hz = sd.doppler_hz + sd.dop_rate * dt;
+    out.doppler_hz = sd.doppler_hz + (sd.dop_rate + 0.5 * sd.dop_rate2 * dt) * dt;
 
     // The phase advances at the true code rate: nominal scaled by the code Doppler. The seed's
     // cp_rate is a residual; the geometric code Doppler is fed forward here, as the replica
@@ -402,17 +402,18 @@ SeedPropagation propagate_seed(const ChannelizedReplicaBank& bank, const SeedSta
         bank.eff_chip_rate() * (double)fft_len / sample_rate
         * (1.0 + bank.code_doppler_sign * sd.doppler_hz / bank.carrier_hz());
     const double quad = 0.5 * (bank.chip_rate_hz() / carrier_hz) * sd.dop_rate * dt * dt;
+    const double cubic = (bank.chip_rate_hz() / carrier_hz) * sd.dop_rate2 * dt * dt * dt / 6.0;
 
     // The seed's phase_ref_chips is in component chips (CM chips for GPS_L2C_CM), the unit of
     // code_phase_chips, cp_at_ref and the broker (gnss_broker/fits.py seed_phase_at_ref).
     // phase_from_arg returns combined chips (comb_mult * arg + advance), as are chips_per_hop
     // and arg_from_phase's input, so the phase branch scales by comb_mult on entry. cp_rate,
-    // quad and trim_chips are added unscaled.
+    // quad, cubic and trim_chips are added unscaled.
     out.phase_ref =
         (sd.phase_ref_chips >= 0.0)
             ? (double)bank.comb_mult() * sd.phase_ref_chips
             : bank.phase_from_arg(sd.cp_chips, sd.ref_hop * (long long)fft_len, sd.doppler_hz);
-    out.phase_now = out.phase_ref + (chips_per_hop + sd.cp_rate) * dh + quad + trim_chips;
+    out.phase_now = out.phase_ref + (chips_per_hop + sd.cp_rate) * dh + quad + cubic + trim_chips;
     out.cp = bank.arg_from_phase(out.phase_now, hop0 * (long long)fft_len, out.doppler_hz);
     return out;
 }
