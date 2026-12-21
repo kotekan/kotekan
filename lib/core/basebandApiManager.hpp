@@ -17,6 +17,8 @@
 #include <map>        // for map, map<>::iterator
 #include <math.h>     // for M_PI
 #include <mutex>      // for mutex
+#include <optional>   // for optional
+#include <set>        // for set
 #include <stdint.h>   // for uint32_t, int64_t, uint64_t
 #include <vector>     // for vector
 
@@ -146,8 +148,15 @@ public:
      *   - file_path : string
      *     the path relative to the archiver root where the baseband files should be saved
      *
+     * and MAY contain:
+     *   - freq_ids : list of int
+     *     Frequency indexes to dump. Without it every frequency on the node is dumped.
+     *     A readout stage takes one request from each of its frequencies in turn, so a
+     *     listed frequency also dumps the other frequencies of its stage. A node that
+     *     holds none of them dumps nothing and replies with an empty dictionary.
+     *
      * On successful completion, sends over `conn` a JSON dictionary with keys
-     * frequency indexes handled on the node, with the values another dictionary
+     * the dumped frequency indexes handled on the node, with the values another dictionary
      * with elements:
      *   - file_name : str
      *     Destination file (relative to the request's `file_path`)
@@ -174,6 +183,26 @@ public:
      */
     std::vector<basebandReadoutManager*>
     register_readout_stage(const std::vector<uint32_t>& freq_ids);
+
+    /**
+     * @brief The frequency indexes named by a request's optional `freq_ids`.
+     *
+     * @return no value when the request has no `freq_ids` (dump every frequency),
+     * otherwise the set it names.
+     * @throws std::invalid_argument if `freq_ids` is not a list of non-negative integers.
+     */
+    static std::optional<std::set<uint32_t>> requested_freq_ids(const nlohmann::json& request);
+
+    /**
+     * @brief Widen a set of listed frequencies to whole readout stages.
+     *
+     * @param listed the frequencies a request names
+     * @param stage_freq_ids for each registered frequency, all the frequencies of its stage
+     * @return the listed frequencies held here, with the other frequencies of their stages
+     */
+    static std::set<uint32_t>
+    whole_stages(const std::set<uint32_t>& listed,
+                 const std::map<uint32_t, std::vector<uint32_t>>& stage_freq_ids);
 
 private:
     /// Constructor, not used directly
@@ -236,6 +265,9 @@ private:
 
     /// Map of registered readout stages, indexed by `freq_id`
     basebandReadoutRegistry readout_registry;
+    /// For each registered frequency, all the frequencies of its readout stage; guarded by the
+    /// registry's lock
+    std::map<uint32_t, std::vector<uint32_t>> stage_freq_ids;
 
     prometheus::Counter& request_counter;
 };
