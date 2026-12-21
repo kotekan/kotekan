@@ -27,9 +27,15 @@ anchored from geometry instead: GnssNavSymbols puts each symbol's start on a sym
 symbol_chips), so the newest decision's (t_last), its receive time less the range from the
 broadcast orbit, falls on the symbol grid in satellite-clock time. The receive time is the host
 label less its offset from GPS time, which bladeRFInput fixes at each start from the system
-clock and which can be several ms (-5 ms on 12-04, more than half a 4 ms symbol): measured by
-gnss_skytime on the decoded messages of this kotekan run's last LABEL_WINDOW_S (label_offset), so
-the check that the edge falls on the grid holds P's code against the other systems' messages.
+clock and which can be several ms (-5 ms on 12-04, more than half a 4 ms symbol): measured on
+the other systems' streams anchored on their own messages (label_of_edges): the newest decision's
+edge (t_last) of each, its satellite time known from its anchor, less the light time, against its
+host label. So the check that the edge falls on the grid holds P's code against the other systems'
+messages. Not from the decoders' time marks (label_offset, kept for reference): a mark's host time
+is its stream's start plus whole symbols, which leaves out the range rate's stretch of the symbols
+since the start, up to ~2.7e-6 of the stream's age: 18 ms on 4-hour Galileo and BeiDou streams on
+12-21, against under 1 ms on GPS L2C's minutes-old ones, so under two in three satellites agreed
+and no new P stream was anchored for hours at a time (none on 12-19 and 12-20).
 The newest decision rather than symbol 0: a stream can start on seeds that misplace the
 millisecond and keep going once the broker corrects it, the edge moving a record. A stream is
 not anchored under GEO_MIN_SNR_DB (noise: a slot the tracker holds without a signal), without a
@@ -149,10 +155,10 @@ GEO_MAX_RESID_S = 1e-3
 # Nor is a stream under this decision SNR (the symbol stage's snr_db, ~2-5 dB on noise): nothing
 # else shows it is a signal. The stage's min_snr_db holds back its symbols likewise.
 GEO_MIN_SNR_DB = 10.0
-# The host label's offset from GPS time, from the decoders' marks of this long. A mark is good to
-# ~1 ms (its edge is placed to a record, the same for a satellite's marks for minutes) and a few
-# are whole symbols off, so it is taken over satellites, at least LABEL_MIN_SATS, two in three of
-# them within LABEL_AGREE_S of it.
+# The host label's offset from GPS time, taken over satellites, at least LABEL_MIN_SATS, two in
+# three of them within LABEL_AGREE_S of it: from the anchored streams' newest edges
+# (label_of_edges; an edge is placed to a record, ~1 ms) or, in label_offset, from the decoders'
+# marks of LABEL_WINDOW_S (a few whole symbols off, and the range-rate drift of old streams).
 LABEL_WINDOW_S = 600.0
 LABEL_MIN_SATS = 6
 LABEL_AGREE_S = 2e-3
@@ -459,6 +465,43 @@ def site_ecef(broker_yaml):
     return ge._ecef_of_llh(lat, lon, alt)
 
 
+def label_vote(errs):
+    """(offset s, satellites, agreeing) from {satellite: [host label - GPS time, s]}: the median over
+    satellites of each one's median; None under LABEL_MIN_SATS satellites, or with under two in
+    three within LABEL_AGREE_S of it."""
+    sats = [statistics.median(v) for v in errs.values() if v]
+    if len(sats) < LABEL_MIN_SATS:
+        return None, len(sats), 0
+    label = statistics.median(sats)
+    agree = sum(abs(s - label) <= LABEL_AGREE_S for s in sats)
+    if 3 * agree < 2 * len(sats):
+        return None, len(sats), agree
+    return label, len(sats), agree
+
+
+def label_of_edges(edges, anchors, recs, rx):
+    """label_vote over the streams anchored on their own messages and resolved: each stream's
+    newest decision, symbol n_sym - 1, starts on a symbol edge at its host label t_last, and its
+    anchor (k, sv) gives that symbol's satellite-clock transmit time, (sv + n_sym - 1 - k) * T on
+    the system's scale (BDT = GPST - 14 s). Its true receive time is that, less the satellite clock,
+    plus the light time; the label's offset (positive = late) is the host label less it.
+    edges: {(sig, prn, stream_id): (sys, symbol period s, n_sym, t_last)}."""
+    errs = {}
+    for key, (sysc, t_sym, n_sym, t_last) in edges.items():
+        an = anchors.get(key)
+        if an is None or not an[3]:
+            continue
+        k, sv = an[0], an[1]
+        t_host = ge.gpst_of_utc(float(t_last))
+        e = ge.best_eph(recs.get((sysc, key[1]), []), t_host)
+        if e is None:
+            continue
+        t_tx = (sv + int(n_sym) - 1 - k) * t_sym - (ge.BDT_GPST if sysc == "C" else 0.0)
+        tau, clk = light_time(e, t_host, rx, sysc)
+        errs.setdefault((sysc, key[1]), []).append(t_host - (t_tx - clk + tau))
+    return label_vote(errs)
+
+
 def label_offset(marks_dir, orbits, site, now, t_run):
     """(offset s, satellites, agreeing) of the host labels from GPS time (gnss_skytime: positive
     = late): the median over satellites of each one's median over its marks of the last
@@ -479,14 +522,7 @@ def label_offset(marks_dir, orbits, site, now, t_run):
     errs = {}
     for sig, prn, e in gnss_skytime.measure(marks, orbits, site):
         errs.setdefault((sig, prn), []).append(e)
-    sats = [statistics.median(v) for v in errs.values()]
-    if len(sats) < LABEL_MIN_SATS:
-        return None, len(sats), 0
-    label = statistics.median(sats)
-    agree = sum(abs(s - label) <= LABEL_AGREE_S for s in sats)
-    if 3 * agree < 2 * len(sats):
-        return None, len(sats), agree
-    return label, len(sats), agree
+    return label_vote(errs)
 
 
 def geo_anchor(row, recs, rx, sysc, t_sym, label_s):
@@ -555,6 +591,8 @@ def run(a):
         full = t - t_full >= a.every_s  # every stage this pass, else only CARRY_SOURCES
         t_run = math.inf  # the oldest stream's start: this kotekan run is older
         post = []
+        if full:
+            edges = {}  # this pass's streams: (sig, prn, sid) -> (sys, T, n_sym, t_last)
         for ep, sysc, sig, t_sym, fname, signal in sources:
             if not full and ep not in CARRY_SOURCES:
                 continue
@@ -580,6 +618,9 @@ def run(a):
             for r in rows:
                 if r.get("n_sym", 0) > 0 and "t0" in r:
                     t_run = min(t_run, float(r["t0"]))
+                if full and r.get("n_sym", 0) > 0 and "t_last" in r and "stream_id" in r:
+                    edges[(sig, int(r["prn"]), int(r["stream_id"]))] = (
+                        sysc, t_sym, int(r["n_sym"]), float(r["t_last"]))
                 if not r.get("nav_obs") or "stream_id" not in r:
                     continue
                 prn, sid = int(r["prn"]), int(r["stream_id"])
@@ -784,16 +825,15 @@ def run(a):
                 if r.get("n_sym", 0) > 0 and "t0" in r:
                     t_run = min(t_run, float(r["t0"]))
             if want and label is None and orbits is not None:
-                label, n_sats, n_agree = label_offset(
-                    a.marks_dir, orbits, np.array(rx), t, t_run
-                )
+                label, n_sats, n_agree = label_of_edges(edges, anchors, recs, rx)
                 if (
                     not label_logged
                     or (label is None) != (label_logged[0] is None)
                     or (label is not None and abs(label - label_logged[0]) > 5e-4)
                 ):
                     log(
-                        "host labels %s GPS time (%d of %d satellite(s) agree, %.0f s of marks)"
+                        "host labels %s GPS time (%d of %d satellite(s) agree, on their newest "
+                        "anchored edges)"
                         % (
                             (
                                 "unknown against"
@@ -802,7 +842,6 @@ def run(a):
                             ),
                             n_agree,
                             n_sats,
-                            LABEL_WINDOW_S,
                         )
                     )
                     label_logged = [label]

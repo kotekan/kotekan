@@ -390,6 +390,57 @@ class TestLabel(unittest.TestCase):
         self.assertEqual(n, 6)
 
 
+class TestLabelOfEdges(unittest.TestCase):
+    """label_of_edges: the label from anchored streams' newest edges, which an old stream's range
+    rate does not move (its marks' host times drift ~1e-6 of its age, 12-21)."""
+
+    LABEL = 0.57e-3
+    TAU = 0.07
+
+    def setUp(self):
+        self.lt, self.be = na.light_time, na.ge.best_eph
+        na.light_time = lambda e, t_rx, rx, sysc: (self.TAU, 0.0)
+        na.ge.best_eph = lambda recs, t: {} if recs else None
+
+    def tearDown(self):
+        na.light_time, na.ge.best_eph = self.lt, self.be
+
+    def edge(self, sysc, t_sym, k, sv, n_sym, err=0.0):
+        """A status row's edge whose newest symbol's host label is late by LABEL + err."""
+        t_tx = (sv + n_sym - 1 - k) * t_sym - (ge.BDT_GPST if sysc == "C" else 0.0)
+        return (sysc, t_sym, n_sym, utc_of_gpst(t_tx + self.TAU + self.LABEL + err))
+
+    def streams(self, errs, sysc="G", resolved=True):
+        edges, anchors, recs = {}, {}, {}
+        for i, err in enumerate(errs):
+            key = (3, i + 1, 100 + i)
+            sv = 148112730600 + 1000 * i
+            edges[key] = self.edge(sysc, 0.01, 50, sv, 360000 + i, err)
+            anchors[key] = (50, sv, 1, resolved)
+            recs[(sysc, i + 1)] = [{}]
+        return edges, anchors, recs
+
+    def test_every_system_on_its_own_scale(self):
+        for sysc in "GECR":
+            label, n, agree = na.label_of_edges(*self.streams([0.0] * 6, sysc), None)
+            self.assertAlmostEqual(label, self.LABEL, places=6, msg=sysc)
+            self.assertEqual((n, agree), (6, 6))
+
+    def test_unresolved_or_unanchored_left_out(self):
+        edges, anchors, recs = self.streams([0.0] * 6, resolved=False)
+        self.assertEqual(na.label_of_edges(edges, anchors, recs, None)[1], 0)
+        edges, anchors, recs = self.streams([0.0] * 6)
+        self.assertEqual(na.label_of_edges(edges, {}, recs, None)[1], 0)
+
+    def test_no_orbit_left_out(self):
+        edges, anchors, recs = self.streams([0.0] * 7)
+        del recs[("G", 7)]
+        self.assertEqual(na.label_of_edges(edges, anchors, recs, None)[1], 6)
+
+    def test_satellites_disagree(self):
+        self.assertIsNone(na.label_of_edges(*self.streams([0.0] * 4 + [10e-3] * 4), None)[0])
+
+
 class TestDecode(unittest.TestCase):
     """GuoWang: a stream's anchor from its own decoded 3 s periods."""
 
