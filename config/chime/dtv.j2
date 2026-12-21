@@ -39,7 +39,7 @@
 -#}
 {#- make install puts the bundle under <prefix>/etc/kotekan/chime/dtv_bundles; a run may name another. #}
 {% set relay_timing_keys = ["spare_frames", "timeout_frames", "link_down_frames", "ahead_frames", "alarm_s"] %}
-{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chime/dtv_bundles/chime-fixed-word-e54db645") %}
+{% set dtv_runtime_bundle_dir = dtv_runtime_bundle_dir|default("/usr/local/etc/kotekan/chime/dtv_bundles/chime-fixed-word-03c20ced") %}
 {% set dtv_output_dir = dtv_output_dir|default("/scratch/dtv") %}
 {% set dtv_write = dtv_write_enabled|default(false) %}
 {% set dtv_host_frames = dtv_writer_buffer_frames|default(256) if dtv_write else "host_buffer_depth" %}

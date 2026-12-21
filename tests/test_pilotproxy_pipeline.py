@@ -509,7 +509,7 @@ def test_pathfinder_relay_unicast():
         assert "relay_fanout" not in receiver
 
 
-CHIME_BUNDLE = ROOT / "config/chime/dtv_bundles/chime-fixed-word-e54db645"
+CHIME_BUNDLE = ROOT / "config/chime/dtv_bundles/chime-fixed-word-03c20ced"
 
 
 def chime_relay_unicast():
@@ -543,7 +543,7 @@ def test_chime_relay_unicast():
     settings = chime_relay_unicast()
     # channel 29 is at 614 in the installed bundle
     assert settings["dtv_relay_sister_freq_ids"] == [613]
-    assert settings["dtv_relay_bundle_hash"] == "39c53d492b4aa6c6"
+    assert settings["dtv_relay_bundle_hash"] == "18085efc0a64d455"
     multicast = dict(settings)
     del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
     multicast = yaml.safe_load(template.render(**multicast))
@@ -558,7 +558,7 @@ def test_chime_relay_unicast():
         receiver = config[numa]["receive_dtv_relay"]
         assert receiver["relay_multicast"] is False
         assert receiver["relay_sister_freq_ids"] == [613]
-        assert receiver["relay_bundle_hash"] == "39c53d492b4aa6c6"
+        assert receiver["relay_bundle_hash"] == "18085efc0a64d455"
         assert receiver["pilot_profiles_path"] == str(
             CHIME_BUNDLE / "pilot_profiles.json"
         )
