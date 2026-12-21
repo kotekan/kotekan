@@ -59,12 +59,17 @@ def test_incorrect_frame_timing_is_rejected(product, field):
         verifier.validate_frames(*frames, 8)
 
 
-def raw_frame(sequence=557056, downsampling=4, payload=b"abcd"):
+def raw_frame(
+    sequence=557056, downsampling=4, payload=b"abcd", freq_ids=verifier.FREQ_IDS
+):
     # layout of the chordMetadata.cpp serializer, with the complete metadata tail
     metadata = bytearray(148888)
     struct.pack_into("<7i", metadata, 0, 10, 24, 24, 12288, 128, 8, 17)
     struct.pack_into("<q", metadata, 32, sequence)
     struct.pack_into("<q", metadata, 40, downsampling)
+    # nfreq, then coarse_freq
+    struct.pack_into("<i", metadata, 528, len(freq_ids))
+    struct.pack_into(f"<{len(freq_ids)}i", metadata, 532, *freq_ids)
     return struct.pack("<I", len(metadata)) + metadata + payload
 
 
@@ -132,26 +137,20 @@ def test_truncated_frames_or_missing_timing_are_rejected(tmp_path, data):
         verifier.read_raw_frames(str(path), 4)
 
 
-@pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
-@pytest.mark.parametrize(
-    "fault",
-    [None, "mask", "powers", "timing", "missing", "uncalibrated", "no_receiver"],
-)
-def test_verifier_cli_checks_capture_products(
-    tmp_path, monkeypatch, capsys, channel_key, fault
-):
-    # The GPU integration tests check the reference arithmetic. Keep CLI checks
-    # independent of the optional PilotProxy package used by those tests.
-    reference = Mock(
-        return_value=(
-            np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
-            np.zeros((verifier.NUM_FREQ, 3), dtype=np.uint64),
-            np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
-        )
-    )
-    if fault == "uncalibrated":
-        reference.side_effect = ValueError("physical channel 14 is not calibrated")
-    monkeypatch.setattr(verifier, "expected_products", reference)
+def test_reads_frequency_identity(tmp_path):
+    path = tmp_path / "dtv_stat_0000000.raw"
+    path.write_bytes(raw_frame() + raw_frame(freq_ids=[7, 5]))
+    frames = verifier.read_raw_frames(str(path), 4)
+    assert frames[0].coarse_freq == tuple(verifier.FREQ_IDS)
+    assert frames[1].coarse_freq == (7, 5)
+
+
+def write_capture(tmp_path, channel_key="receiver_channel_id", fault=None, ids=None):
+    """A one-block capture whose bundle binds FREQ_IDS[0] (physical channel 14).
+
+    ids maps a product (voltage, mask, stat) to the coarse IDs in its metadata.
+    """
+    ids = ids or {}
     bundle = {
         "input_preprocessing": {"time_reverse_detector_windows_before_kernel": False},
         "profiles": [
@@ -168,46 +167,144 @@ def test_verifier_cli_checks_capture_products(
         bundle["profiles"][0]["fine_calibration"]["status"] = "pending_campaign"
     elif fault == "no_receiver":
         bundle["profiles"][0][channel_key] = None
+    elif fault == "unbound":
+        bundle["profiles"][0][channel_key] = 1
     (tmp_path / "pilot_profiles.json").write_text(json.dumps(bundle))
     (tmp_path / "weights.bin").write_bytes(bytes([0x11]) * 3 * verifier.K)
     voltage_size = (
         verifier.NUM_TIMES * verifier.NUM_FREQ * verifier.NUM_POL * verifier.NUM_DISHES
     )
     (tmp_path / "voltage_0.raw").write_bytes(
-        raw_frame(payload=bytes([0x88]) * voltage_size)
+        raw_frame(
+            payload=bytes([0x88]) * voltage_size,
+            freq_ids=ids.get("voltage", verifier.FREQ_IDS),
+        )
     )
     masks = bytearray(verifier.NUM_FREQ)
-    powers = bytearray(verifier.NUM_FREQ * 3 * 8)
+    stats = bytearray(verifier.NUM_FREQ * 2 * 8)
     if fault == "mask":
         masks[0] = 1
-    if fault == "powers":
-        powers[0] = 1
+    if fault == "stat":
+        stats[0] = 1
     (tmp_path / "dtv_mask_0.raw").write_bytes(
-        raw_frame(downsampling=4 * verifier.BLOCK_SAMPLES, payload=masks)
+        raw_frame(
+            downsampling=4 * verifier.BLOCK_SAMPLES,
+            payload=masks,
+            freq_ids=ids.get("mask", verifier.FREQ_IDS),
+        )
     )
     if fault != "missing":
-        (tmp_path / "dtv_powers_0.raw").write_bytes(
+        (tmp_path / "dtv_stat_0.raw").write_bytes(
             raw_frame(
                 sequence=0 if fault == "timing" else 557056,
                 downsampling=4 * verifier.BLOCK_SAMPLES,
-                payload=powers,
+                payload=stats,
+                freq_ids=ids.get("stat", verifier.FREQ_IDS),
             )
         )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "verify_pilotproxy_pipeline.py",
-            "--bundle-dir",
-            str(tmp_path),
-            "--dump-dir",
-            str(tmp_path),
-            "--num-input-frames",
-            "1",
-        ],
+
+
+def run_verifier(tmp_path, monkeypatch, capsys, pilots=(), uncalibrated=False):
+    """Run the CLI on a capture with a mocked reference; return (status, output)."""
+    # The GPU integration tests check the reference arithmetic. Keep CLI checks
+    # independent of the optional PilotProxy package used by those tests.
+    reference = Mock(
+        return_value=(
+            np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
+            np.zeros((verifier.NUM_FREQ, 2), dtype=np.uint64),
+            np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
+            np.zeros((verifier.NUM_FREQ, 3, 256), dtype=np.uint64),
+        )
     )
-    assert verifier.main() == (0 if fault is None else 1)
-    assert ("PASS:" if fault is None else "FAIL:") in capsys.readouterr().out
+    if uncalibrated:
+        reference.side_effect = ValueError("physical channel 14 is not calibrated")
+    monkeypatch.setattr(verifier, "expected_products", reference)
+    argv = ["verify_pilotproxy_pipeline.py", "--bundle-dir", str(tmp_path)]
+    argv += ["--dump-dir", str(tmp_path), "--num-input-frames", "1"]
+    if pilots:
+        argv += ["--pilots"] + [str(p) for p in pilots]
+    monkeypatch.setattr(sys, "argv", argv)
+    status = verifier.main()
+    return status, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
+@pytest.mark.parametrize(
+    "fault", [None, "mask", "stat", "timing", "missing", "uncalibrated", "no_receiver"],
+)
+def test_verifier_cli_checks_capture_products(
+    tmp_path, monkeypatch, capsys, channel_key, fault
+):
+    write_capture(tmp_path, channel_key, fault)
+    status, out = run_verifier(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        pilots=[verifier.FREQ_IDS[0]],
+        uncalibrated=fault == "uncalibrated",
+    )
+    assert status == (0 if fault is None else 1)
+    assert ("PASS:" if fault is None else "FAIL:") in out
+    if fault is None:
+        assert "pilot ch 14 (freq_id 2408): 1 blocks compared, 0 mismatching" in out
+        assert "1 pilot(s) tested" in out
+
+
+@pytest.mark.parametrize(
+    "fault, pilots",
+    [
+        (None, ()),
+        (None, [verifier.FREQ_IDS[2]]),
+        (None, [verifier.FREQ_IDS[0], verifier.FREQ_IDS[2]]),
+        ("unbound", [verifier.FREQ_IDS[0]]),
+    ],
+    ids=["no-pilots-given", "other-pilot", "extra-pilot", "nothing-bound"],
+)
+def test_verifier_requires_the_expected_pilots(
+    tmp_path, monkeypatch, capsys, fault, pilots
+):
+    # a capture that binds no pilot, or not the expected ones, is not a pass
+    write_capture(tmp_path, fault=fault)
+    status, out = run_verifier(tmp_path, monkeypatch, capsys, pilots=pilots)
+    assert status == 1
+    assert "FAIL:" in out and "PASS:" not in out
+
+
+@pytest.mark.parametrize("product", ["voltage", "mask", "stat"])
+@pytest.mark.parametrize(
+    "ids",
+    [verifier.FREQ_IDS[::-1], verifier.FREQ_IDS[:3], [-1, 0, 0, 0]],
+    ids=["reversed", "short", "unset"],
+)
+def test_verifier_compares_frequency_labels(
+    tmp_path, monkeypatch, capsys, product, ids
+):
+    # values and timing are correct; only the frequency labels of one product differ
+    write_capture(tmp_path, ids={product: ids})
+    status, out = run_verifier(
+        tmp_path, monkeypatch, capsys, pilots=[verifier.FREQ_IDS[0]]
+    )
+    assert status == 1
+    assert f"FAIL: {product} frame 0: coarse frequencies" in out
+
+
+def test_all_unbound_capture_is_the_fallback():
+    # with no bound frequency the reference is the detector's fallback: no decision and
+    # the not-evaluated statistic on every row
+    bundle = {
+        "input_preprocessing": {"time_reverse_detector_windows_before_kernel": False},
+        "profiles": [{"receiver_channel_id": 1, "physical_channel": 14}],
+    }
+    block = np.zeros(
+        verifier.NUM_TIMES * verifier.NUM_FREQ * verifier.NUM_POL * verifier.NUM_DISHES,
+        dtype=np.uint8,
+    )
+    masks, stats, support, powers = verifier.expected_products(
+        block, verifier.FREQ_IDS, bundle, b""
+    )
+    assert not masks.any() and not powers.any()
+    assert stats.tolist() == [[0, np.iinfo(np.uint64).max]] * verifier.NUM_FREQ
+    assert support.tolist() == [[-1, -1]] * verifier.NUM_FREQ
 
 
 def test_verifier_cli_calibration_restamps_all_bundle_digests(tmp_path, monkeypatch):
@@ -247,61 +344,14 @@ def test_default_chord_template_leaves_detector_disabled():
     assert "host_dtv_powers_buffer" not in config
 
 
-@pytest.mark.parametrize("apply_mask", [False, True])
-def test_pathfinder_detection_and_recording_start_off(apply_mask):
+@pytest.mark.parametrize("template", ["fengine/chord.j2", "chord/pathfinder.j2"])
+@pytest.mark.parametrize("switches", [{"dtv_enabled": True}, {"dtv_apply_mask": True}])
+def test_legacy_chord_detector_is_refused(template, switches):
+    """The CHORD detector paths read powers, and the detector writes the v3 statistic."""
     jinja2 = pytest.importorskip("jinja2")
-    yaml = pytest.importorskip("yaml")
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
-    config = yaml.safe_load(
-        env.get_template("pathfinder.j2").render(
-            dtv_enabled=not apply_mask, dtv_apply_mask=apply_mask
-        )
-    )
-    assert config["dtv_detector_enabled"]["enabled"] is False
-    assert config["dtv_write_enabled"]["enabled"] is False
-
-
-@pytest.mark.parametrize("apply_mask", [False, True])
-def test_dtv_diagnostics_preserve_per_frame_metadata(apply_mask):
-    jinja2 = pytest.importorskip("jinja2")
-    yaml = pytest.importorskip("yaml")
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/fengine"))
-    config = yaml.safe_load(
-        env.get_template("chord.j2").render(
-            dtv_enabled=not apply_mask, dtv_apply_mask=apply_mask
-        )
-    )
-    for name in ("write_dtv_mask", "write_dtv_powers"):
-        assert config["write_data"][name]["create_single_file"] is False
-
-
-@pytest.mark.parametrize("apply_mask", [False, True])
-def test_detector_runs_on_its_own_cuda_streams(apply_mask):
-    jinja2 = pytest.importorskip("jinja2")
-    yaml = pytest.importorskip("yaml")
-    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/fengine"))
-    off = yaml.safe_load(env.get_template("chord.j2").render())
-    on = yaml.safe_load(
-        env.get_template("chord.j2").render(
-            dtv_enabled=not apply_mask, dtv_apply_mask=apply_mask
-        )
-    )
-    detector = on["run_dtv_detector"]["gpu_0"]
-    assert detector["num_cuda_streams"] == 5
-    commands = [(c["name"], c["cuda_stream"]) for c in detector["commands"]]
-    assert commands[:2] == [("cudaPilotProxyDetector", 3), ("cudaSyncOutput", 4)]
-    assert commands[2:] == [("cudaOutputData", 4)] * 3
-
-    # Every other stage keeps the default streams 0 to 2, so 3 and 4 are free.
-    def stream_keys(node, path=""):
-        if isinstance(node, list):
-            node = dict(enumerate(node))
-        if not isinstance(node, dict):
-            return []
-        found = [f"{path}/{key}" for key in node if "cuda_stream" in str(key)]
-        for key, value in node.items():
-            if path or key != "run_dtv_detector":
-                found += stream_keys(value, f"{path}/{key}")
-        return found
-
-    assert stream_keys(on) == stream_keys(off) == []
+    folder, name = template.split("/")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config" / folder))
+    with pytest.raises(
+        jinja2.UndefinedError, match="are not supported in this template"
+    ):
+        env.get_template(name).render(**switches)

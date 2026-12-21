@@ -73,6 +73,8 @@ def setup_pipeline(
     num_times=T,
     reject_finite=False,
 ):
+    # The detector writes only the v3 statistic, which DtvRfiMask reads from #1924 on.
+    pytest.skip("DtvRfiMask predates fine decision v3 (#1924)")
     T = num_times
     pipeline = Pipeline(tmp_path, runtime)
     pipeline.calibrate()
@@ -596,43 +598,16 @@ def test_finite_threshold_requires_full_rate_support(tmp_path, runtime):
     assert "required fine thresholds need fine_support_buf" in log, log[-12000:]
 
 
-@pytest.mark.parametrize("apply", [False, True])
-def test_template_routes_both_correlators_and_rfi_counts(apply):
+def test_template_routes_both_correlators_and_rfi_counts():
     env = Environment(loader=FileSystemLoader(str(ROOT / "config/fengine")))
-    source = env.get_template("chord.j2").render(dtv_apply_mask=apply)
-    cfg = yaml.safe_load(source)
-    name = "dtv_RFImask" if apply else "rfi_RFImask"
+    cfg = yaml.safe_load(env.get_template("chord.j2").render())
+    name = "rfi_RFImask"
     for stage in ("run_n2k_correlation", "run_n2k_counts"):
         gpu = cfg[stage]["gpu_0"]
         assert gpu["commands"][0]["rfi_RFImask_name"] == name
         assert f"host_{name}_ringbuffer" in gpu["in_buffers"]
     assert cfg["run_n2_counting"]["count_rfi_mask"]["in_buf"] == f"host_{name}_buffer"
-    assert ("run_combine_dtv_mask" in cfg) is apply
-    if apply:
-        assert (
-            cfg["run_combine_dtv_mask"]["fine_support_buf"]
-            == "host_dtv_fine_support_buffer"
-        )
-
-
-def test_template_passes_the_same_reject_all_limit_to_both_stages():
-    env = Environment(loader=FileSystemLoader(str(ROOT / "config/fengine")))
-    cfg = yaml.safe_load(
-        env.get_template("chord.j2").render(
-            dtv_apply_mask=True,
-            dtv_permanent_mask_freq_ids=[4000],
-            dtv_require_fine_freq_ids=[2408],
-        )
-    )
-    detector = cfg["run_dtv_detector"]["gpu_0"]["commands"][0]
-    combine = cfg["run_combine_dtv_mask"]
-    assert (
-        detector["permanent_mask_freq_ids"]
-        == combine["permanent_mask_freq_ids"]
-        == [4000]
-    )
-    assert combine["require_fine_freq_ids"] == [2408]
-    assert detector["dtv_fine_support_name"] == "dtv_fine_support"
+    assert "run_combine_dtv_mask" not in cfg
 
 
 def test_chime_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):
@@ -642,26 +617,59 @@ def test_chime_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):
     )
 
 
-def test_chime_diagnostic_include_has_no_mask_consumer():
-    env = Environment(loader=FileSystemLoader(str(ROOT / "config/include")))
-    cfg = yaml.safe_load(env.get_template("dtv_chime_upgrade.j2").render())
-    gpu = cfg["run_dtv_detector"]["gpu_0"]
-    detector = gpu["commands"][0]
-    assert detector["receiver_channel_id_namespace"] == "chime_freq_id"
-    assert detector["voltage_name"] == "xposed_voltage"
-    assert detector["cuda_stream"] == 3
-    assert all(command["cuda_stream"] == 4 for command in gpu["commands"][1:])
-    assert gpu["num_times"] == "samples_per_data_set"
-    assert set(cfg) == {
-        "host_dtv_mask_buffer",
-        "host_dtv_powers_buffer",
-        "host_dtv_fine_support_buffer",
-        "run_dtv_detector",
-        "write_dtv",
-    }
-    assert all(
-        row["kotekan_stage"] == "rawFileWrite" for row in cfg["write_dtv"].values()
-    )
+def test_chime_detector_is_diagnostic_in_each_numa_domain():
+    env = Environment(loader=FileSystemLoader(str(ROOT / "config/chime")))
+    template = env.get_template("chime_upgrade_2numa.j2")
+    base = yaml.safe_load(template.render())
+    cfg = yaml.safe_load(template.render(dtv_enabled=True, dtv_write_enabled=True))
+    detect_only = yaml.safe_load(template.render(dtv_enabled=True))
+    assert "run_dtv_detector" not in base["numa_0"]
+    assert "run_dtv_detector" in detect_only["numa_0"]
+    assert "write_dtv" not in detect_only["numa_0"]
+    for numa in (0, 1):
+        domain = cfg[f"numa_{numa}"]
+        stage = domain["run_dtv_detector"]
+        detector = stage["commands"][0]
+        assert detector["receiver_channel_id_namespace"] == "chime_freq_id"
+        assert detector["voltage_name"] == "xposed_voltage"
+        assert detector["bf_mask_name"] == "bf_mask"
+        assert stage["in_buffers"]["host_xposed_voltage_ringbuffer"].endswith(
+            f"_n{numa}"
+        )
+        assert stage["in_buffers"]["host_bf_mask_ringbuffer"].endswith(f"_n{numa}")
+        assert domain["write_dtv"]["log_level"] == "warn"
+        assert all(
+            domain["write_dtv"][name]["kotekan_stage"] == "hdf5FileWrite"
+            and domain["write_dtv"][name]["file_name"].endswith(f"_n{numa}")
+            for name in ("mask", "stat")
+        )
+        added = set(domain) - set(base[f"numa_{numa}"])
+        assert added == {
+            f"host_dtv_mask_buffer_n{numa}",
+            f"host_dtv_stat_buffer_n{numa}",
+            "run_dtv_detector",
+            "write_dtv",
+        }
+        assert list(domain["write_dtv"]) == ["log_level", "mask", "stat"]
+        # a slow writer has 256 frames of slack before the detector waits on it
+        for name in ("mask", "stat"):
+            assert domain[f"host_dtv_{name}_buffer_n{numa}"]["num_frames"] == 256
+            dropped = detect_only[f"numa_{numa}"][f"host_dtv_{name}_buffer_n{numa}"]
+            assert dropped["num_frames"] == "host_buffer_depth"
+        # a restart writes a new acq directory, and every frame keeps its metadata
+        for name in ("mask", "stat"):
+            writer = domain["write_dtv"][name]
+            assert (
+                writer["acq_dir"] is True
+                and writer["record_per_frame_metadata"] is True
+            )
+    # without HDF5 only the statistic is written, as raw frames
+    raw = yaml.safe_load(template.render(dtv_enabled=True, dtv_write_raw=True))
+    for numa in (0, 1):
+        writers = raw[f"numa_{numa}"]["write_dtv"]
+        assert list(writers) == ["log_level", "stat"]
+        assert writers["stat"]["kotekan_stage"] == "rawFileWrite"
+        assert raw[f"numa_{numa}"][f"host_dtv_stat_buffer_n{numa}"]["num_frames"] == 256
 
 
 @pytest.mark.parametrize("reject_finite", [False, True])

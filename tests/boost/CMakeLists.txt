@@ -267,7 +267,9 @@ add_custom_target(
     COMMENT "Generating timeUtil.py script")
 
 # visFileData unit test + end-to-end writer test (HDF5 backend)
-if(HDF5_FOUND AND HighFive_FOUND)
+if(HDF5_FOUND
+   AND HighFive_FOUND
+   AND HDF5Plugin_PLUGIN_DIR)
     add_executable(test_hdf5N2Write test_hdf5N2Write.cpp)
     target_link_libraries(
         test_hdf5N2Write
@@ -285,6 +287,25 @@ if(HDF5_FOUND AND HighFive_FOUND)
     target_include_directories(test_hdf5N2Write PUBLIC . ${CUDA_INCLUDE_DIR} ${CUDA_INCLUDE_DIRS})
     target_compile_definitions(test_hdf5N2Write
                                PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
+
+    # The stages are compiled in, so that they register with the stage factory.
+    add_executable(
+        test_hdf5FileWrite
+        test_hdf5FileWrite.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/hdf5FileWrite.cpp
+        ${KOTEKAN_SOURCE_DIR}/lib/stages/hdf5FileRead.cpp)
+    target_link_libraries(
+        test_hdf5FileWrite
+        PRIVATE libexternal
+                kotekan_stages
+                kotekan_libs
+                kotekan_utils
+                kotekan_core
+                ${HDF5_HL_LIBRARIES}
+                ${HDF5_LIBRARIES}
+                HighFive::HighFive)
+    target_include_directories(
+        test_hdf5FileWrite PRIVATE ${KOTEKAN_SOURCE_DIR}/lib/stages ${KOTEKAN_SOURCE_DIR}/lib/utils
+                                   ${HDF5_INCLUDE_DIRS})
 endif()
 
 add_executable(test_Telescope test_Telescope.cpp)
@@ -470,6 +491,12 @@ target_include_directories(test_upchannelizeReference PRIVATE ${KOTEKAN_SOURCE_D
 add_executable(test_DtvRfiMask test_DtvRfiMask.cpp ${KOTEKAN_SOURCE_DIR}/lib/stages/DtvRfiMask.cpp)
 target_link_libraries(test_DtvRfiMask PRIVATE kotekan_core kotekan_metadata kotekan_utils
                                               libexternal)
+
+# The PilotProxy bundle consistency check of cudaPilotProxyDetector, on the installed bundles
+add_executable(test_pilotproxy_contract test_pilotproxy_contract.cpp)
+target_link_libraries(test_pilotproxy_contract PRIVATE kotekan_utils libexternal)
+target_compile_definitions(test_pilotproxy_contract
+                           PRIVATE BUNDLE_DIR="${KOTEKAN_SOURCE_DIR}/config")
 
 add_executable(test_ProcessPacketMask test_ProcessPacketMask.cpp
                                       ${KOTEKAN_SOURCE_DIR}/lib/stages/ProcessPacketMask.cpp)

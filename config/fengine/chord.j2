@@ -32,7 +32,9 @@ prefix_host_rank: true
 # DTV pilot detector. Requires calibrated weights for each local pilot channel.
 # See include/dtv_chord.j2 and docs/sphinx/user/modules/pilotproxy.rst.
 {% if dtv_enabled|default(false) or dtv_apply_mask|default(false) %}
-{% include "include/dtv_chord.j2" %}
+{#- Refused: include/dtv_chord.j2 reads detector powers, and the detector writes the v3 statistic.
+    Jinja has no raise: an attribute of a missing dict entry stops the render with this text #}
+{{- {}["dtv_enabled and dtv_apply_mask are not supported in this template: the detector emits the fine decision v3 statistic, and the CHORD consumers here expect powers. Use config/chime/chime_upgrade_2numa.j2 with dtv_enabled"].stop }}
 {% endif %}
 
 {% include "include/input_chord.j2" %}

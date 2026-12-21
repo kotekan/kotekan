@@ -925,7 +925,9 @@ run_recv_rfi_RFImask:
 {% endfor %}
 {#- Optional DTV detector; see dtv.j2. #}
 {%- if dtv_enabled|default(false) or dtv_apply_mask|default(false) %}
-{% include "dtv.j2" %}
+{#- Refused: dtv.j2 reads detector powers, and the detector writes the v3 statistic.
+    Jinja has no raise: an attribute of a missing dict entry stops the render with this text #}
+{{- {}["dtv_enabled and dtv_apply_mask are not supported in this template: the detector emits the fine decision v3 statistic, and the CHORD consumers here expect powers. Use config/chime/chime_upgrade_2numa.j2 with dtv_enabled"].stop }}
 {% endif %}
 
 # Only the "normal" (downsampled) PL mask is sent to the GPU. This expands that mask for
