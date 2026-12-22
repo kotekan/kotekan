@@ -21,6 +21,7 @@
 #include "restServer.hpp"             // for connectionInstance
 
 #include <chrono> // for steady_clock
+#include <deque>  // for deque
 #include <map>    // for map
 #include <memory> // for shared_ptr, unique_ptr
 #include <mutex>  // for mutex
@@ -339,14 +340,19 @@ public:
     // different instances, and until the last one has it their replicas run on different
     // Dopplers. A seed posted with "at_hop" is staged instead and goes live at the first frame
     // with hop0 >= at_hop, the same frame on every instance, as a scheduled PRN swap does
-    // (prn_at_hop). A slot holds one staged seed; a later post replaces it.
+    // (prn_at_hop). A slot's staged seeds wait in a queue and each goes live on its own frame,
+    // so an instance whose frames run later than the time between two posts still gets every
+    // one. A post drops the staged seeds due at or after its own at_hop, which it supersedes.
 
     /// Take a parsed seed for @p slot: staged when its at_hop is ahead of @c last_hop by no
-    /// more than @ref seed_ttl_s, otherwise live at once, dropping any staged one. A deadline
+    /// more than @ref seed_ttl_s, otherwise live at once, dropping any staged ones. A deadline
     /// further off than a seed lives means the sender's hop axis is not this node's (an
     /// F-engine re-base it has not seen). The caller holds prn_mtx.
     void stage_seed(int slot, const Seed& sd);
-    std::vector<Seed> seeds_staged; ///< per slot, have = false: none. Under seed_mtx.
+    std::vector<std::deque<Seed>> seeds_staged; ///< per slot, at_hop ascending. Under seed_mtx.
+    /// Bound on a slot's queue: @ref seed_ttl_s of posts a second apart. A post to a full queue
+    /// replaces the last in it.
+    static constexpr size_t max_seeds_staged = 64;
     /// Staged seeds that went live a frame or more after the one they were due on, since
     /// start: the sender's lead is too short. Under seed_mtx.
     uint64_t seeds_late = 0;
