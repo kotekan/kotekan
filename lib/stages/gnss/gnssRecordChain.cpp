@@ -913,11 +913,18 @@ int RecordChain::begin_frame(const uint8_t* in) {
         FATAL_ERROR("GnssGpuRecordAssemble: frame n_prn {:d} != config {:d}", hdr.n_prn, n_prn);
         return 0;
     }
-    // A freeze that ran out while no slot runs is over too.
-    if (_freeze_on) {
+    if (_m_frozen) {
         const double now_s = _clock_s();
-        if (now_s >= _freeze_until)
+        // A freeze that ran out while no slot runs is over too.
+        if (_freeze_on && now_s >= _freeze_until)
             freeze_seen(false, now_s);
+        // /metrics prints when a gauge was last set, and Prometheus takes a series for gone 5
+        // minutes after that: a value that does not change is set again.
+        if (now_s - _gauges_t >= 1.0) {
+            _gauges_t = now_s;
+            _m_frozen->set(_freeze_on ? 1.0 : 0.0);
+            _m_pol_freeze->set((double)_pol_freeze.load());
+        }
     }
     // A bad-input update applies from the first frame starting at or after its start_time.
     {
