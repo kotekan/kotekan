@@ -64,6 +64,10 @@ target_include_directories(test_gps_p_code PRIVATE ../../lib/stages ../../lib/st
 add_executable(test_gnss_lane_sat test_gnss_lane_sat.cpp)
 target_include_directories(test_gnss_lane_sat PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The record stream's direction table: its reader
+add_executable(test_gnss_rec_dirs test_gnss_rec_dirs.cpp)
+target_include_directories(test_gnss_rec_dirs PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # The semi-codeless P(Y) replica's chips: P times the measured W dumps
 add_executable(test_gnss_pw_code test_gnss_pw_code.cpp)
 target_link_libraries(test_gnss_pw_code PRIVATE kotekan_gnss_signals)
@@ -323,6 +327,18 @@ if(FFTW_FOUND)
                                                     kotekan_utils kotekan_core kotekan_metadata)
     target_include_directories(gnss_chain_replay PRIVATE ../../lib/stages ../../lib/stages/gnss)
     target_compile_definitions(gnss_chain_replay PRIVATE REPLAY_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
+
+    # The record stream: its frame against assemble_epl, and GnssRecStream between buffers.
+    add_executable(test_gnss_rec_stream test_gnss_rec_stream.cpp)
+    # GnssRecStream and its sender at a node's size and rate, beside a slow, stuck, absent and
+    # restarting receiver, with the CPU they take. It runs for minutes, so it is not named test_*:
+    # run it by hand as tests/boost/gnss_rec_stream_load.
+    add_executable(gnss_rec_stream_load gnss_rec_stream_load.cpp)
+    foreach(test_name test_gnss_rec_stream gnss_rec_stream_load)
+        target_link_libraries(${test_name} PRIVATE libexternal kotekan_stages kotekan_libs
+                                                   kotekan_utils kotekan_core kotekan_metadata)
+        target_include_directories(${test_name} PRIVATE ../../lib/stages ../../lib/stages/gnss)
+    endforeach()
 
     # The row contract of the GNSS host stages and their REST registration. GnssMirrorLanes on a GPU
     # half's shared tiles and control arrays.
