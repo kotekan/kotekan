@@ -182,7 +182,7 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path, bool band) :
         set_channels(_channel_ids);
 
     seeds.assign((size_t)n_prn, Seed{});
-    seeds_staged.assign((size_t)n_prn, Seed{});
+    seeds_staged.assign((size_t)n_prn, {});
     trim.assign((size_t)n_prn, 0.0);
     trim_t_recv.assign((size_t)n_prn, 0.0);
 
@@ -637,12 +637,12 @@ nlohmann::json TrackChain::get_prns() {
         pend = !pending_prns.empty();
         last_h = last_hop;
     }
-    int n_staged = 0;
+    size_t n_staged = 0;
     uint64_t n_late = 0;
     {
         std::lock_guard<std::mutex> lk(seed_mtx);
         for (const auto& st : seeds_staged)
-            n_staged += st.have ? 1 : 0;
+            n_staged += st.size();
         n_late = seeds_late;
     }
     nlohmann::json reply = {{"prns", out},
@@ -764,7 +764,7 @@ void TrackChain::apply_prn_swaps(void* stream) {
         std::lock_guard<std::mutex> lk(seed_mtx);
         for (int p : changed) {
             seeds[(size_t)p] = Seed{}; // have=false: the slot goes dark until the broker seeds it
-            seeds_staged[(size_t)p] = Seed{};
+            seeds_staged[(size_t)p].clear();
         }
     }
     {
@@ -847,11 +847,16 @@ void TrackChain::stage_seed(int slot, const Seed& sd) {
     const bool staged = sd.at_hop >= 0 && last_hop >= 0
                         && (double)(sd.at_hop - (long long)last_hop) <= max_lead_hops;
     std::lock_guard<std::mutex> lk(seed_mtx);
+    std::deque<Seed>& q = seeds_staged[(size_t)slot];
     if (staged) {
-        seeds_staged[(size_t)slot] = sd;
+        while (!q.empty() && q.back().at_hop >= sd.at_hop)
+            q.pop_back();
+        if (q.size() >= max_seeds_staged)
+            q.pop_back(); // not the front, which would then never fall due under steady posts
+        q.push_back(sd);
     } else {
         seeds[(size_t)slot] = sd;
-        seeds_staged[(size_t)slot] = Seed{};
+        q.clear();
     }
 }
 
@@ -882,13 +887,13 @@ std::vector<TrackChain::Seed> TrackChain::snapshot_seeds(long long hop0_frame,
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lk(seed_mtx);
     for (int p = 0; p < n_prn; ++p) {
-        auto& st = seeds_staged[(size_t)p];
-        if (st.have && hop0_frame >= st.at_hop) {
+        std::deque<Seed>& q = seeds_staged[(size_t)p];
+        while (!q.empty() && hop0_frame >= q.front().at_hop) {
             // Due on an earlier frame than this one: it arrived after its deadline.
-            if (hop0_frame - st.at_hop >= n_hops_frame)
+            if (hop0_frame - q.front().at_hop >= n_hops_frame)
                 ++seeds_late;
-            seeds[(size_t)p] = st;
-            st = Seed{};
+            seeds[(size_t)p] = std::move(q.front());
+            q.pop_front();
         }
         auto& sd = seeds[(size_t)p];
         if (sd.have && sd.t_recv > 0.0 && (now - sd.t_recv) > seed_ttl_s) {

@@ -197,6 +197,80 @@ BOOST_AUTO_TEST_CASE(scheduled_seed_goes_live_on_its_frame) {
     BOOST_CHECK(expired.empty());
 }
 
+// A post that arrives while an earlier seed still waits does not take that seed's turn: each
+// goes live on its own frame. So an instance whose frames run later than the time between two
+// posts still gets every seed, on the frames the others switch on.
+BOOST_AUTO_TEST_CASE(scheduled_seeds_wait_in_order) {
+    kotekan::Config config = chain_config("GPS_L1CA", 1575.42e6, {1, 2, 3}, L1CA_BAND, 1, true);
+    gnss::TrackChain chain(config, "/chain", true);
+    const long long F = chain.n_hops_frame;
+    std::vector<int> expired;
+    const auto stage = [&chain](int slot, double doppler_hz, long long at_hop) {
+        gnss::TrackChain::Seed sd;
+        sd.have = true;
+        sd.doppler_hz = doppler_hz;
+        sd.at_hop = at_hop;
+        std::lock_guard<std::mutex> lk(chain.prn_mtx);
+        chain.stage_seed(slot, sd);
+    };
+    const auto count = [&chain](const char* key) { return chain.get_prns().at(key).get<int>(); };
+    const auto frame = [&](long long n) {
+        chain.note_frame_hop(n * F);
+        return chain.snapshot_seeds(n * F, expired)[0];
+    };
+
+    // A post every 10 frames, 5 frames ahead of the sender's clock, on an instance @p lag
+    // frames behind it.
+    long long base = 1000;
+    for (const long long lag : {0LL, 8LL, 100LL}) {
+        for (long long n = 0; n < 400; ++n) {
+            if (n % 10 == 0)
+                stage(0, (double)(base + n + 5), (base + n + 5) * F);
+            const long long here = n - lag;
+            const gnss::TrackChain::Seed sd = frame(base + here);
+            if (here >= 5) // the newest seed due at this frame
+                BOOST_REQUIRE_EQUAL(sd.doppler_hz, (double)(base + (here - 5) / 10 * 10 + 5));
+        }
+        stage(0, 0.0, -1);
+        BOOST_CHECK_EQUAL(count("seeds_staged"), 0);
+        base += 1000;
+    }
+    BOOST_CHECK_EQUAL(count("seeds_late"), 0);
+
+    // A post for an earlier frame than waiting ones (the sender's hop axis moved back)
+    // replaces them; one for the same frame replaces that one.
+    frame(base);
+    stage(0, 1.0, (base + 5) * F);
+    stage(0, 2.0, (base + 8) * F);
+    stage(0, 3.0, (base + 8) * F);
+    BOOST_CHECK_EQUAL(count("seeds_staged"), 2);
+    stage(0, 4.0, (base + 4) * F);
+    BOOST_CHECK_EQUAL(count("seeds_staged"), 1);
+    BOOST_CHECK_EQUAL(frame(base + 4).doppler_hz, 4.0);
+    BOOST_CHECK_EQUAL(frame(base + 8).doppler_hz, 4.0);
+
+    // A stalled instance under a fast sender: the queue is bounded, and the first in it keep
+    // their turn.
+    base += 1000;
+    frame(base);
+    const int n_max = (int)gnss::TrackChain::max_seeds_staged;
+    for (int k = 0; k < 2 * n_max; ++k)
+        stage(0, (double)k, (base + 1 + k) * F);
+    BOOST_CHECK_EQUAL(count("seeds_staged"), n_max);
+    BOOST_CHECK_EQUAL(frame(base + 1).doppler_hz, 0.0);
+    BOOST_CHECK_EQUAL(frame(base + 2 * n_max).doppler_hz, (double)(2 * n_max - 1));
+
+    // A swap empties the slot's queue with its seed.
+    base += 1000;
+    frame(base);
+    stage(0, 1.0, (base + 2) * F);
+    chain.stage_prns({4, 2, 3}, -1);
+    chain.begin_frame((base + 1) * F, nullptr);
+    BOOST_CHECK_EQUAL(count("seeds_staged"), 0);
+    BOOST_CHECK(!frame(base + 2).have);
+    BOOST_CHECK(expired.empty());
+}
+
 // The fields of a /set_seeds post that schedule it: at_hop absent or null is unscheduled, as in
 // /set_prns, and a post with one of the wrong type is refused whole.
 BOOST_AUTO_TEST_CASE(posted_at_hop) {
