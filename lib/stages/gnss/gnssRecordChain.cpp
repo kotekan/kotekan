@@ -12,7 +12,8 @@
 #include <cmath>
 #include <cstring>
 #include <functional> // for bind
-#include <iterator>   // for back_inserter
+#include <iterator>   // for back_inserter, size
+#include <limits>     // for numeric_limits
 #include <stdexcept>
 #include <string>
 #include <unistd.h> // for gethostname
@@ -25,6 +26,23 @@ double steady_now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+
+namespace {
+/// The names of RecordChain::PolFreeze, by value.
+constexpr const char* POL_FREEZE_NAMES[] = {"hold", "transit", "all"};
+
+const char* pol_freeze_name(int mode) {
+    return POL_FREEZE_NAMES[mode];
+}
+
+/// The RecordChain::PolFreeze called @p name, -1 for none.
+int pol_freeze_mode(const std::string& name) {
+    for (int m = 0; m < (int)std::size(POL_FREEZE_NAMES); ++m)
+        if (name == POL_FREEZE_NAMES[m])
+            return m;
+    return -1;
+}
+} // namespace
 
 RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std::string& name,
                          ProjBoard& board, ChanPower& chan_power, double (*clock_s)()) :
@@ -82,6 +100,33 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
     _elem_pol_tau_s.store(_elem_pol_tau_cfg_s);
     _elem_shared_freeze_deg =
         config.get_default<double>(cfg_path, "elem_sum_shared_freeze_deg", 6.0);
+    _cone_cos = std::cos(_elem_shared_freeze_deg * M_PI / 180.0);
+    // The dishes tilt from the zenith along the meridian, negative to the south.
+    {
+        const double coelev = config.get_default<double>("/telescope", "dish_coelev_deg",
+                                                         std::numeric_limits<double>::quiet_NaN());
+        _beam_known = std::isfinite(coelev);
+        if (_beam_known) {
+            _beam_enu[1] = std::sin(coelev * M_PI / 180.0);
+            _beam_enu[2] = std::cos(coelev * M_PI / 180.0);
+        }
+        const std::string mode =
+            config.get_default<std::string>(cfg_path, "elem_sum_pol_freeze", "hold");
+        _pol_freeze_cfg = pol_freeze_mode(mode);
+        if (_pol_freeze_cfg < 0) {
+            FATAL_ERROR("GnssGpuRecordAssemble[{:s}]: elem_sum_pol_freeze '{:s}' is not hold | "
+                        "transit | all",
+                        _name, mode);
+            return;
+        }
+        if (_pol_freeze_cfg == POL_FREEZE_TRANSIT && !_beam_known) {
+            FATAL_ERROR("GnssGpuRecordAssemble[{:s}]: elem_sum_pol_freeze transit needs the "
+                        "telescope's dish_coelev_deg",
+                        _name);
+            return;
+        }
+        _pol_freeze.store(_pol_freeze_cfg);
+    }
     // Each element's frame input (default: element e is input e), and the inputs out for
     // hardware reasons. The node's bad-input list adds to them at run time (bad_inputs_apply).
     _elem_inputs = config.get_default<std::vector<int>>(cfg_path, "elem_inputs", {});
@@ -211,8 +256,18 @@ RecordChain::RecordChain(Config& config, const std::string& cfg_path, const std:
         _g_shared.assign((size_t)_n_elements, std::complex<double>(0.0, 0.0));
         _g_apply = _g_shared;
         _pol.assign((size_t)n, gnss::PolCombine());
+        _slot_cos.assign((size_t)n, -2.0);
+        _cone_until.assign((size_t)n, -1.0e18);
+        _pol_learnt.assign((size_t)n, 0);
         _pol_gauge.assign((size_t)n, std::complex<double>(1.0, 0.0));
         _w_scratch.assign((size_t)_n_elements, std::complex<double>(0.0, 0.0));
+        auto& m = kotekan::prometheus::Metrics::instance();
+        _m_frozen = &m.add_gauge("kotekan_gnss_record_assemble_shared_frozen", _name);
+        _m_frozen->set(0.0);
+        _m_bore_sep_deg = &m.add_gauge("kotekan_gnss_record_assemble_bore_sep_deg", _name);
+        _m_bore_sep_deg->set(-1.0); // until the first "_bore" post
+        _m_pol_freeze = &m.add_gauge("kotekan_gnss_record_assemble_pol_freeze_mode", _name);
+        _m_pol_freeze->set((double)_pol_freeze_cfg);
     }
     // #190 lane directions (see the header): off by default; the generator's
     // --elem-dir-publish all turns it on with GnssN2Project's source lanes.
@@ -669,6 +724,8 @@ std::vector<RestVerb> RecordChain::rest_verbs() {
         v.push_back({"get_elem_cal", "", std::bind(&RecordChain::get_elem_cal, this), nullptr});
         v.push_back({"set_elem_pol_tau", "", nullptr,
                      std::bind(&RecordChain::set_elem_pol_tau_callback, this, _1, _2)});
+        v.push_back({"set_elem_pol_freeze", "", nullptr,
+                     std::bind(&RecordChain::set_elem_pol_freeze_callback, this, _1, _2)});
         if (_proj_ready)
             v.push_back({"set_elem_proj", "", nullptr,
                          std::bind(&RecordChain::set_elem_proj_callback, this, _1, _2)});
@@ -723,6 +780,8 @@ void RecordChain::set_sat_geometry_callback(kotekan::connectionInstance& conn,
         if (bi != request.end() && bi->is_array() && !bi->empty()) {
             _bore_sep_deg.store((*bi)[0].get<double>());
             _bore_post_t.store(now_s);
+            if (_m_bore_sep_deg)
+                _m_bore_sep_deg->set(_bore_sep_deg.load());
         }
         std::lock_guard<std::mutex> lk(_steer_mtx);
         for (auto it = request.begin(); it != request.end(); ++it) {
@@ -781,6 +840,10 @@ int RecordChain::follow_frame_prns(const void* pctl_v, int n_prn) {
         if (_steer.enabled()) {
             std::lock_guard<std::mutex> lk(_steer_mtx);
             _steer.invalidate(p);
+        }
+        if ((size_t)p < _cone_until.size()) {
+            _slot_cos[(size_t)p] = -2.0;
+            _cone_until[(size_t)p] = -1.0e18;
         }
         _phi[(size_t)p] = 0.0;
         _phi_cyc[(size_t)p] = 0.0;
@@ -849,6 +912,12 @@ int RecordChain::begin_frame(const uint8_t* in) {
     if (hdr.n_prn != n_prn) {
         FATAL_ERROR("GnssGpuRecordAssemble: frame n_prn {:d} != config {:d}", hdr.n_prn, n_prn);
         return 0;
+    }
+    // A freeze that ran out while no slot runs is over too.
+    if (_freeze_on) {
+        const double now_s = _clock_s();
+        if (now_s >= _freeze_until)
+            freeze_seen(false, now_s);
     }
     // A bad-input update applies from the first frame starting at or after its start_time.
     {
@@ -1025,6 +1094,10 @@ int64_t RecordChain::assemble_record(int r, float* out) {
                 _lane_t_prev[p] = 0.0;
                 _lane.reset(p);
             }
+            if (_elem_sum) {
+                _slot_cos[p] = -2.0;
+                _pol_learnt[p] = 0;
+            }
             _a_prev_ok[p] = 0;
             _elem_prev_ok[p] = 0;
             _fcar_prev_ok[p] = 0;
@@ -1080,6 +1153,10 @@ int64_t RecordChain::assemble_record(int r, float* out) {
                     steered = true;
                 }
             }
+        }
+        if (_elem_sum) {
+            slot_cone(p, steered ? lane_los : nullptr);
+            _pol_learnt[p] = 0; // until shared_pol_update takes this record
         }
         // #190: this record's steered prompt row feeds the slot's lane direction
         // (one EMA per channel); a PRN change on the slot resets it.
@@ -1355,7 +1432,7 @@ int64_t RecordChain::assemble_record(int r, float* out) {
                         _cal_sim[p] = (nl > 0.0 && ns > 0.0) ? std::norm(x) / (nl * ns) : -1.0;
                     }
                     if (_elem_shared.load())
-                        shared_pol_update(p, &_g_elem[(size_t)1 * n_e], dt_s);
+                        shared_pol_update(p, &_g_elem[(size_t)1 * n_e], dt_s, steered);
                 }
                 // The projected learner (see the header): fed the projected prompt
                 // while a basis is in force (in live mode the prompt itself is) and the
@@ -2548,11 +2625,56 @@ void RecordChain::set_elem_sum_shared_ref_callback(kotekan::connectionInstance& 
 }
 
 bool RecordChain::shared_frozen(double now_s) {
-    // A post older than 120 s is no evidence (broker down, or posts without "_bore"): no new
-    // freeze from it, and an armed hold still runs out.
-    if (now_s - _bore_post_t.load() <= 120.0 && _bore_sep_deg.load() < _elem_shared_freeze_deg)
+    // A post older than BORE_POST_MAX_AGE_S is no evidence (broker down, or posts without
+    // "_bore"): no new freeze from it, and an armed hold still runs out.
+    const double sep = _bore_sep_deg.load();
+    if (now_s - _bore_post_t.load() <= BORE_POST_MAX_AGE_S && sep < _elem_shared_freeze_deg)
         _freeze_until = now_s + _elem_shared_freeze_hold_s;
-    return now_s < _freeze_until;
+    const bool frozen = now_s < _freeze_until;
+    if (frozen != _freeze_on)
+        freeze_seen(frozen, now_s);
+    if (frozen)
+        _freeze_sep_min = std::min(_freeze_sep_min, sep);
+    return frozen;
+}
+
+void RecordChain::freeze_seen(bool frozen, double now_s) {
+    _freeze_on = frozen;
+    _m_frozen->set(frozen ? 1.0 : 0.0);
+    if (frozen) {
+        _freeze_t0 = now_s;
+        _freeze_sep_min = _bore_sep_deg.load();
+        INFO("elem_sum_shared: transit freeze ON, nearest {:.2f} deg (freeze_deg {:.2f}); "
+             "inter-pol weights: {:s}",
+             _freeze_sep_min, _elem_shared_freeze_deg, pol_freeze_name(_pol_freeze.load()));
+    } else {
+        INFO("elem_sum_shared: transit freeze OFF after {:.0f} s, nearest {:.2f} deg; "
+             "inter-pol weights: {:s}",
+             now_s - _freeze_t0, _freeze_sep_min, pol_freeze_name(_pol_freeze.load()));
+    }
+}
+
+void RecordChain::slot_cone(size_t p, const double* los) {
+    if (los == nullptr || !_beam_known) {
+        _slot_cos[p] = -2.0;
+        return;
+    }
+    _slot_cos[p] = los[0] * _beam_enu[0] + los[1] * _beam_enu[1] + los[2] * _beam_enu[2];
+    // Outside again, the separation the broker posted last still arms the freeze for up to
+    // BORE_POST_MAX_AGE_S, and the freeze lasts _elem_shared_freeze_hold_s more.
+    if (_slot_cos[p] > _cone_cos)
+        _cone_until[p] = _clock_s() + BORE_POST_MAX_AGE_S + _elem_shared_freeze_hold_s;
+}
+
+bool RecordChain::pol_learns_frozen(size_t p, bool steered, double now_s) const {
+    switch (_pol_freeze.load(std::memory_order_relaxed)) {
+        case POL_FREEZE_TRANSIT:
+            return steered && now_s < _cone_until[p];
+        case POL_FREEZE_ALL:
+            return steered;
+        default:
+            return false;
+    }
 }
 
 void RecordChain::shared_hold(size_t p) {
@@ -2610,7 +2732,8 @@ void RecordChain::shared_apply(double now_s) {
                            std::min(n, e0 + h), _shape_mix);
 }
 
-void RecordChain::shared_pol_update(size_t p, const std::complex<double>* g_prompt, double dt_s) {
+void RecordChain::shared_pol_update(size_t p, const std::complex<double>* g_prompt, double dt_s,
+                                    bool steered) {
     // The inter-pol weights from this record's two sub-beams: B0 = pol-0 weights dotted with
     // the prompt, B1 = pol-1 likewise (gnssPolCombine.hpp). Each sub-beam has the half-array's
     // gain, so a bright satellite's leakage is rejected here as in the beam itself, which makes
@@ -2619,10 +2742,11 @@ void RecordChain::shared_pol_update(size_t p, const std::complex<double>* g_prom
     const int n = _n_elements;
     if (!_g_shared_warm || p >= _pol.size() || n < 2 || (n % 2) != 0 || !(dt_s > 0.0))
         return;
-    // Transit: hold every PRN's weights too. The sub-beams reject leakage by the half-array's
-    // gain, but a boresight transit is 20-30 dB above a weak satellite and the weights' EMA
-    // (elem_sum_pol_tau_s) is short.
-    if (shared_frozen(_clock_s()))
+    // Transit: the sub-beams reject leakage by the half-array's gain, but a boresight transit is
+    // 20-30 dB above a weak satellite and the weights' EMA (elem_sum_pol_tau_s) is short. Held
+    // weights go stale as the satellite moves. Which slots hold is _pol_freeze's.
+    const double now_s = _clock_s();
+    if (shared_frozen(now_s) && !pol_learns_frozen(p, steered, now_s))
         return;
     const int h = n / 2;
     cd b0(0.0, 0.0), b1(0.0, 0.0);
@@ -2632,6 +2756,7 @@ void RecordChain::shared_pol_update(size_t p, const std::complex<double>* g_prom
         b1 += std::conj(_g_apply[(size_t)e]) * g_prompt[e];
     const double pol_tau_s = _elem_pol_tau_s.load(std::memory_order_relaxed);
     _pol[p].update(b0, b1, std::min(0.25, 1.0 - std::exp(-dt_s / pol_tau_s)));
+    _pol_learnt[p] = 1;
 }
 
 nlohmann::json RecordChain::get_elem_cal() {
@@ -2650,6 +2775,9 @@ nlohmann::json RecordChain::get_elem_cal() {
     {
         const double now_s = _clock_s();
         out["shared_frozen"] = now_s < _freeze_until;
+        // Which slots' weights learn during a freeze: the mode in force and the config's.
+        out["pol_freeze"] = pol_freeze_name(_pol_freeze.load());
+        out["pol_freeze_config"] = pol_freeze_name(_pol_freeze_cfg);
         out["form_frozen"] = gnss::formation_frozen(now_s, _bore_post_t.load(),
                                                     _bore_sep_deg.load(), _elem_shared_form_deg);
         out["form_deg"] = _elem_shared_form_deg;
@@ -2698,6 +2826,14 @@ nlohmann::json RecordChain::get_elem_cal() {
                               {"held", shadow_held(p)},
                               {"sim", _cal_sim[p]},
                               {"pol_warm", p < _pol.size() && _pol[p].warm()}};
+        // pol_learnt: the slot's last record went into its inter-pol weights. sep_deg: the
+        // satellite's separation from the beam centre there, -1 without fresh geometry or a known
+        // beam centre.
+        if (p < _slot_cos.size()) {
+            const double c = _slot_cos[p];
+            row["pol_learnt"] = _pol_learnt[p] != 0;
+            row["sep_deg"] = (c >= -1.0) ? std::acos(std::min(1.0, c)) * 180.0 / M_PI : -1.0;
+        }
         if (p < _pol.size())
             row["pol_w"] = {{_pol[p].w0.real(), _pol[p].w0.imag()},
                             {_pol[p].w1.real(), _pol[p].w1.imag()}};
@@ -3368,6 +3504,39 @@ void RecordChain::set_elem_pol_tau_callback(kotekan::connectionInstance& conn,
         WARN("set_elem_pol_tau[{:s}]: inter-pol tau {:.3f} s -> {:.3f} s", _name, prev, tau_s);
     conn.send_json_reply(
         nlohmann::json{{"tau_s", _elem_pol_tau_s.load()}, {"config_tau_s", _elem_pol_tau_cfg_s}});
+}
+
+void RecordChain::set_elem_pol_freeze_callback(kotekan::connectionInstance& conn,
+                                               nlohmann::json& request) {
+    // Body: {"mode": "hold" | "transit" | "all"}, which slots' inter-pol weights learn during a
+    // transit freeze (elem_sum_pol_freeze), in force from the next record, inside a freeze too.
+    // The reply is the mode in force and the config's.
+    std::string name;
+    try {
+        name = request.at("mode").get<std::string>();
+    } catch (const std::exception& e) {
+        conn.send_error(std::string("set_elem_pol_freeze: bad payload: ") + e.what(),
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    const int mode = pol_freeze_mode(name);
+    if (mode < 0) {
+        conn.send_error("set_elem_pol_freeze: mode must be hold, transit or all",
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    if (mode == POL_FREEZE_TRANSIT && !_beam_known) {
+        conn.send_error("set_elem_pol_freeze: transit needs the telescope's dish_coelev_deg",
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    const int prev = _pol_freeze.exchange(mode);
+    _m_pol_freeze->set((double)mode);
+    if (prev != mode)
+        WARN("set_elem_pol_freeze[{:s}]: inter-pol weights in a transit freeze {:s} -> {:s}", _name,
+             pol_freeze_name(prev), pol_freeze_name(mode));
+    conn.send_json_reply(nlohmann::json{{"mode", pol_freeze_name(_pol_freeze.load())},
+                                        {"config_mode", pol_freeze_name(_pol_freeze_cfg)}});
 }
 
 int RecordChain::proj_identify(const std::complex<double>* q, int ch, int n_e, const void* pctl_rec,

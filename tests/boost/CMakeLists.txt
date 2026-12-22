@@ -318,6 +318,12 @@ if(FFTW_FOUND)
                                                        kotekan_utils kotekan_core kotekan_metadata)
     target_include_directories(test_gnss_bad_inputs PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+    # A record chain through a transit freeze: which slots' inter-pol weights learn.
+    add_executable(test_gnss_pol_freeze test_gnss_pol_freeze.cpp)
+    target_link_libraries(test_gnss_pol_freeze PRIVATE libexternal kotekan_stages kotekan_libs
+                                                       kotekan_utils kotekan_core kotekan_metadata)
+    target_include_directories(test_gnss_pol_freeze PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
     # The host stages of three GNSS chains replayed from synthetic control blocks and tiles,
     # digested for determinism, liveness and mutation controls. GnssGpuRecordAssemble builds under
     # FFTW_FOUND. Not named test_*, so run_boost_tests.sh (and with it CI) skips it: in a Test build

@@ -94,6 +94,7 @@ VERBS = {
         "set_elem_sum_shared": "POST",
         "set_elem_proj": "POST",
         "set_elem_pol_tau": "POST",
+        "set_elem_pol_freeze": "POST",
         "set_reference_element": "POST",
     },
     "n2combine": {"get_status": "GET", "get_records": "GET", "get_elements": "GET"},

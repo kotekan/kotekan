@@ -175,10 +175,42 @@ private:
     /// Transit freeze. Near boresight a bright satellite's leakage captures every weak
     /// satellite's per-PRN learner, and a consensus of captured learners is a captured model.
     /// While the broker's pooled (all-constellation) nearest-to-boresight separation is inside
-    /// _elem_shared_freeze_deg, and for _elem_shared_freeze_hold_s after, neither the model nor
-    /// any inter-pol coefficient learns. A post older than 120 s arms no new freeze.
+    /// _elem_shared_freeze_deg, and for _elem_shared_freeze_hold_s after, the model does not
+    /// learn, nor do the inter-pol weights of the slots _pol_freeze holds. A post older than
+    /// BORE_POST_MAX_AGE_S arms no new freeze.
+    static constexpr double BORE_POST_MAX_AGE_S = 120.0;
     double _elem_shared_freeze_deg = 6.0;
     double _elem_shared_freeze_hold_s = 60.0;
+    /// Which slots' inter-pol weights learn during a freeze (config elem_sum_pol_freeze, POST
+    /// /set_elem_pol_freeze). HOLD: none. TRANSIT: a slot whose own satellite is inside
+    /// _elem_shared_freeze_deg of the beam centre, and for as long after as the freeze it armed
+    /// can last (_cone_until). ALL: every slot. In every mode a slot without fresh geometry (a
+    /// dark code, a satellite the broker posts no direction for) holds, and the model is frozen.
+    enum PolFreeze : int { POL_FREEZE_HOLD = 0, POL_FREEZE_TRANSIT = 1, POL_FREEZE_ALL = 2 };
+    std::atomic<int> _pol_freeze{POL_FREEZE_HOLD};
+    int _pol_freeze_cfg = POL_FREEZE_HOLD; ///< the config's mode, for the replies
+    /// The beam centre (unit vector, ENU) from the telescope block's dish_coelev_deg, the number
+    /// the broker's separation is from too; not known without one, and then no slot is in the cone.
+    bool _beam_known = false;
+    double _beam_enu[3] = {0.0, 0.0, 1.0};
+    double _cone_cos = 1.0;           ///< cos(_elem_shared_freeze_deg)
+    std::vector<double> _slot_cos;    ///< per slot: cos of its separation from the beam centre at
+                                      ///< its last record, -2 without fresh geometry
+    std::vector<double> _cone_until;  ///< per slot: POL_FREEZE_TRANSIT learns while now < this
+    std::vector<uint8_t> _pol_learnt; ///< per slot: its last record went into its weights
+    /// Slot @p p's line of sight at this record (unit vector, ENU), null without fresh geometry:
+    /// sets _slot_cos and _cone_until.
+    void slot_cone(size_t p, const double* los);
+    /// Whether slot @p p's inter-pol weights learn while the freeze holds.
+    bool pol_learns_frozen(size_t p, bool steered, double now_s) const;
+    /// The freeze as last seen (freeze_seen): its gauge, and one INFO line at each end.
+    bool _freeze_on = false;
+    double _freeze_t0 = 0.0;
+    double _freeze_sep_min = 0.0;
+    kotekan::prometheus::Gauge* _m_frozen = nullptr;
+    kotekan::prometheus::Gauge* _m_bore_sep_deg = nullptr;
+    kotekan::prometheus::Gauge* _m_pol_freeze = nullptr;
+    void freeze_seen(bool frozen, double now_s);
     /// No first model while the nearest satellite is inside this wider cone: a model formed at
     /// 5-8 deg learns the leakage as its shape.
     double _elem_shared_form_deg = 8.0;
@@ -283,7 +315,9 @@ private:
     void shared_consensus(double now_s);
     void shared_reseed_idle(double now_s);
     void shared_hold(size_t p);
-    void shared_pol_update(size_t p, const std::complex<double>* g_prompt, double dt_s);
+    /// @p steered: the slot's geometry is fresh and steers this record.
+    void shared_pol_update(size_t p, const std::complex<double>* g_prompt, double dt_s,
+                           bool steered);
     std::vector<gnss::ElemSteer::cf>
         _steer_buf; ///< this PRN's [n_chan][n_elem] phasors, copied under _steer_mtx
     uint8_t _steer_nchan_warned = 0;
@@ -575,6 +609,7 @@ private:
                                         ///< signature and was dropped this record
     void set_elem_proj_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
     void set_elem_pol_tau_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
+    void set_elem_pol_freeze_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
 };
 
 } // namespace gnss

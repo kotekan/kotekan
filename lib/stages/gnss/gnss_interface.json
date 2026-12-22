@@ -678,6 +678,7 @@
   "rest": {
    "assembler": 2,
    "combiner": 1,
+   "elem_pol_freeze": 1,
    "fleet_coherent": 1,
    "fleet_trim": 1,
    "fleet_trim_batch": 1,
