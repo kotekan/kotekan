@@ -386,8 +386,8 @@ private:
 
 // ---- the estimator: fleet.py -------------------------------------------------------------------
 
-/// Complex series as separate real and imaginary arrays. std::complex products carry the C99
-/// infinity checks, which cost the FFT a factor of five.
+/// A complex series as separate real and imaginary arrays, whose loops the compiler vectorizes.
+/// Without -fcx-limited-range, std::complex products would cost the FFT a factor of five.
 struct CohVec {
     std::vector<double> re, im;
     explicit CohVec(size_t n = 0) : re(n, 0.0), im(n, 0.0) {}
@@ -460,9 +460,6 @@ public:
                 _s[h + k] = std::sin(a);
             }
     }
-    size_t size() const {
-        return _n;
-    }
     void run(CohVec& z) const {
         for (size_t i = 0; i < _n; ++i)
             if (i < _rev[i]) {
@@ -496,7 +493,8 @@ struct CohRate {
     double hz, sigma_hz;
 };
 
-/// The transform length of a record lattice of up to 1024 records.
+/// The transform length for a lattice of up to 1024 records; a longer one takes the first power of
+/// two that is at least four times its length.
 constexpr int64_t COH_NFFT = 4096;
 
 /// The frequency of bin `k` of an n-point transform with sample spacing `dt`, for k in
