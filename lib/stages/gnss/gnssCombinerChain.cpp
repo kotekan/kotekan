@@ -227,6 +227,12 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _reset_on_prn_change = config.get_default<bool>(cfg_path, "reset_on_prn_change", true);
     _adr_full_cycle = config.get_default<bool>(cfg_path, "adr_full_cycle", false);
     _adr_sum_records = config.get_default<int>(cfg_path, "adr_sum_records", 1);
+    _adr_segmented = config.get_default<bool>(cfg_path, "adr_segmented", false);
+    if (_adr_segmented && _adr_full_cycle) {
+        FATAL_ERROR("GnssCoherentCombiner: adr_segmented is for the squared (half-cycle) ADR; "
+                    "drop it or adr_full_cycle");
+        return;
+    }
     if (_adr_sum_records < 1 || (_adr_sum_records > 1 && !_adr_full_cycle)) {
         FATAL_ERROR("GnssCoherentCombiner: adr_sum_records {:d} must be >= 1, and over 1 needs "
                     "adr_full_cycle (a sum across a sign flip loses the phase)",
@@ -269,6 +275,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _adr_blk_cmd.assign(_n_prn, 0.0);
     _adr_blk_trim.assign(_n_prn, 0.0);
     _adr_ref.assign(_n_prn, {0.0, 0.0});
+    _adr_ref_sq.assign(_n_prn, {0.0, 0.0});
     _adr_ref_utc.assign(_n_prn, 0.0);
     _adr_absolute = config.get_default<bool>(cfg_path, "adr_absolute", false);
     _adr_abs.assign(_n_prn, 0);
@@ -513,6 +520,11 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 // of a product with it would read the signs of its zeros, half a cycle for some
                 // phasors, so it carries only the commanded increment.
                 const bool blank = (gr == 0.0 && gi == 0.0);
+                // adr_segmented: each segment squared on its own side of the code-period
+                // boundary, so a sign flip there cancels nothing.
+                const std::complex<double> hd(ahr, ahi);
+                const std::complex<double> sq =
+                    h_energy > 0.0 ? hd * hd + (A - hd) * (A - hd) : A * A;
                 // The replica's carrier phase at this record (adr_absolute; see the hpp).
                 const double psi =
                     std::isfinite(ref[gnss::REC_ANG0])
@@ -556,9 +568,11 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                         // The product is against the arc's last record with a phase, so it
                         // spans any zero records since.
                         const std::complex<double> r1 = A * std::conj(_adr_ref[p]);
-                        const double dres = _adr_full_cycle
-                                                ? std::arg(r1) / (2.0 * M_PI)
-                                                : std::arg(r1 * r1) / (2.0 * M_PI * 2.0);
+                        const double dres =
+                            _adr_full_cycle ? std::arg(r1) / (2.0 * M_PI)
+                            : _adr_segmented
+                                ? std::arg(sq * std::conj(_adr_ref_sq[p])) / (2.0 * M_PI * 2.0)
+                                : std::arg(r1 * r1) / (2.0 * M_PI * 2.0);
                         _adr_cyc[p] += dcmd - dres;
                         _res_cyc[p] += dres;
                         _trim_cyc[p] += dtrim;
@@ -566,6 +580,7 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     }
                     if (!blank) {
                         _adr_ref[p] = A;
+                        _adr_ref_sq[p] = sq;
                         _adr_ref_utc[p] = utc_p;
                     } else if (utc_p - _adr_ref_utc[p] >= ADR_MAX_GAP_S) {
                         _adr_ok[p] = 0; // too long without a phase to span
@@ -584,7 +599,9 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                         if (_adr_sum_records > 1) {
                             _adr_psi0[p] = psi;
                         } else {
-                            _adr_cyc[p] = frac(psi - std::arg(A) / (2.0 * M_PI));
+                            _adr_cyc[p] = frac(psi
+                                               - (_adr_segmented ? std::arg(sq) / (4.0 * M_PI)
+                                                                 : std::arg(A) / (2.0 * M_PI)));
                             _adr_abs[p] = 1;
                         }
                     }
@@ -595,6 +612,7 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     _adr_n[p] = 0;
                     _adr_ok[p] = 1;
                     _adr_ref[p] = A;
+                    _adr_ref_sq[p] = sq;
                     _adr_ref_utc[p] = utc_p;
                     // adr_sum_records: this record opens the arc's first block.
                     _adr_blk[p] = A;
@@ -1349,6 +1367,7 @@ void CombinerChain::capture(const float* in, long long cur_hop) {
             {"gap_samples", _cap_gap_len},
             {"adr_full_cycle", _adr_full_cycle},
             {"adr_sum_records", _adr_sum_records},
+            {"adr_segmented", _adr_segmented},
             {"layout", "after this line: float32 [records][n_prn][rec_stride] input records "
                        "(gnssRecord.hpp), then float64 [records][1 + 4 n_prn]: the hop, then "
                        "per PRN adr_cycles, res_cycles, arc id, phase held, after the record"}};
@@ -1552,6 +1571,7 @@ nlohmann::json CombinerChain::get_status() {
                          // Whole-cycle ADR (adr_full_cycle); else ambiguous by half cycles.
                          {"adr_full_cycle", _adr_full_cycle},
                          {"adr_sum_records", _adr_sum_records},
+                         {"adr_segmented", _adr_segmented},
                          // The residual half of the ADR alone (sum of measured dres, same arc).
                          // Its change over adr_records across a poll span is a mHz-class
                          // carrier-rate measurement with no commanded integral in it; the

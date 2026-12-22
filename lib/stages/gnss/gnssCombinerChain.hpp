@@ -206,6 +206,7 @@ private:
     int _navwipe_bit_records;  ///< records per nav bit (0 = no wipe)
     bool _adr_full_cycle;      ///< ADR from the plain record product (pilots), not its square
     int _adr_sum_records;      ///< records summed before each ADR phase product
+    bool _adr_segmented;       ///< half-cycle ADR from H^2 + T^2, not the whole record squared
     /// Shared secondary overlay wiped ahead of the nav-bit wipe; empty if unused.
     std::vector<int8_t> _secondary;
     /// F-engine FFT length (samples per hop), used only to turn GnssChanMetadata::sample_seq, an
@@ -328,6 +329,8 @@ private:
     /// adr_sum_records 1: the arc's last record with a phase (the reference of the next
     /// increment) and its capture UTC.
     std::vector<std::complex<double>> _adr_ref;
+    /// adr_segmented: that record's squared prompt (H^2 + T^2).
+    std::vector<std::complex<double>> _adr_ref_sq;
     std::vector<double> _adr_ref_utc;
     /// adr_absolute: every arc starts at the received phase's fraction, so adr_cycles is the
     /// received carrier phase up to whole cycles (half cycles without adr_full_cycle), from an

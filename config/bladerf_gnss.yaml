@@ -1558,6 +1558,11 @@ b3i_combine:
     n_prn: 32
     integration_length: 200
     record_export: 64
+    # B3I has no pilot, so its ADR is the squared one (half cycles), and a D1 bit flips at the
+    # 20 ms boundary inside a record: squared whole, a record split near half way slipped the ADR
+    # by half a cycle (12-22: 63-68 % of dtv's 5 s steps with the edge at 0.4-0.6 of the record,
+    # 0.3-0.6 % away from it). Head and tail squared apart.
+    adr_segmented: true
 # B3I's D1 bits (50 bps; the NH20 is in the tracker code) for nav_decode's BDS_B3I_D1: a 2 s
 # window, each bit decided against the phase of the +-5 bits (100 ms) around it, as the
 # carrier residual here runs to a few tenths of a Hz.

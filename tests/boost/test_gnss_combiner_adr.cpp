@@ -185,6 +185,84 @@ AbsResult run_abs(int sum_records, bool full_cycle, int n, int jump_at = -1) {
     return r;
 }
 
+// A data signal through the squared (half-cycle) ADR: a nav bit, random, that may flip at each
+// code-period boundary, every 20 records, at fraction @p f into its record (the record's head
+// segment is exported, as the tracker does). The residual is 5 Hz under a slow swing. Counts the
+// half-cycle steps of adr_cycles against the prompt's phase; @p dist_max is the largest distance
+// from a multiple of half a cycle.
+struct BitResult {
+    int slips = 0;
+    int emits = 0;
+    double dist_max = 0.0;
+};
+
+double bit_phase(double t) {
+    return 0.3 * std::sin(2.0 * M_PI * t / 3.0) + 5.0 * t;
+}
+
+BitResult run_bits(bool segmented, double f, double sigma, int n) {
+    kotekan::Config config;
+    config.update_config(json{{"log_level", "warn"},
+                              {"c",
+                               {{"n_elements", 1},
+                                {"n_prn", 1},
+                                {"fft_len", 64},
+                                {"integration_length", 20},
+                                {"adr_segmented", segmented}}}});
+    static int runs = 0;
+    gnss::CombinerChain chain(config, "/c", "bits" + std::to_string(runs++));
+    const gnss::RestGet status = chain.rest_verbs().at(0).get;
+    const int stride = gnss::record_stride(1);
+    std::vector<float> rec(stride), out(stride);
+    std::mt19937 rng(11);
+    std::normal_distribution<double> g;
+    std::bernoulli_distribution flip(0.5);
+    const auto at = [](double t) { return std::polar(1.0, 2.0 * M_PI * bit_phase(t)); };
+    BitResult r;
+    double bit = 1.0;
+    long prev_m = 0;
+    for (int k = 0; k < n; ++k) {
+        std::fill(rec.begin(), rec.end(), 0.0f);
+        cd a, head = 0.0;
+        if (k % 20 == 19) {
+            const double next = flip(rng) ? -bit : bit;
+            head = f * bit * at((k + f / 2) * DT) + sigma * std::sqrt(f) * cd(g(rng), g(rng));
+            a = head + (1.0 - f) * next * at((k + (1.0 + f) / 2) * DT)
+                + sigma * std::sqrt(1.0 - f) * cd(g(rng), g(rng));
+            bit = next;
+            rec[gnss::REC_PH_RE] = (float)head.real();
+            rec[gnss::REC_PH_IM] = (float)head.imag();
+            rec[gnss::REC_PH_ENERGY] = (float)f;
+        } else {
+            a = bit * at((k + 0.5) * DT) + sigma * cd(g(rng), g(rng));
+        }
+        rec[gnss::REC_PRN] = 5.0f;
+        rec[gnss::REC_P_RE] = (float)a.real();
+        rec[gnss::REC_P_IM] = (float)a.imag();
+        rec[gnss::REC_P_ENERGY] = 1.0f;
+        rec[gnss::REC_NCHAN] = 1.0f;
+        rec[gnss::REC_CPHASE] = (float)DCMD;
+        const double utc = T0 + k * DT;
+        std::memcpy(&rec[gnss::RECORD_UTC_SLOT], &utc, sizeof(utc));
+        if (!chain.ingest(rec.data(), k))
+            continue;
+        chain.emit(out.data());
+        const json row = status({}).at(0);
+        const int ke = (int)std::lround((row.at("utc").get<double>() - T0) / DT);
+        if (ke < 2)
+            continue;
+        const double truth = DCMD * (ke - 1) - (bit_phase((ke + 0.5) * DT) - bit_phase(1.5 * DT));
+        const double err = (row.at("adr_cycles").get<double>() - truth) / 0.5;
+        const long m = std::lround(err);
+        if (r.emits > 0)
+            r.slips += (int)std::abs(m - prev_m);
+        prev_m = m;
+        r.dist_max = std::max(r.dist_max, 0.5 * std::abs(err - m));
+        r.emits++;
+    }
+    return r;
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_CASE(per_record_adr_follows_the_phase) {
@@ -328,4 +406,24 @@ BOOST_AUTO_TEST_CASE(adr_absolute_ends_on_a_disagreement) {
     BOOST_CHECK_LT(r.abs_emits, 1100);
     BOOST_CHECK_GT(r.rel_emits, 900);
     BOOST_CHECK_LT(r.dist_max, 1e-3);
+}
+
+// A bit that flips half way into a record nulls its whole-record prompt; squared, that record's
+// phase is noise and the ADR slips half cycles (the site's B3I, 12-22: 63-68 % of 5 s steps with
+// the edge at 0.4-0.6 of the record against 0.3-0.6 % away from it). Squaring the head and tail
+// apart holds.
+BOOST_AUTO_TEST_CASE(segmented_square_holds_across_a_mid_record_bit_flip) {
+    const BitResult whole = run_bits(false, 0.5, 0.05, 40000);
+    const BitResult seg = run_bits(true, 0.5, 0.05, 40000);
+    BOOST_TEST_MESSAGE("half-cycle slips: whole record " << whole.slips << ", segmented "
+                                                         << seg.slips << " (dist_max "
+                                                         << seg.dist_max << ")");
+    BOOST_CHECK_GT(seg.emits, 19000);
+    BOOST_CHECK_GE(whole.slips, 5);
+    BOOST_CHECK_EQUAL(seg.slips, 0);
+    BOOST_CHECK_LT(seg.dist_max, 0.02);
+    // Edges near the record's ends: both hold, and the segmented one is the plain one there.
+    const BitResult seg_end = run_bits(true, 0.05, 0.05, 20000);
+    BOOST_CHECK_EQUAL(seg_end.slips, 0);
+    BOOST_CHECK_LT(seg_end.dist_max, 0.02);
 }

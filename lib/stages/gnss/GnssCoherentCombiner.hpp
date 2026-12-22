@@ -102,6 +102,11 @@
  * @conf adr_sum_records     Int (default 1). Records summed before each ADR phase product, which
  *                           raises its SNR by this factor and divides the +-0.5 cycle range per
  *                           step by it. Over 1 needs adr_full_cycle.
+ * @conf adr_segmented       Bool (default false). Without adr_full_cycle: square the prompt's head
+ *                           and tail segments apart (H^2 + T^2) for the ADR's phase product, not
+ *                           the whole record. A nav bit or overlay chip that flips at the
+ *                           code-period boundary inside a record then cancels nothing; squared
+ *                           whole, a record split near half way can slip the ADR by half a cycle.
  * @conf reset_on_prn_change Bool (default true). When a slot's records carry a new PRN (a live
  *                           swap), its state restarts cold, as GnssGpuRecordAssemble's does.
  * @conf chain               String, set by each row of @c chains. The row's broker chain (e.g.
