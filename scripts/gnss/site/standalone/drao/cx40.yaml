@@ -56,7 +56,10 @@ mirror_relay: 127.0.0.1
 # frame0 1797380148.000003890 (an even GPS second; builds/gw1202/frame0.json 12-16) + CHORD's receiver clock
 # tau 14841 ns (gps_l5 donor 151.82 chips), mod 5120 (thinking 12-16). It changes at every F-engine start:
 # re-render and restart sa-mirror-clock.
-mirror: true
+# Retired 12-22 (KV ~02:27Z, "we can definitely shut down the L2 mirror for now"): no node had taken MIRR since 12-16
+# (relay "nodes 0" every minute) and it cost ~1.8 cx40 cores (band 100 % of 36, check 40 % of 38). Back to true (with
+# its stage_cores and mirror_valve's core) to resume the SVN 49 test; re-render and restart sa-mirror-clock then.
+mirror: false
 mirror_grid_offset_ns: 3371
 # The mirror band, freq_ids inclusive: GPS L2 P(Y)'s main lobe, which is all a CHORD mirror row takes (thinking 12-09:
 # the generator's --mirror-freq-ids default). Never narrower: the node drops a record missing any of its channels.
@@ -66,6 +69,9 @@ mirror_freq_ids: [6233, 6338]
 # (KV; coord's gnss-navrelay on 127.0.0.1:12080; before, on the gnss VM at 10.222.0.56), not through sa-chord-tunnel's
 # ssh -L. Set, so the tunnel unit is not rendered.
 navsym_relay: 127.0.0.1
+# The codeless squared lines on L2 (sq_valve, GnssSqLine, sa-sq-line), for the SVN 49 test: retired with the mirror
+# 12-22 (KV; ~0.7 core, nothing read its MPHS: coord, dtv, thinking). The SVN 49 test needs both back to resume.
+sq_line: false
 # Bundle units not rendered here. gnss-viewer: the older viewer, retired (KV 12-10; sa-sky serves :8090).
 drop_units: [gnss-viewer.service]
 # Stages pinned to their own idle isolated cores (node cores, not mapped). On the pool (8-15, 70-90% busy)
@@ -79,8 +85,8 @@ stage_cores:
     # 62.5 records/s and is single-threaded, so ~43/s get through and mirror_valve sheds the rest.
     # The check on 38 (on 47 beside the discoveries it held the band back on full output buffers).
     # 12-16 ~13:26Z the band moved live 39 -> 36 when 39 went to the site broker (CPU starvation).
-    GnssMirrorBand: [36]
-    GnssMirrorCheck: [38]
+    # (The mirror's band and check had 36 and 38 until its retirement 12-22; those two stay EMPTY: KV may give them
+    # to an analysis pass.)
 # Satellites whose nav-symbol anchors are always posted unresolved (the relay drops them). C58 (12-09): its B3I
 # stream re-births every 5-15 min and each new stream's sign from the marks flips, so resolved records with a wrong
 # sign would reach CHORD's bds_b3i wipe. Lift once the sign holds across re-births.
@@ -105,7 +111,6 @@ stage_name_cores:
     quant: [6]
     valve: [7]
     pw_valve: [7]
-    mirror_valve: [7]  # 12-16, with the mirror
     # QZSS L6 (~1.4-1.7 cores per satellite while it is up) on three whole cores and their siblings that
     # nothing else uses (KV 12-13: it fell up to 29 s behind sharing cores with the decoders and the units).
     # 12-16 13:26Z: 2 and 34 went to the site broker (its 10 unit cores were saturated, cycles 1.2-1.4 s

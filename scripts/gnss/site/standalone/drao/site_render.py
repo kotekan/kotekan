@@ -34,6 +34,9 @@ Why the gx10's files cannot be used as they are:
 - NODE.yaml's buffer_frames sets a buffer's num_frames, by its config name: the front end's depth in frames.
 - NODE.yaml's prn_swaps replaces PRNs in an anchored PRN list ({anchor: {old: new}}), for a satellite the
   gx10's list lacks (R13's L3OC, 12-11), so the node boots on it instead of a post after every restart.
+- NODE.yaml's mirror: false drops the raw L2 mirror (its kotekan section, the mirror units, mirror_freq_ids);
+  sq_line: false drops the codeless squared lines (its kotekan section and sa-sq-line.service). Both retired on
+  cx40 12-22 (KV: 1.8 + 0.7 cores, no node had taken MIRR since 12-16 and nothing read MPHS).
 - NODE.yaml's cs_prior, when set, is the CentiSpace prior that cs_pass_feed and cs_corr_apply read in place of
   the site's own outbox/gx10_cs_orbit.json (the gx10's, until the site's cs_orbit_product has 3 days of logs).
 Fails (exit 2) on anything gx10-specific left after the mapping.
@@ -249,6 +252,12 @@ class Render:
             if n != 1 or k != 1:
                 raise SystemExit("site_render: expected one mirror send to :12090 and one grid_offset_ns, found %d and %d"
                                  % (n, k))
+        if not self.node.get("sq_line", True):
+            # NODE.yaml sq_line: false: no codeless squared lines (sq_valve, GnssSqLine) and no sa-sq-line.
+            txt, n = re.subn(r"^# ---- Codeless squared lines on L2 \(GnssSqLine\) ----\n.*?(?=^# ---- |\Z)", "",
+                             txt, flags=re.M | re.S)
+            if n != 1 or re.search(r"kotekan_stage: GnssSqLine|sq_valve|sq_in_buf", txt):
+                raise SystemExit("site_render: expected one squared-line section to drop, found %d" % n)
         # NODE.yaml navsym_relay: the nav-symbol feed straight to CHORD's navrelay, not through a tunnel.
         if self.node.get("navsym_relay"):
             txt, n = re.subn(r"^(\s+server_ip: )127\.0\.0\.1(\n\s+server_port: 12080)$",
@@ -263,7 +272,7 @@ class Render:
         if n != 1:
             raise SystemExit("site_render: expected one pw_despread send to :12094, found %d" % n)
         # NODE.yaml mirror_freq_ids: the mirror band's freq_id range (inclusive), and its buffers sized to match.
-        if self.node.get("mirror_freq_ids"):
+        if self.node.get("mirror", True) and self.node.get("mirror_freq_ids"):
             lo, hi = (int(v) for v in self.node["mirror_freq_ids"])
             txt, a = re.subn(r"^(\s+min_freq_id: )6180$", lambda m: m.group(1) + str(lo), txt, flags=re.M)
             txt, b = re.subn(r"^(\s+max_freq_id: )6390$", lambda m: m.group(1) + str(hi), txt, flags=re.M)
@@ -342,6 +351,7 @@ def main():
 
     units = sorted(f for f in os.listdir(os.path.join(SRC, "systemd")) if f.endswith((".service", ".timer", ".target"))
                    and (node.get("mirror", True) or not f.startswith("gnss-mirror-"))
+                   and (node.get("sq_line", True) or f != "sa-sq-line.service")
                    and not (node.get("navsym_relay") and f == "gnss-chord-tunnel.service")
                    and f not in (node.get("drop_units") or []))
     for f in units:
