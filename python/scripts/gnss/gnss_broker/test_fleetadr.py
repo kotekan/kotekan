@@ -886,3 +886,79 @@ class OneInstance(unittest.TestCase):
         self.assertEqual(st.arc, 2, "the return starts a new arc")
         self.assertTrue(all(ok[-500:]))
         self.assertFalse(st.silent, "power, not the slow verdict, carried the dropout")
+
+
+class OneInstancePilot(unittest.TestCase):
+    """full_cycle on a one-receiver instrument: a pilot's plain prompt, thermal noise per record."""
+
+    R = 1920
+    HOP0 = 1920 * 10**6
+
+    def fold(self, cn0_dbhz, n, full_cycle, sign=lambda k: 1.0, seed=1):
+        """(st, {(arc, 0.5 s bin): median error of res in cycles}) for a 1 Hz residual carrier."""
+        rng = random.Random(seed)
+        s = math.sqrt(1.0 / (2.0 * 10 ** (cn0_dbhz / 10.0) * 1e-3))
+        st = fa.SatAdr()
+        err = {}
+        for k in range(n):
+            a = sign(k) * cmath.exp(-2j * math.pi * 1e-3 * k)
+            a += complex(rng.gauss(0.0, s), rng.gauss(0.0, s))
+            S = a if full_cycle else a * a
+            if fa.fold_record(
+                st,
+                self.HOP0 + k * self.R,
+                {0: (-2000.0, 0.0, S, 0.0, 0, 0, 1.0)},
+                self.R,
+                hps=Fraction(1920000),
+                min_inst=1,
+                grid_hops=1920000,
+                full_cycle=full_cycle,
+            ):
+                err.setdefault((st.arc, k // 500), []).append(st.res + 1e-3 * k)
+        return st, {b: sorted(v)[len(v) // 2] for b, v in err.items() if len(v) > 250}
+
+    @staticmethod
+    def slips(err):
+        n, last = 0, {}
+        for (arc, _b), x in sorted(err.items()):
+            n += abs(round((x - last.get(arc, x)) * 2))
+            last[arc] = x
+        return n
+
+    def test_plain_fold_holds_where_the_squared_one_slips(self):
+        _st, sq = self.fold(30.0, 30000, False)
+        st, plain = self.fold(30.0, 30000, True)
+        self.assertGreater(self.slips(sq), 5)
+        self.assertEqual(self.slips(plain), 0)
+        self.assertLessEqual(st.arc, 5, "an excursion past a quarter cycle ends an arc")
+
+    def test_both_folds_agree_on_a_strong_pilot(self):
+        a, _ = self.fold(48.0, 5000, False)
+        b, _ = self.fold(48.0, 5000, True)
+        self.assertEqual((a.arc, a.n), (b.arc, b.n))
+        self.assertAlmostEqual(a.res, b.res, delta=0.01)
+        self.assertAlmostEqual(a.adr, b.adr, delta=0.01)
+
+    def test_a_sign_change_ends_the_arc(self):
+        st, err = self.fold(45.0, 6000, True, sign=lambda k: 1.0 if k < 3000 else -1.0)
+        self.assertEqual(st.arc, 2)
+        self.assertTrue(st.last_break["flip"])
+        self.assertEqual(self.slips(err), 0, "no arc holds the half cycle")
+
+    def test_noise_folds_nothing(self):
+        rng = random.Random(11)
+        st = fa.SatAdr()
+        ok = 0
+        for k in range(20000):
+            a = complex(rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0))
+            ok += fa.fold_record(
+                st,
+                self.HOP0 + k * self.R,
+                {0: (-2000.0, 0.0, a, 0.0, 0, 0, 1.0)},
+                self.R,
+                hps=Fraction(1920000),
+                min_inst=1,
+                grid_hops=1920000,
+                full_cycle=True,
+            )
+        self.assertLess(ok, 400)

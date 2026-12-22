@@ -542,6 +542,7 @@ class FleetPublisher:
                     "proj_src": (_fadr.get(prn) or {}).get("proj_src"),
                     "fadr_trim_cycles": (_fadr.get(prn) or {}).get("trim_cycles"),
                     "fadr_res_cycles": (_fadr.get(prn) or {}).get("res_cycles"),
+                    "fadr_abs_mod": (_fadr.get(prn) or {}).get("abs_mod"),
                     # the ADR at the newest fleet-wide grid hop (fleetadr.GRID_HOPS): the sample
                     # at which every chain's rows carry the same hop, so bands pair exactly
                     "fadr_g_hop": (_fadr.get(prn) or {}).get("g_hop"),

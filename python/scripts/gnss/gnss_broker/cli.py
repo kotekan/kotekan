@@ -1858,6 +1858,16 @@ def build_parser(description):
         "instrument, whose fleet is its one combiner. Default 2.",
     )
     ap.add_argument(
+        "--fadr-full-cycle",
+        type=int,
+        default=0,
+        help="fleet ADR: fold the plain prompt (increments unambiguous to +-0.5 cycles, slips "
+        "whole cycles) instead of its square (+-0.25, half cycles). Only for a chain whose "
+        "replica carries every sign change of the signal (a pilot with its overlay tiled in, "
+        "the combiner's adr_full_cycle): elsewhere a sign flip would end the arc. The rows "
+        "give the ambiguity per arc (fadr_abs_mod, 1 here, 0.5 otherwise). Default 0.",
+    )
+    ap.add_argument(
         "--coh-min-instances",
         type=int,
         default=3,

@@ -672,6 +672,7 @@ def main():
                     "fadr_n_silent": r.get("fadr_n_silent"),
                     "fadr_trim_cycles": r.get("fadr_trim_cycles"),
                     "fadr_res_cycles": r.get("fadr_res_cycles"),
+                    "fadr_abs_mod": r.get("fadr_abs_mod"),
                     # the same ADR at the fleet-wide grid hop, equal across every chain, and
                     # the recent grid hops (fadr_g_hist) so bands pair whatever the poll phase
                     "fadr_g_hop": r.get("fadr_g_hop"),

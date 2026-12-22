@@ -92,6 +92,8 @@ common:
 chains:
     gps_l5:
         signal: gps_l5
+        # A pilot, its overlay in the replica: the fleet ADR folds the plain prompt.
+        fadr-full-cycle: 1
         # Search only unlocked satellites: a locked one is handed to the dead-reckon stage and
         # slewed from the tracker-fed joint state, as on gal_e5a (11-21).
         hint-skip-dr: true
@@ -134,6 +136,7 @@ chains:
     # so no inter-band delay enters.
     gal_e5a:
         signal: gal_e5a
+        fadr-full-cycle: 1
         # Clock, rate and slew from the tracker-fed joint state, as at CHORD (11-21).
         joint-trk-feed: true
         joint-source: trk
@@ -160,6 +163,7 @@ chains:
     # dynamic map, which keeps enough PRNs below the horizon for the probes.
     bds_b2a:
         signal: bds_b2a
+        fadr-full-cycle: 1
         # Noise probes only from PRNs the tracker holds, as bds_b3i: on 11-25 04:32 C56 (no
         # slot, the tracker's PRNs end at C42) became a probe, never reported, and the presence
         # gate admitted nobody until 07:10.
@@ -197,6 +201,7 @@ chains:
     # B-CNAV3 decoded from its own combiner's bit decisions.
     gal_e5b:
         signal: gal_e5b
+        fadr-full-cycle: 1
         joint-trk-feed: true
         joint-source: trk
         joint-consume: clk,rate,slew
@@ -268,6 +273,7 @@ chains:
         seed-phase-transport: true
     gal_e6:
         signal: gal_e6
+        fadr-full-cycle: 1
         joint-trk-feed: true
         joint-source: trk
         joint-consume: clk,rate,slew
@@ -282,6 +288,7 @@ chains:
     # adopted clock is gps_l5's search solve, which hint-skip-dr starves of detections.
     gps_l2c:
         signal: gps_l2c
+        fadr-full-cycle: 1
         signal-capability: gps_l2c
         joint-trk-feed: true
         joint-source: trk
@@ -420,6 +427,7 @@ chains:
     # far below the horizon) and 193 (a code no satellite sends).
     qzss_l5:
         signal: qzss_l5
+        fadr-full-cycle: 1
         prn-reconfig: read
         prn-reconfig-prns: "194,195,196,201,199,200,193"
         probe-dark: true
@@ -454,6 +462,7 @@ chains:
     # takes the clock mod 20 ms from gps_l5's NH fit as gps_l2c does. Probes 199, 200 and 193.
     qzss_l2c:
         signal: qzss_l2c
+        fadr-full-cycle: 1
         prn-reconfig: read
         prn-reconfig-prns: "194,195,196,199,200,193"
         probe-dark: true
@@ -516,6 +525,7 @@ chains:
     # feeds the joint state nor publishes its clock.
     glo_l3oc:
         signal: glo_l3oc
+        fadr-full-cycle: 1
         signal-capability: glo_l3oc
         # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be
         # seen"), as at CHORD and as cs_1176: the map follows the BRDC sky, a satellite admitted
@@ -544,6 +554,7 @@ chains:
     # as on CHORD.
     glo_l2oc:
         signal: glo_l2oc
+        fadr-full-cycle: 1
         signal-capability: glo_l2oc
         probe-dark: true
         # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be

@@ -80,6 +80,14 @@ half fills one of every two 1 ms records, so alternate records carry ~1% of the 
 a step between consecutive records is mostly noise. So each record's phasor is the instance's
 squared prompts summed over its last SOLO_WIN_REC records, weighted by replica energy, and the
 lock is judged on that (see _solo_smooth and fold_record).
+
+The whole-cycle fold (FleetAdr full_cycle). Squaring is needed only where the prompt can change
+sign between records. On a pilot whose replica carries its overlay the exported prompt keeps its
+sign, so the plain prompt A is folded instead: S_i = A, the increment arg(S_i(k) conj S_i(k-1)) /
+2pi is unambiguous to +-0.5 cycles, and a slip is a whole cycle. A step past a quarter cycle is
+the prompt changing sign (a deep null, or a replica-side flip), its +-0.5 set by noise, so the arc
+ends there instead. The verdicts keep their operating points: power in dB, and the agreement of
+the squared steps.
 """
 import cmath
 import collections
@@ -105,6 +113,7 @@ HPS = Fraction(390625, 2)  # F-engine hops per second (3.2e9 / 16384), exact
 GRID_HOPS = 96 * 2048  # ~1.0066 s: a record hop common to every chain (see SatAdr.grid)
 GRID_KEEP = 4  # grid snapshots retained per satellite (see SatAdr.grid)
 EPOCH_MARGIN_WIN = 64  # windows: TelemClient's epoch_margin (see FleetAdr.fold_windows)
+TWO_PI = 2.0 * math.pi
 FOUR_PI = 4.0 * math.pi
 # The record slots the fold reads and a struct that unpacks just those from a row, skipping the
 # slots between them as pad bytes. records_of_frame names them in this order, the slot order.
@@ -244,7 +253,7 @@ LVL_WARM_REC = 100  # records (~1 s) an instance must have been seen before it c
 BREAK_LOG_MIN_REC = 100  # an arc shorter than this (~1 s) ends without a log line
 
 
-def _solo_smooth(st, i, v, hop, hpr):
+def _solo_smooth(st, i, v, hop, hpr, full_cycle=False):
     """A one-instance record (min_inst 1): (dop_hz, trim_inc, S, power) with S the instance's
     squared prompts over its last SOLO_WIN_REC records, weighted by replica energy (v[6], 1 when
     absent) and normalised by the weights, and power the same weighted mean of |S_k|. The power
@@ -256,6 +265,7 @@ def _solo_smooth(st, i, v, hop, hpr):
     behind `hop`: residual Hz x (SOLO_WIN_REC - 1) / 2 records of lag (~1e-3 cycles at 0.3 Hz).
     The window restarts after a missing record. Also closes the instance's disjoint
     SOLO_WIN_REC-record blocks and keeps the unit phase steps between them for the lock verdict.
+    With full_cycle S is the plain prompt's, and the power and the kept steps are its squares.
     """
     w = v[6] if len(v) > 6 else 1.0
     ws = w * v[2]
@@ -265,7 +275,7 @@ def _solo_smooth(st, i, v, hop, hpr):
     if q is None or pv is None or pv[0] != hop - hpr:
         q = st.win[i] = collections.deque(maxlen=SOLO_WIN_REC)
         b = st.blk[i] = [0j, 0, None]
-    q.append((ws, w, w * abs(v[2])))
+    q.append((ws, w, w * abs(v[2]) ** (2 if full_cycle else 1)))
     z = sum(x[0] for x in q)
     wt = sum(x[1] for x in q)
     pw = sum(x[2] for x in q)
@@ -274,6 +284,8 @@ def _solo_smooth(st, i, v, hop, hpr):
     if b[1] == SOLO_WIN_REC:
         if b[2] is not None:
             d = b[0] * b[2].conjugate()
+            if full_cycle:
+                d *= d
             st.zb.append(d / abs(d) if d else 0j)
             del st.zb[:-SOLO_POOL_BLK]
             st.nb += 1
@@ -295,11 +307,13 @@ def fold_record(
     grid_hops=GRID_HOPS,
     dark_db=DARK_DB,
     lvl_decay_db_h=LVL_DECAY_DB_H,
+    full_cycle=False,
 ):
     """Fold one record hop into `st`.
 
     per_inst: {inst: (dop_hz, trim_inc, S_i, ...)} for the instances that despread this PRN at
-    `hop`, S_i the instance's squared prompt as exported; any further slots are not read here.
+    `hop`, S_i the instance's squared prompt as exported (its plain prompt with full_cycle, see the
+    module note); any further slots are not read here.
     Returns True if the record extended the arc, False if it started a new one (or was dropped
     for having too few instances).
     """
@@ -320,8 +334,12 @@ def fold_record(
     # lvl_decay_db_h under a dip it does not learn from. |S_i| is the prompt normalised by
     # its replica energy (records_of_frame).
     decay_db = lvl_decay_db_h * (hpr / float(hps)) / 3600.0
+    # radians of prompt phase per cycle, and the period (cycles) a step is ambiguous by
+    turn, per = (TWO_PI, 1.0) if full_cycle else (FOUR_PI, 0.5)
     if min_inst == 1:
-        per_inst = {i: _solo_smooth(st, i, v, hop, hpr) for i, v in per_inst.items()}
+        per_inst = {
+            i: _solo_smooth(st, i, v, hop, hpr, full_cycle) for i, v in per_inst.items()
+        }
     inst_prev = st.inst_prev
     inst_x = st.inst_x
     lvl = st.lvl
@@ -353,14 +371,18 @@ def fold_record(
         if pv is not None and pv[2]:
             d = s * pv[2].conjugate()
             if pv[0] == hop_before and d:
-                z += d / abs(d)
+                u = d / abs(d)
+                z += u * u if full_cycle else u
                 n_r += 1
             if contiguous and pv[0] == prev:
                 vouch.append(i)
                 v_dcmd.append(pv[1] * dt)
                 v_trim.append(v[1])
-                xs.append(inst_x.get(i, x0) + cmath.phase(d) / FOUR_PI)
-        p_db = 10.0 * math.log10(v[3] if min_inst == 1 else abs(s))
+                xs.append(inst_x.get(i, x0) + cmath.phase(d) / turn)
+        if min_inst == 1:
+            p_db = 10.0 * math.log10(v[3])
+        else:
+            p_db = (20.0 if full_cycle else 10.0) * math.log10(abs(s))
         h = lvl.get(i)  # [level dB, records learned]
         if h is None:
             lvl[i] = [p_db, 1]
@@ -427,6 +449,7 @@ def fold_record(
             inst_prev[i] = (hop, v[0], v[2])
         return False
     n_vouch = len(vouch)
+    flip = False
     if n_vouch >= min_inst:
         dcmd = sorted(v_dcmd)[n_vouch // 2]
         trim = sorted(v_trim)[n_vouch // 2]
@@ -435,20 +458,22 @@ def fold_record(
         # A slip is repaired before the final median is taken, not re-seated after. The
         # squared phasor's increment is ambiguous by half a cycle, so a weak instance whose
         # prompt phase moves more than a quarter cycle in one record steps its own sum by
-        # exactly +-0.5. Re-seating it to a median taken with the slipped values inside the
+        # exactly +-0.5 (a plain one's by +-1). Re-seating it to a median taken with the slipped values inside the
         # sorted list moves that median (one rank per slipper, several when a weak satellite's
         # instances slip together), and the re-seated copies then hold those ranks, so the
-        # step stays. Undoing each slip by whole half-cycles puts the instance back at its own
+        # step stays. Undoing each slip by whole periods puts the instance back at its own
         # rank first, so the median never sees it move; re-seating remains only for an
-        # excursion that is not a multiple of a half cycle.
+        # excursion that is not a multiple of the period.
         slipped = [k for k, x in enumerate(xs) if abs(x - res) > 0.3]
         if slipped:
             for k in slipped:
-                xs[k] -= round((xs[k] - res) * 2.0) / 2.0
+                xs[k] -= round((xs[k] - res) / per) * per
             res = sorted(xs)[n_vouch // 2]
             for k, x in enumerate(xs):
                 if abs(x - res) > 0.3:  # not a slip: an excursion, re-seat it
                     xs[k] = res
+        flip = full_cycle and abs(res - st.res) > 0.25  # a sign change (module note)
+    if n_vouch >= min_inst and not flip:
         inst_x.update(zip(vouch, xs))
         if n_vouch != n_usable:
             for i in live:
@@ -485,6 +510,8 @@ def fold_record(
                 "n_vouch": n_vouch,
                 "inst_lag_rec": [(hop - h) / float(hpr) for h in _seen[-3:]],
             }
+            if flip:
+                st.last_break["flip"] = True
         st.dark = 0
         st.dark_silent = 0
         st.noenergy = 0
@@ -509,15 +536,15 @@ def fold_record(
     return ok
 
 
-def records_of_frame(f, want):
+def records_of_frame(f, want, full_cycle=False):
     """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src, e)}} for one sender's
     frame, decoded in one pass. proj_* are the projection slots (gnssRecord.hpp), carried for the
     published row only; the fold reads the first three, and a one-instance fold also the replica
     energy e (_solo_smooth).
 
     S_i = H^2 + T^2 with H the head amplitude and T = A - H, as exported (no phi0 rotation; see
-    the module note). A record with no prompt energy (P_energy <= 0) or with a non-finite fold
-    input is left out; non-finite projection slots are published as zeros.
+    the module note), or A with full_cycle. A record with no prompt energy (P_energy <= 0) or with
+    a non-finite fold input is left out; non-finite projection slots are published as zeros.
     """
     idx = f._index()
     row_bytes = f.row_total * 4
@@ -555,7 +582,7 @@ def records_of_frame(f, want):
             out.setdefault(prn, {})[r] = (
                 dop,
                 trim,
-                H * H + T * T,
+                A if full_cycle else H * H + T * T,
                 cost,
                 int(k),
                 int(src),
@@ -568,11 +595,20 @@ class FleetAdr(object):
     """Per-chain state: {prn: SatAdr} plus the newest window already folded."""
 
     def __init__(
-        self, hpr=2048, max_gap_rec=3, min_inst=2, log=None, hps=HPS, grid_s=None
+        self,
+        hpr=2048,
+        max_gap_rec=3,
+        min_inst=2,
+        log=None,
+        hps=HPS,
+        grid_s=None,
+        full_cycle=False,
     ):
         """hps: the hop rate (exact). grid_s: None keeps GRID_HOPS, CHORD's; else the grid is the
         whole number of records nearest grid_s seconds, recomputed when the frames' record
-        length (which overrides hpr) changes."""
+        length (which overrides hpr) changes. full_cycle: fold the plain prompt, only for a chain
+        whose replica carries every sign change of the signal (module note)."""
+        self.full_cycle = bool(full_cycle)
         self.log = log
         self.sats = {}
         self.last_win = None
@@ -625,7 +661,7 @@ class FleetAdr(object):
                     if f.has_record(r):
                         hops[r] = f.hop(r)
                         by_hop.setdefault(hops[r], {})
-                for prn, recs in records_of_frame(f, want).items():
+                for prn, recs in records_of_frame(f, want, self.full_cycle).items():
                     for r, v in recs.items():
                         by_hop[hops[r]].setdefault(prn, {})[inst] = v
             for hop in sorted(by_hop):
@@ -657,6 +693,7 @@ class FleetAdr(object):
                         max_gap_rec=self.max_gap_rec,
                         min_inst=self.min_inst,
                         grid_hops=self.grid_hops,
+                        full_cycle=self.full_cycle,
                     )
                     st.t = now
             self.last_win = w
@@ -679,9 +716,10 @@ class FleetAdr(object):
             for p, b in sorted(broke):
                 b["logged"] = True
                 parts.append(
-                    "%d:gap%.0f/dark%d/silent%d/noenergy%d/usable%d/vouch%d/lag%s"
+                    "%d:%sgap%.0f/dark%d/silent%d/noenergy%d/usable%d/vouch%d/lag%s"
                     % (
                         p,
+                        "flip/" if b.get("flip") else "",
                         b["gap_rec"],
                         b["dark_rec"],
                         b.get("silent_rec", 0),
@@ -692,7 +730,7 @@ class FleetAdr(object):
                     )
                 )
             self.log(
-                "FADR BREAK %s: %d arc(s) ended -- prn:gap(records)/dark(records with too few "
+                "FADR BREAK %s: %d arc(s) ended -- prn:[flip(a sign change)/]gap(records)/dark(records with too few "
                 "usable instances)/silent(of those, the prompts had lost the signal)/noenergy("
                 "records that arrived with no prompt energy)/usable/vouchers/"
                 "instance-lag(records) %s" % (chain, len(broke), " ".join(parts))
@@ -728,6 +766,8 @@ class FleetAdr(object):
                 # Doppler-only accumulator (a double holds ~3e13 cycles to 4e-3)
                 "cycles": float(Fraction(s.adr) + nominal),
                 "age_s": round(now - s.t, 2),
+                # the period dop_cycles and cycles are ambiguous by, per arc
+                "abs_mod": 1.0 if self.full_cycle else 0.5,
             }
             # Only this arc's snapshots: a break resets the accumulator, so an older arc's
             # phase is not continuous with the current one and must never pair against it.
@@ -773,6 +813,7 @@ def stage_fleet_adr(ctx):
             hps=hps,
             grid_s=None if hps == HPS else 1.0,
             min_inst=min(2, int(ctx.args.dll_min_instances)),
+            full_cycle=bool(ctx.args.fadr_full_cycle),
         )
     now = ctx.drp.now_w or 0.0
     fa.fold_windows(
