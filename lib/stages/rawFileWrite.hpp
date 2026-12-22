@@ -13,6 +13,10 @@
  * @class rawFileWrite
  * @brief Stream a buffer to disk.
  *
+ * When a FrameWindowGate produces in_buf, the first frame of each new gate window closes the
+ * open file and starts the next file number, so no file holds frames of two windows. The last
+ * file of a window can then hold fewer than num_frames_per_file frames.
+ *
  * @par Buffers:
  * @buffer in_buf Buffer to write to disk.
  *     @buffer_format Any
