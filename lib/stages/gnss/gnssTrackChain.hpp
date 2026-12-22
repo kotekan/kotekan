@@ -21,6 +21,7 @@
 #include "restServer.hpp"             // for connectionInstance
 
 #include <chrono> // for steady_clock
+#include <deque>  // for deque
 #include <map>    // for map
 #include <memory> // for shared_ptr, unique_ptr
 #include <mutex>  // for mutex
@@ -153,8 +154,10 @@ public:
     std::vector<RestVerb> rest_verbs();
 
     /// POST endpoint: a JSON array of {prn, doppler_hz, code_phase_chips, code_phase_rate,
-    /// doppler_rate_hz_s, carrier_trim_hz, ref_hop, code_phase_at_ref_chips}. The first three
-    /// are required; each seed replaces the slot's whole seed. PRNs not in the map are ignored.
+    /// doppler_rate_hz_s, doppler_rate2_hz_s2, carrier_trim_hz, ref_hop,
+    /// code_phase_at_ref_chips, at_hop}. The first three are required; each seed replaces the
+    /// slot's whole seed, at once or at its at_hop (see @ref seeds_staged). PRNs not in the map
+    /// are ignored.
     void set_seeds_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
 
     /// POST endpoint: the fleet controller's code trim, a JSON array of {prn, trim_chips}. See
@@ -195,8 +198,10 @@ public:
     /// is built from half a map.
     void set_prns_callback(kotekan::connectionInstance& conn, nlohmann::json& request);
 
-    /// GET endpoint: {prns, pending, last_hop, slots_config}, the live map, whether a new one is
-    /// staged, the newest frame hop seen and the path of the @c slots_config block ("" for none).
+    /// GET endpoint: {prns, pending, last_hop, slots_config, seeds_staged, seeds_late}, the live
+    /// map, whether a new one is staged, the newest frame hop seen, the path of the
+    /// @c slots_config block ("" for none), and the scheduled seeds waiting and applied late
+    /// (see @ref seeds_staged).
     nlohmann::json get_prns();
 
     /// Stage @p want for @ref apply_prn_swaps, at the first frame with hop0 >= @p at_hop (< 0:
@@ -264,10 +269,11 @@ public:
     struct Seed {
         bool have = false;
         double doppler_hz = 0.0;
-        double cp_chips = 0.0; ///< prompt code-phase argument at ref_hop (gnss::SeedState)
-        double cp_rate = 0.0;  ///< residual code rate, chips per hop
-        double dop_rate = 0.0; ///< Hz/s
-        double ctrim_hz = 0.0; ///< broker carrier trim
+        double cp_chips = 0.0;  ///< prompt code-phase argument at ref_hop (gnss::SeedState)
+        double cp_rate = 0.0;   ///< residual code rate, chips per hop
+        double dop_rate = 0.0;  ///< Hz/s
+        double dop_rate2 = 0.0; ///< Hz/s^2
+        double ctrim_hz = 0.0;  ///< broker carrier trim
         long long ref_hop = 0;
         double phase_ref_chips = -1.0; ///< physical code phase at ref_hop (-1 = derive from cp)
         double t_recv = 0.0;           ///< steady_clock seconds when this seed last arrived
@@ -276,6 +282,7 @@ public:
         /// (guowang1202Nav); shared so that the per-frame seed snapshot copies a pointer.
         long long nav_frame_at_ref = -1;
         std::shared_ptr<const guowang::Gw1202NavPages> nav_pages;
+        long long at_hop = -1; ///< apply at the first frame with hop0 >= this; <0 = at once
     };
     /// Drop a seed not refreshed within this many seconds, so a satellite that has set stops
     /// being despread within a minute. The broker re-seeds every cycle, so this is many
@@ -320,11 +327,35 @@ public:
     /// state while the GPU thread is stalled.
     void expire_trims_locked(std::vector<int>& expired);
 
-    /// Snapshot the live seeds, expiring stale ones in the shared state so every reader sees the
-    /// live set. Expired PRN numbers land in @c expired for the caller to log outside the lock.
-    std::vector<Seed> snapshot_seeds(std::vector<int>& expired);
+    /// Snapshot the live seeds for the frame whose first hop is @p hop0_frame: the staged seeds
+    /// that are due go live first, then stale ones expire in the shared state so every reader
+    /// sees the live set. Expired PRN numbers land in @c expired for the caller to log outside
+    /// the lock.
+    std::vector<Seed> snapshot_seeds(long long hop0_frame, std::vector<int>& expired);
     std::mutex seed_mtx;
     std::vector<Seed> seeds;
+
+    // ---- Scheduled seeds ----
+    // A seed applied at each instance's next frame boundary lands on a different frame on
+    // different instances, and until the last one has it their replicas run on different
+    // Dopplers. A seed posted with "at_hop" is staged instead and goes live at the first frame
+    // with hop0 >= at_hop, the same frame on every instance, as a scheduled PRN swap does
+    // (prn_at_hop). A slot's staged seeds wait in a queue and each goes live on its own frame,
+    // so an instance whose frames run later than the time between two posts still gets every
+    // one. A post drops the staged seeds due at or after its own at_hop, which it supersedes.
+
+    /// Take a parsed seed for @p slot: staged when its at_hop is ahead of @c last_hop by no
+    /// more than @ref seed_ttl_s, otherwise live at once, dropping any staged ones. A deadline
+    /// further off than a seed lives means the sender's hop axis is not this node's (an
+    /// F-engine re-base it has not seen). The caller holds prn_mtx.
+    void stage_seed(int slot, const Seed& sd);
+    std::vector<std::deque<Seed>> seeds_staged; ///< per slot, at_hop ascending. Under seed_mtx.
+    /// Bound on a slot's queue: @ref seed_ttl_s of posts a second apart. A post to a full queue
+    /// replaces the last in it.
+    static constexpr size_t max_seeds_staged = 64;
+    /// Staged seeds that went live a frame or more after the one they were due on, since
+    /// start: the sender's lead is too short. Under seed_mtx.
+    uint64_t seeds_late = 0;
 
     // ---- Fleet code trim ----
     // `trim` is written by GnssFleetTrim through /set_trim and added to the propagated code

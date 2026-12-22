@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace gnss {
 
@@ -20,6 +21,10 @@ namespace gnss {
  * A gate publishes its window whenever it changes (under its own lock, so the board follows
  * the gate's order of changes). A stage upstream of the gate (cudaGnssBeamDump) asks whether
  * the frame it is about to produce would pass, and skips the work the gate would drop.
+ *
+ * A gate also tags each frame it passes with the number of the window it passed it in, by
+ * output buffer name and frame_id, before marking the frame full. The sink (rawFileWrite) reads
+ * the tag after it gets the frame, and starts a new file when the window changes.
  */
 class FrameWindowBoard {
 public:
@@ -52,6 +57,30 @@ public:
         return w.armed && seq >= w.start_seq && (w.end_seq <= 0 || seq < w.end_seq);
     }
 
+    /// Tag frame @p frame_id of the gate output buffer @p buf with the window it was passed in.
+    void tag_frame(const std::string& buf, int frame_id, uint64_t window) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        std::vector<uint64_t>& tags = _frame_windows[buf];
+        if ((size_t)frame_id >= tags.size())
+            tags.resize(frame_id + 1);
+        tags[frame_id] = window;
+    }
+
+    /// The window frame @p frame_id of @p buf was passed in. False when no gate has tagged it.
+    bool frame_window(const std::string& buf, int frame_id, uint64_t& window) const {
+        std::lock_guard<std::mutex> lk(_mtx);
+        const auto it = _frame_windows.find(buf);
+        if (it == _frame_windows.end() || (size_t)frame_id >= it->second.size())
+            return false;
+        window = it->second[frame_id];
+        return true;
+    }
+
+    void remove_tags(const std::string& buf) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _frame_windows.erase(buf);
+    }
+
 private:
     struct Window {
         bool armed;
@@ -60,6 +89,7 @@ private:
     };
     mutable std::mutex _mtx;
     std::map<std::string, Window> _windows;
+    std::map<std::string, std::vector<uint64_t>> _frame_windows;
 };
 
 } // namespace gnss

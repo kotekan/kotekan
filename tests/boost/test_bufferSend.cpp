@@ -17,7 +17,7 @@
 #include <arpa/inet.h>                       // for htonl, htons, ntohs
 #include <atomic>                            // for atomic
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK, BOOST_REQUIRE
-#include <cerrno>                            // for errno, EINPROGRESS, ENOPROTOOPT, ETIMEDOUT
+#include <cerrno>                            // for errno, EINPROGRESS, EMFILE, ENOPROTOOPT, ...
 #include <chrono>                            // for steady_clock, duration, milliseconds
 #include <csignal>                           // for signal, sigaction, SIGTERM, SIG_IGN
 #include <cstring>                           // for strerror
@@ -49,6 +49,18 @@ struct ignore_sigterm {
     }
 };
 BOOST_GLOBAL_FIXTURE(ignore_sigterm);
+
+// While set, socket() fails as in a process that has no file descriptor left.
+static std::atomic<bool> refuse_sockets{false};
+extern "C" int socket(int domain, int type, int protocol) noexcept {
+    using socket_t = int (*)(int, int, int);
+    static const socket_t real = reinterpret_cast<socket_t>(dlsym(RTLD_NEXT, "socket"));
+    if (refuse_sockets) {
+        errno = EMFILE;
+        return -1;
+    }
+    return real(domain, type, protocol);
+}
 
 #ifdef SO_MAX_PACING_RATE
 // While set, setsockopt() refuses SO_MAX_PACING_RATE, as a kernel without the option does.
@@ -155,12 +167,15 @@ struct record_warnings {
         std::lock_guard<std::mutex> lock(mutex);
         messages.push_back(message);
     }
-    static bool any_contains(const std::string& text) {
+    static int count(const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex);
+        int n = 0;
         for (const std::string& m : messages)
-            if (m.find(text) != std::string::npos)
-                return true;
-        return false;
+            n += m.find(text) != std::string::npos;
+        return n;
+    }
+    static bool any_contains(const std::string& text) {
+        return count(text) > 0;
     }
     record_warnings() {
         kotekan::log_event_hook.store(&handle);
@@ -446,6 +461,216 @@ BOOST_AUTO_TEST_CASE(test_connect_after_timeout, *boost::unit_test::timeout(10))
     send.join();
     close(conn);
     close(listener);
+}
+
+// An attempt that gets no socket is a failed one: the stage tries again, and kotekan goes on.
+BOOST_AUTO_TEST_CASE(test_no_file_descriptor, *boost::unit_test::timeout(20)) {
+    uint16_t port = 0;
+    const int listener = bind_localhost(port, true);
+
+    json cfg = sender_config("send_no_fd", port);
+    cfg["send_no_fd"]["reconnect_time"] = 1;
+    cfg["send_no_fd"]["drop_frames"] = false;
+    cfg["send_no_fd"]["use_config_tracker"] = false;
+    Config config;
+    config.update_config(cfg);
+
+    Buffer buf(4, 1024, send_pool(), "send_buf", "standard", 0, false, false, std::vector<int>{},
+               true);
+    buf.register_producer("test");
+    bufferContainer bc;
+    bc.add_buffer("send_buf", &buf);
+    bufferSend send(config, "/send_no_fd", bc);
+    record_warnings warnings;
+    refuse_sockets = true;
+    send.start();
+    const std::string no_fd = std::strerror(EMFILE);
+    for (int i = 0; i < 50 && !warnings.any_contains(no_fd); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    BOOST_CHECK(warnings.any_contains(no_fd));
+    refuse_sockets = false;
+
+    const int conn = accept(listener, nullptr, nullptr);
+    BOOST_REQUIRE(conn >= 0);
+    BOOST_REQUIRE(buf.wait_for_empty_frame("test", 0) != nullptr);
+    buf.allocate_new_metadata_object(0);
+    buf.mark_frame_full("test", 0);
+    bufferFrameHeaderNoConfigTracker header;
+    BOOST_REQUIRE(recv_all(conn, &header, sizeof(header)));
+    BOOST_CHECK_EQUAL(header.frame_size, buf.frame_size);
+
+    send.stop();
+    buf.send_shutdown_signal();
+    send.join();
+    close(conn);
+    close(listener);
+}
+
+// A bufferSend that may distrust its server, on a buffer of its own.
+struct OwnSend : bufferSend {
+    OwnSend(Config& config, const std::string& name, bufferContainer& bc, bool distrust) :
+        bufferSend(config, name, bc) {
+        distrust_server = distrust;
+    }
+};
+struct Sending {
+    Config config;
+    Buffer buf;
+    bufferContainer bc;
+    std::unique_ptr<OwnSend> stage;
+    int frame_id = 0;
+
+    Sending(const std::string& name, uint16_t port, size_t frame_size, const json& keys,
+            bool distrust) :
+        buf(4, frame_size, send_pool(), "send_buf", "standard", 0, false, false, std::vector<int>{},
+            true) {
+        json cfg = sender_config(name, port);
+        cfg[name]["use_config_tracker"] = false;
+        cfg[name].update(keys);
+        config.update_config(cfg);
+        buf.register_producer("test");
+        bc.add_buffer("send_buf", &buf);
+        stage = std::make_unique<OwnSend>(config, "/" + name, bc, distrust);
+        stage->start();
+    }
+    void offer() {
+        if (!buf.wait_for_empty_frame("test", frame_id))
+            return;
+        buf.allocate_new_metadata_object(frame_id);
+        buf.mark_frame_full("test", frame_id);
+        frame_id = (frame_id + 1) % buf.num_frames;
+    }
+    // Seconds that the stop takes.
+    double stop() {
+        const auto t0 = std::chrono::steady_clock::now();
+        stage->stop();
+        buf.send_shutdown_signal();
+        stage->join();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
+};
+
+// A server that reads slowly but steadily lets no send() call time out. bufferSend goes on until
+// the frame is out, which holds up a stop as long; with distrust_server the frame is given up after
+// send_timeout.
+BOOST_AUTO_TEST_CASE(test_stop_with_slow_server, *boost::unit_test::timeout(60)) {
+    const size_t frame_size = 64 << 20; // over 5 s at the server's pace
+    for (const bool distrust : {false, true}) {
+        uint16_t port = 0;
+        const int listener = bind_localhost(port, false);
+        const int small = 1 << 17; // little of the frame waits in the kernel
+        BOOST_REQUIRE(setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small)) == 0);
+        BOOST_REQUIRE(listen(listener, 1) == 0);
+        set_receive_timeout(listener);
+        Sending sending(distrust ? "send_slow_distrust" : "send_slow", port, frame_size,
+                        {{"drop_frames", false}, {"send_timeout", 1}}, distrust);
+        const int conn = accept(listener, nullptr, nullptr);
+        BOOST_REQUIRE(conn >= 0);
+        size_t received = 0;
+        std::thread server([&]() {
+            std::vector<uint8_t> chunk(1 << 16);
+            ssize_t n;
+            while ((n = recv(conn, chunk.data(), chunk.size(), 0)) > 0) {
+                received += n;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+        sending.offer();
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const double seconds = sending.stop();
+        server.join();
+        BOOST_TEST_MESSAGE((distrust ? "distrusting: " : "bufferSend: ")
+                           << seconds << " s to stop, " << received << " of " << frame_size
+                           << " bytes sent");
+        if (distrust) {
+            BOOST_CHECK_LT(seconds, 3.0);
+            BOOST_CHECK_LT(received, frame_size);
+        } else {
+            BOOST_CHECK_GT(seconds, 3.0);
+            BOOST_CHECK_GT(received, frame_size);
+        }
+        close(conn);
+        close(listener);
+    }
+}
+
+// A server that accepts and closes the connection after a header, as bufferRecv does when the frame
+// size is not its own. bufferSend connects again at once; with distrust_server only every
+// reconnect_time.
+BOOST_AUTO_TEST_CASE(test_refusing_server, *boost::unit_test::timeout(60)) {
+    for (const bool distrust : {false, true}) {
+        uint16_t port = 0;
+        const int listener = bind_localhost(port, true);
+        const timeval timeout = {0, 100000};
+        setsockopt(listener, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        Sending sending(distrust ? "send_refusing_distrust" : "send_refusing", port, 8 << 20,
+                        {{"reconnect_time", 1}}, distrust);
+        std::atomic<bool> end{false};
+        std::thread producer([&]() {
+            while (!end) {
+                sending.offer();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        });
+        int n_conn = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(2500)) {
+            const int conn = accept(listener, nullptr, nullptr);
+            if (conn < 0)
+                continue;
+            ++n_conn;
+            bufferFrameHeaderNoConfigTracker header;
+            BOOST_CHECK(recv_all(conn, &header, sizeof(header)));
+            close(conn);
+        }
+        end = true;
+        sending.stop();
+        producer.join();
+        BOOST_TEST_MESSAGE((distrust ? "distrusting: " : "bufferSend: ")
+                           << n_conn << " connections in 2.5 s");
+        if (distrust) {
+            BOOST_CHECK_GE(n_conn, 2);
+            BOOST_CHECK_LE(n_conn, 3);
+        } else
+            BOOST_CHECK_GT(n_conn, 10);
+        close(listener);
+    }
+}
+
+// While the server is away bufferSend logs every failed attempt; with distrust_server the first one
+// only, and the first one after each connection.
+BOOST_AUTO_TEST_CASE(test_warnings_while_server_is_away, *boost::unit_test::timeout(60)) {
+    for (const bool distrust : {false, true}) {
+        uint16_t port = 0;
+        const int listener = bind_localhost(port, false);
+        record_warnings warnings;
+        Sending sending(distrust ? "send_away_distrust" : "send_away", port, 1024,
+                        {{"reconnect_time", 0}}, distrust);
+        const std::string text = "127.0.0.1:" + std::to_string(port);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        const int n = warnings.count(text);
+        if (!distrust)
+            BOOST_CHECK_GT(n, 10);
+        else {
+            BOOST_CHECK_EQUAL(n, 1);
+            BOOST_REQUIRE(listen(listener, 1) == 0);
+            set_receive_timeout(listener);
+            const int conn = accept(listener, nullptr, nullptr);
+            BOOST_REQUIRE(conn >= 0);
+            close(listener);
+            close(conn);
+            // The sender sees at its next frame that the connection is gone.
+            for (int i = 0; i < 50 && warnings.count(text) < 2; ++i) {
+                sending.offer();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            BOOST_CHECK_EQUAL(warnings.count(text), 2);
+        }
+        sending.stop();
+        if (!distrust)
+            close(listener);
+    }
 }
 
 // The server closes the connection while the sender has nothing to send, as a receiver that

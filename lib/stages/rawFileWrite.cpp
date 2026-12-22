@@ -7,6 +7,7 @@
 #include "buffer.hpp"              // for Buffer
 #include "bufferContainer.hpp"     // for bufferContainer
 #include "errors.h"                // for ReturnCode, exit_kotekan
+#include "gnssFrameWindow.hpp"     // for gnss::FrameWindowBoard
 #include "kotekanLogging.hpp"      // for ERROR, DEBUG, FATAL_ERROR, INFO
 #include "metadata.hpp"            // for metadataObject
 #include "prometheusMetrics.hpp"   // for Metrics, Gauge
@@ -81,6 +82,8 @@ void rawFileWrite::main_thread() {
     uint8_t* frame = nullptr;
     const std::string hostname = _short_hostname ? get_short_hostname() : get_hostname();
     bool isFileOpen = false;
+    // The FrameWindowGate window of the open file's frames, when a gate feeds in_buf.
+    uint64_t file_window = 0;
 
     const int full_path_len = 200;
     char full_path[full_path_len];
@@ -124,6 +127,21 @@ void rawFileWrite::main_thread() {
         Metrics::instance().add_gauge("kotekan_rawfilewrite_write_time_seconds", unique_name);
     while (!stop_thread) {
 
+        // Check if we should exit after writing out a fixed number of files.
+        // Useful for some tests and burst modes.  Uses the atomic "waiting_for_max_frames",
+        // may be replaced by frames which can contain a "final" signal or some other
+        // mechanism.
+        if (_exit_after_n_files > 0 && file_num - first_file_num >= _exit_after_n_files) {
+
+            // Unregister to allow the pipeline to continue, unless I'm the last
+            // consumer on this buffer.
+            buf->unregister_consumer(unique_name, true);
+
+            if (--waiting_for_max_frames == 0)
+                exit_kotekan(ReturnCode::CLEAN_EXIT);
+            break;
+        }
+
         // This call is blocking.
         frame = buf->wait_for_full_frame(unique_name, frame_id);
         if (frame == nullptr)
@@ -136,6 +154,21 @@ void rawFileWrite::main_thread() {
                 "is set dynamically and will not be written to the file. Set "
                 "allow_ndarray: true to write the raw bytes anyway (the descriptor is then "
                 "the READER's responsibility -- see the note on the option).");
+        }
+
+        // A frame from a new FrameWindowGate window closes the file, so the window starts at
+        // the next file number. The frame is taken again for that file.
+        uint64_t window = 0;
+        const bool gated =
+            gnss::FrameWindowBoard::instance().frame_window(buf->buffer_name, frame_id, window);
+        if (isFileOpen && gated && window != file_window) {
+            if (close(fd) == -1) {
+                ERROR("Cannot close file {:s}", full_path);
+            }
+            isFileOpen = false;
+            frame_ctr = 0;
+            file_num++;
+            continue;
         }
 
         // Start timing the write time
@@ -166,6 +199,7 @@ void rawFileWrite::main_thread() {
             }
 
             isFileOpen = true;
+            file_window = window;
         }
 
         // Write the meta data to disk
@@ -216,21 +250,6 @@ void rawFileWrite::main_thread() {
         write_time_metric.set(elapsed);
 
         buf->mark_frame_empty(unique_name, frame_id);
-
-        // Check if we should exit after writing out a fixed number of files.
-        // Useful for some tests and burst modes.  Uses the atomic "waiting_for_max_frames",
-        // may be replaced by frames which can contain a "final" signal or some other
-        // mechanism.
-        if (_exit_after_n_files > 0 && file_num - first_file_num >= _exit_after_n_files) {
-
-            // Unregister to allow the pipeline to continue, unless I'm the last
-            // consumer on this buffer.
-            buf->unregister_consumer(unique_name, true);
-
-            if (--waiting_for_max_frames == 0)
-                exit_kotekan(ReturnCode::CLEAN_EXIT);
-            break;
-        }
 
         frame_id = (frame_id + 1) % buf->num_frames;
     }

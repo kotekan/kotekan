@@ -14,7 +14,8 @@
  * @brief A bufferSend of record stream frames that sends each frame at its own length.
  * The buffer is sized for every slot running; each frame is sent as the bytes its header states
  * (gnssRecStream.hpp), and the far side's bufferRecv takes the shorter frames with
- * allow_short_frames.
+ * allow_short_frames. The receiver may be away for days while the stream is off, and must not hold
+ * up a node that stops: see bufferSend::distrust_server.
  * @par buffers
  * @buffer buf record stream frames.
  * Every other key, and the metrics, are bufferSend's.

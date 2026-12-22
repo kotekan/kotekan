@@ -126,6 +126,8 @@ FrameWindowGate::FrameWindowGate(Config& config, const std::string& unique_name,
 
 FrameWindowGate::~FrameWindowGate() {
     gnss::FrameWindowBoard::instance().remove(unique_name);
+    for (Buffer* b : _out_bufs)
+        gnss::FrameWindowBoard::instance().remove_tags(b->buffer_name);
     auto& rest = kotekan::restServer::instance();
     rest.remove_json_callback(unique_name + "/arm");
     rest.remove_json_callback(unique_name + "/disarm");
@@ -162,6 +164,8 @@ void FrameWindowGate::main_thread() {
     auto& armed_gauge = Metrics::instance().add_gauge("kotekan_framewindowgate_armed", unique_name);
 
     bool in_window_prev = false;
+    // Counts the windows opened, to tag the frames passed in each.
+    uint64_t window = 0;
     int64_t prev_seq = -1;
     auto last_warn = std::chrono::steady_clock::now();
 
@@ -198,9 +202,11 @@ void FrameWindowGate::main_thread() {
         prev_seq = seq;
         armed_gauge.set(in_window ? 1 : 0);
 
-        if (in_window && !in_window_prev)
+        if (in_window && !in_window_prev) {
+            ++window;
             INFO("FrameWindowGate[{:s}]: window OPEN at seq {:d} (armed [{:d}, {:d}))", unique_name,
                  seq, start, end);
+        }
         if (past_end || (!in_window && in_window_prev)) {
             uint64_t p, dw;
             {
@@ -227,6 +233,8 @@ void FrameWindowGate::main_thread() {
                         break;
                     }
                     copy_frame(_in_bufs[i], in_id[i], _out_bufs[i], out_id[i]);
+                    gnss::FrameWindowBoard::instance().tag_frame(_out_bufs[i]->buffer_name,
+                                                                 out_id[i], window);
                     _out_bufs[i]->mark_frame_full(unique_name, out_id[i]);
                     out_id[i] = (out_id[i] + 1) % _out_bufs[i]->num_frames;
                 }

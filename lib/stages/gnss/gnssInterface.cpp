@@ -435,13 +435,16 @@ json enums() {
 // post_half_chains, post_refused and refused_chains, and fleet_coherent, GnssFleetTrim's
 // get_coherent and get_coherent_stats. fleet_coherent is a family of its own, and must stay out
 // of the gather's role in the broker's iface.py, so that a broker that uses it still starts a
-// gather built before it and a gather that has it still starts under an older broker. Bump a
-// family's version when one of its endpoints adds, removes or renames a key, or changes a unit or
-// meaning.
+// gather built before it and a gather that has it still starts under an older broker. Likewise
+// elem_pol_freeze, GnssGpuRecordAssemble's set_elem_pol_freeze and get_elem_cal's pol_freeze,
+// pol_freeze_config, pol_learnt and sep_deg, which the broker does not use: a family of its own, so
+// a node that has them still starts under a broker built before them. Bump a family's version when
+// one of its endpoints adds, removes or renames a key, or changes a unit or meaning.
 json rest() {
-    return {{"tracker", 5},    {"combiner", 1},         {"search", 1},
-            {"fleet_trim", 1}, {"assembler", 2},        {"tap", 1},
-            {"host_rows", 1},  {"fleet_trim_batch", 1}, {"fleet_coherent", 1}};
+    return {{"tracker", 6},        {"combiner", 1},         {"search", 1},
+            {"fleet_trim", 1},     {"assembler", 2},        {"tap", 1},
+            {"host_rows", 1},      {"fleet_trim_batch", 1}, {"fleet_coherent", 1},
+            {"elem_pol_freeze", 1}};
 }
 
 } // namespace
