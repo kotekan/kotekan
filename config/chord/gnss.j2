@@ -399,6 +399,10 @@ updatable_config:
     kotekan_update_endpoint: json
     start_time: 0.0
     update_id: gnss-init
+  gnss_rec_stream:
+    enabled: false
+    kotekan_update_endpoint: json
+    leave_out: []
 
 # The GNSS branch.
 
@@ -2065,6 +2069,30 @@ gnss0_qzss_l6e_n2cmb_buf: {frame_size: 7 * 1568 * sizeof_float32, kotekan_buffer
 gnss0_qzss_l6e_n2sink: {in_buf: gnss0_qzss_l6e_n2cmb_buf, kotekan_stage: dropAllFrames}
 
 gnss0_rec_buf: {frame_size: 3811312, kotekan_buffer: standard, num_frames: 16, numa_node: 0, peek_hold: true}
+
+gnss0_rec_stream:
+  cpu_affinity: [40]
+  ctl_buf: gnss0_rows_ctl_buf
+  gpu: 0
+  kotekan_stage: GnssRecStream
+  out_buf: gnss0_rec_stream_buf
+  records: /gnss0_records
+  tiles_buf: gnss0_rows_tiles_buf
+  updatable_config: {gnss_rec_stream: /updatable_config/gnss_rec_stream}
+
+gnss0_rec_stream_buf: {frame_size: 6815744, kotekan_buffer: standard, metadata_pool: gnss_pool, num_frames: 16, numa_node: 0}
+
+gnss0_rec_stream_send:
+  buf: gnss0_rec_stream_buf
+  cpu_affinity: [40]
+  drop_frames: true
+  kotekan_stage: GnssRecStreamSend
+  max_pacing_rate_mbps: 1400
+  reconnect_time: 5
+  send_timeout: 2
+  server_ip: 10.225.1.40
+  server_port: 11080
+  use_config_tracker: false
 
 gnss0_records:
   beam_cube: true
@@ -5017,6 +5045,30 @@ gnss1_qzss_l6e_n2cmb_buf: {frame_size: 7 * 1568 * sizeof_float32, kotekan_buffer
 gnss1_qzss_l6e_n2sink: {in_buf: gnss1_qzss_l6e_n2cmb_buf, kotekan_stage: dropAllFrames}
 
 gnss1_rec_buf: {frame_size: 3811312, kotekan_buffer: standard, num_frames: 16, numa_node: 1, peek_hold: true}
+
+gnss1_rec_stream:
+  cpu_affinity: [62]
+  ctl_buf: gnss1_rows_ctl_buf
+  gpu: 1
+  kotekan_stage: GnssRecStream
+  out_buf: gnss1_rec_stream_buf
+  records: /gnss1_records
+  tiles_buf: gnss1_rows_tiles_buf
+  updatable_config: {gnss_rec_stream: /updatable_config/gnss_rec_stream}
+
+gnss1_rec_stream_buf: {frame_size: 6815744, kotekan_buffer: standard, metadata_pool: gnss_pool, num_frames: 16, numa_node: 1}
+
+gnss1_rec_stream_send:
+  buf: gnss1_rec_stream_buf
+  cpu_affinity: [62]
+  drop_frames: true
+  kotekan_stage: GnssRecStreamSend
+  max_pacing_rate_mbps: 1400
+  reconnect_time: 5
+  send_timeout: 2
+  server_ip: 10.225.1.40
+  server_port: 11080
+  use_config_tracker: false
 
 gnss1_records:
   beam_cube: true
