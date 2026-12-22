@@ -100,8 +100,10 @@ add_library(
     # The fleet lane plan is made there too, and its frames are sent from both ends.
     gnss/GnssFleetLanePlan.cpp
     gnss/GnssFleetPlanSend.cpp
-    # The record stream's sender, for either end.
+    # The record stream's sender, for either end, and its sums on the receiving host.
     gnss/GnssRecStreamSend.cpp
+    gnss/GnssRecSum.cpp
+    gnss/gnssRecSum.cpp
     # The beam-cube archiver's writer runs on the archive host, with no FFTW either.
     gnss/GnssCubeWrite.cpp
     # The gnss interface document is served by every binary.
