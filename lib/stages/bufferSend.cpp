@@ -20,7 +20,6 @@
 #include <functional>  // for bind, ref, function
 #include <memory>      // for __shared_ptr_access, shared_ptr
 #include <poll.h>      // for poll, pollfd, POLLOUT
-#include <stdexcept>   // for runtime_error
 #include <strings.h>   // for bzero
 #include <sys/socket.h> // for send, recv, MSG_NOSIGNAL, AF_INET, connect, getsockopt, setsockopt, socket
 #include <sys/time.h> // for timeval
@@ -340,19 +339,15 @@ void bufferSend::connect_to_server() {
         DEBUG("Trying to connecting to server: {:s}:{:d}", server_ip, server_port);
 
         socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (socket_fd == -1) {
-            std::string msg = fmt::format(fmt("Could not create socket, errno: {:d} ({:s})"), errno,
-                                          std::strerror(errno));
-            ERROR("{:s}", msg);
-            throw std::runtime_error(msg);
-        }
-
-        if (!connect_socket()) {
+        // No socket (no free file descriptor) is a failed attempt like any other: an exception
+        // would end kotekan.
+        if (socket_fd == -1 || !connect_socket()) {
             if (!stop_thread)
                 WARN("Could not connect to server {:s}:{:d}, error: {:s}({:d}), waiting {:d} "
                      "seconds to retry...",
                      server_ip, server_port, strerror(errno), errno, reconnect_time);
-            close(socket_fd);
+            if (socket_fd != -1)
+                close(socket_fd);
             socket_fd = -1;
             // A stop ends this wait early: main_thread() notifies before it joins this thread.
             {

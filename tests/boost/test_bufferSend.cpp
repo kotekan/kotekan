@@ -17,7 +17,7 @@
 #include <arpa/inet.h>                       // for htonl, htons, ntohs
 #include <atomic>                            // for atomic
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK, BOOST_REQUIRE
-#include <cerrno>                            // for errno, EINPROGRESS, ENOPROTOOPT, ETIMEDOUT
+#include <cerrno>                            // for errno, EINPROGRESS, EMFILE, ENOPROTOOPT, ...
 #include <chrono>                            // for steady_clock, duration, milliseconds
 #include <csignal>                           // for signal, sigaction, SIGTERM, SIG_IGN
 #include <cstring>                           // for strerror
@@ -49,6 +49,18 @@ struct ignore_sigterm {
     }
 };
 BOOST_GLOBAL_FIXTURE(ignore_sigterm);
+
+// While set, socket() fails as in a process that has no file descriptor left.
+static std::atomic<bool> refuse_sockets{false};
+extern "C" int socket(int domain, int type, int protocol) noexcept {
+    using socket_t = int (*)(int, int, int);
+    static const socket_t real = reinterpret_cast<socket_t>(dlsym(RTLD_NEXT, "socket"));
+    if (refuse_sockets) {
+        errno = EMFILE;
+        return -1;
+    }
+    return real(domain, type, protocol);
+}
 
 #ifdef SO_MAX_PACING_RATE
 // While set, setsockopt() refuses SO_MAX_PACING_RATE, as a kernel without the option does.
@@ -434,6 +446,49 @@ BOOST_AUTO_TEST_CASE(test_connect_after_timeout, *boost::unit_test::timeout(10))
     const int conn = accept(listener, nullptr, nullptr);
     BOOST_REQUIRE(conn >= 0);
 
+    BOOST_REQUIRE(buf.wait_for_empty_frame("test", 0) != nullptr);
+    buf.allocate_new_metadata_object(0);
+    buf.mark_frame_full("test", 0);
+    bufferFrameHeaderNoConfigTracker header;
+    BOOST_REQUIRE(recv_all(conn, &header, sizeof(header)));
+    BOOST_CHECK_EQUAL(header.frame_size, buf.frame_size);
+
+    send.stop();
+    buf.send_shutdown_signal();
+    send.join();
+    close(conn);
+    close(listener);
+}
+
+// An attempt that gets no socket is a failed one: the stage tries again, and kotekan goes on.
+BOOST_AUTO_TEST_CASE(test_no_file_descriptor, *boost::unit_test::timeout(20)) {
+    uint16_t port = 0;
+    const int listener = bind_localhost(port, true);
+
+    json cfg = sender_config("send_no_fd", port);
+    cfg["send_no_fd"]["reconnect_time"] = 1;
+    cfg["send_no_fd"]["drop_frames"] = false;
+    cfg["send_no_fd"]["use_config_tracker"] = false;
+    Config config;
+    config.update_config(cfg);
+
+    Buffer buf(4, 1024, send_pool(), "send_buf", "standard", 0, false, false, std::vector<int>{},
+               true);
+    buf.register_producer("test");
+    bufferContainer bc;
+    bc.add_buffer("send_buf", &buf);
+    bufferSend send(config, "/send_no_fd", bc);
+    record_warnings warnings;
+    refuse_sockets = true;
+    send.start();
+    const std::string no_fd = std::strerror(EMFILE);
+    for (int i = 0; i < 50 && !warnings.any_contains(no_fd); i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    BOOST_CHECK(warnings.any_contains(no_fd));
+    refuse_sockets = false;
+
+    const int conn = accept(listener, nullptr, nullptr);
+    BOOST_REQUIRE(conn >= 0);
     BOOST_REQUIRE(buf.wait_for_empty_frame("test", 0) != nullptr);
     buf.allocate_new_metadata_object(0);
     buf.mark_frame_full("test", 0);
