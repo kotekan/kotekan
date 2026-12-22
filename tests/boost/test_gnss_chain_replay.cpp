@@ -2718,6 +2718,7 @@ std::string expected_endpoints(const std::vector<ChainSpec>& cs, const Scenario&
                 l.push_back("POST " + u + "/" + v);
             l.push_back("GET " + u + "/get_elem_cal");
             l.push_back("POST " + u + "/set_elem_pol_tau");
+            l.push_back("POST " + u + "/set_elem_pol_freeze");
             if (!ch.empty())
                 l.push_back("POST " + u + "/set_elem_proj");
         }
