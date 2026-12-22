@@ -626,6 +626,9 @@ def main():
                     "adr_arc": arc,
                     "adr_abs": r.get("adr_abs"),
                     "adr_abs_mod": r.get("adr_abs_mod"),
+                    # the combiner's data-sign loop (adr_wipe_signs): near 1 tracked, ~0.2 or less on
+                    # noise, which adr_cycles folds on the same arc. None on a pilot chain.
+                    "adr_loop_lock": r.get("adr_loop_lock") if r.get("adr_wipe_signs") else None,
                     "adr_origin_hop": r.get("adr_origin_hop"),
                     "adr_records": nrec,
                     "code_resid_m": code_resid_m,  # measured minus model range (CMC input)
