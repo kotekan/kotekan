@@ -64,6 +64,10 @@ target_include_directories(test_gps_p_code PRIVATE ../../lib/stages ../../lib/st
 add_executable(test_gnss_lane_sat test_gnss_lane_sat.cpp)
 target_include_directories(test_gnss_lane_sat PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The record stream's direction table: its reader
+add_executable(test_gnss_rec_dirs test_gnss_rec_dirs.cpp)
+target_include_directories(test_gnss_rec_dirs PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # The semi-codeless P(Y) replica's chips: P times the measured W dumps
 add_executable(test_gnss_pw_code test_gnss_pw_code.cpp)
 target_link_libraries(test_gnss_pw_code PRIVATE kotekan_gnss_signals)
