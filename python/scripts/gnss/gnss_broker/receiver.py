@@ -28,6 +28,8 @@ Chains are threads of one process (scripts/gnss/broker_multi.py). Every method t
 writes shared state takes the one RLock (time_anchor's fetch and brdc's build run outside it),
 and a contributed _Shared is replaced, never mutated.
 """
+import json
+import os
 import threading
 
 from .transport import _log
@@ -89,6 +91,7 @@ class Receiver(object):
         # short-window donor clock.
         self._joint = {}  # JOINT_STATE / TRK_STATE -> a JointReceiverState, in
         # reference chips (JOINT_REF_RATE_HZ) whatever its feeders' chip rates
+        self._clk_saved_t = float("-inf")  # joint_clk_save's last write
         self._trk = {}  # chain -> _Shared ({prn: tracker code residual, s}, one cycle's)
         # A live site move (publish /set_site): its sequence number, the east/north/up offset
         # asked for, and the position the first chain to see it computed (site_target).
@@ -213,6 +216,31 @@ class Receiver(object):
         with self._lock:
             for st in self._joint.values():
                 st.forget(key)
+
+    def joint_clk_save(self, path, clk, unit, utc0, t_now, every_s=10.0):
+        """Write the adopted tracker-fed joint clock to path (--joint-clk-store), at most once
+        per every_s for the whole process: clk in the joint's chips, unit as joint_unit gives
+        it, utc0 the receiver's sample 0, t_now the adoption's time. Returns whether this call
+        wrote; an unwritable file is logged, not raised."""
+        with self._lock:
+            if t_now - self._clk_saved_t < every_s:
+                return False
+            self._clk_saved_t = t_now
+        doc = {
+            "clk_chips": float(clk),
+            "chip_rate_hz": unit[0],
+            "code_len": unit[1],
+            "utc0_sample0": utc0,
+            "t": t_now,
+        }
+        try:
+            with open(path + ".tmp", "w") as fh:
+                json.dump(doc, fh)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            self._log("JOINT-CLK store: cannot write %s (%s)" % (path, e))
+            return False
+        return True
 
     def joint_unit(self, which=JOINT_STATE):
         """(chip_rate_hz, code_len) of the joint state `which` (JOINT_STATE, the live one, by

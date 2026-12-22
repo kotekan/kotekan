@@ -95,6 +95,10 @@ navsym_hold_sats: C58
 # read-loop warning stalled the RX ~1 s and kotekan exited). The census reads them there (it runs on cx40).
 local_log_dir: /var/tmp/kvand-sa/live
 local_logs: [sa-kotekan, sa-broker]
+# Broker options of this node only. joint-clk-store: a restarted broker starts on the last joint clock and holds
+# its level; for a disciplined sample clock (here within 0.12 chips over 30 min), not the gx10's free-running one.
+broker_common:
+    joint-clk-store: /var/tmp/kvand-sa/joint_clk.json
 # Per-stage keys. bladeRFInput's gap fill (default 1000 ms): a stall up to 3 s becomes zeros, not an exit.
 stage_config:
     bladeRFInput:

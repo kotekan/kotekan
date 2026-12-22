@@ -337,6 +337,11 @@ class Render:
                 txt, n = re.subn(r"^(\s+%s: )null$" % k, lambda m: m.group(1) + repr(float(v)), txt, flags=re.M)
                 if n != 1:
                     raise SystemExit("site_render: expected one '%s: null' in chains_l5.yaml, found %d" % (k, n))
+        opts = "".join("    %s: %s  # NODE.yaml broker_common\n" % (k, v) for k, v in (self.node.get("broker_common") or {}).items())
+        if opts:
+            txt, n = re.subn(r"^common:\n", lambda m: m.group(0) + opts, txt, flags=re.M)
+            if n != 1:
+                raise SystemExit("site_render: expected one 'common:' in chains_l5.yaml, found %d" % n)
         return txt
 
 

@@ -95,6 +95,7 @@ from gnss_broker.cli import (
     _FROZEN,
     SIGNAL_IMPLIED,
     parse_joint_consume,
+    joint_clk_store_path,
     telem_gather_endpoint,
 )  # noqa: E402
 from gnss_broker.context import ChainContext  # noqa: E402  (the stage interface)
@@ -412,6 +413,9 @@ def main(argv=None, rx=None, publisher=None):
     # keyed by chain. `telem_chain` is this thread's chain key, the string the trackers stamp
     # on every frame, read from the log tag rather than re-derived from --signal (nothing
     # enforces that the two agree). A replay reads no live gather (cli.DARK_GATHER).
+    args.joint_clk_store = joint_clk_store_path(
+        args.joint_clk_store, args.transcript_read
+    )
     _tg = _telem.parse_endpoint(
         telem_gather_endpoint(args.telem_gather, args.transcript_read)
     )

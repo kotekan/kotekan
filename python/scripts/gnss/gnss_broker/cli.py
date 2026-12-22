@@ -673,6 +673,12 @@ def telem_gather_endpoint(telem_gather, transcript_read):
     return DARK_GATHER if (telem_gather and transcript_read) else telem_gather
 
 
+def joint_clk_store_path(path, transcript_read):
+    """The --joint-clk-store this run uses: none in a replay, which must neither start from the
+    live broker's clock nor write over it."""
+    return None if transcript_read else path
+
+
 def _boresight_arg(v):
     """--boresight: 'telescope', 'none', or 'AZ,EL' in degrees (returned as a float tuple)."""
     if v in ("telescope", "none"):
@@ -1534,6 +1540,26 @@ def build_parser(description):
         "is a plain REFUSED on the legacy clock, the local clock goes stale and the "
         "cross-band bootstrap can re-arm. 0 disables the coast. Default "
         "%(default)s.",
+    )
+    ap.add_argument(
+        "--joint-clk-store",
+        default=None,
+        metavar="FILE",
+        help="with --joint-clk-primary: keep the last adopted tracker-fed joint clock in FILE "
+        "(shared by the process's chains), and start on it after a broker restart, holding "
+        "its level until the tracker-fed state is fit again (deadreckon.joint_clk_restore). "
+        "Used only on the sample 0 it was measured on, younger than --joint-clk-store-max-s, "
+        "and near the chain's first clock of its own (deadreckon.STORE_AGREE_CHIPS). For a "
+        "receiver on a disciplined clock: a free-running one leaves its level in seconds. "
+        "Ignored in a replay. Off by default.",
+    )
+    ap.add_argument(
+        "--joint-clk-store-max-s",
+        type=float,
+        default=1800.0,
+        help="--joint-clk-store: the oldest clock a chain starts on or holds, seconds since it "
+        "was adopted. At the DRAO site a held level is within 0.12 chips at 10.23 Mcps "
+        "(99 %% of 1.7 days) after 1800 s. Default %(default)s.",
     )
     ap.add_argument(
         "--no-timebase-vote",

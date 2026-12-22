@@ -17,13 +17,15 @@ born at clk 0 whoever creates it.
 """
 
 import ast
+import json
 import os
 import random
 import struct
 import sys
+import tempfile
 import types
 
-from gnss_broker import deadreckon
+from gnss_broker import cli, deadreckon
 from gnss_broker.fits import cp_rate_from_code_bias
 from gnss_broker.receiver import JOINT_REF_RATE_HZ, Receiver
 
@@ -45,6 +47,7 @@ def check(ok, what):
 REF_RATE, REF_LEN = JOINT_REF_RATE_HZ, 10230.0  # reference chips (gps_l5's)
 L2C_RATE, L2C_LEN = 0.5115e6, 10230.0  # CM: 10230 chips / 20 ms
 E6_RATE, E6_LEN = 5.115e6, 5115.0  # E6-C: 5115 chips / 1 ms
+UTC0 = 1797900000.0  # a receiver's sample 0
 MAX_CHIPS, MAX_SIGMA = 5.0, 0.5  # joint_clk_max_chips / joint_clk_max_sigma
 delta = Receiver.joint_clk_delta
 
@@ -601,6 +604,10 @@ def _consume_trk(
     t0=100.0,
     trk_t_acc=None,
     search_clk=None,
+    store=None,
+    utc0=UTC0,
+    trk_there=True,
+    out=None,
 ):
     """dr_joint_clk on a --joint-source trk chain, joint_read included: TRK_STATE at trk_clk
     (fresh unless trk_t_acc is older than joint_trk_stale_s 30 s), JOINT_STATE (the
@@ -612,9 +619,12 @@ def _consume_trk(
     srch = _FakeJoint(
         trk_clk if search_clk is None else search_clk, sigma, clk_rate=clk_rate
     )
-    rx._joint[deadreckon.TRK_STATE] = trk
+    if trk_there:
+        rx._joint[deadreckon.TRK_STATE] = trk
     rx._joint[deadreckon.JOINT_STATE] = srch
     args = types.SimpleNamespace(
+        joint_clk_store=store,
+        joint_clk_store_max_s=1800.0,
         joint_source="trk",
         joint_clk_primary=primary,
         joint_min_sats=4,
@@ -634,22 +644,109 @@ def _consume_trk(
         band_id="test",
         code_len=code_len,
         t0=t0,
+        utc0_sample0=utc0,
         dr_state={} if dr_state is None else dr_state,
         drp=types.SimpleNamespace(clk_now=legacy, t_now_abs=t0),
         joint_state=lambda _rx, _b, _a, which=None: (
-            srch if which == deadreckon.JOINT_STATE else trk
+            srch
+            if which == deadreckon.JOINT_STATE
+            else (trk if trk_there else None)
         ),
     )
     lines = []
     _orig = deadreckon._log_rl, deadreckon._log
     deadreckon._log_rl = lambda key, msg, every_s=10.0: lines.append(msg)
-    deadreckon._log = lambda msg: None
+    deadreckon._log = lambda msg: out.append(msg) if out is not None else None
     try:
         deadreckon.dr_joint_clk(ctx)
     finally:
         deadreckon._log_rl, deadreckon._log = _orig
     jl = [x for x in lines if x.startswith("JOINT-CLK")]
     return ctx.drp.clk_now, (jl[0] if jl else "")
+
+
+def test_clock_store():
+    """--joint-clk-store: a restarted broker starts on the clock the last one adopted, at that
+    level, until the tracker-fed state is fit; only on the same sample 0 and while young."""
+    B3I = (10.23e6, 10230 * 10)
+    with tempfile.TemporaryDirectory() as d:
+        store = os.path.join(d, "clk.json")
+        kw = dict(primary=True, store=store, trk_there=False, search_clk=3335.8)
+        now, line = _consume_trk(*B3I, 3339.5, 0.0, **kw)
+        check(
+            abs(now - 3335.8) < 1e-9 and "-> ADOPTED" in line,
+            "no store yet: the search-fed clock, as without it (%.3f)" % now,
+        )
+        check(not os.path.exists(store), "...and a search-fed clock is never stored")
+        _consume_trk(
+            *B3I, 3380.5, 3338.02, True, clk_rate=-0.0011, t0=1000.0, store=store
+        )
+        rec = json.load(open(store))
+        check(
+            rec["clk_chips"] == 3338.02 and rec["utc0_sample0"] == UTC0 and rec["t"] == 1000.0,
+            "a tracker-fed adoption is stored (%r)" % rec,
+        )
+        ds, out = {}, []
+        now, line = _consume_trk(
+            *B3I, 3339.5, 0.0, t0=1300.0, dr_state=ds, out=out, **kw
+        )
+        check(
+            abs(now - 3338.02) < 1e-9 and "-> COAST" in line,
+            "the next process holds that level 300 s later, not the search's (%.3f)" % now,
+        )
+        check(any("starting on 3338.020" in m for m in out), "...and the log says so")
+        now, _l = _consume_trk(*B3I, 3335.9, 0.0, t0=2700.0, dr_state=ds, **kw)
+        check(abs(now - 3338.02) < 1e-9, "still held 1700 s after it was adopted")
+        now, line = _consume_trk(*B3I, 3335.9, 0.0, t0=2801.0, dr_state=dict(ds), **kw)
+        check(
+            abs(now - 3335.9) < 1e-9 and "REFUSED" in line,
+            "past joint_clk_store_max_s it is dropped (%.3f)" % now,
+        )
+        ds["jsrc"] = {"mode": "trk", "fresh_t": None}
+        now, line = _consume_trk(
+            *B3I, 3335.9, 3338.10, True, t0=2700.0, dr_state=ds, store=store
+        )
+        check(
+            abs(now - 3338.10) < 1e-9 and "-> ADOPTED" in line and not ds["jclk_stored"],
+            "the first adoption of its own ends it (%.3f)" % now,
+        )
+        for what, k in (
+            ("another sample 0", dict(utc0=UTC0 + 60.0, t0=2710.0)),
+            ("an old clock", dict(t0=2700.0 + 1801.0)),
+            ("another run's clock on the same sample 0", dict(t0=2710.0, legacy=1587.0)),
+        ):
+            ds, out = {}, []
+            own = k.pop("legacy", 3339.5)
+            srch = dict(kw, search_clk=own - 1.0)
+            now, _l = _consume_trk(*B3I, own, 0.0, dr_state=ds, out=out, **k, **srch)
+            check(
+                abs(now - (own - 1.0)) < 1e-9
+                and not ds.get("jclk_stored")
+                and any("not used" in m for m in out),
+                "%s is not used (%s)" % (what, [m for m in out if "store" in m]),
+            )
+        ds = {}
+        _consume_trk(*B3I, 3339.5, 0.0, t0=2710.0, dr_state=ds, utc0=0.0, **kw)
+        check("jclk_store_read" not in ds, "sample 0 not known yet: read on a later cycle")
+        with open(store, "w") as fh:
+            fh.write("{")
+        now, _l = _consume_trk(*B3I, 3339.5, 0.0, t0=2710.0, **kw)
+        check(abs(now - 3335.8) < 1e-9, "a broken file is no clock, not a crash")
+        rx = Receiver(log=lambda m: None)
+        unit = (REF_RATE, REF_LEN)
+        wrote = [
+            rx.joint_clk_save(store, 1.0, unit, UTC0, t) for t in (0.0, 9.0, 10.0)
+        ]
+        check(wrote == [True, False, True], "written at most every 10 s (%r)" % wrote)
+        check(
+            not rx.joint_clk_save(os.path.join(d, "no", "x"), 1.0, unit, UTC0, 30.0),
+            "an unwritable file is not fatal",
+        )
+    check(
+        cli.joint_clk_store_path("f", None) == "f"
+        and cli.joint_clk_store_path("f", "t.gz") is None,
+        "a replay has no store",
+    )
 
 
 def test_primary():
@@ -1232,6 +1329,7 @@ def main():
         test_one_unit,
         test_coast_on_refusal,
         test_primary,
+        test_clock_store,
         test_rate_consumer_unit,
         test_seed_offset_per_prn,
         test_seed_offset_summary_wrap,

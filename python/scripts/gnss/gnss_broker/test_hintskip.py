@@ -159,6 +159,31 @@ def handover_checks():
     check(3 in ctx.dr_state["seeded"], "one the model agrees with is taken over")
 
 
+def stored_clock_checks():
+    """On the tracker-fed clock a chain hands nothing over while it reads the search-fed state,
+    unless it is on the clock kept across the restart (--joint-clk-store)."""
+    for ds, want, what in (
+        ({"jsrc": {"mode": "search"}}, False, "reading the search-fed state: not handed over"),
+        ({"jsrc": {"mode": "trk"}}, True, "on the tracker-fed clock: handed over"),
+        (
+            {"jsrc": {"mode": "search"}, "jclk_stored": (1, 1), "jclk_last_t": T0 - 60.0},
+            True,
+            "on the stored clock: handed over",
+        ),
+        (
+            {"jsrc": {"mode": "search"}, "jclk_stored": (1, 1), "jclk_last_t": T0 - 1801.0},
+            False,
+            "the stored clock too old: not handed over",
+        ),
+    ):
+        ctx = make_ctx()
+        ctx.args.joint_source = "trk"
+        ctx.args.joint_clk_store_max_s = 1800.0
+        ctx.joint_consume = {"clk"}
+        ctx.dr_state.update(ds)
+        check(deadreckon.dr_owns_unhinted(ctx, 5) is want, what)
+
+
 def drift_checks():
     ctx = make_ctx()
     ctx.args.dr_drift_source = "bias"
@@ -275,6 +300,9 @@ def main():
     check(
         joint_rate(6, 0.2 * CHIP_HZ * 1e-6) is None, "refused beyond joint_max_rate_ppm"
     )
+
+    print("\nthe stored clock")
+    stored_clock_checks()
 
     print("\ndr_drift")
     drift_checks()

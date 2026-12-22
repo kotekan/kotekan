@@ -1272,7 +1272,10 @@ def _joint_coast(ctx, ds, jrate, jlen):
     the adoption bound. The level is built in joint chips, then converted and wrapped
     exactly as an adoption is (Receiver.joint_clk_delta). None as well when the coasted
     level is further from this chain's clock than joint_clk_max_chips."""
-    if not (ctx.args.joint_clk_coast_max_s > 0.0):
+    max_s = ctx.args.joint_clk_coast_max_s
+    if ds.get("jclk_stored"):  # joint_clk_restore's
+        max_s = ctx.args.joint_clk_store_max_s
+    if not (max_s > 0.0):
         return None
     last, t_last, rate = (
         ds.get("jclk_last"),
@@ -1282,7 +1285,7 @@ def _joint_coast(ctx, ds, jrate, jlen):
     if last is None or t_last is None or rate is None or not math.isfinite(rate):
         return None
     age = ctx.t0 - t_last
-    if not (0.0 <= age <= ctx.args.joint_clk_coast_max_s):
+    if not (0.0 <= age <= max_s):
         return None
     ext = rate * age
     # --joint-clk-primary: the clock is the tracker-fed one, so a coast is bounded by what the
@@ -1316,6 +1319,80 @@ def _joint_coast(ctx, ds, jrate, jlen):
     if not math.isfinite(delta):
         return None
     return delta, ext, age, rate
+
+
+# A stored joint clock is used only this close to the chain's own first clock, reference chips.
+# The first search solves after a restart are within ~3; a new receiver run's clock is anywhere
+# in the 10230, so a stale one passes 1 time in 500.
+STORE_AGREE_CHIPS = 10.0
+
+
+def joint_clk_restore(ctx):
+    """--joint-clk-store: after a broker restart, take the joint clock the previous process last
+    adopted as this chain's last adoption, so _joint_coast holds it (at rate 0: the receiver's
+    clock keeps its level far better than clk_rate predicts it) until the tracker-fed state is
+    fit again, instead of the seeds riding a cold search solve for those minutes.
+
+    Read once per process and chain, on the first cycle with a clock (dr_joint_clk's caller) and
+    sample 0. Refused when it was measured on another sample 0, is older than
+    joint_clk_store_max_s, or is more than STORE_AGREE_CHIPS from this chain's clock: a
+    receiver restart moves the clock, and one that numbers its samples from a fixed epoch
+    (frame0_utc) keeps its sample 0."""
+    ds = ctx.dr_state
+    path = getattr(ctx.args, "joint_clk_store", None)
+    if not path or ds.get("jclk_store_read") or not ctx.utc0_sample0:
+        return
+    ds["jclk_store_read"] = True
+    if not _jclk_primary(ctx) or ds.get("jclk_last") is not None:
+        return
+    try:
+        with open(path) as fh:
+            rec = json.load(fh)
+        clk, t = float(rec["clk_chips"]), float(rec["t"])
+        unit = (float(rec["chip_rate_hz"]), float(rec["code_len"]))
+        utc0 = float(rec["utc0_sample0"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        _log("JOINT-CLK store: nothing to start on (%s: %s)" % (path, e))
+        return
+    age = ctx.t0 - t
+    if abs(utc0 - ctx.utc0_sample0) > 1e-3:
+        why = "measured on another sample 0 (%.3f, now %.3f)" % (utc0, ctx.utc0_sample0)
+    elif not (0.0 <= age <= ctx.args.joint_clk_store_max_s):
+        why = "%.0f s old (at most %.0f)" % (age, ctx.args.joint_clk_store_max_s)
+    elif not (math.isfinite(clk) and unit[0] > 0.0 and unit[1] > 0.0):
+        why = "not a clock (%r in %r)" % (clk, unit)
+    elif not (abs(_joint_miss(ctx, clk, unit)) <= STORE_AGREE_CHIPS):
+        why = "%+.1f joint chips from this chain's clock (at most %.0f)" % (
+            _joint_miss(ctx, clk, unit),
+            STORE_AGREE_CHIPS,
+        )
+    else:
+        ds.update(
+            jclk_last=clk % unit[1], jclk_last_t=t, jclk_last_rate=0.0, jclk_stored=unit
+        )
+        _log(
+            "JOINT-CLK store: starting on %.3f joint chips, adopted %.0f s ago by the "
+            "previous process" % (clk, age)
+        )
+        return
+    _log("JOINT-CLK store: not used, %s" % why)
+
+
+def _joint_miss(ctx, clk, unit):
+    """clk, in the joint's (chip rate, code length) unit, minus this cycle's clock, in the joint's
+    chips."""
+    return ctx.rx.joint_clk_delta(
+        clk, unit[0], unit[1], ctx.drp.clk_now, ctx.args.chip_rate_hz, ctx.code_len
+    )[1]
+
+
+def on_stored_clock(ctx):
+    """Is this chain still on the clock joint_clk_restore gave it: no adoption of its own since,
+    and within joint_clk_store_max_s?"""
+    ds = ctx.dr_state
+    return bool(ds.get("jclk_stored")) and (
+        ctx.t0 - ds["jclk_last_t"] <= ctx.args.joint_clk_store_max_s
+    )
 
 
 def _jclk_primary(ctx):
@@ -1417,7 +1494,8 @@ def dr_owns_unhinted(ctx, prn):
     and re-hinting it hands it back to the search. An unlocked satellite stays hinted, so the
     search can find it and its detections keep the clock solves fresh. A chain on the
     tracker-fed clock (joint-consume clk, --joint-source trk) hands nothing over while it reads
-    another state (joint_read's mode): until then its detections are its clock. Nor while its
+    another state (joint_read's mode): until then its detections are its clock, unless it is on
+    the clock kept across the restart (on_stored_clock). Nor while its
     NH joint fit (--nh-joint apply) has not resolved: its detections are the votes, and the
     fit refuses those from a search window that missed the satellites (overlay sidebands), so
     it needs the satellites searched again once the window is right. Nor is a satellite
@@ -1431,7 +1509,8 @@ def dr_owns_unhinted(ctx, prn):
     if getattr(ctx.args, "nh_joint", "off") == "apply" and ctx.cpt.nh_common is None:
         return False
     if "clk" in ctx.joint_consume and joint_which(ctx.args) == TRK_STATE:
-        if (ctx.dr_state.get("jsrc") or {}).get("mode") != "trk":
+        _trk = (ctx.dr_state.get("jsrc") or {}).get("mode") == "trk"
+        if not _trk and not on_stored_clock(ctx):
             return False
     if ctx.hold.q.get(prn) is None and ctx.hold.prev.get(prn) is None:
         return prn in ctx.dr_state["seeded"]
@@ -1500,6 +1579,7 @@ def dr_joint_clk(ctx):
     search-fed state (#242: a transit withholds the feed for 13-23 min, where the search is
     worst), and only once the coast window has closed does the search-fed state bootstrap it,
     under the ordinary bounds."""
+    joint_clk_restore(ctx)
     # --joint-source: the state joint_read hands out (search-fed, tracker-fed, or the
     # search-fed one a trk chain falls back to), whose unit every conversion below must use;
     # the tag says which.
@@ -1507,7 +1587,7 @@ def dr_joint_clk(ctx):
     _prim = _jclk_primary(ctx)
     if _prim and _which != TRK_STATE:
         # The tracker-fed state is stale or unfit: coast on its last adoption here.
-        _unitT = ctx.rx.joint_unit(TRK_STATE)
+        _unitT = ctx.rx.joint_unit(TRK_STATE) or ctx.dr_state.get("jclk_stored")
         _cT = _joint_coast(ctx, ctx.dr_state, _unitT[0], _unitT[1]) if _unitT else None
         if _cT is not None:
             _log_rl(
@@ -1698,6 +1778,11 @@ def dr_joint_clk(ctx):
         _ds["jclk_last_t"] = ctx.t0
         # the rate a coast runs on (_joint_coast); a non-finite one leaves nothing to coast on
         _ds["jclk_last_rate"] = _jrC.clk_rate if math.isfinite(_jrC.clk_rate) else None
+        _ds["jclk_stored"] = None
+        if _prim and getattr(ctx.args, "joint_clk_store", None):
+            ctx.rx.joint_clk_save(
+                ctx.args.joint_clk_store, _jlvl, _unit, ctx.utc0_sample0, ctx.t0
+            )
     elif _jcoast is not None:
         # No stamp moves on a coast: it must age out, so the bootstrap can re-arm.
         ctx.drp.clk_now = (ctx.drp.clk_now + _jcoast[0]) % ctx.code_len
