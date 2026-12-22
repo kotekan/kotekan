@@ -421,9 +421,15 @@ BOOST_AUTO_TEST_CASE(segmented_square_holds_across_a_mid_record_bit_flip) {
     BOOST_CHECK_GT(seg.emits, 19000);
     BOOST_CHECK_GE(whole.slips, 5);
     BOOST_CHECK_EQUAL(seg.slips, 0);
-    BOOST_CHECK_LT(seg.dist_max, 0.02);
-    // Edges near the record's ends: both hold, and the segmented one is the plain one there.
+    // The emit's error is its last record's phase noise (~0.008 cycles rms here): ~4 sigma over
+    // 20000 emits.
+    BOOST_CHECK_LT(seg.dist_max, 0.06);
+    // Edges near the record's ends hold too.
     const BitResult seg_end = run_bits(true, 0.05, 0.05, 20000);
     BOOST_CHECK_EQUAL(seg_end.slips, 0);
-    BOOST_CHECK_LT(seg_end.dist_max, 0.02);
+    BOOST_CHECK_LT(seg_end.dist_max, 0.06);
+    // Noise-free: the segmented phase is the record's to within the residual's turn across it.
+    const BitResult clean = run_bits(true, 0.5, 0.0, 4000);
+    BOOST_CHECK_EQUAL(clean.slips, 0);
+    BOOST_CHECK_LT(clean.dist_max, 0.005);
 }
