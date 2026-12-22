@@ -808,6 +808,11 @@ class Family:
                 cp = cp_at_ref(d, d.get("long_code_chips") or self.cfg["code_len"]) if d else None
                 cand["results"].append([t_det, bool(ok), snr, round(d["doppler_hz"]) if d else None,
                                         None if exp is None else round(exp), cp])
+                if ok and cp is not None:  # the phase and the hop it holds at: a code's timing
+                    self.out.record(t_det, self.fam, "recheck",
+                                    self.cat.obj(cand["catnum"]) or dict(catnum=cand["catnum"], name=cand["name"]),
+                                    code=c, snr=snr, doppler_hz=round(d["doppler_hz"], 2), code_phase_chips=round(cp, 3),
+                                    ref_hop=d.get("ref_hop"), frame0=self.a.frame0)
                 self.judge(now, cand)
             checked.add(cand["catnum"])
         for catnum in checked:
