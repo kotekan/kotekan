@@ -189,6 +189,12 @@ target_include_directories(test_gnss_chan_power PRIVATE ../../lib/stages ../../l
 add_executable(test_gnss_fleet_dll test_gnss_fleet_dll.cpp)
 target_include_directories(test_gnss_fleet_dll PRIVATE ../../lib/stages ../../lib/stages/gnss)
 
+# The gather's coherent combine of the fleet's prompts (gnss::FleetCoherentRing, fleet_coherent):
+# header-only apart from the JSON library.
+add_executable(test_gnss_fleet_coherent test_gnss_fleet_coherent.cpp)
+target_link_libraries(test_gnss_fleet_coherent PRIVATE libexternal)
+target_include_directories(test_gnss_fleet_coherent PRIVATE ../../lib/stages ../../lib/stages/gnss)
+
 # The beam-cube archiver's packing of a frame into its archive form.
 add_executable(test_gnss_cube_write test_gnss_cube_write.cpp)
 target_link_libraries(test_gnss_cube_write PRIVATE libexternal kotekan_stages kotekan_libs
