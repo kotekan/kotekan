@@ -11,6 +11,7 @@
 #include "buffer.hpp"            // for Buffer
 #include "bufferContainer.hpp"   // for bufferContainer
 #include "bufferRecv.hpp"        // for bufferRecv
+#include "bufferSend.hpp"        // for bufferFrameHeaderNoConfigTracker
 #include "chordMetadata.hpp"     // for chordMetadata, get_chord_metadata
 #include "configUpdater.hpp"     // for configUpdater
 #include "gnssEplAssemble.hpp"   // for EplShape
@@ -35,6 +36,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -353,6 +355,22 @@ BOOST_AUTO_TEST_CASE(a_chain_off_the_comb) {
     BOOST_CHECK_EQUAL(packer.plan(comb), "");
 }
 
+// Only a channel above fft_len / 2 is conjugated: that one is its own image.
+BOOST_AUTO_TEST_CASE(the_edge_of_the_second_zone) {
+    PackChain c;
+    c.name = "edge";
+    c.shape = Half(small_chains()).shape(0);
+    c.band = {FFT_LEN / 2 - 1, FFT_LEN / 2, FFT_LEN / 2 + 2};
+    c.max_chan = 3;
+    c.fft_len = FFT_LEN;
+    Packer packer({c});
+    BOOST_REQUIRE_EQUAL(packer.plan({FFT_LEN / 2 - 2, FFT_LEN / 2 - 1, FFT_LEN / 2}), "");
+    // In the order of their frame channels.
+    BOOST_CHECK(packer.chains()[0].freq_ids
+                == std::vector<int>({FFT_LEN / 2 + 2, FFT_LEN / 2 - 1, FFT_LEN / 2}));
+    BOOST_CHECK_EQUAL(packer.chains()[0].shape.conj_mask, 1);
+}
+
 // What does not fit the config is refused with a reason.
 BOOST_AUTO_TEST_CASE(another_frame_is_refused) {
     const Half half(small_chains());
@@ -529,11 +547,13 @@ struct Pipeline {
     std::atomic<bool> read{true}; ///< the reader takes frames
     std::atomic<bool> work{true}; ///< the other consumer takes frames
     std::mutex mtx;
-    std::vector<StreamHeader> got; ///< under mtx, as are errors
+    std::vector<StreamHeader> got; ///< under mtx, as are errors and sent_last
+    uint64_t sent_last = 0;        ///< bit per chain: sent in the last frame
     std::vector<std::string> errors;
 
+    /// @p room: the size of the output frames as a part of what every slot takes.
     Pipeline(double period, bool with_stage, bool enabled = true, double max_hold_ms = 40,
-             bool wire = false) : period_ms(period) {
+             bool wire = false, double room = 1) : period_ms(period) {
         // Each stage registers its metrics under its own name.
         static int n_made = 0;
         const std::string name = "stream" + std::to_string(n_made++);
@@ -577,7 +597,7 @@ struct Pipeline {
         };
         tiles = make("tiles", DEPTH, half.n_tile_values * 4);
         ctl = make("ctl", DEPTH, half.ctl_bytes);
-        out = make("out", 6, make_packer(half).max_frame_bytes());
+        out = make("out", 6, (size_t)(room * make_packer(half).max_frame_bytes()));
         received = make("received", 6, out->frame_size);
         read_from = wire ? received.get() : out.get();
         for (Buffer* b : {tiles.get(), ctl.get()}) {
@@ -707,10 +727,13 @@ struct Pipeline {
                 return;
             std::string err;
             StreamHeader h{};
+            uint64_t sent = 0;
             if (const char* why = check_frame(f, buf->frame_size))
                 err = why;
             else {
                 std::memcpy(&h, f, sizeof(h));
+                for (uint32_t i = 0; i < h.n_chain; ++i)
+                    sent |= (uint64_t)(chains(f)[i].sent != 0) << i;
                 write(h.frame_no, c.data(), t.data());
                 const auto* m = get_gnss_chan_metadata(buf, id);
                 if (h.seq0 != hop0(h.frame_no) * FFT_LEN || h.n_row == 0 || h.half != 1
@@ -723,7 +746,7 @@ struct Pipeline {
                 for (uint32_t i = 0; i < h.n_row; ++i) {
                     const StreamRow& row = rows(f)[i];
                     for (uint32_t k = row.first_cell; k < row.first_cell + row.n_cell; ++k)
-                        for (int e = 0; e < N_ELEM; ++e)
+                        for (int e = 0; e < N_ELEM && !cells(f)[k].shift; ++e)
                             for (int q : {0, 1})
                                 differ += values(f, k)[2 * e + q]
                                           != half.prompt(t.data(), row.chain, row.slot, row.rec,
@@ -737,6 +760,7 @@ struct Pipeline {
                 if (!err.empty())
                     errors.push_back("frame " + std::to_string(h.frame_no) + ": " + err);
                 got.push_back(h);
+                sent_last = sent;
             }
             buf->mark_frame_empty("reader", id);
         }
@@ -749,6 +773,10 @@ struct Pipeline {
         std::lock_guard<std::mutex> lk(mtx);
         BOOST_REQUIRE(!got.empty());
         return got.back();
+    }
+    uint64_t last_sent() {
+        std::lock_guard<std::mutex> lk(mtx);
+        return sent_last;
     }
 };
 
@@ -804,6 +832,44 @@ BOOST_AUTO_TEST_CASE(a_stopped_packer_does_not_hold_the_input) {
     p.stop();
     BOOST_TEST_MESSAGE("the control: " << p.longest_wait << " ms");
     BOOST_CHECK_GT(p.longest_wait, 200);
+}
+
+// Both input frames stay full while they are packed, long after the other consumer is done with
+// them.
+BOOST_AUTO_TEST_CASE(the_input_is_held_while_it_is_packed) {
+    Pipeline p(80, true);
+    std::atomic<int> held{0}, gone{0};
+    p.stage->hook = [&](uint64_t n) {
+        const int id = (int)(n % Pipeline::DEPTH);
+        sleep_ms(2 * Pipeline::WORK_MS);
+        ++(p.tiles->is_frame_empty(id) || p.ctl->is_frame_empty(id) ? gone : held);
+    };
+    p.start();
+    p.wait_frames(12);
+    p.stop();
+    BOOST_CHECK_EQUAL(gone, 0);
+    BOOST_CHECK_GE(held, 8);
+}
+
+// The header's totals of rows left out and of cells shifted run on from frame to frame.
+BOOST_AUTO_TEST_CASE(cut_and_shifted_totals_run_on) {
+    Pipeline p(10, true, true, 40, false, 0.3);
+    p.spoil = [&](int n, Buffer& tiles, uint8_t*) {
+        // The first chain's first slot runs in every record, and its rows are the first packed.
+        if (n == 5 || n == 8)
+            *p.half.prompt((int32_t*)tiles.frames[(size_t)(n % Pipeline::DEPTH)], 0, 0, 0, 0, 3) =
+                100000;
+    };
+    p.start();
+    p.wait_frames(20);
+    sleep_ms(20);
+    const StreamHeader h = p.last();
+    p.stop();
+    BOOST_REQUIRE_EQUAL(h.n_packed, h.frame_no); // none of these is late
+    const uint64_t cut = p.got.front().n_row_cut;
+    BOOST_CHECK_GT(cut, 0);
+    BOOST_CHECK_EQUAL(h.n_row_cut, (h.n_packed + 1) * cut);
+    BOOST_CHECK_EQUAL(h.n_cell_shifted, 2);
 }
 
 // Packing that throws costs its frame only. Ten in a row turn the stream off, and a POST turns it
@@ -910,6 +976,78 @@ BOOST_AUTO_TEST_CASE(over_a_connection) {
     BOOST_CHECK_LT(p.longest_wait, 10);
 }
 
+// The sender sends each frame at its own length and distrusts its server: after a connection that
+// ended at once it waits for reconnect_time.
+BOOST_AUTO_TEST_CASE(the_sender) {
+    const Half half(small_chains());
+    const Frame f = make_frame(half, 0, mixed, 12);
+    Packer packer = make_packer(half);
+    kotekan::Config config;
+    const int listener = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    const timeval timeout = {10, 0};
+    BOOST_REQUIRE(bind(listener, (sockaddr*)&addr, sizeof(addr)) == 0 && listen(listener, 1) == 0
+                  && getsockname(listener, (sockaddr*)&addr, &len) == 0
+                  && setsockopt(listener, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+    config.update_config({{"log_level", "warn"},
+                          {"cpu_affinity", {0}},
+                          {"the_sender",
+                           {{"buf", "out"},
+                            {"server_ip", "127.0.0.1"},
+                            {"server_port", ntohs(addr.sin_port)},
+                            {"reconnect_time", 2},
+                            {"drop_frames", false},
+                            {"use_config_tracker", false}}}});
+    Buffer buf(4, packer.max_frame_bytes(),
+               metadataPool::create(8, sizeof(GnssChanMetadata), "gnss_pool", "GnssChanMetadata"),
+               "out", "standard", 0, false, false, std::vector<int>{}, true);
+    buf.register_producer("test");
+    kotekan::bufferContainer bc;
+    bc.add_buffer("out", &buf);
+    GnssRecStreamSend send(config, "/the_sender", bc);
+    // Also when a BOOST_REQUIRE throws: the stage's destructor hangs while its threads run.
+    struct Stop {
+        GnssRecStreamSend& send;
+        Buffer& buf;
+        ~Stop() {
+            send.stop();
+            buf.send_shutdown_signal();
+            send.join();
+        }
+    } stop{send, buf};
+    send.start();
+    const int conn = accept(listener, nullptr, nullptr);
+    const auto t0 = Clock::now();
+    StreamHeader h{};
+    for (int id = 0; id < 2; ++id) {
+        packer.pack(f.ctl.data(), f.tiles.data(), 0, ALL_ON, h,
+                    buf.wait_for_empty_frame("test", id), buf.frame_size);
+        buf.allocate_new_metadata_object(id);
+        buf.mark_frame_full("test", id);
+    }
+    BOOST_CHECK_LT(h.bytes, buf.frame_size);
+    for (int id = 0; id < 2; ++id) {
+        bufferFrameHeaderNoConfigTracker wire{};
+        BOOST_CHECK_EQUAL(recv(conn, &wire, sizeof(wire), MSG_WAITALL), sizeof(wire));
+        BOOST_REQUIRE_EQUAL(wire.frame_size, h.bytes);
+        std::vector<uint8_t> data(wire.metadata_size + wire.frame_size);
+        BOOST_CHECK_EQUAL(recv(conn, data.data(), data.size(), MSG_WAITALL), data.size());
+        BOOST_CHECK(check_frame(data.data() + wire.metadata_size, wire.frame_size) == nullptr);
+    }
+    close(conn);
+    buf.wait_for_empty_frame("test", 2);
+    buf.allocate_new_metadata_object(2);
+    buf.mark_frame_full("test", 2);
+    const int again = accept(listener, nullptr, nullptr);
+    BOOST_CHECK_GE(again, 0);
+    BOOST_CHECK_GT(ms_since(t0), 1500);
+    close(again);
+    close(listener);
+}
+
 // Off, the stage releases its input and does nothing else: no packing, no output frame. It goes on
 // and off while running; a bad POST changes nothing.
 BOOST_AUTO_TEST_CASE(the_switch) {
@@ -924,6 +1062,7 @@ BOOST_AUTO_TEST_CASE(the_switch) {
     p.wait_frames(p.frames + 10);
     BOOST_CHECK_GT(p.n_got(), 5);
     BOOST_CHECK_GE(p.last().n_off, 20);
+    BOOST_CHECK_EQUAL(p.last_sent(), 0b1011); // all but ccc
 
     for (const json& bad :
          {switch_body(false, {"nope"}), json{{"enabled", 0}, {"leave_out", json::array()}},
