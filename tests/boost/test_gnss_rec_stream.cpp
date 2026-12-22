@@ -890,18 +890,23 @@ BOOST_AUTO_TEST_CASE(a_reader_that_stops) {
     BOOST_CHECK_LT(p.longest_wait, 10);
 }
 
-// The frames through a connection as on the node and the receiving host.
+// The frames through a connection as on the node and the receiving host. The sender may try to
+// connect before the receiver listens; it then drops frames for its reconnect_time, 1 s here. From
+// the first frame that arrives on, every frame given to the sender arrives.
 BOOST_AUTO_TEST_CASE(over_a_connection) {
     Pipeline p(20, true, true, 40, true);
     p.start();
-    p.wait_frames(60);
+    const auto t0 = Clock::now();
+    while (p.n_got() == 0 && ms_since(t0) < 20e3)
+        sleep_ms(1);
+    BOOST_REQUIRE_GT(p.n_got(), 0);
+    p.wait_frames(p.frames + 40);
     sleep_ms(50);
-    const size_t n = p.n_got();
-    const StreamHeader h = p.last();
     p.stop();
-    // The first frames may find the connection not made yet.
-    BOOST_CHECK_GT(n, 30);
-    BOOST_CHECK_LT(h.bytes, p.out->frame_size);
+    const StreamHeader &a = p.got.front(), &b = p.got.back();
+    BOOST_CHECK_GT(p.got.size(), 30);
+    BOOST_CHECK_EQUAL(p.got.size(), b.n_packed - a.n_packed + 1);
+    BOOST_CHECK_LT(b.bytes, p.out->frame_size);
     BOOST_CHECK_LT(p.longest_wait, 10);
 }
 
