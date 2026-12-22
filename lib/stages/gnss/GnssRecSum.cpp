@@ -128,7 +128,8 @@ void GnssRecSum::publish(double now) {
     _write_seconds.set(_sum->file().longest_write());
     for (const auto& [half, age] : _sum->half_ages(now))
         _half_age.labels({half.first, std::to_string(half.second)}).set(age);
-    std::string state = _sum->state(now).dump();
+    // What is said of a damaged file may hold bytes of it that are no text.
+    std::string state = _sum->state(now).dump(-1, ' ', false, json::error_handler_t::replace);
     std::lock_guard<std::mutex> lk(_mtx);
     _state = std::move(state);
 }

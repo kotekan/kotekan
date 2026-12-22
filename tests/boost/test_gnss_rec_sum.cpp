@@ -1565,6 +1565,14 @@ BOOST_AUTO_TEST_CASE(the_stage) {
         BOOST_CHECK_EQUAL(s["chains"]["gw_1202"]["problem"], "");
         BOOST_CHECK_EQUAL(s["table"]["problem"], "");
         BOOST_CHECK_LT(s["table"]["age_s"], 30);
+        // A model file of random bytes: the reason is shown, and the stage goes on.
+        replace_file(lab.dir.path + "/model.json", "{\"bands\": \xff\xfe\x80");
+        json now = json::object();
+        for (int k = 0; k < 40 && now.value("model_problem", "").empty(); ++k) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            now = json::parse(http_get("/rec_sum/state"));
+        }
+        BOOST_CHECK(now.value("model_problem", "").find("is damaged") != std::string::npos);
         const std::string m = kotekan::prometheus::Metrics::instance().serialize();
         for (const char* line :
              {"kotekan_gnss_rec_sum_frames_total{stage_name=\"/rec_sum\",result=\"used\"} 47",
