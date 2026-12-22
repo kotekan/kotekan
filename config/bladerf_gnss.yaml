@@ -1286,6 +1286,7 @@ l5_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 32
     # 0.2 s of 1 ms records.
     integration_length: 200
@@ -1328,6 +1329,7 @@ e5a_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 36
     integration_length: 200
     record_export: 64
@@ -1368,6 +1370,7 @@ b2a_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 34
     integration_length: 200
     record_export: 64
@@ -1410,6 +1413,7 @@ gw_combine:
     record_export: 64
     adr_wipe_signs: true  # no pilot, as b3i_combine
     adr_sum_records: 4
+    adr_end_lost: true
     navwipe_bit_records: 4
     bit_export: true
 cs_assemble:
@@ -1428,6 +1432,7 @@ cs_combine:
     record_export: 64
     adr_wipe_signs: true  # no pilot, as b3i_combine
     adr_sum_records: 4
+    adr_end_lost: true
 # GuoWang's high-rate channel: the data half of every 2 ms frame is a second code cyclically
 # shifted by 0..63 chips (six bits per frame). Despread at all 64 shifts on the CPU, from the
 # search's channel data under the gw tracker's models, for the slots standing over the median.
@@ -1564,6 +1569,7 @@ b3i_combine:
     record_export: 64
     adr_wipe_signs: true  # no pilot: its data signs wiped along a carrier loop
     adr_sum_records: 4
+    adr_end_lost: true
 # B3I's D1 bits (50 bps; the NH20 is in the tracker code) for nav_decode's BDS_B3I_D1: a 2 s
 # window, each bit decided against the phase of the +-5 bits (100 ms) around it, as the
 # carrier residual here runs to a few tenths of a Hz.
@@ -1590,6 +1596,7 @@ e6_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 32
     # A pilot ~11 dB under E5a here (the antenna rolls off at 1278 MHz): 1 s instead of 200 ms.
     integration_length: 1000
@@ -1624,6 +1631,7 @@ l2c_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 28
     integration_length: 200
     record_export: 64
@@ -1641,6 +1649,7 @@ qzss_l2c_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 6
     integration_length: 200
     record_export: 64
@@ -1673,6 +1682,7 @@ e5b_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 36
     integration_length: 200
     record_export: 64
@@ -1705,6 +1715,7 @@ sbas_combine:
     record_export: 64
     adr_wipe_signs: true  # no pilot, as b3i_combine
     adr_sum_records: 4
+    adr_end_lost: true
 qzss_assemble:
     kotekan_stage: GnssGpuRecordAssemble
     in_buf: qzss_epl_buf
@@ -1719,6 +1730,7 @@ qzss_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 7
     integration_length: 200
     record_export: 64
@@ -1751,6 +1763,7 @@ glo_combine:
     record_export: 64
     adr_wipe_signs: true  # no pilot, as b3i_combine
     adr_sum_records: 4
+    adr_end_lost: true
 # GLONASS's 50 bps bits (the 10 ms meander is in the tracker code) for nav_decode's GLO_L2OF: a
 # 2 s window, one string, each bit decided against the phase of the +-5 bits around it, as B3I's.
 glo_bits:
@@ -1790,6 +1803,7 @@ l3oc_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 14
     integration_length: 200
     record_export: 64
@@ -1824,6 +1838,7 @@ l2oc_combine:
     # (+6 dB against whole-cycle slips on weak satellites; +-125 Hz residual range).
     adr_full_cycle: true
     adr_sum_records: 4
+    adr_end_lost: true
     n_prn: 14
     integration_length: 200
     record_export: 64
@@ -1847,6 +1862,7 @@ l2p_combine:
     record_export: 64
     adr_wipe_signs: true  # no pilot, as b3i_combine
     adr_sum_records: 4
+    adr_end_lost: true
 # GLONASS P's 4 ms data symbols (R5, R11, R12 and R22 carry them, 12-04), for the nav-symbol feed:
 # decided from its own records as GuoWang's are, no pilot, the edges from each record's code
 # phase mod 4 ms. A record holding an edge is dropped, so a symbol is 3 of its 4 ms.
@@ -1888,6 +1904,7 @@ b2b_combine:
     record_export: 64
     adr_wipe_signs: true  # no pilot, as b3i_combine
     adr_sum_records: 4
+    adr_end_lost: true
     navwipe_bit_records: 1
     bit_export: true
     bit_export_track: 100

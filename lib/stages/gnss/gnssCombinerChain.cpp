@@ -39,6 +39,14 @@ static constexpr double ADR_MAX_GAP_S = 0.050;
 // (the fit of carrier_resid_hz).
 static constexpr double LOOP_LOCK_FIT = 0.5;
 static constexpr double NO_PSI = std::numeric_limits<double>::quiet_NaN();
+// adr_end_lost: the records of a window, the windows in a row that change the verdict, and the
+// measure (Hold) under which a held phase is lost and over which a lost one is held again. Set
+// where the ADR of 1 ms records summed by 4 begins to slip: a pilot under ~30 dB-Hz, wiped signs
+// under ~28. Noise reads 0 to 0.4 on a pilot and within 0.3 of 0 with wiped signs.
+static constexpr int HOLD_RECORDS = 200;
+static constexpr int HOLD_WINDOWS = 2;
+static constexpr double HOLD_STEP_LOST = 0.75, HOLD_STEP_HELD = 0.85;
+static constexpr double HOLD_LOCK_LOST = 0.12, HOLD_LOCK_HELD = 0.25;
 
 static double frac(double x) {
     return x - std::floor(x);
@@ -233,6 +241,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _adr_full_cycle = config.get_default<bool>(cfg_path, "adr_full_cycle", false);
     _adr_sum_records = config.get_default<int>(cfg_path, "adr_sum_records", 1);
     _adr_wipe_signs = config.get_default<bool>(cfg_path, "adr_wipe_signs", false);
+    _adr_end_lost = config.get_default<bool>(cfg_path, "adr_end_lost", false);
     if (_adr_wipe_signs && _adr_full_cycle) {
         FATAL_ERROR("GnssCoherentCombiner: adr_wipe_signs is for a data signal and adr_full_cycle "
                     "for a pilot; set one");
@@ -290,6 +299,8 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _adr_psi0.assign(_n_prn, NO_PSI);
     _abs_warned.assign(_n_prn, 0);
     _st_adr_abs.assign(_n_prn, 0);
+    _hold.assign(_n_prn, Hold());
+    _st_adr_held.assign(_n_prn, -1);
     _st_utc.assign(_n_prn, 0.0);
     _st_adr.assign(_n_prn, 0.0);
     _st_trim.assign(_n_prn, 0.0);
@@ -559,6 +570,13 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     const double dtrim = ref[gnss::REC_TRIM_INC];
                     if (_adr_abs[p] || std::isfinite(_adr_psi0[p]))
                         adr_correct(p, psi, dcmd);
+                    if (_adr_wipe_signs && _adr_end_lost) {
+                        const std::complex<double> rot = std::polar(1.0, -_loop[p].predict(dt_c));
+                        const std::complex<double> h = head * rot, t = (G - head) * rot;
+                        // Each half on its own: noise in their folded sum would read as signal.
+                        _hold[p].s += (h * h + t * t).real();
+                        _hold[p].w += std::norm(h) + std::norm(t);
+                    }
                     // The record the phase is read from.
                     const std::complex<double> v =
                         _adr_wipe_signs ? _loop[p].wipe(head, G - head, dt_c) : A;
@@ -588,6 +606,11 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                         _res_cyc[p] += dres;
                         _trim_cyc[p] += dtrim;
                         _adr_n[p] += 1;
+                        if (_adr_end_lost && !_adr_wipe_signs) {
+                            _hold[p].s +=
+                                std::polar(1.0, 2.0 * M_PI * (_adr_full_cycle ? dres : 2.0 * dres));
+                            _hold[p].w += 1.0;
+                        }
                     }
                     if (!blank) {
                         _adr_ref[p] = v;
@@ -595,15 +618,22 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     } else if (utc_p - _adr_ref_utc[p] >= ADR_MAX_GAP_S) {
                         _adr_ok[p] = 0; // too long without a phase to span
                     }
+                    if (_adr_end_lost && _adr_ok[p])
+                        adr_hold(p);
                 } else if (!blank) {
                     // Arc start: the phase is ambiguous by an integer number of cycles,
                     // so every arc begins at zero and downstream levels each arc on its
                     // own (the standard carrier-phase ambiguity, one per arc). Under
                     // adr_absolute it begins at the received phase's fraction instead, the
                     // first block's when records are summed (adr_block).
-                    _loop[p] = SignLoop(2);
+                    const bool keep = _hold[p].ended;
+                    if (!keep) {
+                        _loop[p] = SignLoop(2);
+                        _hold[p] = Hold();
+                    }
+                    _hold[p].ended = false;
                     const std::complex<double> v =
-                        _adr_wipe_signs ? _loop[p].wipe(head, G - head, 0.0) : A;
+                        _adr_wipe_signs ? _loop[p].wipe(head, G - head, keep ? dt_c : 0.0) : A;
                     if (_adr_wipe_signs)
                         wiped = v;
                     _adr_cyc[p] = 0.0;
@@ -1314,6 +1344,7 @@ void CombinerChain::emit(float* out) {
             _st_adr_arc[p] = _adr_arc[p];
             _st_adr_n[p] = _adr_ok[p] ? _adr_n[p] + (_adr_sum_records > 1 ? _adr_blk_n[p] : 0) : 0;
             _st_adr_abs[p] = _adr_ok[p] && _adr_abs[p];
+            _st_adr_held[p] = _adr_ok[p] ? _hold[p].held : -1;
             _st_adr_lock[p] = (_adr_ok[p] && _adr_t0[p] > 0.0) ? (utc_e - _adr_t0[p]) : 0.0;
         }
     }
@@ -1443,8 +1474,13 @@ void CombinerChain::adr_block(int p, std::complex<double> a, double dcmd, double
     // only, and the next block is measured against the last one that had a phase.
     const bool blank = (std::norm(_adr_blk[p]) == 0.0);
     double dres = 0.0;
-    if (!blank && std::norm(_adr_blk_prev[p]) > 0.0)
+    if (!blank && std::norm(_adr_blk_prev[p]) > 0.0) {
         dres = std::arg(_adr_blk[p] * std::conj(_adr_blk_prev[p])) / (2.0 * M_PI);
+        if (_adr_end_lost && !_adr_wipe_signs) {
+            _hold[p].s += std::polar(1.0, 2.0 * M_PI * dres);
+            _hold[p].w += 1.0;
+        }
+    }
     _adr_cyc[p] += _adr_blk_cmd[p] - dres;
     // adr_absolute: the arc's first block sets its fraction, the first record's psi less the
     // block's phase. The block's commanded increments run from that record to this one, so the
@@ -1462,6 +1498,27 @@ void CombinerChain::adr_block(int p, std::complex<double> a, double dcmd, double
     _adr_blk[p] = {0.0, 0.0};
     _adr_blk_n[p] = 0;
     _adr_blk_cmd[p] = _adr_blk_trim[p] = 0.0;
+}
+
+void CombinerChain::adr_hold(int p) {
+    Hold& h = _hold[p];
+    if (++h.n < HOLD_RECORDS)
+        return;
+    const double q = h.w > 0.0 ? std::abs(h.s) / h.w : 0.0;
+    const bool good = q >= (h.held == 1 ? (_adr_wipe_signs ? HOLD_LOCK_LOST : HOLD_STEP_LOST)
+                                        : (_adr_wipe_signs ? HOLD_LOCK_HELD : HOLD_STEP_HELD));
+    h.s = 0.0;
+    h.w = 0.0;
+    h.n = 0;
+    h.run = good ? std::max(h.run, 0) + 1 : std::min(h.run, 0) - 1;
+    if (std::abs(h.run) < HOLD_WINDOWS || h.held == (int)good)
+        return;
+    // The first verdict is on the arc as it began, and only names it.
+    if (h.held >= 0) {
+        h.ended = true;
+        _adr_ok[p] = 0;
+    }
+    h.held = good;
 }
 
 void CombinerChain::adr_correct(int p, double psi, double& dcmd) {
@@ -1603,6 +1660,10 @@ nlohmann::json CombinerChain::get_status() {
                          // remove the carrier loop's known transients.
                          {"trim_cycles", _st_trim[p]},
                          {"adr_arc", _st_adr_arc[p]},
+                         // adr_end_lost: whether the arc's phase carries the signal. Null until
+                         // judged, or without it.
+                         {"adr_held", _st_adr_held[p] < 0 ? nlohmann::json(nullptr)
+                                                          : nlohmann::json(_st_adr_held[p] == 1)},
                          // adr_absolute: adr_cycles is the received phase up to adr_abs_mod
                          // cycles, from an origin common to the chain's PRNs within the run
                          // that adr_origin_hop names (its first hop).

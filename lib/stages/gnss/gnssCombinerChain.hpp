@@ -211,6 +211,7 @@ private:
     bool _adr_full_cycle;      ///< ADR from the plain record product (pilots), not its square
     int _adr_sum_records;      ///< records summed before each ADR phase product
     bool _adr_wipe_signs;      ///< ADR from the plain product of sign-wiped records (data signals)
+    bool _adr_end_lost;        ///< end the arc when the prompt loses the signal
     /// Shared secondary overlay wiped ahead of the nav-bit wipe; empty if unused.
     std::vector<int8_t> _secondary;
     /// F-engine FFT length (samples per hop), used only to turn GnssChanMetadata::sample_seq, an
@@ -292,6 +293,8 @@ private:
     /// Fold one record into PRN @p p's ADR block (adr_sum_records > 1): @p a its prompt, @p dcmd
     /// and @p dtrim its commanded and trim increments.
     void adr_block(int p, std::complex<double> a, double dcmd, double dtrim);
+    /// adr_end_lost: count one record of the arc and, at a window's end, judge it.
+    void adr_hold(int p);
     std::vector<float> _st_head_frac; ///< boundary fraction f = <head energy>/<prompt energy>
     std::vector<float> _st_s4;        ///< amplitude scintillation index, thermal floor removed
     std::vector<float> _st_s4_raw;    ///< ... before the debias (diagnostic)
@@ -356,6 +359,20 @@ private:
     /// adr_wipe_signs: each PRN's carrier loop. GW_1202 fills every other record, so its rate
     /// products are of records two apart.
     std::vector<SignLoop> _loop;
+    /// adr_end_lost: whether a PRN's phase carries its signal, judged over windows of records.
+    struct Hold {
+        /// The window's sums. Their ratio |s| / w is the coherence of the ADR's own phase steps,
+        /// which says how near the next is to slipping. With adr_wipe_signs, whose wiped noise
+        /// steps little, it is instead the lock measure (SignLoop::lock) of the window.
+        std::complex<double> s;
+        double w = 0.0;
+        int n = 0;          ///< records in the window
+        int run = 0;        ///< windows in a row judged held (> 0) or lost (< 0)
+        int held = -1;      ///< 1 held, 0 lost, -1 not judged since the arc began
+        bool ended = false; ///< the verdict ended the arc: the next one keeps the loop
+    };
+    std::vector<Hold> _hold;
+    std::vector<int> _st_adr_held;                 ///< REST snapshot of Hold::held, at emit
     std::vector<float> _st_loop_lock, _st_loop_hz; ///< REST snapshots of the loop, at emit
     long long _origin_hop = -1; ///< first hop this process ingested: names the run, whose
                                 ///< carrier origin (LO phase, sample-0 alignment) is common

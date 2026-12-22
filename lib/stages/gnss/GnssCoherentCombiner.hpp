@@ -109,6 +109,11 @@
  *                           ambiguity per arc, since the loop's own sign is open. Allows
  *                           adr_sum_records over 1. The loop is for ~1 ms records: a sign may
  *                           change at every record and code-period boundary.
+ * @conf adr_end_lost        Bool (default false). End a PRN's arc when its prompt loses the signal
+ *                           for ~0.5 s, and again when the signal is back, so adr_arc changes
+ *                           wherever cycles may be lost. The ADR runs on in between, on an arc of
+ *                           its own, with adr_held false. The last ~0.5 s of an arc that ends so
+ *                           may be noise.
  * @conf reset_on_prn_change Bool (default true). When a slot's records carry a new PRN (a live
  *                           swap), its state restarts cold, as GnssGpuRecordAssemble's does.
  * @conf chain               String, set by each row of @c chains. The row's broker chain (e.g.

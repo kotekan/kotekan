@@ -282,6 +282,99 @@ BitResult run_bits(bool wipe, int period, double f, double sigma, double hz, int
     return r;
 }
 
+// adr_end_lost: a signal at @p snr (power over noise power, per record), a pilot or a data signal
+// with its sign free every 20 records, that is absent from record LOST_FROM to LOST_TO.
+constexpr int LOST_FROM = 5000, LOST_TO = 7000;
+struct LostResult {
+    int arcs = 0;             // arc ids seen
+    double held = 0.0;        // share of the emits outside the loss, and 1 s after it, held
+    double held_lost = 0.0;   // and inside it, from 1 s in
+    int slips_held = 0;       // steps of adr_cycles less the phase, within an arc with adr_held
+    double shift = 0.0;       // its change across the loss, if one arc spans it
+    bool judged_null = false; // adr_held is null in the first emit
+};
+
+LostResult run_lost(bool wipe, double snr, bool end_lost, int n, bool lose = true) {
+    kotekan::Config config;
+    config.update_config(json{{"log_level", "warn"},
+                              {"c",
+                               {{"n_elements", 1},
+                                {"n_prn", 1},
+                                {"fft_len", 64},
+                                {"integration_length", 20},
+                                {"adr_sum_records", 4},
+                                {"adr_full_cycle", !wipe},
+                                {"adr_wipe_signs", wipe},
+                                {"adr_end_lost", end_lost}}}});
+    static int runs = 0;
+    gnss::CombinerChain chain(config, "/c", "lost" + std::to_string(runs++));
+    const gnss::RestGet status = chain.rest_verbs().at(0).get;
+    const int stride = gnss::record_stride(1);
+    std::vector<float> rec(stride), out(stride);
+    std::mt19937 rng(23);
+    std::normal_distribution<double> g;
+    std::bernoulli_distribution flip(0.5);
+    const double sigma = std::sqrt(0.5 / snr), mod = wipe ? 0.5 : 1.0;
+    LostResult r;
+    double bit = 1.0, level = 0.0, before = 0.0;
+    int last_arc = -1, first_arc = -1, up = 0, up_held = 0, down = 0, down_held = 0;
+    bool first = true, was_held = false;
+    for (int k = 0; k < n; ++k) {
+        std::fill(rec.begin(), rec.end(), 0.0f);
+        if (wipe && k % 20 == 0 && flip(rng))
+            bit = -bit;
+        const bool gone = lose && k >= LOST_FROM && k < LOST_TO;
+        const cd a = (gone ? 0.0 : bit) * std::polar(1.0, 2.0 * M_PI * phase(k))
+                     + sigma * cd(g(rng), g(rng));
+        rec[gnss::REC_PRN] = 5.0f;
+        rec[gnss::REC_P_RE] = (float)a.real();
+        rec[gnss::REC_P_IM] = (float)a.imag();
+        rec[gnss::REC_P_ENERGY] = 1.0f;
+        rec[gnss::REC_NCHAN] = 1.0f;
+        rec[gnss::REC_CPHASE] = (float)DCMD;
+        const double utc = T0 + k * DT;
+        std::memcpy(&rec[gnss::RECORD_UTC_SLOT], &utc, sizeof(utc));
+        if (!chain.ingest(rec.data(), k))
+            continue;
+        chain.emit(out.data());
+        const json row = status({}).at(0);
+        const int ke = (int)std::lround((row.at("utc").get<double>() - T0) / DT);
+        const int arc = row.at("adr_arc").get<int>();
+        const bool held = row.at("adr_held").is_boolean() && row.at("adr_held").get<bool>();
+        if (first)
+            r.judged_null = row.at("adr_held").is_null();
+        first = false;
+        const double err = row.at("adr_cycles").get<double>() - (DCMD * ke - phase(ke));
+        if (arc != last_arc)
+            r.arcs++;
+        if (arc != last_arc || !was_held)
+            level = err;
+        else if (held && std::abs(err - level) > 0.8 * mod
+                 && (!lose || ke < LOST_FROM || ke > LOST_TO)) {
+            r.slips_held++;
+            level = err;
+        }
+        last_arc = arc;
+        was_held = held;
+        if (first_arc < 0 && ke > 2000)
+            first_arc = arc;
+        if (ke < LOST_FROM && arc == first_arc)
+            before = err;
+        if (ke > LOST_TO + 1000 && arc == first_arc)
+            r.shift = err - before;
+        if (ke > 1000 && (!lose || ke < LOST_FROM || ke > LOST_TO + 1000)) {
+            up++;
+            up_held += held;
+        } else if (lose && ke > LOST_FROM + 1000 && ke < LOST_TO) {
+            down++;
+            down_held += held;
+        }
+    }
+    r.held = (double)up_held / up;
+    r.held_lost = down > 0 ? (double)down_held / down : 0.0;
+    return r;
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_CASE(per_record_adr_follows_the_phase) {
@@ -474,5 +567,38 @@ BOOST_AUTO_TEST_CASE(wiped_signs_pull_in_a_large_residual) {
         const BitResult wiped = run_bits(true, 2, 0.3, 0.2, hz, 20000);
         BOOST_CHECK_EQUAL(wiped.slips, 0);
         BOOST_CHECK_SMALL(wiped.loop_hz - hz, 1.5);
+    }
+}
+
+// Two seconds without the signal: the ADR runs on over noise and comes back cycles away. Without
+// adr_end_lost nothing says so. With it the loss and the return each start an arc.
+BOOST_AUTO_TEST_CASE(a_lost_signal_ends_the_arc) {
+    for (bool wipe : {false, true}) {
+        const LostResult off = run_lost(wipe, 30.0, false, 12000);
+        const LostResult on = run_lost(wipe, 30.0, true, 12000);
+        BOOST_TEST_CONTEXT("wiped signs " << wipe << ", shift with one arc " << off.shift) {
+            BOOST_CHECK_EQUAL(off.arcs, 1);
+            BOOST_CHECK(off.judged_null);
+            BOOST_CHECK_EQUAL(off.held, 0.0);
+            BOOST_CHECK_GT(std::abs(off.shift), 0.4);
+            BOOST_CHECK_EQUAL(on.arcs, 3);
+            BOOST_CHECK(on.judged_null);
+            BOOST_CHECK_EQUAL(on.held, 1.0);
+            BOOST_CHECK_EQUAL(on.held_lost, 0.0);
+            BOOST_CHECK_EQUAL(on.slips_held, 0);
+        }
+    }
+}
+
+// A weak signal that holds its phase keeps its arc: ten minutes at 32 dB-Hz (a pilot) and 31
+// dB-Hz (a data signal).
+BOOST_AUTO_TEST_CASE(a_weak_signal_keeps_its_arc) {
+    for (bool wipe : {false, true}) {
+        const LostResult r = run_lost(wipe, wipe ? 1.26 : 1.58, true, 600000, false);
+        BOOST_TEST_CONTEXT("wiped signs " << wipe) {
+            BOOST_CHECK_EQUAL(r.arcs, 1);
+            BOOST_CHECK_EQUAL(r.held, 1.0);
+            BOOST_CHECK_LE(r.slips_held, wipe ? 0 : 4);
+        }
     }
 }
