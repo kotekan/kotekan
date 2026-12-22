@@ -142,11 +142,14 @@ private:
     /// fit over the whole window against capture UTC, so gaps keep their true span. A is
     /// squared to cancel +-1 nav-bit and overlay flips. Returns 0, which the broker's carrier
     /// loop reads as "skip", for a window under 16 records or a degenerate fit.
+    /// @param plain fit A itself, for records that keep their sign (a pilot, or data records
+    ///        with their signs wiped).
     /// @param sigma_phi_out (optional) weighted RMS of the fit residuals, radians on the true
     ///        carrier. Always written when non-null; NaN when no fit was made, never 0, which
     ///        would read as a perfect lock.
     double carrier_resid_hz(const std::vector<std::complex<double>>& a,
-                            const std::vector<double>& utc, double* sigma_phi_out = nullptr) const;
+                            const std::vector<double>& utc, double* sigma_phi_out = nullptr,
+                            bool plain = false) const;
 
     int _n_prn;
 
@@ -225,6 +228,9 @@ private:
     /// overlay can flip sign at that boundary, so the segmented wipes apply adjacent chips to
     /// head and tail. Equal to A when the tracker does not segment. Parallel to _navbuf.
     std::vector<std::vector<std::complex<double>>> _navhead;
+    /// adr_wipe_signs: per-PRN per-record prompt sum with its data signs wiped, zero where the ADR
+    /// took no phase from the record. Parallel to _navbuf.
+    std::vector<std::vector<std::complex<double>>> _navwiped;
     /// Publish the nav-bit wipe's per-bit decisions ("nav_obs") in get_status (config
     /// bit_export).
     bool _bit_export = false;

@@ -200,6 +200,8 @@ struct BitResult {
     int emits = 0;
     double lock = 0.0;
     double loop_hz = 0.0;
+    double rate_rms = 0.0;  // of carrier_hz_resid less the prompt's rate, Hz
+    double sigma_phi = 0.0; // median
 };
 
 BitResult run_bits(bool wipe, int period, double f, double sigma, double hz, int n) {
@@ -224,7 +226,7 @@ BitResult run_bits(bool wipe, int period, double f, double sigma, double hz, int
     const auto at = [&](double t) { return std::polar(1.0, 2.0 * M_PI * phase(t)); };
     BitResult r;
     double bit = 1.0;
-    std::vector<double> err;
+    std::vector<double> err, jitter;
     for (int k = 0; k < n; ++k) {
         std::fill(rec.begin(), rec.end(), 0.0f);
         cd a, head = 0.0;
@@ -257,6 +259,11 @@ BitResult run_bits(bool wipe, int period, double f, double sigma, double hz, int
         const int ke = (int)std::lround((row.at("utc").get<double>() - T0) / DT);
         const double truth = DCMD * ke - phase((ke + 0.5) * DT);
         err.push_back(row.at("adr_cycles").get<double>() - truth);
+        // The fit's window is the integration_length records up to this one.
+        const double t0 = (ke - 19) * DT, t1 = (ke + 1) * DT;
+        const double rate = (phase(t1) - phase(t0)) / (t1 - t0);
+        r.rate_rms += std::pow(row.at("carrier_hz_resid").get<double>() - rate, 2);
+        jitter.push_back(row.at("sigma_phi").get<double>());
         r.lock = row.at("adr_loop_lock").get<double>();
         r.loop_hz = row.at("adr_loop_hz").get<double>();
     }
@@ -269,6 +276,9 @@ BitResult run_bits(bool wipe, int period, double f, double sigma, double hz, int
         prev = m;
     }
     r.emits = (int)err.size();
+    r.rate_rms = std::sqrt(r.rate_rms / r.emits);
+    std::nth_element(jitter.begin(), jitter.begin() + jitter.size() / 2, jitter.end());
+    r.sigma_phi = jitter[jitter.size() / 2];
     return r;
 }
 
@@ -441,6 +451,21 @@ BOOST_AUTO_TEST_CASE(wiped_signs_hold_a_weak_signal) {
                                                                 << wiped.slips);
     BOOST_CHECK_GE(squared.slips, 50);
     BOOST_CHECK_EQUAL(wiped.slips, 0);
+}
+
+// The residual rate and the phase jitter of a locked signal are fitted to its wiped records: at
+// 34 dB-Hz the jitter is the records' own phase noise, 0.45 rad, less what the two-parameter fit of
+// 20 records and its |A|^2 weights take out.
+BOOST_AUTO_TEST_CASE(wiped_records_carry_the_rate_and_jitter) {
+    const double sigma = std::sqrt(0.5 / std::pow(10.0, 0.4));
+    const BitResult squared = run_bits(false, 20, 0.3, sigma, 0.5, 20000);
+    const BitResult wiped = run_bits(true, 20, 0.3, sigma, 0.5, 20000);
+    BOOST_TEST_MESSAGE("rate rms (Hz), jitter (rad): squared "
+                       << squared.rate_rms << ", " << squared.sigma_phi << "; wiped "
+                       << wiped.rate_rms << ", " << wiped.sigma_phi);
+    BOOST_CHECK_LT(wiped.rate_rms, 0.5 * squared.rate_rms);
+    BOOST_CHECK_LT(wiped.sigma_phi, sigma);
+    BOOST_CHECK_GT(wiped.sigma_phi, 0.75 * sigma);
 }
 
 // A carrier well outside the loop's own pull-in, as GW_1202's satellites off a poor orbit have.

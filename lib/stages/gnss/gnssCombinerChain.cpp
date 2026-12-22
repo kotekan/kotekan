@@ -46,6 +46,9 @@ static constexpr double LOOP_W_POW = 0.005;
 // between checks, how far the rate sum must stand out of its noise (sigma^2), and the smallest
 // move (nearer than that the loop pulls in alone).
 static constexpr double LOOP_LOCK_MIN = 0.2;
+// The lock measure from which the wiped records' signs are trusted over a whole window (the fit of
+// carrier_resid_hz).
+static constexpr double LOOP_LOCK_FIT = 0.5;
 static constexpr int LOOP_RATE_RECORDS = 128;
 static constexpr double LOOP_RATE_SIG2 = 25.0;
 static constexpr double LOOP_RATE_MIN_HZ = 3.0;
@@ -237,6 +240,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _navsky.assign(_n_prn, {});
     _navutc.assign(_n_prn, {});
     _navhead.assign(_n_prn, {});
+    _navwiped.assign(_n_prn, {});
     _bit_export = config.get_default<bool>(cfg_path, "bit_export", false);
     _bit_export_track = config.get_default<int>(cfg_path, "bit_export_track", 0);
     _reset_on_prn_change = config.get_default<bool>(cfg_path, "reset_on_prn_change", true);
@@ -433,6 +437,7 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                 _navsky[p].clear();
                 _navutc[p].clear();
                 _navhead[p].clear();
+                _navwiped[p].clear();
                 for (int el = 0; el < _n_elements; ++el) {
                     const size_t k = (size_t)p * _n_elements + el;
                     _acc_epow_el[k] = _acc_ear[k] = _acc_eai[k] = 0.0;
@@ -511,6 +516,7 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                                          energy > 0.0 ? ski / energy : 0.0);
         const double utc_p = *reinterpret_cast<const double*>(ref + RECORD_UTC_SLOT);
         const std::complex<double> A(ar, ai);
+        std::complex<double> wiped(0.0, 0.0); // adr_wipe_signs: the record without its data signs
         // Incoherent power for the |A|^2 and |A|^4 moments (amp_snr, s4), in the first
         // straddle-immune form available: |head|^2 + |tail|^2, immune to the overlay sign
         // (only a mild f^2+(1-f)^2 factor); else |A|^2. On an overlay signal plain |A|^2 nulls
@@ -570,6 +576,8 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     // The record the phase is read from.
                     const std::complex<double> v =
                         _adr_wipe_signs ? wipe_signs(p, head, G - head, dt_c) : A;
+                    if (_adr_wipe_signs)
+                        wiped = v;
                     if (_adr_sum_records > 1) {
                         adr_block(p, v, dcmd, dtrim);
                     } else if (blank) {
@@ -610,6 +618,8 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     _loop[p] = SignLoop();
                     const std::complex<double> v =
                         _adr_wipe_signs ? wipe_signs(p, head, G - head, 0.0) : A;
+                    if (_adr_wipe_signs)
+                        wiped = v;
                     _adr_cyc[p] = 0.0;
                     _adr_abs[p] = 0;
                     _adr_psi[p] = psi;
@@ -675,11 +685,13 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
             // Head segment; without one the whole record is the head, which reduces the
             // segmented wipe to the unsegmented one.
             _navhead[p].emplace_back(h_energy > 0.0 ? ahr : ar, h_energy > 0.0 ? ahi : ai);
+            _navwiped[p].push_back(wiped);
             if ((int)_navbuf[p].size() > _integration_length) {
                 _navbuf[p].erase(_navbuf[p].begin());
                 _navsky[p].erase(_navsky[p].begin());
                 _navutc[p].erase(_navutc[p].begin());
                 _navhead[p].erase(_navhead[p].begin());
+                _navwiped[p].erase(_navwiped[p].begin());
             }
         }
         if (_rec_export > 0 && energy > 0.0)
@@ -905,7 +917,9 @@ void CombinerChain::emit(float* out) {
             // than 16 records.
             double resid_hz = 0.0;
             if (_navbuf[p].size() >= 16) {
-                resid_hz = carrier_resid_hz(_navbuf[p], _navutc[p], &sigma_phi[p]);
+                const bool wiped = _adr_wipe_signs && _loop[p].lock() >= LOOP_LOCK_FIT;
+                resid_hz = carrier_resid_hz(wiped ? _navwiped[p] : _navbuf[p], _navutc[p],
+                                            &sigma_phi[p], wiped || _adr_full_cycle);
             } else if (car_n[p] > 0 && std::abs(car_S[p]) > 0.0) {
                 const double dphi = std::arg(car_S[p]) / 2.0; // squared product
                 resid_hz = dphi / (2.0 * M_PI * (car_dt[p] / car_n[p]));
@@ -1856,8 +1870,8 @@ double CombinerChain::navwipe_amplitude(const std::vector<std::complex<double>>&
 }
 
 double CombinerChain::carrier_resid_hz(const std::vector<std::complex<double>>& a,
-                                       const std::vector<double>& utc,
-                                       double* sigma_phi_out) const {
+                                       const std::vector<double>& utc, double* sigma_phi_out,
+                                       bool plain) const {
     const int n = (int)a.size();
     // *sigma_phi_out is always written: NaN when there is no fit, since 0.0 would read as a
     // perfect lock. The returned residual is then 0.0.
@@ -1875,8 +1889,15 @@ double CombinerChain::carrier_resid_hz(const std::vector<std::complex<double>>& 
     //   Stage 2: demodulate by the coarse frequency, then a |A|^2-weighted least-squares fit of
     //   the sequentially unwrapped phase against capture UTC (gaps contribute their true span).
     //   After demodulation the slope is ~0, so the steps stay well inside +-pi.
-    // A is squared to cancel +-1 nav-bit and overlay flips.
-    const double mult = 2.0; // squared phase advances at mult * the carrier
+    // A is squared to cancel +-1 nav-bit and overlay flips, unless it keeps its sign (plain).
+    const double mult = plain ? 1.0 : 2.0; // the fitted phase advances at mult * the carrier
+    const auto ph = [plain](const cd& x) { return plain ? x : x * x; };
+    // A plain window's nearly empty records (GuoWang's alternate ones, ~1% of the replica) are
+    // noise, and unwrapping through one can slip the fit by a turn; their weight is ~0 anyway.
+    double w_min = 0.0;
+    if (plain)
+        for (const cd& x : a)
+            w_min = std::max(w_min, 0.03 * std::norm(x));
     // Stage 1: coarse f from pairs L records apart. L = 4 trades variance against the
     // unambiguous range +-1/(2*L*dt*mult), +-62 Hz for squared 1 ms records.
     const int L = 4;
@@ -1887,8 +1908,8 @@ double CombinerChain::carrier_resid_hz(const std::vector<std::complex<double>>& 
         const double w = std::norm(a[r]) * std::norm(a[r - L]);
         if (!(w > 0.0))
             continue;
-        const cd vr = a[r] * a[r];
-        const cd vp = a[r - L] * a[r - L];
+        const cd vr = ph(a[r]);
+        const cd vp = ph(a[r - L]);
         pair_sum += w * vr * std::conj(vp);
         dt_sum += utc[r] - utc[r - L];
         ++n_pair;
@@ -1903,9 +1924,9 @@ double CombinerChain::carrier_resid_hz(const std::vector<std::complex<double>>& 
     const double t0 = utc[0];
     for (int r = 0; r < n; ++r) {
         const double w = std::norm(a[r]); // |A|^2
-        if (!(w > 0.0))
+        if (!(w > w_min))
             continue;
-        const cd v = (a[r] * a[r]) * std::polar(1.0, -2.0 * M_PI * f_coarse * mult * (utc[r] - t0));
+        const cd v = ph(a[r]) * std::polar(1.0, -2.0 * M_PI * f_coarse * mult * (utc[r] - t0));
         const double cur = std::arg(v); // (-pi, pi]
         if (have) {
             double d = cur - raw_prev;
@@ -1943,10 +1964,9 @@ double CombinerChain::carrier_resid_hz(const std::vector<std::complex<double>>& 
         bool have2 = false;
         for (int r = 0; r < n; ++r) {
             const double w = std::norm(a[r]);
-            if (!(w > 0.0))
+            if (!(w > w_min))
                 continue;
-            const cd v =
-                (a[r] * a[r]) * std::polar(1.0, -2.0 * M_PI * f_coarse * mult * (utc[r] - t0));
+            const cd v = ph(a[r]) * std::polar(1.0, -2.0 * M_PI * f_coarse * mult * (utc[r] - t0));
             const double cur = std::arg(v);
             if (have2) {
                 double d = cur - raw_prev2;
