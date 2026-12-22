@@ -100,6 +100,8 @@ add_library(
     # The fleet lane plan is made there too, and its frames are sent from both ends.
     gnss/GnssFleetLanePlan.cpp
     gnss/GnssFleetPlanSend.cpp
+    # The record stream's sender, for either end.
+    gnss/GnssRecStreamSend.cpp
     # The beam-cube archiver's writer runs on the archive host, with no FFTW either.
     gnss/GnssCubeWrite.cpp
     # The gnss interface document is served by every binary.
@@ -224,6 +226,7 @@ if(FFTW_FOUND)
                 gnss/GnssMirrorLanes.cpp
                 gnss/gnssEplAssemble.cpp
                 gnss/GnssGpuRecordAssemble.cpp
+                gnss/GnssRecStream.cpp
                 gnss/gnssRecordChain.cpp
                 gnss/GnssChordDequantize.cpp
                 gnss/GnssChanAlignMerge.cpp
