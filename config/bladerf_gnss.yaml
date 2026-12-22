@@ -2058,9 +2058,9 @@ l3oc_search:
 telem_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
-    # Nine chains send ~2250 frames/s: 1536 frames ride out the broker's pauses (256 dropped
-    # 1.3% of them at seven chains).
-    num_frames: 1536
+    # 17 chains send ~4250 frames/s: 8192 frames ride out a 1.9 s stall of either consumer
+    # (telem_gather, fleet_trim); a stall longer than that drops frames on every chain.
+    num_frames: 8192
     # The widest row's frame: gnss::telem_frame_bytes(4 records, 70 PRNs, 5 channels).
     frame_size: 86352
 telem_pack:
