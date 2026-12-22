@@ -678,6 +678,7 @@
   "rest": {
    "assembler": 2,
    "combiner": 1,
+   "fleet_coherent": 1,
    "fleet_trim": 1,
    "fleet_trim_batch": 1,
    "host_rows": 1,

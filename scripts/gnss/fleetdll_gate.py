@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Gate: does the C++ fleet discriminator agree with the Python one?
+"""Gate: do the C++ fleet folds agree with the Python ones?
 
-Builds a fixture of telemetry frames, hands the same bytes to both arms, and compares the
-discriminator they produce for every PRN:
+Builds fixtures of telemetry frames, hands the same bytes to both arms, and compares what they
+make of them. First the discriminator, for every PRN:
 
     Python:  gnss_broker.telem.TelemFrame -> TelemClient._store_frame -> combdll.fleet_dll_comb
     C++:     scripts/gnss/fleetdll  ->  gnss::FleetDll  (lib/stages/gnss/gnssFleetDll.hpp)
+
+and then the coherent estimate (the COH legs, on a fixture of their own):
+
+    Python:  TelemClient.coherent_source -> fleet.fleet_coherent
+    C++:     scripts/gnss/fleetdll --coherent  ->  gnss::FleetCoherentRing, gnss::fleet_coherent
 
 Neither arm is a model of the other: both are the shipped code. The Python side goes through
 the real client ring (so `windows(lag=1)` and the eviction policy are exercised, not
@@ -22,8 +27,14 @@ contract.
     ./fleetdll_gate.py                 # build, run both arms, compare
     ./fleetdll_gate.py --self-test     # also prove the comparison can fail (see below)
     ./fleetdll_gate.py --keep DIR      # leave the fixture and both answers behind
+    ./fleetdll_gate.py --legs coherent # only the coherent estimate's legs (or: fold)
 
-The gate must be able to fail. --self-test perturbs one channel's early tap in one record
+The reference is gnss-broker's Python. Run the gate from a gnss-broker checkout with KOTEKAN_SRC
+naming the kotekan tree under test; it prints the telem.py it imported and refuses another
+tree's.
+
+The gate must be able to fail. For the coherent legs --self-test changes the C++ arm's input
+alone, one thing at a time, and requires the leg that covers it to fail. For the others it perturbs one channel's early tap in one record
 (x1.01 + 1.0) and requires both arms to still agree with each other while differing from the
 clean answer, then moves one sender's REC_PHI0 and requires the lobe power to move.
 
@@ -39,20 +50,28 @@ The fixture is large enough for the shapes a bug hides in (row compaction, insta
 different channel counts, a PRN below min_instances), which do not appear at three PRNs.
 """
 import argparse
+import cmath
+import collections
+import contextlib
+import inspect
+import io
 import json
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
+from typing import NamedTuple, Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_HERE, "..", "..", "python", "scripts", "gnss"))
 
 import kotekan_src  # noqa: E402
-from gnss_broker import combdll, telem  # noqa: E402
+from gnss_broker import combdll, fleet, telem, transport  # noqa: E402
 
 
 # ---------------------------------------------------------------------------------------------
@@ -124,6 +143,37 @@ TARGETS = {
 SIGNAL_PRNS = [3, 4, 9, 27]
 
 
+def pack_header(
+    chain, inst, n_chan, n_prn, win, seq, present, chan_ids, shift=0, version=None
+):
+    """A TelemHeader. The sender's own stride, as a real sender builds it: the row carries this
+    instance's comb columns and no reserved ones. The senders here have different n_chan, so a
+    fold that strides by the format's ceiling reads most of them at the wrong offsets. `shift`
+    moves the first record by that many records and leaves the window index."""
+    return telem._HDR.pack(
+        telem._MAGIC,
+        telem._VERSION if version is None else version,
+        N_REC,
+        n_prn,
+        telem._ROW_FLOATS,
+        n_chan,
+        32,
+        HOPS_PER_RECORD,
+        FFT_LEN,
+        win,
+        seq,
+        (win * N_REC + shift) * HOPS_PER_RECORD * FFT_LEN,
+        0.0,
+        present,
+        n_chan,
+        telem._ROW_FLOATS + n_chan * telem._CHAN_FLOATS,
+        chain.encode(),
+        inst.encode(),
+        *chan_ids,
+        *[0] * (telem._MAX_CHAN - n_chan),
+    )
+
+
 def _R(x):
     """Triangular code correlation, chips. The fixture's only physics."""
     return max(0.0, 1.0 - abs(x))
@@ -170,33 +220,9 @@ def build_frame(
     amp_scale=1.0,
 ):
     """One wire frame, bytes. `prn_rows` is the row->PRN map (row compaction)."""
-    # The sender's own stride, as a real sender builds it: the row carries this instance's
-    # comb columns and no reserved ones. The senders here have different n_chan, so a fold
-    # that strides by the format's ceiling reads most of them at the wrong offsets.
     row_total = telem._ROW_FLOATS + n_chan * telem._CHAN_FLOATS
-    wstart0 = win * N_REC * HOPS_PER_RECORD * FFT_LEN
-    chan_ids = chan_ids_for(inst_idx, n_chan) + [0] * (telem._MAX_CHAN - n_chan)
-    hdr = telem._HDR.pack(
-        telem._MAGIC,
-        telem._VERSION,
-        N_REC,
-        N_PRN,
-        telem._ROW_FLOATS,
-        n_chan,
-        32,
-        HOPS_PER_RECORD,
-        FFT_LEN,
-        win,
-        seq,
-        wstart0,
-        0.0,
-        present,
-        n_chan,
-        row_total,
-        chain.encode(),
-        inst.encode(),
-        *chan_ids
-    )
+    chan_ids = chan_ids_for(inst_idx, n_chan)
+    hdr = pack_header(chain, inst, n_chan, N_PRN, win, seq, present, chan_ids)
 
     rows = [0.0] * (N_REC * N_PRN * row_total)
     for r in range(N_REC):
@@ -652,6 +678,1569 @@ def describe(py):
     return lines
 
 
+# ---------------------------------------------------------------------------------------------
+# The coherent estimate
+#
+#     Python:  TelemClient._parse_and_store -> coherent_source -> fleet.fleet_coherent
+#     C++:     fleetdll --coherent  ->  gnss::FleetCoherentRing, gnss::fleet_coherent
+#              (lib/stages/gnss/gnssFleetCoherent.hpp)
+#
+# The estimator decides discretely (which senders, which hops, which periodogram bin, present
+# or not) and its null floor is a seeded shuffle that consumes the generator in dict order, so
+# most ways of getting it wrong change nothing on a tidy stream. The fixture is therefore a list
+# of untidy ones, and coh_fixture_problems proves with the Python arm alone that each is there
+# and that each one matters to the answer.
+# ---------------------------------------------------------------------------------------------
+
+HOP_RATE_HZ = 195312.5
+COH_NOISE = 0.5  # rms of |noise| on one record's A, against the amplitudes in COH_SATS
+#: Windows are numbered as the fleet's are, so that a hop does not fit in 32 bits.
+COH_FIRST_WIN = 2632500
+COH_STEPS = 80  # more than the smallest ring the C++ accepts, so that one evicts
+#: One periodogram bin of _fit_record_rate, on a gap-free arc of up to 1024 records.
+COH_BIN_HZ = HOP_RATE_HZ / HOPS_PER_RECORD / 4096
+
+#: (sender, comb columns, windows ahead of the fleet).
+COH_SENDERS = [
+    ("cx19.0", 2, 0),
+    ("cx19.1", 1, 0),
+    ("cx27.0", 2, 0),
+    ("cx27.1", 1, 0),
+    ("cx42.0", 2, 0),
+    ("cx42.1", 1, -3),
+    ("cx43.0", 2, +1),
+    ("cx44.0", 1, 0),
+]
+COH_LAGGARD = "cx42.1"  # three windows late: every frame of it lands in a closed window
+COH_LEADER = "cx43.0"  # opens every window, so it alone holds the newest one
+COH_OTHER = "cx44.0"  # carries PRNs 30 and 31 only, and alone reaches the newest hop
+COH_IDLE = "cx47.0"  # sends frames with no record in them
+#: Senders whose replica energies are equal and the largest: the alignment reference is the
+#: first of them to have arrived.
+COH_TIED = ("cx27.0", "cx42.0")
+
+
+class CohSat(NamedTuple):
+    """One satellite of the coherent fixture."""
+
+    amp: float
+    ramp: float = 0.0  # carrier rate, in COH_BIN_HZ
+    sky: Optional[float] = None  # rms common phase per record, rad; None = uniform
+
+
+#: What each satellite is there for. The special cases are _MainStream's.
+COH_SATS = {
+    3: CohSat(0.8),  # one sender's first records carry no energy (INVERTED)
+    4: CohSat(1.0),  # strong, its common phase white in time
+    5: CohSat(0.0),  # noise
+    7: CohSat(0.9),  # the sender with its newest hop shares no window with the others
+    9: CohSat(2.0, ramp=40.2, sky=0.05),  # a carrier rate off the bins' centres
+    11: CohSat(1.0),  # two senders, fewer than min_inst
+    12: CohSat(0.8, ramp=12.3, sky=0.3),  # records off one lattice: no rate
+    16: CohSat(0.0),  # noise
+    18: CohSat(0.7),  # one sender's prompt is exactly zero, and one record's is on all
+    20: CohSat(0.9),  # two senders whose windows do not meet: one of them is shed
+    21: CohSat(0.8),  # one sender with fewer than min_rec hops: dropped
+    24: CohSat(1.0),  # noiseless and exact: no residual to form an SNR from
+    25: CohSat(1.0),  # the most energetic sender's prompt is exactly zero: no reference
+    27: CohSat(0.3, ramp=-25.3, sky=0.3),  # weak, with a negative rate
+    30: CohSat(1.0),  # COH_OTHER and three more
+    31: CohSat(1.0),  # COH_OTHER alone
+}
+#: A broker's PRN list that names none of COH_OTHER's.
+COH_WANT = frozenset((3, 4, 5, 9, 12, 16, 18, 20, 24, 27))
+
+
+class CohFrame(NamedTuple):
+    """A wire frame, with the header fields the fixture and the self-tests select on."""
+
+    buf: bytes
+    chain: str
+    inst: str
+    win: int
+
+
+def coh_frame(
+    chain, inst, n_chan, n_prn, win, seq, rows, present, shift=0, version=None
+):
+    """One wire frame whose rows carry a header prompt. `rows` is [(prn, [(P_re, P_im,
+    P_energy) per record slot])] in wire order. `shift` moves the frame's first record by that
+    many records without moving its window. A slot that `present` leaves out is all zeros, as
+    GnssTelemPack sends it."""
+    row_total = telem._ROW_FLOATS + n_chan * telem._CHAN_FLOATS
+    out = [0.0] * (N_REC * n_prn * row_total)
+    for r in range(N_REC):
+        if not present & (1 << r):
+            continue
+        for p, (prn, recs) in enumerate(rows):
+            base = (r * n_prn + p) * row_total
+            re_, im_, en = recs[r]
+            out[base + telem.REC_PRN] = float(prn)
+            out[base + telem.REC_P_RE] = re_
+            out[base + telem.REC_P_IM] = im_
+            out[base + telem.REC_P_ENERGY] = en
+            # Not the estimator's: it aligns the senders itself. An arm that applied it would
+            # turn every record of a sender by its own angle.
+            out[base + telem.REC_PHI0] = 0.4 * r + 0.1 * prn
+            if en > 0.0:
+                # The comb, for the FleetDll fold this estimate is compared with: the prompt
+                # shared equally among the columns, early and late at half of it.
+                for ch in range(n_chan):
+                    cb = base + telem._ROW_FLOATS + ch * telem._CHAN_FLOATS
+                    for tap, scale in (
+                        (telem.CHAN_RE, 1.0),
+                        (telem.CHAN_E_RE, 0.5),
+                        (telem.CHAN_L_RE, 0.5),
+                    ):
+                        out[cb + tap] = scale * re_ / n_chan
+                        out[cb + tap + 1] = scale * im_ / n_chan
+                        out[cb + tap + 2] = en / n_chan
+    hdr = pack_header(
+        chain,
+        inst,
+        n_chan,
+        n_prn,
+        win,
+        seq,
+        present,
+        [5960 + 8 * ch for ch in range(n_chan)],
+        shift=shift,
+        version=version,
+    )
+    return CohFrame(hdr + struct.pack("<%df" % len(out), *out), chain, inst, win)
+
+
+class CohStream(object):
+    """One chain's senders, and the signal they share."""
+
+    def __init__(self, chain, senders, n_prn=18, sats=COH_SATS):
+        self.chain = chain
+        self.senders = senders
+        self.n_prn = n_prn
+        self.sats = sats
+        self.rng = random.Random("fleetdll_gate %s" % chain)
+        self.seq = collections.Counter()
+        self._sky = {}
+
+    def sky(self, prn, k):
+        """The phase every sender sees on `prn` in the k-th record since the F-engine started."""
+        if (prn, k) not in self._sky:
+            s = self.sats[prn]
+            rng = random.Random("%s sky %d %d" % (self.chain, prn, k))
+            common = (
+                rng.uniform(-math.pi, math.pi)
+                if s.sky is None
+                else rng.gauss(0.0, s.sky)
+            )
+            k0 = COH_FIRST_WIN * N_REC
+            self._sky[(prn, k)] = common + 2.0 * math.pi * s.ramp * (k - k0) / 4096.0
+        return self._sky[(prn, k)]
+
+    def energy(self, inst, prn, k):
+        i = [s[0] for s in self.senders].index(inst)
+        return (96.0 if inst in COH_TIED else 48.0 + 4.0 * i) + k % 4
+
+    def value(self, inst, prn, k):
+        """(P_re, P_im, P_energy) of the k-th record: A = P / P_energy is the common phase,
+        turned by an angle of the sender's own, plus noise."""
+        i = [s[0] for s in self.senders].index(inst)
+        phi = self.sky(prn, k) + 1.3 * i + 0.7 * prn
+        s = COH_NOISE / math.sqrt(2.0)
+        en = self.energy(inst, prn, k)
+        a = self.sats[prn].amp
+        return (
+            en * (a * math.cos(phi) + self.rng.gauss(0.0, s)),
+            en * (a * math.sin(phi) + self.rng.gauss(0.0, s)),
+            en,
+        )
+
+    def carries(self, inst, prn, win):
+        return True
+
+    def frame(self, inst, win, present=0xF, shift=0, version=None, prns=None):
+        n_chan = {s[0]: s[1] for s in self.senders}.get(inst, 1)
+        if prns is None:
+            prns = [p for p in self.sats if self.carries(inst, p, win)]
+        self.rng.shuffle(prns)
+        k0 = win * N_REC + shift
+        rows = [(p, [self.value(inst, p, k0 + r) for r in range(N_REC)]) for p in prns]
+        self.seq[inst] += 1
+        return coh_frame(
+            self.chain,
+            inst,
+            n_chan,
+            self.n_prn,
+            win,
+            self.seq[inst],
+            rows,
+            present,
+            shift=shift,
+            version=version,
+        )
+
+
+class _MainStream(CohStream):
+    """The untidy chain. Its windows are counted back from the last one the fleet as a whole
+    reaches: `ago` 0. A selection at lag 1 is ago 0..31, the leader alone holding the window
+    after it, and ago 1..32 once the leader is excluded."""
+
+    INVERTED = (3, "cx27.0")  # slot 0 has no energy, slot 1 has a negative one
+    TWO_SENDERS = (11, ("cx19.0", "cx27.1"))
+    DARK = (18, "cx19.1")
+    BLANK = (18, 7, 1)  # (PRN, ago, slot) of a record that is zero on every sender
+    # (PRN, the sender with it in the older half of the windows, the one in the newer half)
+    SPLIT = (20, "cx19.0", "cx42.0")
+    SHORT = (21, "cx42.0", 5)  # (PRN, sender, windows)
+    EXACT = 24
+    DARK_REF = (25, "cx19.0")
+    LONE = (7, "cx42.0", 3)  # its last windows, which no other sender has the PRN in
+    REPEAT = ("cx27.0", 9)  # (sender, ago) of the frame starting two records early
+    TWICE = ("cx27.1", 4)  # (sender, ago) of the frame with two rows for PRN 4
+    RESENT = (6, 31, 32)  # ago: the first sender of the step sends its frame again
+
+    def __init__(self, chain, senders, n_prn, last):
+        super().__init__(chain, senders, n_prn)
+        self.last = last
+
+    def ago(self, win):
+        return self.last - win
+
+    def carries(self, inst, prn, win):
+        ago = self.ago(win)
+        if inst == COH_OTHER or prn in (30, 31):
+            return prn in (30, 31) and (
+                inst == COH_OTHER or (prn == 30 and inst[-1] == "0")
+            )
+        if prn == self.TWO_SENDERS[0]:
+            return inst in self.TWO_SENDERS[1]
+        if prn == self.SPLIT[0] and inst in self.SPLIT[1:]:
+            return (ago >= 16) == (inst == self.SPLIT[1])
+        if (prn, inst) == self.SHORT[:2]:
+            return ago < self.SHORT[2]
+        if prn == self.LONE[0]:
+            return (ago < self.LONE[2]) == (inst == self.LONE[1])
+        return True
+
+    def energy(self, inst, prn, k):
+        if prn == self.EXACT:
+            return 64.0
+        if (prn, inst) == self.DARK_REF:
+            return 512.0
+        return super().energy(inst, prn, k)
+
+    def value(self, inst, prn, k):
+        re_, im_, en = super().value(inst, prn, k)
+        ago, r = self.ago(k // N_REC), k % N_REC
+        if (prn, inst) == self.INVERTED and r < 2:
+            return re_, im_, (0.0, -1.0)[r]
+        if prn == 12 and r % 2 == (0 if ago < 16 else 1):
+            return 0.0, 0.0, 0.0
+        if (prn, inst) == self.SPLIT[:2] and ago in (16, 17) and r == 3:
+            # As many hops as the newer half has, whose newest two windows lack slot 3.
+            return 0.0, 0.0, 0.0
+        if (prn, inst) in (self.DARK, self.DARK_REF) or (prn, ago, r) == self.BLANK:
+            return 0.0, 0.0, en
+        if prn == self.EXACT:
+            # Integers over a power of two, and a quarter turn per sender: A and every sum of
+            # it are exact, so the senders agree to the last bit once they are aligned.
+            phi = self.sky(prn, k)
+            z = complex(round(48 * math.cos(phi)), round(48 * math.sin(phi)))
+            z *= (1, 1j, -1, -1j)[[s[0] for s in self.senders].index(inst) % 4]
+            return z.real, z.imag, en
+        return re_, im_, en
+
+
+def poke_prompt(frame, prn, slots, fn):
+    """`frame` with fn(P_re, P_im) for `prn`'s header prompt in the record slots `slots`."""
+    f = telem.TelemFrame(telem._HDR.unpack_from(frame.buf, 0), frame.buf, 0.0)
+    p = f._index()[prn]
+    buf = bytearray(frame.buf)
+    for r in slots:
+        off = (
+            telem._HDR_BYTES + (r * f.n_prn + p) * f.row_total * 4 + telem.REC_P_RE * 4
+        )
+        struct.pack_into("<2f", buf, off, *fn(*struct.unpack_from("<2f", buf, off)))
+    return frame._replace(buf=bytes(buf))
+
+
+def _twice(stream, inst, win, present):
+    """A frame with two rows for PRN 4: the first a decoy, the last the one that counts."""
+    prns = [p for p in stream.sats if p != 4 and stream.carries(inst, p, win)]
+    f = stream.frame(inst, win, present, prns=[4] + prns)
+    hdr = telem._HDR.unpack_from(f.buf, 0)
+    row = hdr[15] * 4
+    buf = bytearray(f.buf)
+    n = 1 + len(prns)
+    at = telem.TelemFrame(hdr, f.buf, 0.0)._index()[4]
+    for r in range(N_REC):
+        slot = telem._HDR_BYTES + r * hdr[3] * row
+        real = bytes(buf[slot + at * row : slot + (at + 1) * row])
+        # the real row moves to the end, and what was in the first row takes its place
+        first = bytes(buf[slot : slot + row])
+        buf[slot + n * row : slot + (n + 1) * row] = real
+        if at != 0:
+            buf[slot + at * row : slot + (at + 1) * row] = first
+        decoy = bytearray(real)
+        re_, im_ = struct.unpack_from("<2f", decoy, telem.REC_P_RE * 4)
+        struct.pack_into("<2f", decoy, telem.REC_P_RE * 4, -4.0 * im_, 4.0 * re_)
+        buf[slot : slot + row] = decoy
+    return f._replace(buf=bytes(buf))
+
+
+def coh_main_stream():
+    """(frames, extension): the untidy chains, in delivery order, and the frames that follow
+    them. The extension opens windows newer than any the main part's selections use and holds
+    nothing for those, so win_hi must make it invisible."""
+    last = COH_FIRST_WIN + COH_STEPS - 1
+    order = random.Random("fleetdll_gate delivery")
+    chains = [
+        _MainStream("gps_l5", COH_SENDERS, 18, last),
+        _MainStream("gal_e5a", [s for s in COH_SENDERS if s[0] != "cx27.1"], 17, last),
+    ]
+    # Two senders on every PRN, so nothing is solved; and a chain that only idles.
+    pair = CohStream("glo_l1of", COH_SENDERS[:2], 16)
+    idle = CohStream("bds_b2a", COH_SENDERS[:1], 2)
+
+    def one(st, inst, win):
+        ago = st.ago(win)
+        i = [s[0] for s in st.senders].index(inst)
+        # A record that did not run: slot 0 or 1 of one window in eleven. Not on the anchor
+        # (the leader arrives first) nor on the two senders of SPLIT, which overlap it equally.
+        present = 0xF
+        if (win + i) % 11 == 0 and inst not in (COH_LEADER,) + _MainStream.SPLIT[1:]:
+            present = 0xE if ago % 2 else 0xD
+        if ago in (0, 1) and inst != COH_OTHER:
+            present &= 0x7  # so that COH_OTHER alone has the newest hop
+        if st.chain == "gps_l5" and (inst, ago) == _MainStream.TWICE:
+            return _twice(st, inst, win, present)
+        return st.frame(
+            inst, win, present, shift=-2 if (inst, ago) == _MainStream.REPEAT else 0
+        )
+
+    frames, extension = [], []
+    for t in range(COH_FIRST_WIN, last + 6):
+        step = []
+        for st in chains:
+            fleet = [
+                one(st, inst, t + lead)
+                for inst, _n, lead in st.senders
+                if inst != COH_LEADER and (t <= last or lead == 0)
+            ]
+            order.shuffle(fleet)
+            # The leader's next window comes after this one is complete three times in four,
+            # and among its frames the fourth.
+            at = len(fleet) if t % 4 else order.randrange(1, len(fleet))
+            fleet.insert(at, one(st, COH_LEADER, t + 1))
+            if st.ago(t) in _MainStream.RESENT:
+                again = next(k for k, f in enumerate(fleet) if f.win == t)
+                fleet.append(fleet[again])
+                fleet[again] = poke_prompt(
+                    fleet[again],
+                    30 if fleet[again].inst == COH_OTHER else 4,
+                    range(N_REC),
+                    lambda re_, im_: (-3.0 * re_, -3.0 * im_),
+                )
+            if t % 5 == 0:
+                fleet.append(st.frame(COH_IDLE, t, 0, prns=[]))
+            step += fleet
+        step += [pair.frame("cx19.0", t), pair.frame("cx19.1", t + 1)]
+        step.append(idle.frame("cx19.0", t, 0, prns=[]))
+        (frames if t <= last else extension).extend(step)
+        if t == last:
+            for st in chains:
+                # Newer than every window held: neither may open one. An idle sender's frame,
+                # and one on another wire format.
+                frames.append(st.frame("cx19.0", t + 2, 0, prns=[]))
+                frames.append(st.frame("cx19.0", t + 6, version=telem._VERSION - 1))
+    return frames, extension
+
+
+#: The satellites of the streams that are about the window ring.
+COH_RING_SATS = {p: COH_SATS[p] for p in (4, 9, 16, 27)}
+
+
+def coh_epoch_stream(n_before):
+    """An F-engine re-base after `n_before` windows. First a run of five far-behind windows
+    that one forward window ends, then the re-base itself with a laggard three windows late.
+    The ring clears at the eighth window-opening far-behind frame in a row: windows while the
+    ring has room for them, and frames once it is full, as each is then evicted on arrival.
+    """
+    st = CohStream("gps_l5", COH_SENDERS[:6], 6, COH_RING_SATS)
+    frames = []
+    for t in range(COH_FIRST_WIN, COH_FIRST_WIN + n_before):
+        frames += [st.frame(s[0], t) for s in st.senders]
+    frames += [st.frame("cx19.0", 100 + i) for i in range(5)]
+    frames += [st.frame(s[0], COH_FIRST_WIN + n_before) for s in st.senders]
+    for t in range(5, 26):
+        frames += [st.frame(s[0], t + s[2]) for s in st.senders]
+    return frames
+
+
+class _GapStream(CohStream):
+    """A chain that stops for `gap` windows and comes back."""
+
+    GONE = 27  # not tracked after the gap
+    #: Back after the gap on one sender, and for fewer than min_rec hops. The senders that held
+    #: it before the gap are then more than their own span behind.
+    STALE_ANCHOR = (4, "cx19.0", 5)
+
+    def __init__(self, gap):
+        super().__init__("gps_l5", COH_SENDERS[:5], 6, COH_RING_SATS)
+        self.resumes = COH_FIRST_WIN + 20 + gap
+
+    def carries(self, inst, prn, win):
+        if win < self.resumes:
+            return (prn, inst) != self.STALE_ANCHOR[:2]
+        if prn == self.STALE_ANCHOR[0]:
+            return (
+                inst == self.STALE_ANCHOR[1]
+                and win < self.resumes + self.STALE_ANCHOR[2]
+            )
+        return prn != self.GONE
+
+
+def coh_gap_stream(gap):
+    st = _GapStream(gap)
+    wins = list(range(COH_FIRST_WIN, COH_FIRST_WIN + 20))
+    wins += range(st.resumes, st.resumes + 20)
+    return [st.frame(s[0], t) for t in wins for s in st.senders]
+
+
+class CohCase(NamedTuple):
+    """One request: get_coherent's parameters, at the broker's values unless a case says."""
+
+    n_win: int = 32
+    lag: int = 1
+    min_inst: int = 3
+    min_rec: int = 32
+    floor_margin: float = 3.0
+    seed: int = 1766371200
+    hop_rate: float = HOP_RATE_HZ
+    prns: Optional[frozenset] = None
+    exclude: tuple = ()
+    win_hi: Optional[int] = None
+    depth: int = 128
+
+
+#: A seed of zero, one like the broker's int(time), and one of two 32-bit words.
+COH_SEEDS = (0, 1766371200, 4294967301)
+
+
+def coh_client(frames, depth=None, exclude=()):
+    """The broker's client after `frames`. `exclude` is the interface watcher's fence on those
+    nodes, which drops their frames on arrival."""
+    if depth is None:
+        depth = inspect.signature(telem.shared_client).parameters["depth"].default
+    client = telem.TelemClient(host="127.0.0.1", port=0, depth=depth)
+    transport.set_iface_fence((n + ":0", None) for n in exclude)
+    try:
+        # Its log lines for the rejected frame and the re-base are the fixture's doing.
+        with contextlib.redirect_stderr(io.StringIO()):
+            for f in frames:
+                client._parse_and_store(f.buf, 0.0)
+    finally:
+        transport.set_iface_fence(())
+    return client
+
+
+def coh_estimate(got, fleet_now, case):
+    return fleet.fleet_coherent(
+        [],
+        case.min_inst,
+        case.min_rec,
+        prns=case.prns,
+        floor_margin=case.floor_margin,
+        seed=case.seed,
+        hop_rate_hz=case.hop_rate,
+        source=(got, fleet_now),
+    )
+
+
+def coh_source(client, chain, case):
+    """(the windows used, got, fleet_now). win_hi replaces the lag: the windows after it are the
+    ones skipped."""
+    held = client.windows(chain, lag=0)
+    lag = case.lag
+    if case.win_hi is not None:
+        lag = sum(w > case.win_hi for w in held)
+    got, now = client.coherent_source(chain, prns=case.prns, n_win=case.n_win, lag=lag)
+    return client.windows(chain, lag=lag)[-case.n_win :], got, now
+
+
+def python_coherent(client, case):
+    """{"coherent": {chain: reply}, "coherent_ring": {chain: ...}}: what `fleetdll --coherent`
+    prints, from the shipped Python."""
+    reply, ring = {}, {}
+    for chain in client.chains():
+        wins, got, now = coh_source(client, chain, case)
+        reply[chain] = {
+            "chain": chain,
+            "n_win": case.n_win,
+            "win_lo": wins[0] if wins else None,
+            "win_hi": wins[-1] if wins else None,
+            "fleet_now": now,
+            "insts": list(got),
+            "prns": coh_estimate(got, now, case),
+        }
+        if case.win_hi is None:
+            reply[chain]["lag"] = case.lag
+        ring[chain] = {
+            "windows": wins,
+            "fleet_now": now,
+            "insts": list(got),
+            "hops": {
+                u: {str(p): list(d) for p, d in per.items()} for u, per in got.items()
+            },
+            "prn_order": {u: list(per) for u, per in got.items()},
+        }
+    # Through JSON and back, as the C++ answer is: PRN keys as strings, pairs as lists.
+    return json.loads(json.dumps({"coherent": reply, "coherent_ring": ring}))
+
+
+class CppFailed(Exception):
+    """The C++ arm gave no answer."""
+
+
+def coh_command(exe, path, case):
+    cmd = [exe, path, "--coherent"]
+    for flag, v in (
+        ("--coh-n-win", case.n_win),
+        ("--lag", case.lag),
+        ("--min-inst", case.min_inst),
+        ("--min-rec", case.min_rec),
+        ("--floor-margin", case.floor_margin),
+        ("--seed", case.seed),
+        ("--hop-rate", case.hop_rate),
+        ("--coh-depth", case.depth),
+    ):
+        cmd += [flag, repr(v)]
+    if case.prns is not None:
+        cmd += ["--prns", ",".join(str(p) for p in sorted(case.prns))]
+    if case.exclude:
+        cmd += ["--exclude", ",".join(case.exclude)]
+    if case.win_hi is not None:
+        cmd += ["--win-hi", str(case.win_hi)]
+    return cmd
+
+
+def cpp_coherent(exe, path, case):
+    r = subprocess.run(coh_command(exe, path, case), capture_output=True, text=True)
+    if r.returncode != 0:
+        raise CppFailed("exit %d: %s" % (r.returncode, r.stderr.strip()[-500:]))
+    try:
+        return json.loads(r.stdout)
+    except ValueError as e:
+        raise CppFailed("not JSON: %s" % e)
+
+
+#: fleet_coherent's per-PRN fields and how each is compared.
+COH_FLOATS = (
+    "deep_snr",
+    "deep_amplitude",
+    "coh_frac",
+    "align",
+    "best_inst_snr",
+    "floor",
+)
+COH_EXACT = ("n_src", "n_rec", "present", "dropped")
+COH_RATES = ("rate_hz", "rate_sigma_hz")  # may be null, and also accept 1e-9 Hz
+COH_FIELDS = COH_FLOATS + COH_EXACT + COH_RATES + ("per_inst",)
+#: The reply's own fields, all exact. compute_ms is the C++ arm's alone.
+COH_REPLY = ("chain", "n_win", "lag", "win_lo", "win_hi", "fleet_now", "insts")
+
+
+def _same(a, b):
+    """Equal and of the same JSON type: 1, 1.0 and true are three answers."""
+    return a == b and type(a) is type(b)
+
+
+def _near(a, b, rel, floor=0.0):
+    return (
+        type(b) is float
+        and math.isfinite(b)
+        and abs(a - b) <= max(rel * max(abs(a), abs(b)), floor)
+    )
+
+
+def compare_coherent(py, cpp, rel=1e-9):
+    """[(field, message)] -- empty means the two replies agree. `field` is one of COH_REPLY,
+    COH_FIELDS, "prns" (a satellite in one arm only) or "keys"."""
+    bad = []
+    py, cpp = py["coherent"], cpp.get("coherent") or {}
+    for chain in sorted(set(py) | set(cpp)):
+        a, b = py.get(chain), cpp.get(chain)
+        if a is None:
+            # The Python client holds no ring for a chain that only idles. An empty answer
+            # says the same.
+            if b.get("prns") or b.get("insts"):
+                bad.append(
+                    ("chain", "%s: C++ answers, Python has no such chain" % chain)
+                )
+            continue
+        if b is None:
+            bad.append(("chain", "%s: no C++ answer" % chain))
+            continue
+        for k in COH_REPLY:
+            if k in a and not (k in b and _same(a[k], b[k])):
+                bad.append((k, "%s %s: py %r cpp %r" % (chain, k, a[k], b.get(k))))
+        pa, pb = a["prns"], b.get("prns") or {}
+        for prn in sorted(set(pa) ^ set(pb), key=int):
+            only = "Python" if prn in pa else "C++"
+            bad.append(("prns", "%s PRN %s: only in %s" % (chain, prn, only)))
+        for prn in sorted(set(pa) & set(pb), key=int):
+            x, y = pa[prn], pb[prn]
+            at = "%s PRN %s" % (chain, prn)
+            if set(x) != set(y):
+                bad.append(
+                    ("keys", "%s: keys differ: %s" % (at, sorted(set(x) ^ set(y))))
+                )
+                continue
+            for k in COH_EXACT:
+                if not _same(x[k], y[k]):
+                    bad.append((k, "%s %s: py %r cpp %r" % (at, k, x[k], y[k])))
+            for k in COH_FLOATS:
+                if not _near(x[k], y[k], rel):
+                    bad.append((k, "%s %s: py %r cpp %r" % (at, k, x[k], y[k])))
+            for k in COH_RATES:
+                if x[k] is None or y[k] is None:
+                    ok = x[k] is y[k]
+                else:
+                    ok = _near(x[k], y[k], rel, floor=rel)
+                if not ok:
+                    bad.append((k, "%s %s: py %r cpp %r" % (at, k, x[k], y[k])))
+            pi, ci = x["per_inst"], y["per_inst"]
+            if set(pi) != set(ci):
+                bad.append(
+                    (
+                        "per_inst",
+                        "%s per_inst: only in one arm: %s"
+                        % (at, sorted(set(pi) ^ set(ci))),
+                    )
+                )
+                continue
+            for u in sorted(pi):
+                if not _near(pi[u], ci[u], rel):
+                    bad.append(
+                        ("per_inst", "%s %s: py %r cpp %r" % (at, u, pi[u], ci[u]))
+                    )
+    return bad
+
+
+def compare_coh_ring(py, cpp):
+    """[(field, message)] -- empty means both arms selected the same records, in the same order."""
+    bad = []
+    py, cpp = py["coherent_ring"], cpp.get("coherent_ring") or {}
+    for chain in sorted(set(py) | set(cpp)):
+        a, b = py.get(chain), cpp.get(chain)
+        if a is None or b is None:
+            if a is None and not b.get("windows"):
+                continue  # a chain that only idles
+            bad.append(
+                ("chain", "%s: only in %s" % (chain, "C++" if a is None else "Python"))
+            )
+            continue
+        for k in ("windows", "fleet_now", "insts"):
+            if a[k] != b.get(k):
+                msg = "py %s cpp %s" % (a[k], b.get(k))
+                if k == "windows":
+                    msg = _list_diff(a[k], b.get(k))
+                bad.append((k, "%s %s: %s" % (chain, k, msg)))
+        for u, order in a["prn_order"].items():
+            got = (b.get("prn_order") or {}).get(u)
+            if order != got:
+                bad.append(
+                    ("prn_order", "%s %s: py %s cpp %s" % (chain, u, order, got))
+                )
+        ha, hb = a["hops"], b.get("hops") or {}
+        for u in sorted(set(ha) | set(hb)):
+            pa, pb = ha.get(u), hb.get(u)
+            if pa is None or pb is None:
+                only = "C++" if pa is None else "Python"
+                bad.append(("hops", "%s %s: only in %s" % (chain, u, only)))
+                continue
+            for prn in sorted(set(pa) | set(pb), key=int):
+                x, y = pa.get(prn), pb.get(prn)
+                if x != y:
+                    bad.append(
+                        ("hops", "%s %s PRN %s: %s" % (chain, u, prn, _list_diff(x, y)))
+                    )
+    return bad
+
+
+def _list_diff(x, y):
+    """Where two lists of windows or hops part."""
+    if x is None or y is None:
+        return "only in %s" % ("C++" if x is None else "Python")
+    lens = "py has %d, cpp %d" % (len(x), len(y))
+    if set(x) != set(y):
+        return "%s; only py %s, only cpp %s" % (
+            lens,
+            sorted(set(x) - set(y))[:4],
+            sorted(set(y) - set(x))[:4],
+        )
+    if len(x) != len(y):
+        return "%s, some of them twice" % lens
+    i = next(i for i in range(len(x)) if x[i] != y[i])
+    return "the same ones in another order from entry %d: py %d, cpp %d" % (
+        i,
+        x[i],
+        y[i],
+    )
+
+
+def coh_streams():
+    """{name: frames}. "ext" is "main" and the frames that come after it."""
+    main, extension = coh_main_stream()
+    return {
+        "main": main,
+        "ext": main + extension,
+        "epoch": coh_epoch_stream(30),
+        "epoch-full": coh_epoch_stream(70),
+        # A record lattice of over 1024 records, so a longer transform than the usual one; and
+        # one of 20000, a chain back from three and a half minutes of nothing to track.
+        "gap": coh_gap_stream(300),
+        "gap-long": coh_gap_stream(5000),
+    }
+
+
+def coh_cases():
+    """[(name, stream, CohCase, the Python arm's stream, its CohCase)]. The last two are the
+    first two except where the C++ is to answer from a ring that has moved on."""
+    base = CohCase()
+    last = COH_FIRST_WIN + COH_STEPS - 1
+    lead = COH_LEADER.split(".")[0]
+    out = []
+
+    def add(name, stream, case, py_stream=None, py_case=None):
+        out.append((name, stream, case, py_stream or stream, py_case or case))
+
+    for want in (None, COH_WANT):
+        for exclude in ((), (lead,)):
+            for seed in COH_SEEDS:
+                name = "%s/%s/seed %d" % (
+                    "all PRNs" if want is None else "%d PRNs" % len(want),
+                    "none fenced" if not exclude else lead + " fenced",
+                    seed,
+                )
+                add(name, "main", CohCase(prns=want, exclude=exclude, seed=seed))
+    # Every parameter, one at a time and away from its default.
+    add("lag 0", "main", base._replace(lag=0))
+    add("lag 3, 9 windows", "main", base._replace(lag=3, n_win=9, min_rec=8))
+    add("3 windows, 12 records", "main", base._replace(n_win=3, min_rec=4))
+    add("min-inst 2", "main", base._replace(min_inst=2))
+    add("min-rec 70", "main", base._replace(min_rec=70))
+    add("floor-margin 9", "main", base._replace(floor_margin=9.0))
+    add("hop-rate x1.1", "main", base._replace(hop_rate=1.1 * HOP_RATE_HZ))
+    # A node's name is matched whole: this one is a prefix of every sender's.
+    add("a prefix fenced", "main", base._replace(exclude=("cx4",)))
+    add("two nodes fenced", "main", base._replace(exclude=("cx19", lead)))
+    # win_hi: older than the lag would take, on a window only the leader holds, on a ring that
+    # has moved on since the Python arm read it, past the newest, and before the oldest.
+    add("win-hi 11 back", "main", base._replace(win_hi=last - 11))
+    add("win-hi, fenced", "main", base._replace(win_hi=last - 4, exclude=(lead,)))
+    add("win-hi, later ring", "ext", base._replace(win_hi=last), "main", base)
+    add("win-hi past the end", "main", base._replace(win_hi=last + 9))
+    add("win-hi before all", "main", base._replace(win_hi=COH_FIRST_WIN - 1))
+    # The ring: the whole of it after eviction, gaps, and both ways through a re-base.
+    add("evicting ring", "main", base._replace(n_win=64, depth=65))
+    add("gap of 300 windows", "gap", base)
+    add("gap of 5000 windows", "gap-long", base)
+    add("re-base", "epoch", base._replace(n_win=base.depth, lag=0))
+    add("re-base, full ring", "epoch-full", base._replace(n_win=65, lag=0, depth=65))
+    return out
+
+
+class CohPython(object):
+    """The Python arm over the fixture, each client built once."""
+
+    def __init__(self, streams):
+        self.streams = streams
+        self._clients = {}
+
+    def client(self, stream, case):
+        # The broker's ring is deeper than the gather's. The two are given one depth where a
+        # case is about running out of it.
+        depth = case.depth if case.depth != CohCase().depth else None
+        key = (stream, depth, case.exclude)
+        if key not in self._clients:
+            self._clients[key] = coh_client(self.streams[stream], depth, case.exclude)
+        return self._clients[key]
+
+    def answer(self, stream, case):
+        return python_coherent(self.client(stream, case), case)
+
+    def source(self, stream, chain, case):
+        return coh_source(self.client(stream, case), chain, case)
+
+
+def _moved(a, b, key):
+    """Does one PRN's number differ by more than the gate forgives?"""
+    return abs(a[key] - b[key]) > 1e-6 * max(abs(a[key]), abs(b[key]))
+
+
+def _reordered(d, *swap):
+    """`d` with two of its keys in each other's place."""
+    a, b = swap
+    keys = [{a: b, b: a}.get(k, k) for k in d]
+    return {k: d[k] for k in keys}
+
+
+def coh_fixture_problems(arm):
+    """(problems, facts). Every property the coherent legs rely on, shown with the Python arm
+    alone: that the case is in the stream, and that getting it wrong would move the answer.
+    """
+    problems, facts = [], []
+    S = _MainStream
+
+    def need(ok, what):
+        if not ok:
+            problems.append("coherent: " + what)
+
+    base = CohCase()
+    fenced = base._replace(exclude=(COH_LEADER.split(".")[0],))
+    main = arm.streams["main"]
+    for chain in ("gps_l5", "gal_e5a"):
+        wins, got, now = arm.source("main", chain, base)
+        ans = coh_estimate(got, now, base)
+        need(len(wins) == base.n_win, "%s: %d windows selected" % (chain, len(wins)))
+        need(list(got) != sorted(got), "%s: senders arrive in tag order" % chain)
+
+        # The late sender: its frames land three windows behind, and the answer uses them.
+        newest, behind = 0, collections.defaultdict(int)
+        in_time = []
+        for f in (f for f in main if f.chain == chain):
+            present = telem._HDR.unpack_from(f.buf, 0)[13]
+            if present and telem._HDR.unpack_from(f.buf, 0)[1] == telem._VERSION:
+                behind[f.inst] = max(behind[f.inst], newest - f.win)
+                newest = max(newest, f.win)
+                if f.win >= newest:
+                    in_time.append(f)
+        need(behind[COH_LAGGARD] >= 3, "%s: %s is not late" % (chain, COH_LAGGARD))
+        prompt = coh_client(in_time)
+        a2 = coh_estimate(*coh_source(prompt, chain, base)[1:], base)
+        need(
+            COH_LAGGARD in ans[4]["per_inst"] and COH_LAGGARD not in a2[4]["per_inst"],
+            "%s: dropping the late frames does not lose %s" % (chain, COH_LAGGARD),
+        )
+        n_late = (ans[4]["n_src"], a2[4]["n_src"])
+
+        # The order inversion: PRNs keyed by first record with energy, not by number.
+        prn, inst = S.INVERTED
+        need(
+            next(iter(got[inst])) != prn and min(got[inst]) == prn,
+            "%s: PRN %d is not created after a higher one on %s" % (chain, prn, inst),
+        )
+        a2 = coh_estimate(
+            {u: dict(sorted(p.items())) for u, p in got.items()}, now, base
+        )
+        need(
+            _moved(ans[4], a2[4], "floor"),
+            "%s: the PRN order is not in the floor" % chain,
+        )
+
+        # The repeated hop: overwritten where it first stood.
+        u, ago = S.REPEAT
+        w = COH_FIRST_WIN + COH_STEPS - 1 - ago
+        sets = arm.client("main", base)
+        hops = [
+            [f.hop(r) for r in range(f.n_rec) if f.has_record(r)]
+            for f in (sets.frame_set(chain, x)[u] for x in (w - 1, w))
+        ]
+        rep = sorted(set(hops[0]) & set(hops[1]))
+        need(rep, "%s: no hop of %s repeats" % (chain, u))
+        if rep:
+            first = sets.frame_set(chain, w - 1)[u].row(hops[0].index(rep[0]), 4)
+            e = first[telem.REC_P_ENERGY]
+            need(
+                got[u][4][rep[0]][0]
+                != complex(first[telem.REC_P_RE] / e, first[telem.REC_P_IM] / e),
+                "%s: the repeated hop repeats its value" % chain,
+            )
+            g2 = {i: {p: dict(d) for p, d in per.items()} for i, per in got.items()}
+            for d in g2[u].values():
+                for h in rep:
+                    if h in d:
+                        d[h] = d.pop(h)
+            a2 = coh_estimate(g2, now, base)
+            need(
+                _moved(ans[4], a2[4], "floor"),
+                "%s: the repeated hop's place is not in the floor" % chain,
+            )
+
+        # The frame sent twice: the later one counts, in the earlier one's place. It is in the
+        # oldest window selected, whose order of arrival is the senders' order.
+        sent = [f for f in main if (f.chain, f.win) == (chain, wins[0])]
+        twice = [
+            k for k, n in collections.Counter(f.inst for f in sent).items() if n == 2
+        ]
+        need(len(twice) == 1, "%s: %s send window %d twice" % (chain, twice, wins[0]))
+        if twice:
+            f = [f for f in sent if f.inst == twice[0]][-1]
+            f = telem.TelemFrame(telem._HDR.unpack_from(f.buf, 0), f.buf, 0.0)
+            p = next(iter(got[twice[0]]))
+            r = next(r for r in range(N_REC) if f.hop(r) in got[twice[0]][p])
+            row = f.row(r, p)
+            e = row[telem.REC_P_ENERGY]
+            need(
+                got[twice[0]][p][f.hop(r)][0]
+                == complex(row[telem.REC_P_RE] / e, row[telem.REC_P_IM] / e),
+                "%s: %s's second frame does not count" % (chain, twice[0]),
+            )
+            g2 = {u: d for u, d in got.items() if u != twice[0]}
+            a2 = coh_estimate(dict(g2, **{twice[0]: got[twice[0]]}), now, base)
+            need(
+                list(got)[-1] != twice[0] and _moved(ans[4], a2[4], "floor"),
+                "%s: the place of a frame sent twice is not in the floor" % chain,
+            )
+
+        # Shedding: a sender under min_rec, and one of two that tie, by order of arrival.
+        shared = dict(ans[S.SHORT[0]]["dropped"])
+        need(
+            0 < shared.get(S.SHORT[1], 0) < base.min_rec,
+            "%s: PRN %d drops %s" % (chain, S.SHORT[0], shared),
+        )
+        shed = ans[S.SPLIT[0]]["dropped"]
+        need(
+            len(shed) == 1 and shed[0][0] in S.SPLIT[1:] and shed[0][1] >= base.min_rec,
+            "%s: PRN %d sheds %s" % (chain, S.SPLIT[0], shed),
+        )
+        a2 = coh_estimate(_reordered(got, *S.SPLIT[1:]), now, base)
+        need(
+            a2[S.SPLIT[0]]["dropped"]
+            == [(u, shed[0][1]) for u in S.SPLIT[1:] if u != shed[0][0]],
+            "%s: PRN %d sheds %s in either order of arrival: no tie"
+            % (chain, S.SPLIT[0], shed),
+        )
+        lone = ans[S.LONE[0]]["dropped"]
+        need(lone == [(S.LONE[1], 0)], "%s: PRN %d drops %s" % (chain, S.LONE[0], lone))
+
+        # The alignment reference: the first to arrive of two equally energetic senders.
+        esum = {u: sum(e for _a, e in got[u][9].values()) for u in got if 9 in got[u]}
+        a2 = coh_estimate(_reordered(got, *COH_TIED), now, base)
+        need(
+            max(esum, key=esum.get) in COH_TIED and _moved(ans[9], a2[9], "align"),
+            "%s: the energy tie does not decide PRN 9's reference" % chain,
+        )
+
+        # The rate: near PRN 9's, off the bins' centres and off the tie between two; negative
+        # with its halves apart; and refused off one lattice.
+        off = ans[9]["rate_hz"] / COH_BIN_HZ
+        need(
+            abs(off - COH_SATS[9].ramp) < 1.0 and 0.15 < abs(off - round(off)) < 0.45,
+            "%s: PRN 9's rate is %.3f bins" % (chain, off),
+        )
+        need(
+            ans[27]["rate_hz"] < 0.0 < ans[27]["rate_sigma_hz"],
+            "%s: PRN 27's rate is %r +- %r"
+            % (chain, ans[27]["rate_hz"], ans[27]["rate_sigma_hz"]),
+        )
+        need(ans[12]["rate_hz"] is None, "%s: PRN 12 has a rate" % chain)
+
+        # Zeros and exact numbers.
+        need(
+            S.DARK[1] in got
+            and S.DARK[0] in got[S.DARK[1]]
+            and S.DARK[1] not in ans[S.DARK[0]]["per_inst"]
+            and S.DARK[1] not in dict(ans[S.DARK[0]]["dropped"]),
+            "%s: the dark sender is not silently left out" % chain,
+        )
+        hop = (COH_FIRST_WIN + COH_STEPS - 1 - S.BLANK[1]) * N_REC + S.BLANK[2]
+        hop *= HOPS_PER_RECORD
+        blank = [
+            d[S.BLANK[0]].get(hop, (1,))[0] for d in got.values() if S.BLANK[0] in d
+        ]
+        need(sum(a == 0 for a in blank) >= 5, "%s: no blank record" % chain)
+        need(
+            sum(S.DARK_REF[0] in d for d in got.values()) >= 5
+            and S.DARK_REF[0] not in ans,
+            "%s: PRN %d is solved against a dark reference" % (chain, S.DARK_REF[0]),
+        )
+        need(
+            ans[S.EXACT]["deep_snr"] == 0.0 and ans[S.EXACT]["align"] > 0.999,
+            "%s: PRN %d has a residual: %r" % (chain, S.EXACT, ans[S.EXACT]),
+        )
+        n11 = sum(S.TWO_SENDERS[0] in d for d in got.values())
+        need(
+            0 < n11 < base.min_inst and S.TWO_SENDERS[0] not in ans,
+            "%s: PRN %d is on %d senders" % (chain, S.TWO_SENDERS[0], n11),
+        )
+
+        # Frames that are not to count: idle ones, and one on another wire format. Either
+        # would open the newest window and move the selection by one.
+        top = arm.client("main", base).windows(chain, lag=0)[-1]
+        idle = [f.win for f in main if f.chain == chain and f.win > top]
+        need(len(idle) == 2, "%s: %d frames newer than the ring" % (chain, len(idle)))
+        need(
+            arm.client("main", base).bad == 2, "a frame on another wire format was kept"
+        )
+        need(COH_IDLE not in got, "%s: the idle sender is an instance" % chain)
+
+        # The fenced leader: it holds the newest window alone.
+        wf, _g, _n = arm.source("main", chain, fenced)
+        need(wf[-1] == wins[-1] - 1, "%s: fencing the leader moves no window" % chain)
+
+        # A sender with no wanted PRN: an instance all the same, and the fleet's newest hop.
+        _w, g2, n2 = arm.source("main", chain, base._replace(prns=COH_WANT))
+        others = max(
+            max(d) for per in got.values() for p, d in per.items() if p not in (30, 31)
+        )
+        need(
+            g2.get(COH_OTHER) == {} and n2 == now > others,
+            "%s: %s does not carry the newest hop alone" % (chain, COH_OTHER),
+        )
+        yes = sorted(p for p, v in ans.items() if v["present"])
+        facts.append(
+            "  %-8s %d PRNs, present %s, floor %.3g; n_src %d (%d without late frames); PRN 9 "
+            "%+.4f Hz = bin %+.2f, PRN 27 %+.4f +- %.2g Hz; shed %s"
+            % (
+                chain,
+                len(ans),
+                yes,
+                ans[4]["floor"],
+                n_late[0],
+                n_late[1],
+                ans[9]["rate_hz"],
+                off,
+                ans[27]["rate_hz"],
+                ans[27]["rate_sigma_hz"],
+                ", ".join("%s with %d" % d for d in shed + ans[S.SHORT[0]]["dropped"]),
+            )
+        )
+
+    # The frame with two rows for one PRN.
+    f = next(
+        f
+        for f in main
+        if f.chain == "gps_l5"
+        and f.inst == S.TWICE[0]
+        and f.win == COH_FIRST_WIN + COH_STEPS - 1 - S.TWICE[1]
+    )
+    f = telem.TelemFrame(telem._HDR.unpack_from(f.buf, 0), f.buf, 0.0)
+    r0 = next(r for r in range(N_REC) if f.has_record(r))
+    at = telem._HDR_BYTES + r0 * f.n_prn * f.row_total * 4
+    rows = [
+        struct.unpack_from("<f", f._buf, at + p * f.row_total * 4)[0]
+        for p in range(f.n_prn)
+    ]
+    need(
+        rows.count(4.0) == 2 and f._index()[4] == len(rows) - 1 - rows[::-1].index(4.0),
+        "no frame has two rows for PRN 4",
+    )
+
+    # The ring: evicting, cleared by a re-base in both ways, and across a gap.
+    ring = arm.client("main", base._replace(depth=65)).windows("gps_l5", lag=0)
+    need(len(ring) == 65 and ring[0] > COH_FIRST_WIN, "nothing is evicted at depth 65")
+    first = {}
+    for name, depth in (("epoch", 128), ("epoch-full", 65)):
+        c = arm.client(name, base._replace(depth=depth))
+        w = c.windows("gps_l5", lag=0)
+        need(c.epoch_resets == 1, "%s: %d epoch resets" % (name, c.epoch_resets))
+        need(w[-1] == 25, "%s: the ring ends at window %d" % (name, w[-1]))
+        first[name] = w[0]
+    # Cleared by window 9's first frame, the eighth to open a window, after which the laggard
+    # opens 6; and in a full ring by the eighth frame, window 6's, after which it opens 3.
+    need(
+        first == {"epoch": 6, "epoch-full": 3}, "the re-based rings start at %s" % first
+    )
+    G = _GapStream
+    for name in ("gap", "gap-long"):
+        wins, got, now = arm.source(name, "gps_l5", base)
+        ans = coh_estimate(got, now, base)
+        n_rec = [len(d[G.GONE]) for d in got.values() if G.GONE in d]
+        need(
+            G.GONE not in ans
+            and len(n_rec) >= base.min_inst
+            and min(n_rec) >= base.min_rec,
+            "%s: PRN %d is not left out for its age alone" % (name, G.GONE),
+        )
+        prn, u, _n = G.STALE_ANCHOR
+        kept = [len(d[prn]) for i, d in got.items() if prn in d and i != u]
+        need(
+            prn not in ans
+            and len(got[u][prn]) < base.min_rec
+            and len(kept) >= base.min_inst
+            and min(kept) >= base.min_rec,
+            "%s: PRN %d is not declined for its stale anchor" % (name, prn),
+        )
+        need(
+            9 in ans
+            and ans[9]["rate_hz"] is not None
+            and (wins[-1] - wins[0]) * N_REC > 1024,
+            "%s: PRN 9 has no rate across the gap" % name,
+        )
+
+    # Every case: the threshold is not close, the answer does not hang on the last bits, and
+    # the parameters it sets change it.
+    n_yes = n_no = 0
+    seen = {}
+    for name, _s, _c, stream, case in coh_cases():
+        ref = arm.answer(stream, case)
+        for chain, rep in ref["coherent"].items():
+            for prn, v in rep["prns"].items():
+                t = case.floor_margin * v["floor"]
+                need(
+                    abs(v["deep_snr"] - t) > 1e-6 * t,
+                    "%s: %s PRN %s is on the threshold" % (name, chain, prn),
+                )
+                n_yes += v["present"]
+                n_no += not v["present"]
+        shaken = _shaken(arm, stream, case)
+        bad = compare_coherent(ref, shaken, rel=1e-6)
+        need(not bad, "%s: 1e-11 on the prompts moves %s" % (name, bad[:2]))
+        key = json.dumps([stream, ref["coherent"]], sort_keys=True)
+        # These two are to give the first case's answer.
+        if name not in ("a prefix fenced", "win-hi, later ring"):
+            need(key not in seen, "%s and %s have one answer" % (name, seen.get(key)))
+            seen[key] = name
+    need(
+        arm.answer("ext", base)["coherent"] != arm.answer("main", base)["coherent"],
+        "the later frames change nothing even without win_hi",
+    )
+    need(n_yes > 50 and n_no > 50, "present is %d true, %d false" % (n_yes, n_no))
+    facts.append(
+        "  %d cases: %d rows present, %d not, none within 1e-6 of the threshold, and none "
+        "moved by 1e-11 on the prompts" % (len(coh_cases()), n_yes, n_no)
+    )
+    return problems, facts
+
+
+def _shaken(arm, stream, case):
+    """The Python answer with every prompt multiplied by 1 + O(1e-11): what it may move by if
+    the C++ is to agree at 1e-9 with its sums in another order."""
+    rng = random.Random(7)
+    out = arm.answer(stream, case)
+    for chain, rep in out["coherent"].items():
+        _w, got, now = arm.source(stream, chain, case)
+        for per in got.values():
+            for prn, d in per.items():
+                if prn == _MainStream.EXACT:
+                    continue  # exact on purpose: any error is all of its residual
+                for h, (a, e) in d.items():
+                    z = complex(1.0 + rng.gauss(0.0, 1e-11), rng.gauss(0.0, 1e-11))
+                    d[h] = (a * z, e)
+        rep["prns"] = json.loads(json.dumps(coh_estimate(got, now, case)))
+    return out
+
+
+def _coh_verdicts(ref, cpp):
+    """{leg: [(field, message)]} for one case's two answers."""
+    diffs = compare_coherent(ref, cpp)
+    return {
+        "COH-RING": compare_coh_ring(ref, cpp),
+        "COHERENT": [d for d in diffs if d[0] != "floor"],
+        "COH-NULL": [d for d in diffs if d[0] == "floor"],
+    }
+
+
+def _headroom(py, cpp):
+    """The largest relative difference in any float both arms give."""
+    worst = 0.0
+    for chain, rep in py["coherent"].items():
+        for prn, x in rep["prns"].items():
+            y = cpp["coherent"][chain]["prns"][prn]
+            pairs = [(x[k], y[k]) for k in COH_FLOATS + COH_RATES]
+            pairs += [(v, y["per_inst"][u]) for u, v in x["per_inst"].items()]
+            for a, b in pairs:
+                if a and b:
+                    worst = max(worst, abs(a - b) / max(abs(a), abs(b)))
+    return worst
+
+
+def _drop_lag(ref):
+    """win_hi overrides the lag, so what a reply says of the lag is open."""
+    for rep in ref["coherent"].values():
+        rep.pop("lag", None)
+
+
+def run_coherent(args, tmp):
+    """The coherent legs: 0 on a pass, 1 on a FAIL, 3 on a FIXTURE PROBLEM. A failing case does
+    not stop the ones after it: which of them fail says where the arms part."""
+    streams = coh_streams()
+    arm = CohPython(streams)
+    problems, facts = coh_fixture_problems(arm)
+    print(
+        "\ncoherent fixture: %s"
+        % ", ".join("%s %d frames" % (n, len(f)) for n, f in streams.items())
+    )
+    for line in facts:
+        print(line)
+    if problems:
+        for p in problems:
+            print("FIXTURE PROBLEM: %s" % p)
+        return 3
+    paths = {}
+    for name, frames in streams.items():
+        paths[name] = os.path.join(tmp, "coh_%s.bin" % name)
+        write_stream(paths[name], [(f.buf, f.chain) for f in frames])
+
+    legs = {"COH-RING": [], "COHERENT": [], "COH-NULL": []}  # leg -> failing cases
+    n_rows = n_hops = 0
+    worst = 0.0
+    floors = {}
+    cases = coh_cases()
+    for name, stream, case, py_stream, py_case in cases:
+        ref = arm.answer(py_stream, py_case)
+        if case.win_hi is not None:
+            _drop_lag(ref)
+        try:
+            cpp = cpp_coherent(args.exe, paths[stream], case)
+        except CppFailed as e:
+            cpp, verdict = None, {leg: [("abort", str(e))] for leg in legs}
+        else:
+            verdict = _coh_verdicts(ref, cpp)
+            if stream == "main" and case == CohCase(seed=case.seed):
+                floors[case.seed] = {
+                    c: next(
+                        (v.get("floor") for v in rep.get("prns", {}).values()), None
+                    )
+                    for c, rep in (cpp.get("coherent") or {}).items()
+                }
+        if not any(verdict.values()):
+            worst = max(worst, _headroom(ref, cpp))
+        for leg, bad in verdict.items():
+            if bad:
+                legs[leg].append(
+                    (name, bad, coh_command(args.exe, paths[stream], case))
+                )
+        if args.keep or any(verdict.values()):
+            for who, ans in (("python", ref), ("cpp", cpp)):
+                tag = re.sub(r"[^A-Za-z0-9]+", "-", name)
+                with open(os.path.join(tmp, "coh_%s.%s.json" % (tag, who)), "w") as fh:
+                    json.dump(ans, fh, indent=1)
+        n_rows += sum(len(r["prns"]) for r in ref["coherent"].values())
+        n_hops += sum(
+            len(h)
+            for r in ref["coherent_ring"].values()
+            for per in r["hops"].values()
+            for h in per.values()
+        )
+
+    # The null is seeded: another seed gives another floor.
+    for chain in ("gps_l5", "gal_e5a"):
+        got = [f.get(chain) for f in floors.values()]
+        if len(set(got)) != len(COH_SEEDS):
+            legs["COH-NULL"].append(
+                (
+                    "seeds",
+                    [
+                        (
+                            "floor",
+                            "%s: the C++ floors at %d seeds are %s"
+                            % (chain, len(COH_SEEDS), got),
+                        )
+                    ],
+                    [],
+                )
+            )
+    what = {
+        "COH-RING": "windows, sender and PRN order, %d hops in order and fleet_now exact"
+        % n_hops,
+        "COHERENT": "%d PRN rows: floats to 1e-9 (largest difference %.1g), PRNs, n_src, "
+        "n_rec, present, dropped and per_inst keys exact" % (n_rows, worst),
+        "COH-NULL": "the null's floor to 1e-9 at every seed, and another at each",
+    }
+    for leg, failing in legs.items():
+        if not failing:
+            print("%s PASS -- %d cases; %s." % (leg, len(cases), what[leg]))
+            continue
+        print("%s FAIL -- %d of %d cases:" % (leg, len(failing), len(cases)))
+        for name, bad, cmd in failing:
+            print("  %s: %d disagreement(s)" % (name, len(bad)))
+            for field, msg in bad[:3]:
+                print("    %-14s %s" % (field, msg))
+            if cmd:
+                print("    " + " ".join(cmd))
+    rc = 1 if any(legs.values()) else 0
+
+    # The collation is TelemClient's and not FleetDll's: a sender whose frames come after their
+    # window has closed is LATE to the fold and a source of the estimate.
+    # Each frame once here, and PRN 9, which has one row in each: the fold adds a frame that is
+    # sent again and a second row for a PRN, where the ring keeps the last.
+    base = CohCase()
+    once = {(f.chain, f.inst, f.win): f for f in streams["main"]}
+    path = os.path.join(tmp, "coh_once.bin")
+    write_stream(path, [(f.buf, f.chain) for f in once.values()])
+    try:
+        cpp = cpp_coherent(args.exe, path, base)
+    except CppFailed as e:
+        cpp = {}
+        print("COH-LATE: %s" % e)
+    fold = cpp_arm(args.exe, path, base.n_win, base.min_inst, taps_win=base.n_win)
+    counts = {}
+    for chain in ("gps_l5", "gal_e5a"):
+        row = cpp.get("coherent", {}).get(chain, {}).get("prns", {}).get("9", {})
+        counts[chain] = (
+            row.get("n_src", 0),
+            fold["taps"].get(chain, {}).get("9", {}).get("n_inst", 0),
+        )
+    if all(n_src > n_inst > 0 for n_src, n_inst in counts.values()):
+        print(
+            "COH-LATE PASS -- PRN 9 (n_src, FleetDll's n_inst): %s; the fold drops the late "
+            "sender and the estimate keeps it." % counts
+        )
+    else:
+        print(
+            "COH-LATE FAIL -- PRN 9 (n_src, FleetDll's n_inst): %s, want n_src > n_inst > 0 "
+            "on both chains: the late sender is not in the estimate." % counts
+        )
+        rc = 1
+    if args.self_test:
+        rc = max(rc, coh_self_test(args, tmp, arm, paths))
+    return rc
+
+
+def _present(frame, bits):
+    """`frame` with another map of filled record slots."""
+    hdr = list(telem._HDR.unpack_from(frame.buf, 0))
+    hdr[13] = bits
+    return frame._replace(buf=telem._HDR.pack(*hdr) + frame.buf[telem._HDR_BYTES :])
+
+
+def _with(frames, i, f):
+    return frames[:i] + [f] + frames[i + 1 :]
+
+
+class CohPoke(NamedTuple):
+    """One input changed for the C++ arm alone."""
+
+    what: str
+    must: dict  # leg -> the fields it must see move
+    frames: Optional[list] = None  # the C++ arm's stream, None = the Python arm's
+    case: CohCase = CohCase()
+    stream: str = "main"  # the Python arm's
+    ref: CohCase = CohCase()
+    may: Optional[frozenset] = None  # the only other fields that may move, None = any
+
+
+def coh_pokes(arm):
+    S = _MainStream
+    base = CohCase()
+    last = COH_FIRST_WIN + COH_STEPS - 1
+    main = arm.streams["main"]
+
+    def at(inst, win):
+        return next(
+            i
+            for i, f in enumerate(main)
+            if (f.chain, f.inst, f.win) == ("gps_l5", inst, win)
+        )
+
+    def every(prn, first, fn):
+        """The stream with fn(P_re, P_im, win) for `prn`'s prompts on gps_l5, in the windows
+        from `first` to the last the fleet reaches."""
+        return [
+            (
+                poke_prompt(f, prn, range(N_REC), lambda re_, im_: fn(re_, im_, f.win))
+                if f.chain == "gps_l5"
+                and first <= f.win <= last
+                and f.inst not in (COH_OTHER, COH_IDLE)
+                else f
+            )
+            for f in main
+        ]
+
+    def turn(re_, im_, win):
+        z = complex(re_, im_) * cmath.exp(1j * (win - last + 8))
+        return z.real, z.imag
+
+    one = at("cx19.0", last - 10)
+    late = at(COH_LAGGARD, last - 3)
+    idle = at("cx19.0", last + 2)
+    # The first arrivals of the oldest window selected, after the leader's, in the other order.
+    first = [
+        i
+        for i, f in enumerate(main)
+        if (f.chain, f.win) == ("gps_l5", last - 31) and f.inst != COH_IDLE
+    ]
+    swapped = list(main)
+    swapped[first[1]], swapped[first[2]] = main[first[2]], main[first[1]]
+    earlier = base._replace(win_hi=last - 11)
+    whole = base._replace(n_win=base.depth, lag=0)
+    return [
+        CohPoke(
+            "x1.01 on one record's P_re",
+            {
+                "COHERENT": {
+                    "deep_snr",
+                    "deep_amplitude",
+                    "coh_frac",
+                    "align",
+                    "best_inst_snr",
+                    "per_inst",
+                    "rate_hz",
+                }
+            },
+            _with(
+                main,
+                one,
+                poke_prompt(main[one], 9, [2], lambda re_, im_: (1.01 * re_, im_)),
+            ),
+            may=frozenset(("rate_sigma_hz", "floor")),
+        ),
+        CohPoke(
+            "PRN 9 turning over its last 8 windows",
+            {"COHERENT": {"rate_hz", "rate_sigma_hz"}},
+            every(9, last - 7, turn),
+        ),
+        CohPoke(
+            "PRN 4 made noise",
+            {"COHERENT": {"present"}},
+            every(4, 0, lambda re_, im_, win: (re_ if win % 2 else -re_, 0.0)),
+        ),
+        CohPoke(
+            "a sender missing",
+            {"COH-RING": {"insts", "hops"}, "COHERENT": {"n_src", "per_inst", "insts"}},
+            [f for f in main if f.inst != "cx27.0"],
+        ),
+        CohPoke(
+            "the sender PRN 21 drops missing",
+            {"COHERENT": {"dropped"}},
+            [f for f in main if f.inst != S.SHORT[1]],
+        ),
+        CohPoke(
+            "min_inst 2",
+            {"COHERENT": {"prns"}},
+            case=base._replace(min_inst=2),
+        ),
+        CohPoke(
+            "a late frame missing",
+            {"COH-RING": {"hops"}, "COHERENT": {"n_rec"}},
+            main[:late] + main[late + 1 :],
+        ),
+        CohPoke(
+            "two arrivals in the other order",
+            {"COH-RING": {"insts"}, "COHERENT": {"insts"}, "COH-NULL": {"floor"}},
+            swapped,
+        ),
+        CohPoke(
+            "PRN 3 with energy in every record",
+            {"COH-RING": {"prn_order", "hops"}, "COH-NULL": {"floor"}},
+            [_energised(f, *S.INVERTED) for f in main],
+        ),
+        CohPoke(
+            "a record in the idle sender's frame",
+            {"COH-RING": {"windows"}},
+            _with(main, idle, _present(main[idle], 1)),
+        ),
+        CohPoke(
+            "the next seed",
+            {"COH-NULL": {"floor"}},
+            case=base._replace(seed=base.seed + 1),
+            may=frozenset(("present",)),
+        ),
+        CohPoke(
+            "the leader not fenced",
+            {"COH-RING": {"windows", "insts"}, "COHERENT": {"win_hi", "insts"}},
+            ref=base._replace(exclude=(COH_LEADER.split(".")[0],)),
+        ),
+        CohPoke(
+            "win_hi one lower",
+            {"COH-RING": {"windows"}, "COHERENT": {"win_lo", "win_hi", "fleet_now"}},
+            case=earlier._replace(win_hi=earlier.win_hi - 1),
+            ref=earlier,
+        ),
+        CohPoke(
+            "a far-behind window fewer",
+            {"COH-RING": {"windows"}},
+            [f for f in arm.streams["epoch"] if f.win != 8],
+            case=whole,
+            stream="epoch",
+            ref=whole,
+        ),
+    ]
+
+
+def _energised(frame, prn, inst):
+    """`frame` with an energy on every record of `prn`, if it is `inst`'s."""
+    if frame.inst != inst or not telem._HDR.unpack_from(frame.buf, 0)[13]:
+        return frame
+    f = telem.TelemFrame(telem._HDR.unpack_from(frame.buf, 0), frame.buf, 0.0)
+    if prn not in f._index():
+        return frame
+    buf = bytearray(frame.buf)
+    for r in range(N_REC):
+        off = telem._HDR_BYTES + (r * f.n_prn + f._index()[prn]) * f.row_total * 4
+        off += telem.REC_P_ENERGY * 4
+        if f.has_record(r) and struct.unpack_from("<f", buf, off)[0] <= 0.0:
+            struct.pack_into("<f", buf, off, 96.0)
+    return frame._replace(buf=bytes(buf))
+
+
+def coh_self_test(args, tmp, arm, paths):
+    """Each leg can fail: the C++ arm alone is given another input, and every leg that is there
+    to notice must, on the fields it should. The arms must agree before the change, or a mismatch
+    after it proves nothing."""
+    path = os.path.join(tmp, "coh_poked.bin")
+    moved_ever = set()
+    noticed = collections.Counter()
+    bad = []
+    pokes = coh_pokes(arm)
+    for p in pokes:
+        write_stream(
+            path, [(f.buf, f.chain) for f in p.frames or arm.streams[p.stream]]
+        )
+        ref = arm.answer(p.stream, p.ref)
+        if p.ref.win_hi is not None:
+            _drop_lag(ref)
+        try:
+            clean = _coh_verdicts(ref, cpp_coherent(args.exe, paths[p.stream], p.ref))
+            if any(clean.values()):
+                bad.append("%s: the arms part without it" % p.what)
+                continue
+            verdict = _coh_verdicts(ref, cpp_coherent(args.exe, path, p.case))
+        except CppFailed as e:
+            bad.append("%s: %s" % (p.what, e))
+            continue
+        moved = {leg: {field for field, _msg in v} for leg, v in verdict.items()}
+        ever = set().union(*moved.values())
+        moved_ever |= ever
+        noticed.update(leg for leg, v in moved.items() if v)
+        for leg, must in p.must.items():
+            if not must <= moved[leg]:
+                bad.append(
+                    "%s: %s did not notice %s"
+                    % (p.what, leg, sorted(must - moved[leg]))
+                )
+        extra = ever - set().union(*p.must.values()) - (p.may or set())
+        if p.may is not None and extra:
+            bad.append("%s: moved %s as well" % (p.what, sorted(extra)))
+    if not set(COH_FIELDS) <= moved_ever:
+        bad.append("no input moved %s" % sorted(set(COH_FIELDS) - moved_ever))
+    if bad:
+        for m in bad:
+            print("COHERENT SELF-TEST FAIL: %s" % m)
+        return 1
+    print(
+        "COHERENT SELF-TEST PASS -- %d inputs changed for the C++ arm alone, each noticed on "
+        "the fields it should be (%s); every compared field moved at least once."
+        % (len(pokes), ", ".join("%s failed %d" % kv for kv in sorted(noticed.items())))
+    )
+    return 0
+
+
+def reference_problem():
+    """Why the gnss_broker this gate imported is not the reference, or None. kotekan carries a
+    copy of the package that is not kept up (its telem.py opens a window on an idle frame), and
+    a gate run from there would hold the C++ to it."""
+    tree = os.path.dirname(os.path.realpath(telem.__file__))
+    for _ in ("gnss", "scripts", "python", "."):
+        tree = os.path.dirname(tree)
+    try:
+        with open(os.path.join(tree, "pyproject.toml"), "rb") as fh:
+            name = tomllib.load(fh)["project"]["name"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        name = None
+    if name == "gnss-broker" and not os.path.isdir(
+        os.path.join(tree, "lib", "stages", "gnss")
+    ):
+        return None
+    return (
+        "%s is not a gnss-broker checkout. The reference is gnss-broker's Python: run its "
+        "scripts/gnss/fleetdll_gate.py, with KOTEKAN_SRC naming the kotekan tree to test."
+        % tree
+    )
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -695,7 +2284,18 @@ def main():
         "because a binary on an older wire format reads as a disagreement, not as a "
         "stale binary",
     )
+    ap.add_argument(
+        "--legs",
+        choices=("all", "fold", "coherent"),
+        default="all",
+        help="run FleetDll's legs, the coherent estimate's, or both (default)",
+    )
     args = ap.parse_args()
+
+    print("reference: %s" % os.path.realpath(telem.__file__))
+    wrong = reference_problem()
+    if wrong:
+        raise SystemExit(wrong)
 
     # Build first rather than trust the binary that is there: `fleetdll` is a symlink to a
     # per-host build (build_tool.sh writes $N.$HOST so hosts sharing this NFS tree do not
@@ -733,7 +2333,13 @@ def main():
     os.makedirs(tmp, exist_ok=True)
     rc = 1
     try:
-        rc = run_gate(args, tmp)
+        rcs = []
+        if args.legs != "coherent":
+            rcs.append(run_gate(args, tmp))
+        if args.legs != "fold":
+            rcs.append(run_coherent(args, tmp))
+        # A fixture that does not test what it claims outranks what was found with it.
+        rc = max(rcs)
     finally:
         # A run that fails, or that the C++ arm aborts, keeps its fixture and says where.
         if rc == 0 and not args.keep:
@@ -746,7 +2352,7 @@ def main():
 
 
 def run_gate(args, tmp):
-    """Every leg, on fixtures written to `tmp`: 0 on a pass, 1 on a FAIL, 3 on a FIXTURE
+    """Every FleetDll leg, on fixtures written to `tmp`: 0 on a pass, 1 on a FAIL, 3 on a FIXTURE
     PROBLEM."""
     path = os.path.join(tmp, "frames.bin")
 
