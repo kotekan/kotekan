@@ -530,6 +530,7 @@ gnss0_combine:
       out_buf: gnss0_bds_b1c_n2cmb_buf
       rec_row: {bytes: 196664, chain_id: 21, n_chan: 2, n_prn: 31, offset: 3359808}
     gnss0_bds_b1i:
+      adr_full_cycle_signs: true
       chain: bds_b1i
       n_prn: 31
       out_buf: gnss0_bds_b1i_n2cmb_buf
@@ -1158,9 +1159,12 @@ gnss0_n2dual:
         gnss_row: gnss0_bds_b1i
         lanes_per_slot: 2
         n_channels: 2
+        nav_frame_chips: 2046
+        nav_symbol_chips: 40920
         prns: [6, 7, 8, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]
         psi_synth: true
         seed_endpoint: /gnss0_bds_b1i_inject/set_seeds
+        set_nav_symbols_endpoint: /gnss0_bds_b1i_inject/set_nav_symbols
         set_prns_endpoint: /gnss0_bds_b1i_inject/set_prns
         set_trim_endpoint: /gnss0_bds_b1i_inject/set_trim
         signal: BDS_B1I_NH
@@ -1226,7 +1230,7 @@ gnss0_n2dual:
         gnss_row: gnss0_cs_1176
         lanes_per_slot: 2
         n_channels: 2
-        prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1, 2, 3, 4]
+        prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1000, 1001, 1002, 1003]
         psi_synth: true
         seed_endpoint: /gnss0_cs_1176_inject/set_seeds
         set_prns_endpoint: /gnss0_cs_1176_inject/set_prns
@@ -2238,7 +2242,7 @@ gnss0_records:
       lane_transfer_freq_ids: [5971, 5972, 5973, 5974, 5975, 5976, 5977, 5978, 5979, 5980, 5981, 5982, 5983, 5984, 5985, 5986, 5987, 5988, 5989, 5990, 5991, 5992, 5993, 5994, 5995, 5996, 5997, 5998, 5999, 6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6035, 6036, 6037, 6038, 6039, 6040, 6041, 6042, 6043, 6044, 6045, 6046, 6047, 6048, 6049, 6050, 6051, 6052, 6053, 6054, 6055, 6056, 6057, 6058, 6059, 6060, 6061, 6062, 6063, 6064, 6065, 6066, 6067, 6068, 6069, 6070, 6071, 6072, 6073, 6074, 6075]
       lane_transfer_freq_ids_max: 6
       max_chan: 2
-      prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1, 2, 3, 4]
+      prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1000, 1001, 1002, 1003]
       rec_row: {bytes: 101504, chain_id: 23, n_chan: 2, n_prn: 16, offset: 3619968}
       tiles_buf: gnss0_rows_tiles_buf
     gnss0_gal_e1c:
@@ -2998,33 +3002,6 @@ gnss0_srch_bds_b3i_tap:
 
 gnss0_srch_buf: {frame_size: samples_per_data_set * 7 * 1, kotekan_buffer: standard, metadata_pool: gnss_pool, num_frames: 4, numa_node: 0}
 
-gnss0_srch_glo_l1of_buf: {frame_size: samples_per_data_set * 2 * 1, kotekan_buffer: standard, metadata_pool: gnss_pool, num_frames: 4, numa_node: 0}
-
-gnss0_srch_glo_l1of_send:
-  buf: gnss0_srch_glo_l1of_buf
-  cpu_affinity: [45]
-  drop_frames: true
-  kotekan_stage: bufferSend
-  max_pacing_rate_mbps: 6.25
-  reconnect_time: 5
-  send_timeout: 2
-  server_ip: 10.225.1.40
-  server_port: 11240
-  use_config_tracker: false
-
-gnss0_srch_glo_l1of_tap:
-  chan_ids: [8162, 8163, 8164, 8165, 8166, 8167, 8168, 8169, 8170, 8171, 8172, 8173, 8174, 8175, 8176, 8177, 8178, 8179, 8180, 8181, 8182, 8183, 8184, 8185, 8186, 8187, 8188, 8189, 8190, 8191]
-  chan_ids_max: 2
-  cpu_affinity: [32]
-  element_offset: 0
-  fft_length: 16384
-  frame_chan_stride: num_local_freq
-  frame_elem_stride: num_elements
-  in_buf: host_voltage_buffer_0
-  kotekan_stage: GnssChordVoltageTap
-  n_elements: 1
-  out_buf: gnss0_srch_glo_l1of_buf
-
 gnss0_srch_send:
   buf: gnss0_srch_buf
   cpu_affinity: [45]
@@ -3505,6 +3482,7 @@ gnss1_combine:
       out_buf: gnss1_bds_b1c_n2cmb_buf
       rec_row: {bytes: 196664, chain_id: 21, n_chan: 2, n_prn: 31, offset: 3359808}
     gnss1_bds_b1i:
+      adr_full_cycle_signs: true
       chain: bds_b1i
       n_prn: 31
       out_buf: gnss1_bds_b1i_n2cmb_buf
@@ -4133,9 +4111,12 @@ gnss1_n2dual:
         gnss_row: gnss1_bds_b1i
         lanes_per_slot: 2
         n_channels: 2
+        nav_frame_chips: 2046
+        nav_symbol_chips: 40920
         prns: [6, 7, 8, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42]
         psi_synth: true
         seed_endpoint: /gnss1_bds_b1i_inject/set_seeds
+        set_nav_symbols_endpoint: /gnss1_bds_b1i_inject/set_nav_symbols
         set_prns_endpoint: /gnss1_bds_b1i_inject/set_prns
         set_trim_endpoint: /gnss1_bds_b1i_inject/set_trim
         signal: BDS_B1I_NH
@@ -4201,7 +4182,7 @@ gnss1_n2dual:
         gnss_row: gnss1_cs_1176
         lanes_per_slot: 2
         n_channels: 2
-        prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1, 2, 3, 4]
+        prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1000, 1001, 1002, 1003]
         psi_synth: true
         seed_endpoint: /gnss1_cs_1176_inject/set_seeds
         set_prns_endpoint: /gnss1_cs_1176_inject/set_prns
@@ -5213,7 +5194,7 @@ gnss1_records:
       lane_transfer_freq_ids: [5971, 5972, 5973, 5974, 5975, 5976, 5977, 5978, 5979, 5980, 5981, 5982, 5983, 5984, 5985, 5986, 5987, 5988, 5989, 5990, 5991, 5992, 5993, 5994, 5995, 5996, 5997, 5998, 5999, 6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6035, 6036, 6037, 6038, 6039, 6040, 6041, 6042, 6043, 6044, 6045, 6046, 6047, 6048, 6049, 6050, 6051, 6052, 6053, 6054, 6055, 6056, 6057, 6058, 6059, 6060, 6061, 6062, 6063, 6064, 6065, 6066, 6067, 6068, 6069, 6070, 6071, 6072, 6073, 6074, 6075]
       lane_transfer_freq_ids_max: 6
       max_chan: 2
-      prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1, 2, 3, 4]
+      prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1000, 1001, 1002, 1003]
       rec_row: {bytes: 101504, chain_id: 23, n_chan: 2, n_prn: 16, offset: 3619968}
       tiles_buf: gnss1_rows_tiles_buf
     gnss1_gal_e1c:
@@ -5973,33 +5954,6 @@ gnss1_srch_bds_b3i_tap:
 
 gnss1_srch_buf: {frame_size: samples_per_data_set * 7 * 1, kotekan_buffer: standard, metadata_pool: gnss_pool, num_frames: 4, numa_node: 1}
 
-gnss1_srch_glo_l1of_buf: {frame_size: samples_per_data_set * 2 * 1, kotekan_buffer: standard, metadata_pool: gnss_pool, num_frames: 4, numa_node: 1}
-
-gnss1_srch_glo_l1of_send:
-  buf: gnss1_srch_glo_l1of_buf
-  cpu_affinity: [59]
-  drop_frames: true
-  kotekan_stage: bufferSend
-  max_pacing_rate_mbps: 6.25
-  reconnect_time: 5
-  send_timeout: 2
-  server_ip: 10.225.1.40
-  server_port: 11240
-  use_config_tracker: false
-
-gnss1_srch_glo_l1of_tap:
-  chan_ids: [8162, 8163, 8164, 8165, 8166, 8167, 8168, 8169, 8170, 8171, 8172, 8173, 8174, 8175, 8176, 8177, 8178, 8179, 8180, 8181, 8182, 8183, 8184, 8185, 8186, 8187, 8188, 8189, 8190, 8191]
-  chan_ids_max: 2
-  cpu_affinity: [57]
-  element_offset: 0
-  fft_length: 16384
-  frame_chan_stride: num_local_freq
-  frame_elem_stride: num_elements
-  in_buf: host_voltage_buffer_1
-  kotekan_stage: GnssChordVoltageTap
-  n_elements: 1
-  out_buf: gnss1_srch_glo_l1of_buf
-
 gnss1_srch_send:
   buf: gnss1_srch_buf
   cpu_affinity: [59]
@@ -6624,7 +6578,7 @@ gnss_slots:
   cs_1176:
     at_hop: -1
     kotekan_update_endpoint: json
-    prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1, 2, 3, 4]
+    prns: [53, 1368, 239, 1696, 456, 1965, 462, 1524, 1437, 226, 25, 1365, 1000, 1001, 1002, 1003]
   gal_e1c:
     at_hop: -1
     kotekan_update_endpoint: json
