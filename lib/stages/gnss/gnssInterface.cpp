@@ -432,11 +432,16 @@ json enums() {
 // serve their rows' endpoints by chain (gnss::rest_register_rows), whose replies are the rows'
 // own, and fleet_trim_batch, GnssFleetTrim's /set_policy targets of a GPU half ({"url",
 // "chain"}), whose chains' trims it posts in one request, with get_stats' post_halves,
-// post_half_chains, post_refused and refused_chains. Bump a family's version when one of its
-// endpoints adds, removes or renames a key, or changes a unit or meaning.
+// post_half_chains, post_refused and refused_chains, and fleet_coherent, GnssFleetTrim's
+// get_coherent and get_coherent_stats. fleet_coherent is a family of its own, and must stay out
+// of the gather's role in the broker's iface.py, so that a broker that uses it still starts a
+// gather built before it and a gather that has it still starts under an older broker. Bump a
+// family's version when one of its endpoints adds, removes or renames a key, or changes a unit or
+// meaning.
 json rest() {
-    return {{"tracker", 5},   {"combiner", 1}, {"search", 1},    {"fleet_trim", 1},
-            {"assembler", 2}, {"tap", 1},      {"host_rows", 1}, {"fleet_trim_batch", 1}};
+    return {{"tracker", 5},    {"combiner", 1},         {"search", 1},
+            {"fleet_trim", 1}, {"assembler", 2},        {"tap", 1},
+            {"host_rows", 1},  {"fleet_trim_batch", 1}, {"fleet_coherent", 1}};
 }
 
 } // namespace

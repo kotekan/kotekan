@@ -4,7 +4,7 @@
 #include "GnssFleetTrim.hpp"         // for GnssFleetTrim
 #include "buffer.hpp"                // for Buffer
 #include "bufferContainer.hpp"       // for bufferContainer
-#include "gnssRecord.hpp"            // for REC_PRN, CHAN_*
+#include "gnssRecord.hpp"            // for REC_PRN, REC_P_*, CHAN_*
 #include "gnssTelem.hpp"             // for TelemHeader, telem_frame_bytes, telem_rows
 #include "kotekanLoggingFixture.hpp" // for kotekan_logging_fixture
 #include "metadata.hpp"              // for metadataPool
@@ -13,19 +13,23 @@
 
 #include "json.hpp" // for json
 
+#include <arpa/inet.h> // for htons, htonl
 #include <boost/test/included/unit_test.hpp>
 #include <chrono>             // for seconds, milliseconds, steady_clock
-#include <cmath>              // for nan
+#include <cmath>              // for nan, sin, cos
 #include <condition_variable> // for condition_variable
 #include <cstdio>             // for remove
 #include <cstring>            // for memcpy
 #include <functional>         // for bind
 #include <map>                // for map
 #include <mutex>              // for mutex, lock_guard, unique_lock
+#include <netinet/in.h>       // for sockaddr_in
 #include <set>                // for set
 #include <string>             // for string
+#include <sys/socket.h>       // for socket, connect, send, recv
 #include <thread>             // for sleep_for
-#include <unistd.h>           // for getpid
+#include <unistd.h>           // for getpid, close
+#include <utility>            // for pair
 #include <vector>             // for vector
 
 using json = nlohmann::json;
@@ -80,6 +84,29 @@ unsigned short rest_port() {
     if (restServer::instance().port() == 0)
         restServer::instance().start("127.0.0.1", 0);
     return restServer::instance().port();
+}
+
+/// The status and body of a GET. restClient gives neither for a status other than 200.
+std::pair<int, std::string> http_get(unsigned short port, const std::string& path) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const std::string req =
+        "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    std::string resp;
+    if (::connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0
+        && ::send(fd, req.data(), req.size(), 0) == (ssize_t)req.size()) {
+        char buf[4096];
+        for (ssize_t n; (n = ::recv(fd, buf, sizeof(buf), 0)) > 0;)
+            resp.append(buf, (size_t)n);
+    }
+    ::close(fd);
+    const size_t body = resp.find("\r\n\r\n");
+    if (resp.compare(0, 9, "HTTP/1.1 ") != 0 || body == std::string::npos)
+        return {0, resp};
+    return {std::stoi(resp.substr(9, 3)), resp.substr(body + 4)};
 }
 
 constexpr int BURST_PRN = 7;
@@ -280,6 +307,136 @@ BOOST_AUTO_TEST_CASE(half_targets_are_taken_and_mixed_forms_refused) {
     BOOST_CHECK(!st.at("policy_armed_requested").contains("bds_b2a"));
 
     trim.stop();
+}
+
+// get_coherent serves the prompts of every sender, the one FleetDll drops as late included, and
+// get_coherent_stats says whose frames those were. A bad query is a 400 that says why.
+BOOST_AUTO_TEST_CASE(coherent_combine_keeps_the_late_sender) {
+    const std::string stage = "/fleet_trim_coh";
+    const unsigned short port = rest_port();
+    BOOST_REQUIRE(port != 0);
+    const std::string chain = "gal_e5a";
+
+    auto pool = metadataPool::create(2, 64, "coh_pool", "GnssChanMetadata");
+    Buffer telem_buf(16, burst_frame(chain, "cx19.0", 0).size(), pool, "coh_telem_buf", "standard",
+                     0, false, false, std::vector<int>{}, true);
+    telem_buf.register_producer("coh_sender");
+    bufferContainer bc;
+    bc.add_buffer("telem_buf", &telem_buf);
+    const std::string store =
+        "/tmp/test_gnss_fleet_trim_coh_" + std::to_string(::getpid()) + ".json";
+    json cfg;
+    cfg["log_level"] = "warn";
+    cfg["fleet_trim_coh"] = {{"kotekan_stage", "GnssFleetTrim"},
+                             {"log_level", "warn"},
+                             {"cpu_affinity", std::vector<int>{0}},
+                             {"in_buf", "telem_buf"},
+                             {"trim_state_file", store},
+                             {"post_threads", 1}};
+    Config config;
+    config.update_config(cfg);
+    GnssFleetTrim trim(config, stage, bc);
+    struct Stopper {
+        GnssFleetTrim& s;
+        ~Stopper() {
+            s.stop();
+        }
+    } stopper{trim};
+    trim.start();
+
+    // 40 windows from each sender, cx27.0's one window behind the others'. The senders share each
+    // record's phase; each has an offset and a small quadrature of its own.
+    constexpr int n_win = 40;
+    constexpr uint64_t win0 = 5000;
+    const std::vector<std::string> insts{"cx19.0", "cx19.1", "cx27.0"};
+    int id = 0;
+    bool ok = true;
+    for (int w = 0; w <= n_win && ok; ++w)
+        for (int i = 0; i < 3 && ok; ++i) {
+            const int k = i == 2 ? w - 1 : w;
+            if (k < 0 || k >= n_win)
+                continue;
+            std::vector<uint8_t> f = burst_frame(chain, insts[i], win0 + k);
+            for (int r = 0; r < 4; ++r) {
+                float* row = gnss::telem_rows(f.data())
+                             + gnss::telem_row_offset(r, 0, 2, gnss::telem_row_floats(2));
+                const double t = k * 4 + r;
+                const double phase = 2.0 * std::sin(7.0 * t) + i;
+                const double quad = 0.1 * std::sin((3.0 + i) * t);
+                row[gnss::REC_P_ENERGY] = 40.0f;
+                row[gnss::REC_P_RE] = (float)(40.0 * (std::cos(phase) - quad * std::sin(phase)));
+                row[gnss::REC_P_IM] = (float)(40.0 * (std::sin(phase) + quad * std::cos(phase)));
+            }
+            uint8_t* dst = telem_buf.wait_for_empty_frame("coh_sender", id);
+            ok = dst != nullptr;
+            if (!ok)
+                break;
+            std::memcpy(dst, f.data(), f.size());
+            telem_buf.mark_frame_full("coh_sender", id);
+            id = (id + 1) % telem_buf.num_frames;
+        }
+    BOOST_REQUIRE(ok);
+    for (int i = 0; i < 100 && get_stats(port, stage).at("frames").get<int>() < 3 * n_win; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const std::string query = stage
+                              + "/get_coherent?chain=gal_e5a&n_win=32&lag=1&min_inst=3&min_rec=32"
+                                "&floor_margin=3.0&seed=1766371200&hop_rate_hz=195312.5";
+    auto got = http_get(port, query + "&prns=7,8");
+    BOOST_REQUIRE_EQUAL(got.first, 200);
+    json r = json::parse(got.second);
+    BOOST_CHECK_EQUAL(r.at("chain").get<std::string>(), chain);
+    BOOST_CHECK_EQUAL(r.at("win_lo").get<uint64_t>(), win0 + n_win - 33);
+    BOOST_CHECK_EQUAL(r.at("win_hi").get<uint64_t>(), win0 + n_win - 2);
+    BOOST_CHECK_EQUAL(r.at("insts"), json(insts));
+    BOOST_REQUIRE_EQUAL(r.at("prns").size(), 1u);
+    const json row = r.at("prns").at("7");
+    BOOST_CHECK_EQUAL(row.at("n_src").get<int>(), 3);
+    BOOST_CHECK_EQUAL(row.at("n_rec").get<int>(), 128);
+    BOOST_CHECK(row.at("present").get<bool>());
+    BOOST_CHECK_GT(row.at("deep_snr").get<double>(), 50.0);
+    // The discriminator never has cx27.0: only its last frame, for the window still open, was not
+    // late.
+    const json taps = json::parse(http_get(port, stage + "/get_taps?chain=gal_e5a&chan=0").second);
+    BOOST_CHECK_EQUAL(taps.at(chain).at("7").at("n_inst").get<int>(), 2);
+
+    // Without cx19: too few senders. An unknown chain: no windows.
+    got = http_get(port, query + "&exclude=cx19");
+    BOOST_REQUIRE_EQUAL(got.first, 200);
+    r = json::parse(got.second);
+    BOOST_CHECK(r.at("prns").empty());
+    BOOST_CHECK_EQUAL(r.at("insts"), json::array({"cx27.0"}));
+    got = http_get(port, stage
+                             + "/get_coherent?chain=nope&n_win=32&lag=1&min_inst=3&min_rec=32"
+                               "&floor_margin=3.0&seed=1&hop_rate_hz=195312.5");
+    BOOST_REQUIRE_EQUAL(got.first, 200);
+    r = json::parse(got.second);
+    BOOST_CHECK(r.at("win_lo").is_null() && r.at("win_hi").is_null() && r.at("prns").empty());
+
+    for (const std::string& bad :
+         {stage + "/get_coherent", query + "&n_win=0", query + "&prns=7,x", query + "&win_hi=%ff",
+          query + "&chain=%ff", query + "&%ff=1", query + "&min_instances=3"}) {
+        got = http_get(port, bad);
+        BOOST_CHECK_MESSAGE(got.first == 400 && json::parse(got.second).contains("message"),
+                            bad + " got " + std::to_string(got.first));
+    }
+
+    const json st = get_stats(port, stage, "/get_coherent_stats");
+    BOOST_CHECK_EQUAL(st.at("depth").get<int>(), 128);
+    BOOST_CHECK_EQUAL(st.at("requests").get<int>(), 3);
+    BOOST_CHECK_GT(st.at("compute_ms_max").get<double>(), 0.0);
+    const json& c = st.at("chains").at(chain);
+    BOOST_CHECK_EQUAL(c.at("frames").get<int>(), 3 * n_win);
+    BOOST_CHECK_EQUAL(c.at("windows").get<int>(), n_win);
+    BOOST_CHECK_EQUAL(c.at("win_newest").get<uint64_t>(), win0 + n_win - 1);
+    BOOST_CHECK_EQUAL(c.at("epoch_resets").get<int>(), 0);
+    BOOST_CHECK_EQUAL(c.at("frames_by_inst"),
+                      json::object({{"cx19.0", n_win}, {"cx19.1", n_win}, {"cx27.0", n_win}}));
+    BOOST_CHECK_EQUAL(c.at("late_by_inst"), json::object({{"cx27.0", n_win - 1}}));
+
+    trim.stop();
+    trim.join();
+    std::remove(store.c_str());
 }
 
 // Every sender ships all its chains' frames back to back, so the chains' windows close in a burst

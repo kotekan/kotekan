@@ -5,6 +5,7 @@
 #include "Stage.hpp"
 #include "buffer.hpp"
 #include "bufferContainer.hpp"
+#include "gnssFleetCoherent.hpp"
 #include "gnssFleetDll.hpp"
 #include "restServer.hpp"
 
@@ -68,6 +69,8 @@
  *                             one target url. Trims are absolute and a tracker applies them once
  *                             per frame, so with windows shorter than its frame a post sooner
  *                             than this is dropped and the next close brings a newer one.
+ * @conf coh_depth             Int, default 128, at least 65. Windows of prompts kept per chain for
+ *                             get_coherent, which reads n_win + lag of them.
  *
  * @par REST
  * `<unique_name>/get_dll`      -- per chain (?chain=<name> one chain), per PRN: disc, q,
@@ -80,6 +83,20 @@
  *                                (?chain=<name> one chain; &chan=0 no per-channel tables).
  * `<unique_name>/get_rec_taps` -- per chain: the per-record lobe-coherent E/P/L series
  *                                (?chain=<name> one chain).
+ * `<unique_name>/get_coherent` -- one chain's cross-instance coherent combine
+ *                                (gnss::fleet_coherent), formed when asked. ?chain=, n_win=, lag=
+ *                                (newest windows to drop), min_inst=, min_rec=, floor_margin= and
+ *                                seed= (of the null's shuffle) are required. Optional: hop_rate_hz=
+ *                                (no rate fit without it), prns= (a comma list; every PRN without
+ *                                it), exclude= (a comma list of nodes whose frames are passed over)
+ *                                and win_hi= (the newest window to read; lag is then not used). A
+ *                                missing, malformed or unknown parameter is a 400. The reply names
+ *                                the windows read (win_lo, win_hi; null for none), their senders,
+ *                                and per PRN what fleet.py's fleet_coherent returns. It has the
+ *                                late frames, which get_dll and the taps drop.
+ * `<unique_name>/get_coherent_stats` -- the ring's depth, the requests served and their compute
+ *                                time, and per chain its frames, windows, epoch resets and, per
+ *                                sender, the frames received and those FleetDll dropped as late.
  * `<unique_name>/get_stats`    -- counters, fold cost, trim store, policy and poster state.
  * `<unique_name>/set_policy`   -- POST {"chains": {chain: {armed, gain_per_s, leak_per_s,
  *                                 clamp, spacing, p_floor_abs, targets}}}. A target is a
@@ -165,6 +182,8 @@ private:
     void dll_callback(kotekan::connectionInstance& conn);
     void taps_callback(kotekan::connectionInstance& conn);
     void rec_taps_callback(kotekan::connectionInstance& conn);
+    void coherent_callback(kotekan::connectionInstance& conn);
+    void coherent_stats_callback(kotekan::connectionInstance& conn);
 
     /// Trim store. The integrator is the only state here that cannot be rebuilt from the
     /// stream, so it is saved to trim_state_file and restored after a restart; without it every
@@ -199,8 +218,13 @@ private:
 
     Buffer* in_buf;
 
-    std::mutex _mtx; ///< guards _dll, the policy and trim-store state, and the counters
+    std::mutex _mtx; ///< guards _dll, _coh, the policy and trim-store state, and the counters
     gnss::FleetDll _dll;
+    /// The prompts of the newest coh_depth windows, late frames included. get_coherent copies its
+    /// windows' pointers under _mtx and computes without it, so a request does not hold up a fold.
+    gnss::FleetCoherentRing _coh;
+    uint64_t _coh_requests = 0;
+    double _coh_ms_last = 0.0, _coh_ms_max = 0.0; ///< a request's compute time
     uint64_t _frames = 0, _bad_frames = 0, _late_frames = 0;
     double _fold_s = 0.0; ///< total seconds in the fold step, including waits for _mtx
 

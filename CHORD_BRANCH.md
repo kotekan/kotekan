@@ -2,7 +2,7 @@
 
 This file exists only on the `chord` branch. It lists how `chord` differs from `develop`. See the "chord branch" section of AGENTS.md for the workflow.
 
-Base: `develop` at `082298040`.
+Base: `develop` at `cc5569bcd`.
 
 ## Open PRs carried in chord
 
@@ -17,7 +17,7 @@ Base: `develop` at `082298040`.
 | #1984 | `jbm/eigen-baseline-mask` | `c31210990` | 2026-12-03 | 2026-12-11 | EigenN2Iter: mask the baselines shorter than `min_baseline_m` (15 m in the pathfinder config) |
 | #2037 | `jbm/misc-fixes` | `b76529f6b` | 2026-12-17 | 2026-12-17 | hdf5FileWrite: `compression_level` and `frames_per_flush` (in `chord` as `d0f93d638` since 2026-12-16); `fpga_controller` on the F-engine service's port 8080 (in `chord` as `5c27c03e0` since 2026-11-23); Buffer creates its frames on fewer threads if one cannot be started |
 | #1980 | `eschnett-claude/pathfinder-n2-upchannelization-1def99` | `463a5b1d0` (in part) | 2026-12-17 | 2026-12-17 | N2 correlator of upchannelized channels. Not merged: the PR is on #1976 (not in `develop`), whose kernels conflict with ours. Its three N2 commits `cc9127c8a`, `fa3023719`, `96fbb2971` are cherry-picked as `ad7993470`, `df08c5b10`, `387dd856f`; its kernel commits `5a7268672` and `463a5b1d0` are not, so the U = 8 upchannelizer holds 64 coarse channels here, not 96. The binary N2 metadata gains `freq_upchan_factor` and `freq_upchan_index`: senders and receivers must be this build together. Replace with a merge once #1980 is on `develop` |
-| #2043 | `eschnett-claude/upchan-noise-gains` | `7f876734f` | 2026-12-18 | 2026-12-18 | Per-fine-channel `upchan_gain` in the fengine configs that equalizes the upchannelizer output noise across a coarse channel. Cherry-picked as `ba43e6fae`, `244ddffe9`, not merged: its base holds `develop` `c4c859361` (#1922, bladeRF), which `chord` takes with its next merge of `develop` |
+| #2043 | `eschnett-claude/upchan-noise-gains` | `7f876734f` | 2026-12-18 | 2026-12-18 | Per-fine-channel `upchan_gain` in the fengine configs that equalizes the upchannelizer output noise across a coarse channel. Cherry-picked as `ba43e6fae`, `244ddffe9`, before `chord` held its base |
 
 The PR branches carry the site config they need, so config/chord in `chord` is `develop` plus these heads.
 

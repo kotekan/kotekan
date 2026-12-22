@@ -11,7 +11,7 @@ folded December's session items into new entries, and a sixth tried to refute ea
 kept below (#239's under #241, #227 res's under #218, #219's in #191 step 3, #195's in #261); **#233** merged into #171.
 Parts closed: #191 (0a, 0c, step 2, step 3 on six chains), #190 (a, c, d), #120 (the VM half, the cube leg), #119 (the
 root cause), #144 res (GLONASS), #223 (gps_l5). Kept open on the check: **#216**, **#191 step 1 for Galileo**. Opened:
-**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222, #192 residual; opened #267, #268 and #269. 12-18 (thinking): opened #270 and #271. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
+**#251-#266**. After the pass (KV 12-17): closed #181 and #182 (won't fix), #232 residual, #241, #169 residual, #245 residual and #56 residual; fixed and landed #252, #253, #222, #192 residual; opened #267, #268 and #269. 12-18 (thinking): opened #270 and #271. 12-19 (thinking): opened #272. Previous passes: 2026-11-21, 2026-10-13 after the dead-code merge, 2026-10-11 at `0011cf3b1`, 2026-09-12
 at `b45949144`.
 
 **Fleet state (12-17):** eight GNSS X-engines on int26 `a37cf16ae`; cx19 stops being the unprojected control at
@@ -31,10 +31,10 @@ date the flip differently (11-21 or 12-02 21:40Z).
 - `[quick]` a few hours of our own work: no sky, no node cycle: #270, #269, #267, #266, #257, #256, #230, #216, #211, #198, #171, #152, #144, #120, #119.
 - `[offline]` analysis on data already archived: #271, #264, #263, #262, #261, #260, #259, #254, #249, #243, #242, #234, #231, #220, #218, #204, #203, #201, #190, #157, #155, #145, #97.
 - `[sky]` needs new sky data or a soak: #258, #247, #237, #224, #223, #221, #191.
-- `[cycle]` ships only with a node binary cycle: #271, #268, #225, #217, #187, #158, #156.
+- `[cycle]` ships only with a node binary cycle: #272, #271, #268, #225, #217, #187, #158, #156.
 - `[KV]` waits on a KV decision (the entry's **KV decides** line): #268, #262, #251, #246, #238, #228, #217, #215, #191, #184, #158, #151.
 - `[external]` waits on someone outside: Jim, hardware, upstream: #270, #255, #236, #165, #120.
-- `[parked]` set aside by KV: #265, #250.
+- `[parked]` set aside by KV: #274, #265, #250.
 
 **How to read the marks.** `[tree]` = checked against the working tree, with the check named.
 `[live]` = measured on the running fleet, with the date and the number. `[bench]` / `[archive]` =
@@ -284,6 +284,26 @@ so weigh breaks prevented against seconds held.
 **12-17 [live, guowang; carried, coord]:** a real R04 flip at 01:55:57Z was caught 14 s late (its mark ~8 s late; guess:
 nav_decode's window chaining across the flip): 1 of 5 catches. A site anchor restart clears every hold and UNSTABLE mark (both in memory),
 so a hunting stream posts resolved again until its next re-anchor.
+
+### #274 [parked] — the site's code libraries have no single source of truth: unify GuoWang and CentiSpace into one library with one write path (2026-12-20, KV: "let's get the unified library plan into the todo", for after the holiday run; until then a person stays in the loop)
+**What [live, cx40 units and crontab, 12-20]:** the GuoWang library is `guowang_1202_db.json` on kv/gw1202
+(`~/gnss/gw1202-wt`): git-tracked, written under `/var/tmp/gnss-guowang-db/lock` by the census fold (gnss-gw-census-fold,
+every 30 min), which copies it to `standalone/run/gw/`. The site table (sa-gw-ephem-table), CHORD's table (crontab */2
+from gw1202-wt, then gnss-gw-navtable), code_discover and the orbit archive read it. The CentiSpace list is
+`standalone/run/cs/cs_db.json`: a plain file with `.bak` copies only, written in place by sa-code-discover
+(auto-apply since 12-19 19:02Z, KV), read by sa-cs-ephem-table, the site broker's prnmap and sa-cs-corr, whose table
+gnss-cs-site-table copies to CHORD. CHORD's cs_1176 `detectors-prns`, `detections-pair` and the aggregator's
+cs_1176_search are typed by hand (gnss-broker main `bc1c42a75cf`, 12-19).
+**Gaps:** (a) code_discover's GuoWang finds reach nothing (`--census-inbox=` empty since 12-12, over false-code fears);
+(b) gnss-broker main still carries an 11-21 GuoWang library (230 satellites against 235), the default path of
+`guowang_db.py` and `gnss_beam_cube.py`; (c) kv/gw1202 holds ~1036 commits that exist only on our disk; (d) gx10 keeps
+hand copies of both; (e) CHORD's CentiSpace lists drift with every automatic addition.
+**Plan (none approved):** (1) cs_db into git under the shared lock, code_discover writing proposals for the fold;
+(2) reconnect GuoWang discoveries to the census inbox behind the CentiSpace gate (SNR >= 6, |offset| <= 1 kHz);
+(3) retire the stale gnss-broker copy and point every default at the library; (4) generate CHORD's cs_1176 lists from
+the library (coord; needs a cycle for the aggregator); (5) gx10 reads the library at bring-up; (6) **KV decides:** push
+kv/gw1202 off-site (a private branch is fine). Two files, one place, one writer: merging the formats buys little.
+**Check:** none yet; the inventory above is the 12-20 read. Memory: guowang-library-unify-todo-after-holiday.
 
 ### #242 [offline] — in a boresight transit the trk chains fall back to the search-fed joint state and adopt its clock (2026-11-23, from the restart analysis)
 **What [live, cx40 broker.log 12-17, review A]:** the tracker-fed joint state (TRK_STATE) takes no updates while a
@@ -715,6 +735,35 @@ writer). gnss-mirror-relay's [Install] waits on KV's MIRR decision.
 test with Jim.
 
 ## Open — the fix is in the NODE BINARY (queue for the next cycle)
+
+### #273 [cycle, measure first] — a choked network path cost N2 data: 12-18 00:30-05:30Z the GPU-1 GNSS instance of cx43, cx44 and cx51 ran ~4.5 s behind, and over the same span the N2 of exactly that GPU's comb phase lost 10-30% of its frames (2026-12-19, thinking; KV: "There was network work ... could that be data choking on the 1G line? (We've since moved off it.)" ... "Yes, go ahead.")
+**Seen:** broker FADR LATE from ~00:30Z 12-18: cx44.1, then cx43.1, then cx51.1 (by 00:40Z) fold every window
+without a sender, a steady ~106 windows (~4.5 s) behind with no telemetry gaps, until the 05:30Z fleet restart (the
+12:30 am ET network window). The N2 `lost` field on the same nodes' GPU-1 comb phase (cx43 ph14, cx44 ph13, cx51 ph15)
+is 10-30% for the same span, 0 elsewhere, and pbar_real drops those channels (the stripes in the 12-18 waterfall).
+**Reading:** the onset matches the end of Andre's cx42/cx47 network work (12-18 00:43Z) and the end matches the network
+window, so the three instances' traffic most likely moved onto a constrained (1G) path. GnssTelemSend does not block
+the GPU chain (drop_frames: true, drop_threshold 0.6 of 2592 frames), and ~4.3 s of queue at that threshold matches the
+lag, so the sender sat at its drop threshold. The N2 loss then most likely came from the same path, with our telemetry
+(up to ~36.6 kB x ~360 frames/s, ~100 Mbps per instance, an estimate; pacing cap 202 Mbps) a large share of its load.
+Not measured: which link those instances used, and its counters (KV/Andre).
+**Fix (to scope):** (1) our telemetry must never compete with N2 on a narrow path: pace it to what it needs, not 202
+Mbps, and decimate before dropping; (2) the broker alarms when an instance sits at a constant lag or folds every
+window without it (FADR LATE at 100% for minutes is not a transient); (3) a ~4 s queue is too deep for a live
+feed: drop_threshold or num_frames so the lag at the threshold is well under a second.
+**Check:** with a link capped at 1G in a bench test, N2 of the node's own comb phase loses nothing while telemetry
+decimates, and the broker alarm fires.
+
+### #272 [cycle] — with gpu: true, GnssN2Project labels its measured lane vectors (lane_meas_buf, the lanemeas files) one frame late, ~42 ms, and extrapolates their directions to that time (2026-12-19, dtv found it, thinking confirmed; KV: "go ahead ... let's get this fixed and in")
+**What [tree]:** in process_frame one `t_int` serves two uses. With gpu it is t_frame + 1.5 frames, right for
+build_lanes, whose basis the GPU applies from the next frame; the same value went to inchannel_lanes ->
+record_measured, which labels the measured V and moves each candidate's los to that time, while the data centre is
+t_frame + 0.5 frames. The CPU path (t_frame + (t + 0.5) dt_int) was right.
+**Not the GW ~0.1 s lane offset:** too small and the wrong sign; dtv shows that one is a direction error, not a time
+label (12-19). Until the fix ships, analyses of gpu-path lanemeas records shift them back one frame.
+**Fix:** kotekan kv/gnss-lanemeas-time (on 5ee982ce9): the measurement time goes to inchannel_lanes, the next-frame time
+only to build_lanes. Ships with the next node binary.
+**Check:** lanemeas record times = frame centre (t_frame + 0.5 frame) on a gpu node.
 
 ### #271 [cycle, offline] — GLONASS L1OF tracks 18 slots of DRAO's 24: the slots on k = -4/-3 (R02 R06 R18 R22) straddle the F-engine's 1600 MHz Nyquist edge and those on k = -7 (R10 R14) share channels with k = 0's folded image, so the glo_l1of chain leaves all six out (2026-12-18, thinking; KV: "put the ... glonass straddle bands on the todo list")
 **What [archive + reasoning]:** L2OF x L1OF TEC on 12-17 is the best GLONASS pair against DRAO (shape 0.35 TECU, noise

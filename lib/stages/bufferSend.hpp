@@ -79,11 +79,8 @@ static_assert(sizeof(bufferFrameHeader) == 12, "bufferFrameHeader should be 12 b
  *                         This setting has no effect if drop_frames is false
  * @conf max_pacing_rate_mbps  Float, default 0 (off). Cap the send rate, in Mbit/s, with the
  *                         SO_MAX_PACING_RATE socket option, so that a frame leaves spread over
- *                         time instead of in one burst at line rate. Set it a little above the
- *                         stream's mean rate. Linux 4.13 and later paces TCP on its own; older
- *                         kernels need the fq qdisc. A nonzero value must be from 8e-6 to
- *                         34359.738 (1 to UINT32_MAX - 1 bytes/s). The stage stops at startup if
- *                         the value is out of range or the platform cannot set the option.
+ *                         time instead of in one burst at line rate.
+ *                         The rate must be less than 34,359 Mbit/s.
  *
  * @par Metrics
  * @metric kotekan_buffer_send_dropped_frame_count

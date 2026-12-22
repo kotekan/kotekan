@@ -202,6 +202,7 @@ public:
         uint64_t n_late = 0;   ///< frames for a window already closed: dropped, never folded
         uint64_t n_forced = 0; ///< windows force-closed by flush()
         uint64_t n_frames = 0;
+        std::map<std::string, uint64_t> late_by_inst; ///< n_late per sender
         /// freq_ids two senders both carried in one window (see WindowAcc::owner)
         uint64_t n_dup_chan = 0;
         /// Consecutive frames more than _epoch_margin windows behind `newest`; _epoch_strikes
@@ -241,6 +242,7 @@ public:
         if (c.have_newest && h->win < c.newest) {
             if (c.newest - h->win <= _epoch_margin || ++c.n_backwards < _epoch_strikes) {
                 c.n_late++;
+                c.late_by_inst[inst]++;
                 return FoldStatus::LATE;
             }
             // Re-anchor on this frame and fold it.
