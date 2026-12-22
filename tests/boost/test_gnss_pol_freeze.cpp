@@ -60,8 +60,10 @@ constexpr double COELEV = -27.3, BEAM_EL = 90.0 + COELEV; // due south
 constexpr double FREEZE_DEG = 2.0, DEG = M_PI / 180.0;
 constexpr double T_MID = 520.0, T_END = 800.0; // the transit's closest approach, the run's end
 constexpr double POST_S = 30.0;                // the broker's geometry cadence
-/// The PRNs: slot 0's, slot 1's, slot 2's, and with Run::swap_at the ones slots 0 and 1 swap to.
-constexpr int PRN_T = 1, PRN_W = 2, PRN_D = 3, PRN_FAR = 101, PRN_NEAR = 102;
+/// The PRNs: slot 0's, slot 1's, slot 2's, with Run::swap_at the ones slots 0 and 1 swap to, and
+/// with Run::side slot 1's.
+constexpr int PRN_T = 1, PRN_W = 2, PRN_D = 3, PRN_FAR = 101, PRN_NEAR = 102, PRN_SIDE = 103;
+constexpr double SIDE_SEP = 2.5; // deg, PRN_SIDE's separation from the beam centre at T_MID
 
 double g_now = 0.0;
 double now_s() {
@@ -78,7 +80,14 @@ double el_t(double t) {
 double sep_t(double t) {
     return std::abs(t - T_MID) / 60.0;
 }
+/// PRN_SIDE's azimuth rate, deg/s: it passes the beam centre as fast as PRN_T, to the north.
+const double SIDE_AZ_RATE = 1.0 / 60.0 / std::cos((BEAM_EL + SIDE_SEP) * DEG);
 void azel(int prn, double t, double* az, double* el) {
+    if (prn == PRN_SIDE) {
+        *az = 180.0 + SIDE_AZ_RATE * (t - T_MID);
+        *el = BEAM_EL + SIDE_SEP;
+        return;
+    }
     *az = (prn == PRN_T || prn == PRN_NEAR) ? 180.0 : 90.0;
     *el = (prn == PRN_T) ? el_t(t) : (prn == PRN_NEAR) ? BEAM_EL + 0.5 : 45.0;
 }
@@ -143,6 +152,10 @@ struct Run {
     double noise = 1.0;                             ///< per element and channel
     double weak = 1.0;                              ///< slot 1's amplitude; slot 0's is 4
     double leak = 1.0;                              ///< slot 0's in the others, at the beam centre
+    double t_end = T_END;                           ///< the run's end
+    double silent_at = 1.0e9;                       ///< the broker posts nothing from here on
+    bool side = false;                              ///< slot 1's satellite is PRN_SIDE
+    std::vector<std::pair<double, double>> other;   ///< another chain's satellite is 1 deg off then
     std::vector<std::pair<double, std::string>> to; ///< POST set_elem_pol_freeze at these times
 };
 
@@ -186,8 +199,19 @@ json chain_config(const std::string& mode, bool telescope, const std::string& lo
     return c;
 }
 
+/// The separation the broker posts: the nearest satellite's of every chain.
+double nearest(const Run& run, double t) {
+    double s = sep_t(t);
+    for (const auto& [t0, t1] : run.other)
+        if (t >= t0 && t < t1)
+            s = std::min(s, 1.0);
+    return s;
+}
+
 /// The PRN in @p slot at @p t.
 int prn_at(const Run& run, int slot, double t) {
+    if (run.side && slot == 1)
+        return PRN_SIDE;
     if (run.swap_at >= 0.0 && t >= run.swap_at && slot < 2)
         return slot == 0 ? PRN_FAR : PRN_NEAR;
     return slot == 0 ? PRN_T : slot == 1 ? PRN_W : PRN_D;
@@ -309,15 +333,16 @@ struct Chain {
     void step(const Run& run, int k) {
         const double t = k * DT;
         g_now = t;
-        if (k % (int)std::lround(POST_S / DT) == 0) {
-            json g = {{"_bore", {sep_t(t), UTC0 + t}}};
+        if (k % (int)std::lround(POST_S / DT) == 0 && t < run.silent_at) {
+            json g = {{"_bore", {nearest(run, t), UTC0 + t}}};
             for (int p = 0; p < 2; ++p) { // slot 2's code has no direction
                 if (p == 0 && t >= run.t_geom_off && t < run.t_geom_on)
                     continue;
                 double az, el;
                 const int prn = prn_at(run, p, t);
                 azel(prn, t, &az, &el);
-                g[std::to_string(prn)] = {az, el, 0.0, prn == PRN_T ? 1.0 / 60.0 : 0.0, UTC0 + t};
+                g[std::to_string(prn)] = {az, el, prn == PRN_SIDE ? SIDE_AZ_RATE : 0.0,
+                                          prn == PRN_T ? 1.0 / 60.0 : 0.0, UTC0 + t};
             }
             BOOST_REQUIRE_EQUAL(post(name + "/set_sat_geometry", g.dump()), 200);
         }
@@ -357,7 +382,7 @@ Sample sample(Chain& x, double t) {
 std::vector<Sample> play(const Run& run) {
     Chain x(run.mode);
     std::vector<Sample> v;
-    for (int k = 0; k < (int)std::lround(T_END / DT); ++k) {
+    for (int k = 0; k < (int)std::lround(run.t_end / DT); ++k) {
         x.step(run, k);
         v.push_back(sample(x, k * DT));
     }
@@ -472,6 +497,81 @@ BOOST_AUTO_TEST_CASE(transit_learns_the_satellite_in_the_cone_alone) {
         BOOST_REQUIRE_SMALL(s.s[0].sep - sep_t(s.t), 0.02);
         BOOST_REQUIRE_GT(s.s[1].sep, 40.0);
         BOOST_REQUIRE_EQUAL(s.s[2].sep, -1.0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(transit_reads_each_slots_own_cone) {
+    // Another chain's satellite arms the freeze at 300 s, before slot 0's satellite comes within
+    // 2 deg at 400 s, and a second freeze at 840 s, after it has gone. Slot 1's satellite passes
+    // 2.5 deg from the beam centre. Slot 0 learns from 400 s to the end of the first freeze.
+    Run r;
+    r.mode = "transit";
+    r.side = true;
+    r.other = {{300.0, 420.0}, {840.0, 900.0}};
+    r.t_end = 1000.0;
+    const auto v = play(r);
+    double learns_from = 0.0, side_sep = 180.0;
+    for (const Sample& s : v) {
+        const bool on =
+            (s.t >= 300.0 - 1e-6 && s.t < F1 - 1e-6) || (s.t >= 840.0 - 1e-6 && s.t < 959.9 - 1e-6);
+        BOOST_REQUIRE_MESSAGE(s.frozen == on, "frozen " << s.frozen << " at " << s.t);
+        if (learns_from == 0.0 && s.t >= 300.0 && s.s[0].learnt)
+            learns_from = s.t;
+        if (s.s[1].sep >= 0.0)
+            side_sep = std::min(side_sep, s.s[1].sep);
+    }
+    BOOST_CHECK_SMALL(side_sep - SIDE_SEP, 0.02);
+    BOOST_TEST_MESSAGE("transit: slot 0 learns from " << learns_from << " s, " << sep_t(learns_from)
+                                                      << " deg from the beam centre");
+    BOOST_CHECK_SMALL(sep_t(learns_from) - FREEZE_DEG, 0.02);
+    BOOST_CHECK(all_learnt(v, 0, 100.0, 300.0, true));
+    BOOST_CHECK(still(v, 0, 300.0, learns_from));
+    BOOST_CHECK(all_learnt(v, 0, learns_from, 840.0, true));
+    BOOST_CHECK(all_learnt(v, 1, F1, 840.0, true));
+    BOOST_CHECK(all_learnt(v, 1, 300.0, F1, false) && still(v, 1, 300.0, F1));
+    for (int p : {0, 1}) {
+        BOOST_CHECK_MESSAGE(all_learnt(v, p, 840.0, 959.9, false) && still(v, p, 840.0, 959.9),
+                            "slot " << p << " learns in the second freeze");
+        BOOST_CHECK(all_learnt(v, p, 959.9, r.t_end, true));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(the_freeze_ends_when_the_broker_falls_silent) {
+    // The last post, at 480 s, has a satellite inside the cone. It arms the freeze for 120 s, and
+    // the freeze lasts 60 s more. The directions are good for the same 120 s.
+    for (const char* mode : {"hold", "transit", "all"}) {
+        Run r;
+        r.mode = mode;
+        r.silent_at = 481.0;
+        r.t_end = 700.0;
+        const auto v = play(r);
+        for (const Sample& s : v)
+            if (std::abs(s.t - 660.0) > 0.15)
+                BOOST_REQUIRE_MESSAGE(s.frozen == (s.t >= F0 - 1e-6 && s.t < 660.0),
+                                      mode << ": frozen " << s.frozen << " at " << s.t);
+        BOOST_CHECK_MESSAGE(all_learnt(v, 0, F0, 599.9, mode != std::string("hold")), mode);
+        for (int p = 0; p < N_SLOT; ++p) {
+            BOOST_CHECK_MESSAGE(all_learnt(v, p, 600.2, 659.8, false), mode << " slot " << p);
+            BOOST_CHECK_MESSAGE(all_learnt(v, p, 660.2, r.t_end, true), mode << " slot " << p);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(no_mode_forms_a_model_in_a_freeze) {
+    // The freeze holds from the first record: no model forms, and without one no weights do.
+    for (const char* mode : {"hold", "transit", "all"}) {
+        Run r;
+        r.mode = mode;
+        r.other = {{0.0, 1.0e9}};
+        r.t_end = 150.0;
+        const auto v = play(r);
+        for (int p = 0; p < N_SLOT; ++p)
+            BOOST_CHECK_MESSAGE(all_learnt(v, p, 0.0, r.t_end, false) && still(v, p, 0.0, r.t_end)
+                                    && !v.back().s[p].warm,
+                                mode << " slot " << p);
+        for (const Sample& s : v)
+            BOOST_REQUIRE_MESSAGE(s.frozen && s.g_shared == v.front().g_shared,
+                                  mode << " at " << s.t);
     }
 }
 
