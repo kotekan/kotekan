@@ -43,10 +43,10 @@
  * Samples are read with timestamps (@c BLADERF_FORMAT_SC8_Q7_META). When the timestamps
  * show that the device dropped samples, the stage writes zeros in their place, so frame
  * @c k always holds samples @c k*N to @c (k+1)*N-1 of the stream, where N is the frame
- * length in samples. A gap longer than @c max_gap_fill_ms stops kotekan. After some dropouts
- * the second read starts a few samples before the first one ended. The first read after a
- * dropout is kept only if the next read follows it exactly or repeats the overlapping samples;
- * otherwise it is written as zeros up to where the next read starts. Any other step back in the
+ * length in samples. A gap longer than @c max_gap_fill_ms stops kotekan. When the FPGA's sample
+ * FIFO overflows, every later message starts 4 samples later than its timestamp says; the stage
+ * recognises an overflow by the second read after a dropout, which then starts 3 samples before
+ * the first one ended, and corrects the timestamps from there on. Any other step back in the
  * timestamps stops kotekan. The dropouts are logged every 30 s from a thread of their own: the
  * reads never wait on the log, which may be a file on a network file system.
  *
@@ -257,9 +257,9 @@ private:
     float adc_mean_i = 0, adc_mean_q = 0, adc_rms_i = 0, adc_rms_q = 0, adc_railfrac = 0;
 
     /// The dropouts so far, counted by @c stream() under @c drop_mutex: samples written as
-    /// zeros, gaps, and steps back after a dropout whose read was kept or written as zeros.
+    /// zeros, gaps, and the gaps that were overflows of the FPGA's sample FIFO.
     struct Dropouts {
-        uint64_t samples = 0, gaps = 0, back_kept = 0, back_zeroed = 0, last_back = 0;
+        uint64_t samples = 0, gaps = 0, overflows = 0;
     };
     std::mutex drop_mutex;
     std::condition_variable drop_cv;

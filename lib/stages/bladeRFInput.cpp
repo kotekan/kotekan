@@ -51,8 +51,12 @@ const bladerf_channel RX_CH = BLADERF_CHANNEL_RX(0);
 constexpr size_t BYTES_PER_SAMPLE = 2;
 // Bounds MHz settings well inside the 64-bit Hz values they are rounded to.
 constexpr double MAX_MHZ = 1e6;
-// The most a read may start before the read held after a dropout ended.
-constexpr uint64_t MAX_BACKSTEP_SAMPLES = 16;
+// When the FPGA's sample FIFO overflows, its fifo_writer (hdl v0.16.0) drops the last 64-bit word,
+// 4 samples, of the message it is writing, and every later message starts that much later than its
+// timestamp says. The first message after the overflow starts only 1 sample later, so the
+// timestamp of the second steps back by 3.
+constexpr uint64_t OVERFLOW_SLIP_SAMPLES = 4;
+constexpr uint64_t OVERFLOW_FIRST_SLIP_SAMPLES = 1;
 
 std::string version_string(const struct bladerf_version& v) {
     return fmt::format("{:d}.{:d}.{:d}", v.major, v.minor, v.patch);
@@ -636,13 +640,10 @@ void bladeRFInput::report_dropouts() {
             WARN("The bladeRF dropped {:d} samples ({:d} in total, in {:d} gaps), usually because "
                  "USB or this stage fell behind; they are zeros in the stream.",
                  d.samples - logged.samples, d.samples, d.gaps);
-        const uint64_t kept = d.back_kept - logged.back_kept,
-                       zeroed = d.back_zeroed - logged.back_zeroed;
-        if (kept + zeroed > 0)
-            WARN("The bladeRF timestamp went back after {:d} dropouts (by {:d} samples the latest "
-                 "time): {:d} repeated the read before, which was kept, and {:d} differed from it, "
-                 "which was written as zeros.",
-                 kept + zeroed, d.last_back, kept, zeroed);
+        if (d.overflows > logged.overflows)
+            WARN("The bladeRF's sample FIFO overflowed {:d} times ({:d} in total); the timestamps "
+                 "are corrected by {:d} samples.",
+                 d.overflows - logged.overflows, d.overflows, OVERFLOW_SLIP_SAMPLES * d.overflows);
         logged = d;
         if (done)
             return;
@@ -666,13 +667,14 @@ void bladeRFInput::stream() {
     auto next_pll_check = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 
     std::vector<int8_t> chunk(BYTES_PER_SAMPLE * _buffer_size);
-    // After some dropouts the read that follows the first one starts a few samples before it
-    // ended. The first read after a dropout is therefore held until the next read shows
-    // whether its timestamp holds.
+    // The first read after a dropout is held until the next read shows whether the FPGA's FIFO
+    // overflowed (OVERFLOW_SLIP_SAMPLES): it then does not start where the held one ended.
     std::vector<int8_t> held(BYTES_PER_SAMPLE * _buffer_size);
     size_t n_held = 0;
     bool have_timestamp = false;
     uint64_t next_timestamp = 0;
+    // What the overflows so far add to the FPGA's timestamps.
+    uint64_t slip = 0;
     // The first reads after enabling RX can hold stale samples from the previous session,
     // followed by a jump in the timestamps, so they are discarded.
     uint64_t to_discard = _startup_discard;
@@ -765,46 +767,31 @@ void bladeRFInput::stream() {
                     return;
             }
         }
-        uint64_t back = 0;
-        if (meta.timestamp < next_timestamp) {
-            back = next_timestamp - meta.timestamp;
-            if (n_held == 0 || back > MAX_BACKSTEP_SAMPLES || back > n_held) {
-                FATAL_ERROR("The bladeRF timestamp went back from {:d} to {:d}.", next_timestamp,
-                            meta.timestamp);
-                return;
-            }
-        }
-        size_t skip = 0;
+        uint64_t timestamp = meta.timestamp + slip;
         if (n_held > 0) {
-            // The held read is kept only if this read starts where it ends, or overlaps it with
-            // the same samples. Otherwise it may be misdated, so it becomes zeros up to where
-            // this read starts.
-            const bool repeat = back > 0 && back <= meta.actual_count
-                                && memcmp(held.data() + BYTES_PER_SAMPLE * (n_held - back),
-                                          chunk.data(), BYTES_PER_SAMPLE * back)
-                                       == 0;
-            if (back > 0) {
-                std::lock_guard<std::mutex> lock(drop_mutex);
-                ++(repeat ? dropouts.back_kept : dropouts.back_zeroed);
-                dropouts.last_back = back;
-            }
-            if (meta.timestamp == next_timestamp || repeat) {
-                if (!write_samples(held.data(), n_held))
+            if (timestamp != next_timestamp) {
+                slip += OVERFLOW_SLIP_SAMPLES;
+                timestamp += OVERFLOW_SLIP_SAMPLES;
+                if (!write_samples(nullptr, OVERFLOW_FIRST_SLIP_SAMPLES))
                     return;
-                skip = back;
-            } else {
-                gnss::note_input_gap(next_sample_seq(), n_held - back);
-                if (!write_samples(nullptr, n_held - back))
-                    return;
-                dropped_metric.inc(n_held - back);
+                next_timestamp += OVERFLOW_FIRST_SLIP_SAMPLES;
+                dropped_metric.inc(OVERFLOW_FIRST_SLIP_SAMPLES);
                 std::lock_guard<std::mutex> lock(drop_mutex);
-                dropouts.samples += n_held - back;
+                dropouts.samples += OVERFLOW_FIRST_SLIP_SAMPLES;
+                ++dropouts.overflows;
             }
+            if (!write_samples(held.data(), n_held))
+                return;
             n_held = 0;
         }
+        if (timestamp < next_timestamp) {
+            FATAL_ERROR("The bladeRF timestamp went back from {:d} to {:d}.", next_timestamp,
+                        timestamp);
+            return;
+        }
         bool gap_now = false;
-        if (meta.timestamp > next_timestamp) {
-            const uint64_t gap = meta.timestamp - next_timestamp;
+        if (timestamp > next_timestamp) {
+            const uint64_t gap = timestamp - next_timestamp;
             uint64_t max_gap = _max_gap_fill;
             if (restarted)
                 max_gap +=
@@ -832,11 +819,10 @@ void bladeRFInput::stream() {
         if (gap_now) {
             memcpy(held.data(), chunk.data(), BYTES_PER_SAMPLE * meta.actual_count);
             n_held = meta.actual_count;
-        } else if (!write_samples(chunk.data() + BYTES_PER_SAMPLE * skip,
-                                  meta.actual_count - skip)) {
+        } else if (!write_samples(chunk.data(), meta.actual_count)) {
             return;
         }
-        next_timestamp = meta.timestamp + meta.actual_count;
+        next_timestamp = timestamp + meta.actual_count;
         restarted = false;
 
         const auto now = std::chrono::steady_clock::now();
