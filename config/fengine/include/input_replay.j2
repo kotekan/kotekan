@@ -1,0 +1,29 @@
+# -*-yaml-*-
+
+# CHORD pathfinder read initial conditions
+
+################################################################################
+
+# Stages
+
+read_data:
+#     read_voltage:
+#         kotekan_stage: hdf5FileReadSingleFile
+#         file_name: voltage
+#         out_buf: host_voltage_buffer
+    read_frb2_beam_positions:
+        kotekan_stage: hdf5FileRead
+        file_name: frb2_beam_positions
+        out_buf: host_frb2_beam_positions_buffer
+    read_frb2_beam_ids:
+        kotekan_stage: hdf5FileRead
+        file_name: frb2_beam_ids
+        out_buf: host_frb2_beam_ids_buffer
+    read_frb3_beams:
+        kotekan_stage: hdf5FileRead
+        file_name: frb3_beams
+        out_buf: host_frb3_beams_buffer
+    read_frb3_beams_offsetscale:
+        kotekan_stage: hdf5FileRead
+        file_name: frb3_beams_offsetscale
+        out_buf: host_frb3_beams_offsetscale_buffer

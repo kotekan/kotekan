@@ -1,0 +1,36 @@
+# -*-yaml-*-
+
+################################################################################
+#
+# Run a CHORD pathfinder test
+#
+################################################################################
+
+---
+log_level: debug
+poison_buffers: true
+
+fengine_num_frames: 100
+fengine_repeat_count: 1
+
+skip_julia: false
+
+base_dir: data/fengine_frb_minimal
+prefix_hostname: false
+prefix_host_rank: true
+input_dir: data/fengine_pathfinder_init
+
+upchan_output_alignment: 49152
+
+{% include "include/defs.j2" %}
+{% include "include/fengine_pathfinder.j2" %}
+
+{% include "include/rfi_frbminimal.j2" %}
+{% include "include/upchan_pathfinder.j2" %}
+{% include "include/frb_frbminimal.j2" %}
+## can also use:  include/frb_pathfinder.j2 with larger beam arrays
+## include "include/input_pathfinder.j2" 
+{% include "include/invent_voltage.j2" %}
+
+{% include "include/output_frbminimal.j2" %}
+...

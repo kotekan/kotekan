@@ -1,0 +1,151 @@
+# -*-yaml-*-
+
+# CHORD pathfinder FRB beamformer setup
+
+################################################################################
+
+# cudaQuantize requires `frb_num_output_times` to be a multiple of 256
+frb_downsampling_factor: 192
+frb_num_output_times: 256
+frb1_num_beams_P: 2 * num_dishes_x
+frb1_num_beams_Q: 2 * num_dishes_y
+
+### ???
+frb1_input_scale: 1.0 / 16
+
+# dustin hack placeholder for calcFRB2Weights_Seth FRB beam distribution
+#frb2_num_beams: 1024
+#frb2_n_per_node: 200
+frb2_num_beams: 32
+frb2_n_per_node: 16
+frb2_beam_max_radius: 0.6
+# radians: ~129 deg
+frb2_beam_angle_step: 2.2514
+
+# old grid FRB beam layouts for calcFRB2Weights
+frb_rad2deg: 57.29577951308232  # 180/pi
+#frb2_num_beams_x: 16
+#frb2_num_beams_y: 16
+#
+#frb2_num_beams: frb2_num_beams_x * frb2_num_beams_y
+frb2_beam_separation_x: 0.0020 * frb_rad2deg
+frb2_beam_separation_y: 0.0015 * frb_rad2deg
+
+# The FRB2 beamforming weights are valid for this many input samples. This must be a multiple of
+# frb_num_output_times * frb_downsampling_factor, the number of input samples the FRB2 beamformer
+# processes per kernel invocation. The weights matrices are large and are recalculated on the GPU, so
+# keep this long: about a minute here, and possibly much longer (e.g. 24 h) in production.
+frb2_weights_lifetime_in_samples: 240 * frb_num_output_times * frb_downsampling_factor # 60.3979776 s
+# Number of weights matrices in the GPU ring buffer. Each takes
+# 2 * (upchan_all_max_output_channel - upchan_all_min_output_channel) * frb2_num_beams * frb1_num_beams_Q * frb1_num_beams_P
+# bytes.
+frb2_weights_ring_depth: 2
+
+frb_chunk_size: 256
+
+# The FRB1 beamforming weights are valid for this many input samples (about one second). The
+# FRB1 kernel for upchannelization factor U processes multiples of U * lcm(48, 192 / U) input
+# samples, so this must be a multiple of 3072 (for U = 1, ..., 64).
+# setFRB1Phase applies bad feed mask frame k to weight frame k.
+frb1_phase_lifetime_in_samples: bf_mask_lifetime_in_samples
+
+################################################################################
+
+# FRB Search node targets
+
+# frb_search_nodes: [
+#   {'ip': '10.0.0.42',
+#    'port': 9000,
+#    'beamset': 0,
+#    'beam_index_min': 0,
+#    'beam_index_max': 200,
+#   },
+#   {'ip': '10.0.0.43',
+#    'port': 9000,
+#    'beamset': 1,
+#    'beam_index_min': 200,
+#    'beam_index_max': 400,
+#   }
+# ]
+frb_search_nodes: [
+  {'ip': '127.0.0.1',
+   'port': 5000,
+#   'beamset': 42,
+   'beam_index_min': 0,
+#   'beam_index_max': 200,
+   'beam_index_max': 16,
+  },
+#   {'ip': '127.0.0.1',
+#    'port': 5001,
+# #   'beamset': 43,
+#    'beam_index_min': 200,
+#    'beam_index_max': 400,
+#   },
+]
+################################################################################
+
+
+# Buffers
+
+# Phases
+
+# One frame of positions per frb2_weights_lifetime_in_samples input samples
+host_frb2_beam_positions_buffer:
+    kotekan_buffer: ndarray
+    num_frames: buffer_depth
+    value_type: float32
+    extents: [frb2_num_beams, 2]
+    quantity_name: "frb2_beam_positions"
+    dimnames: ["R", "X/Y"]
+    dimscalings: [1, 1]
+    metadata_pool: main_pool
+
+host_frb2_beam_ids_buffer:
+    kotekan_buffer: ndarray
+    num_frames: buffer_depth
+    value_type: uint64
+    extents: [frb2_num_beams]
+    quantity_name: "frb2_beam_ids"
+    dimnames: ["R"]
+    dimscalings: [1]
+    metadata_pool: main_pool
+
+host_frb3_beams_buffer:
+    kotekan_buffer: ndarray
+    num_frames: buffer_depth
+    # `1/2` because the output is of type `int4`
+    # frame_size: frb2_num_beams * (upchan_all_max_output_channel - upchan_all_min_output_channel) * frb_num_output_times / 2
+    value_type: int4x2
+    extents: [1, frb2_num_beams, upchan_all_max_output_channel - upchan_all_min_output_channel, frb_num_output_times / 2]
+    quantity_name: "I3"
+    dimnames: ["Ttildehi256", "R", "Fbar", "Ttildelo256"]
+    dimscalings: [frb_downsampling_factor * 256, 1, 1, frb_downsampling_factor * 2]
+    metadata_pool: main_pool
+
+host_frb3_beams_offsetscale_buffer:
+    kotekan_buffer: ndarray
+    num_frames: buffer_depth
+    # the output is quantized in chunks of `frb_chunk_size`
+    # frame_size: sizeof_float16 * 2 * frb2_num_beams * (upchan_all_max_output_channel - upchan_all_min_output_channel) * frb_num_output_times / frb_chunk_size
+    value_type: float16
+    extents: [1, frb2_num_beams, upchan_all_max_output_channel - upchan_all_min_output_channel, 2]
+    quantity_name: "I3_offsetscale"
+    dimnames: ["Ttilde256", "R", "Fbar", "offset/scale"]
+    dimscalings: [frb_downsampling_factor * 256, 1, 1, 1]
+    metadata_pool: main_pool
+
+################################################################################
+
+# Stages
+
+# Network send
+
+send_frb:
+    kotekan_stage: pirateFrbSend
+    # don't drop frames if we're running "slow" (ie if buffers fill up)
+    drop_threshold: 1.01
+    intensity: host_frb3_beams_buffer
+    offset_scale: host_frb3_beams_offsetscale_buffer
+    beam_positions: host_frb2_beam_positions_buffer
+    beam_ids: host_frb2_beam_ids_buffer
+

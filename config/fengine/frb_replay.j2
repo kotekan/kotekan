@@ -1,0 +1,31 @@
+# -*-yaml-*-
+
+################################################################################
+#
+# Run a CHORD pathfinder test
+#
+################################################################################
+
+---
+log_level: debug
+poison_buffers: true
+
+fengine_num_frames: 25
+fengine_repeat_count: 1
+
+skip_julia: false
+
+#base_dir: data/fengine_frb_pathfinder
+base_dir: data/fengine_frb_replay
+prefix_hostname: false
+prefix_host_rank: true
+#input_dir: data/fengine_pathfinder_init
+input_dir: data/fengine_frb_minimal
+
+{% include "include/defs.j2" %}
+{% include "include/fengine_replay.j2" %}
+{% include "include/upchan_replay.j2" %}
+{% include "include/frb_replay.j2" %}
+{% include "include/input_replay.j2" %}
+
+...
