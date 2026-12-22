@@ -317,7 +317,7 @@ def cs_group(obj, db_path, cospar_of):
     return "CS" + launch if launch else "CS"
 
 
-def cs_apply(db_path, norad, group, pilot_prn, data_prn, now):
+def cs_apply(db_path, norad, group, pilot_prn, data_prn, now, shared=False):
     """Add a satellite's codes to cs_db.json: backup first (one a day), atomic write. Returns
     (applied, why).
 
@@ -326,7 +326,10 @@ def cs_apply(db_path, norad, group, pilot_prn, data_prn, now):
       tracked (every reader takes a P1-only satellite: a pilot without a pair);
     - a satellite with only its P1 gets a later code as its P2 (pilot_prn = the new code, or a
       pair one of whose codes is the P1 already there).
-    A PRN already in cs_db under another satellite is refused: the first claim stands."""
+    A PRN already in cs_db under another satellite is refused, the first claim stands, unless
+    `shared`: the caller has the code at this satellite's own Doppler (single_gate). Satellites
+    of one plane do share codes (68353 and 68358: 823 and 1209), and the table gives a shared
+    code to the higher one (gw_ephem_table.py one_per_prn)."""
     db = read_json(db_path)
     if not db or "satellites" not in db:
         return False, "cs_db unreadable"
@@ -345,7 +348,7 @@ def cs_apply(db_path, norad, group, pilot_prn, data_prn, now):
         rows = {"P1": pilot_prn} if data_prn is None else {"P1": pilot_prn, "P2": data_prn}
     used = {p: n for n, c in codes.items() for p in c.values()}
     for prn in rows.values():
-        if prn in used:
+        if prn in used and not shared:
             return False, "PRN %d is %d's in cs_db" % (prn, used[prn])
     bak = "%s.bak_%s_discover" % (db_path, time.strftime("%Y%m%d", time.gmtime(now)))
     if not os.path.exists(bak):
@@ -594,7 +597,8 @@ class Family:
         o = self.cat.obj(catnum) or dict(catnum=catnum, name=pilot["name"], cospar="")
         group = cs_group(o, self.a.cs_db, {x["catnum"]: x["cospar"] for x in self.cat.objs})
         if self.a.apply_cs:
-            ok, why = cs_apply(self.a.cs_db, catnum, group, pilot["code"], data["code"], now)
+            shared = all(single_gate(c, self.a)[0] for c in (pilot, data))
+            ok, why = cs_apply(self.a.cs_db, catnum, group, pilot["code"], data["code"], now, shared)
         else:
             ok, why = False, "--no-apply-cs"
         for c in (pilot, data):
@@ -633,7 +637,7 @@ class Family:
                     if ok:
                         group = cs_group(o, self.a.cs_db, {x["catnum"]: x["cospar"] for x in self.cat.objs}) \
                             if "cospar" in o else "CS"
-                        ok, why = cs_apply(self.a.cs_db, c["catnum"], group, c["code"], None, now)
+                        ok, why = cs_apply(self.a.cs_db, c["catnum"], group, c["code"], None, now, shared=True)
                     if ok:
                         c["status"], kind, note = "applied", "applied_single", why
                     else:

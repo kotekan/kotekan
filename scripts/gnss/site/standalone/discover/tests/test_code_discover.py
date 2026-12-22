@@ -308,6 +308,19 @@ class TestCsDb(Base):
         self.assertTrue(ok, why)
         self.assertEqual(read_pairs(self.cs_db)[1][1556], 484)
 
+    def test_shared_code(self):
+        """Two satellites of a plane on one pair of codes: the second goes in when its codes were
+        heard at its own Doppler, and not otherwise."""
+        self.assertTrue(D.cs_apply(self.cs_db, 68353, "CS2026-060", 823, 1209, T_CS)[0])
+        self.assertFalse(D.cs_apply(self.cs_db, 68358, "CS2026-060", 823, 1209, T_CS)[0])
+        ok, why = D.cs_apply(self.cs_db, 68358, "CS2026-060", 823, 1209, T_CS, shared=True)
+        self.assertTrue(ok, why)
+        db = load(self.cs_db)["satellites"]
+        self.assertEqual(db["CS2026-060 68358 P1"], {"g2_phase": 822, "norad": 68358})
+        self.assertEqual(db["CS2026-060 68353 P1"], {"g2_phase": 822, "norad": 68353})
+        self.assertEqual(read_pairs(self.cs_db)[1][823], 1209)
+        self.assertFalse(D.cs_apply(self.cs_db, 68358, "CS2026-060", 823, 1209, T_CS, shared=True)[0])
+
     def test_single_gate(self):
         class A:
             single_min_snr, single_max_offset_hz = 6.0, 1000.0
