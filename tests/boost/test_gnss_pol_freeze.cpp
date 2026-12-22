@@ -29,6 +29,7 @@
 #include <algorithm>                         // for all_of, max, min
 #include <arpa/inet.h>                       // for htons, htonl
 #include <boost/test/included/unit_test.hpp> // for BOOST_CHECK, BOOST_AUTO_TEST_CASE
+#include <chrono>                            // for milliseconds
 #include <cmath>                             // for acos, cos, polar, remainder
 #include <complex>                           // for complex
 #include <cstdint>                           // for uint8_t, int64_t
@@ -43,6 +44,7 @@
 #include <stdexcept>                         // for runtime_error
 #include <string>                            // for string
 #include <sys/socket.h>                      // for socket, connect, send, recv
+#include <thread>                            // for sleep_for
 #include <unistd.h>                          // for close
 #include <vector>                            // for vector
 
@@ -321,13 +323,17 @@ struct Chain {
     int post_mode(const json& body, std::string* reply = nullptr) {
         return post(name + "/set_elem_pol_freeze", body.dump(), reply);
     }
-    double gauge(const std::string& metric) {
+    /// A gauge's line in /metrics: its value, and in @p ms the time it was last set.
+    double gauge(const std::string& metric, int64_t* ms = nullptr) {
         const std::string all = kotekan::prometheus::Metrics::instance().serialize();
         const std::string key =
             "kotekan_gnss_record_assemble_" + metric + "{stage_name=\"" + name + "\"} ";
         const size_t i = all.find(key);
         BOOST_REQUIRE_MESSAGE(i != std::string::npos, "no " << key);
-        return std::stod(all.substr(i + key.size()));
+        const std::string line = all.substr(i + key.size(), all.find('\n', i) - i - key.size());
+        if (ms)
+            *ms = std::stoll(line.substr(line.find(' ')));
+        return std::stod(line);
     }
     /// Record @p k of @p run: the broker's posts due then, then the frame.
     void step(const Run& run, int k) {
@@ -746,6 +752,30 @@ BOOST_AUTO_TEST_CASE(the_gauges_follow_the_freeze) {
     for (const json& row : j.at("prns")) {
         BOOST_CHECK(!row.at("pol_learnt").get<bool>());
         BOOST_CHECK_EQUAL(row.at("sep_deg").get<double>(), -1.0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(the_gauges_stay_fresh_while_nothing_changes) {
+    // Prometheus takes a series for gone 5 minutes after the time /metrics prints with it, and a
+    // freeze lasts longer than that. The gauges are set again within a second of frames, before,
+    // in and after a freeze, with slots running (to 500 s) and without.
+    Run r;
+    r.stop_at = 500.0;
+    Chain x("all");
+    const std::set<int> at = {2000, 4500, 5300, 5900}; // records; the freeze is from 420 to 560 s
+    for (int k = 0; k <= *at.rbegin(); ++k) {
+        x.step(r, k);
+        if (!at.count(k))
+            continue;
+        for (const char* metric : {"shared_frozen", "pol_freeze_mode"}) {
+            int64_t t0 = 0, t1 = 0;
+            const double was = x.gauge(metric, &t0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            for (int i = 0; i < 11; ++i)
+                x.step(r, ++k);
+            BOOST_CHECK_EQUAL(x.gauge(metric, &t1), was);
+            BOOST_CHECK_MESSAGE(t1 > t0, metric << " not set again at " << k * DT);
+        }
     }
 }
 

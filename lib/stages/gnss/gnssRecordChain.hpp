@@ -210,6 +210,7 @@ private:
     kotekan::prometheus::Gauge* _m_frozen = nullptr;
     kotekan::prometheus::Gauge* _m_bore_sep_deg = nullptr;
     kotekan::prometheus::Gauge* _m_pol_freeze = nullptr;
+    double _gauges_t = -1.0e18; ///< when begin_frame last set _m_frozen and _m_pol_freeze again
     void freeze_seen(bool frozen, double now_s);
     /// No first model while the nearest satellite is inside this wider cone: a model formed at
     /// 5-8 deg learns the leakage as its shape.
