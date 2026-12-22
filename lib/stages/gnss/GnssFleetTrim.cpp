@@ -169,6 +169,11 @@ GnssFleetTrim::GnssFleetTrim(Config& config, const std::string& unique_name,
     if (_trim_state_file.empty())
         FATAL_ERROR("GnssFleetTrim[{:s}]: trim_state_file must name the trim store", unique_name);
     _trim_state_max_age_s = config.get_default<double>(unique_name, "trim_state_max_age_s", 300.0);
+    const int coh_depth = config.get_default<int>(unique_name, "coh_depth", 128);
+    if (coh_depth < gnss::FleetCoherentRing::MIN_DEPTH)
+        FATAL_ERROR("GnssFleetTrim[{:s}]: coh_depth is {:d} and must be at least {:d} windows",
+                    unique_name, coh_depth, gnss::FleetCoherentRing::MIN_DEPTH);
+    _coh = gnss::FleetCoherentRing(coh_depth);
     in_buf = get_buffer("in_buf");
     in_buf->register_consumer(unique_name);
 
@@ -181,6 +186,12 @@ GnssFleetTrim::GnssFleetTrim(Config& config, const std::string& unique_name,
     kotekan::restServer::instance().register_get_callback(
         unique_name + "/get_rec_taps",
         std::bind(&GnssFleetTrim::rec_taps_callback, this, std::placeholders::_1));
+    kotekan::restServer::instance().register_get_callback(
+        unique_name + "/get_coherent",
+        std::bind(&GnssFleetTrim::coherent_callback, this, std::placeholders::_1));
+    kotekan::restServer::instance().register_get_callback(
+        unique_name + "/get_coherent_stats",
+        std::bind(&GnssFleetTrim::coherent_stats_callback, this, std::placeholders::_1));
     kotekan::restServer::instance().register_get_callback(
         unique_name + "/get_stats",
         std::bind(&GnssFleetTrim::stats_callback, this, std::placeholders::_1));
@@ -257,6 +268,8 @@ void GnssFleetTrim::main_thread() {
                 _bad_frames++;
             else if (st == gnss::FoldStatus::LATE)
                 _late_frames++;
+            if (st != gnss::FoldStatus::BAD_HEADER)
+                _coh.fold(frame);
             _fold_s += current_time() - t0;
         }
         // Outside the fold lock. rearm() reconverts the per-second gain and leak with the
@@ -1085,6 +1098,52 @@ void GnssFleetTrim::rec_taps_callback(kotekan::connectionInstance& conn) {
     reply["hops_per_record"] = hpr;
     reply["taps_win"] = _dll.taps_win();
     conn.send_json_reply(reply);
+}
+
+void GnssFleetTrim::coherent_callback(kotekan::connectionInstance& conn) {
+    gnss::CohRequest q;
+    try {
+        q = gnss::parse_coh_request(conn.get_query(), _coh.depth());
+    } catch (const std::invalid_argument& e) {
+        conn.send_error(std::string("bad get_coherent query: ") + e.what(),
+                        kotekan::HTTP_RESPONSE::BAD_REQUEST);
+        return;
+    }
+    gnss::CohSnapshot snap;
+    {
+        std::lock_guard<std::mutex> lk(_mtx);
+        snap = _coh.snapshot(q.chain, q.n_win, q.lag, q.exclude, q.win_hi);
+    }
+    const nlohmann::json reply = gnss::coh_reply(q, snap);
+    {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _coh_requests++;
+        _coh_ms_last = reply.at("compute_ms").get<double>();
+        _coh_ms_max = std::max(_coh_ms_max, _coh_ms_last);
+    }
+    conn.send_json_reply(reply);
+}
+
+void GnssFleetTrim::coherent_stats_callback(kotekan::connectionInstance& conn) {
+    nlohmann::json chains = nlohmann::json::object();
+    std::lock_guard<std::mutex> lk(_mtx);
+    for (const auto& cv : _coh.chains()) {
+        const gnss::FleetCoherentRing::Chain& c = cv.second;
+        // The same frames reached both folds, so late_by_inst / frames_by_inst is the share of a
+        // sender's frames that get_dll and the taps never saw.
+        chains[cv.first] = {{"frames", c.n_frames},
+                            {"epoch_resets", c.n_epoch_reset},
+                            {"windows", c.ring.size()},
+                            {"win_newest", c.ring.empty() ? nlohmann::json()
+                                                          : nlohmann::json(c.ring.rbegin()->first)},
+                            {"late_by_inst", _dll.chains().at(cv.first).late_by_inst},
+                            {"frames_by_inst", c.frames_by_inst}};
+    }
+    conn.send_json_reply({{"depth", _coh.depth()},
+                          {"requests", _coh_requests},
+                          {"compute_ms_last", _coh_ms_last},
+                          {"compute_ms_max", _coh_ms_max},
+                          {"chains", chains}});
 }
 
 void GnssFleetTrim::stats_callback(kotekan::connectionInstance& conn) {
