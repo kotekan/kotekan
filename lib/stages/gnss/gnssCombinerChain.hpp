@@ -5,6 +5,7 @@
 #include "buffer.hpp"            // for Buffer
 #include "gnssHostRows.hpp"      // for RestVerb
 #include "gnssRecord.hpp"        // for RECORD_FLOATS + slot names (the record schema)
+#include "gnssSignLoop.hpp"      // for SignLoop
 #include "kotekanLogging.hpp"    // for kotekanLogging
 #include "prometheusMetrics.hpp" // for Counter, Gauge (real-time cost instrumentation)
 #include "restServer.hpp"        // for connectionInstance
@@ -352,32 +353,10 @@ private:
     std::vector<double> _adr_psi0; ///< psi at the arc's first record until its first block
                                    ///< closes (adr_sum_records > 1); NaN when not pending
     std::vector<uint8_t> _abs_warned;
-    /// adr_wipe_signs: one PRN's carrier loop, a second-order PLL on the wiped prompt.
-    struct SignLoop {
-        double th = 0.0;  ///< carrier phase of the prompt (rad)
-        double om = 0.0;  ///< its rate (rad/s)
-        double amp = 0.0; ///< running mean of the wiped prompt along the phase
-        /// Running mean powers along and across the phase: both hold the noise, and only the
-        /// first holds a locked signal.
-        double pow_i = 0.0, pow_q = 0.0;
-        /// Sum of the squared two-record products since the last check and of their powers, which
-        /// give the rate of a signal the loop has not locked to.
-        std::complex<double> rate_sum;
-        double rate_pow = 0.0;
-        std::complex<double> prev1, prev2; ///< the last two wiped records
-        long long n = 0;                   ///< records in the loop
-        /// Lock measure: signal over signal plus noise power in one record, ~0 unlocked.
-        double lock() const {
-            return pow_i + pow_q > 0.0 ? (pow_i - pow_q) / (pow_i + pow_q) : 0.0;
-        }
-    };
+    /// adr_wipe_signs: each PRN's carrier loop. GW_1202 fills every other record, so its rate
+    /// products are of records two apart.
     std::vector<SignLoop> _loop;
     std::vector<float> _st_loop_lock, _st_loop_hz; ///< REST snapshots of the loop, at emit
-    /// Fold a record, @p dt seconds after the loop's last one, into PRN @p p's loop: its head
-    /// @p h and tail @p t (un-normalized, so each weighs by its replica energy). Returns the
-    /// record with both turned by the signs that put them along the loop's phase.
-    std::complex<double> wipe_signs(int p, std::complex<double> h, std::complex<double> t,
-                                    double dt);
     long long _origin_hop = -1; ///< first hop this process ingested: names the run, whose
                                 ///< carrier origin (LO phase, sample-0 alignment) is common
                                 ///< to every PRN

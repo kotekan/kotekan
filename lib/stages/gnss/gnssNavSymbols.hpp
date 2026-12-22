@@ -7,6 +7,8 @@
 #ifndef GNSS_NAV_SYMBOLS_HPP
 #define GNSS_NAV_SYMBOLS_HPP
 
+#include "gnssSignLoop.hpp" // for SignLoop
+
 #include <complex> // for complex
 #include <cstdint> // for int8_t
 #include <deque>   // for deque
@@ -31,15 +33,17 @@ namespace gnss {
  * the sign of the data along the pilot turned by the expected offset and by the residual angle
  * measured from the squared symbols.
  *
- * Without a pilot (GW_1202, whose ranging half carries the data sign), a frequency-locked loop
- * on the squared periods, which the sign does not reach, measures the carrier the tracker left,
- * and each period is turned back by it. A symbol is one period or two; two are paired the way
- * that gives the larger symbols, since the sign changes only between symbols. Symbol k is decided
- * once k+1 has ended, against the phase of the squared symbols k-1 to k+1, kept continuous
- * across the squaring's half-turn ambiguity. A pairing is chosen once its symbols have been
- * PAIR_MARGIN stronger than the other way's for PAIR_CHOOSE periods in a row, and changed only
- * when the other way's stay that much stronger for @c pair_hold periods, so a stretch of the
- * message where both ways look alike (a run of one sign) neither chooses nor flips it.
+ * Without a pilot (GW_1202, whose ranging half carries the data sign), a carrier loop on the
+ * periods, each turned by the sign that puts it along the loop's phase (gnss::SignLoop), follows
+ * the carrier the tracker left, and each period is turned back by the phase predicted from those
+ * before it. A symbol is one period or two; two are paired the way that gives the larger symbols,
+ * since the sign changes only between symbols. Symbol k is decided once k+1 has ended, by its
+ * projection on the loop's phase, which is open by half a turn. A carrier more than a few Hz off
+ * is found from the first SignLoop::RATE_RECORDS periods, whose decisions are unreliable. A pairing
+ * is chosen once its symbols have been PAIR_MARGIN stronger than the other way's for PAIR_CHOOSE
+ * periods in a row, and changed only when the other way's stay that much stronger for @c pair_hold
+ * periods, so a stretch of the message where both ways look alike (a run of one sign) neither
+ * chooses nor flips it.
  *
  * Either way the decisions' overall sign is open, and a decoder resolves it (a CRC).
  *
@@ -129,15 +133,14 @@ public:
     /// Their |LLR|: 2 A |y| / sigma^2 for a projection y = +-A plus Gaussian noise of variance
     /// sigma^2 on the decision axis, so p = 1 / (1 + e^|LLR|) is the chance a decision is wrong.
     /// sigma^2 is the running mean power across the axis, where only noise falls, and A^2 the
-    /// power along it less that, and less two standard errors of the two means. Without a pilot
-    /// the means take the axis of the symbol's neighbours alone, which its own noise does not
-    /// turn. The projection, not the soft value: dividing by the reference's own noisy amplitude
-    /// makes the soft values' tails heavier than the noise's.
+    /// power along it less that, and less two standard errors of the two means. The projection, not
+    /// the soft value: dividing by the reference's own noisy amplitude makes the soft values' tails
+    /// heavier than the noise's.
     std::deque<float> llr;
     long long n_restart = 0;     ///< streams started after the first
     long long n_end[N_END] = {}; ///< streams with decisions ended, by why
     double residual_rad = 0.0;   ///< with a pilot: the measured offset beyond offset_rad
-    double carrier_hz = 0.0;     ///< without one: the carrier the frequency-locked loop measures
+    double carrier_hz = 0.0;     ///< without one: the carrier the loop follows
 
     /// The decisions' SNR, dB, from the mean and spread of the soft values' magnitude.
     double snr_db() const;
@@ -187,10 +190,7 @@ private:
     double _pow_data = 0.0, _pow_pilot = 0.0; ///< running means of the prompts' power
 
     // Without a pilot.
-    std::complex<double> _fll;     ///< running mean of the squared periods' unit phase steps
-    std::complex<double> _last_sq; ///< the previous period squared
-    bool _have_sq = false;
-    double _phase = 0.0;     ///< the loop's carrier phase at the latest period
+    SignLoop _loop;          ///< the carrier loop on the periods
     long long _n_period = 0; ///< periods in this stream
     Sym _last{};             ///< the previous period, turned back
     bool _have_last = false;
@@ -199,8 +199,6 @@ private:
     int _parity = -1;      ///< the pairing in use; -1 until chosen
     int _pair_lead = 0;    ///< periods in a row _lead_parity has led by PAIR_MARGIN
     int _lead_parity = -1; ///< the pairing _pair_lead counts for
-    double _th = 0.0;      ///< the reference phase, continuous
-    bool _have_th = false;
 };
 
 /// Where a record starts a symbol of @p symbol_chips chips on a code longer than the symbol

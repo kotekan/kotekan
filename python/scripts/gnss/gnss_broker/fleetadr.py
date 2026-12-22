@@ -262,7 +262,7 @@ LVL_WARM_REC = 100  # records (~1 s) an instance must have been seen before it c
 BREAK_LOG_MIN_REC = 100  # an arc shorter than this (~1 s) ends without a log line
 
 
-# SignLoop: the constants of adr_wipe_signs in gnssCombinerChain.cpp, where each is explained.
+# SignLoop: the constants of gnssSignLoop.hpp, where each is explained.
 LOOP_ZETA = 0.707
 LOOP_WN = 10.0 / 0.53
 LOOP_W_AMP = 0.01
@@ -275,8 +275,8 @@ LOOP_MAX_GAP_S = 0.050
 
 
 class SignLoop(object):
-    """A second-order carrier loop on one satellite's sign-wiped prompt: CombinerChain::wipe_signs
-    of gnssCombinerChain.cpp, in the same steps."""
+    """A second-order carrier loop on one satellite's sign-wiped prompt: gnss::SignLoop of
+    lib/stages/gnss/gnssSignLoop.hpp at rate_lag 2, in the same steps."""
 
     __slots__ = ("th", "om", "amp", "pow_i", "pow_q", "rsum", "rpow", "p1", "p2", "n")
 

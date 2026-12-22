@@ -1527,9 +1527,9 @@ gw_symbols:
     chip_rate: 2.046e6
     carrier_hz: 1202.025e6
     # To the nav-symbol feed (NSYM sig 9) once nav_symbol_anchor.py has anchored the stream on a
-    # decoded 3 s period; nothing from a slot under 8 dB.
+    # decoded 3 s period; nothing from a slot under 6.5 dB (noise alone reads 2-3).
     out_buf: gw_navsym_buf
-    min_snr_db: 8
+    min_snr_db: 6.5
 
 # SBAS L5's 2 ms symbols (one SBAS_L5_I_MC code period each), decided from its own records: no
 # pilot. To the nav-symbol feed (NSYM sig 13) once nav_symbol_anchor.py has anchored the stream on
@@ -1543,7 +1543,7 @@ sbas_symbols:
     periods_per_symbol: 1
     symbol_export: 2500
     out_buf: sbas_navsym_buf
-    min_snr_db: 8
+    min_snr_db: 6.5
     # The site's GEO tracking drops out for 1-5 s a few times a minute (12-12), and after each the
     # pilot-less phase reference picks either half-turn: end the stream there instead, so the
     # anchor places the next one (and its sign) afresh.
@@ -1858,9 +1858,9 @@ l2p_symbols:
     symbol_chips: 20440.0
     chip_rate: 5.11e6
     carrier_hz: 1246.0e6
-    # A slot the tracker holds without a signal decides noise (2-6 dB here); locked ones run
-    # 10-24 dB (12-04). Nothing else shows a P stream is a signal, so the quiet ones send nothing.
-    min_snr_db: 10.0
+    # A slot the tracker holds without a signal decides noise (2-3 dB); locked ones run 9-22 dB.
+    # Nothing else shows a P stream is a signal, so the quiet ones send nothing.
+    min_snr_db: 8.5
     # The P message's frame sync (12-07, bladerf/glonass/l2p_analysis): 32 symbols opening every
     # 4 s frame of 1000. It fixes each stream's sign, so the feed's P records go out resolved.
     sync_word: "+--++---+-+++-++++-++-+-+++-++--"
@@ -1909,7 +1909,7 @@ b3id_symbols:
     chip_rate: 10.23e6
     carrier_hz: 1268.52e6
 
-# B2b-I has no pilot: its symbols are decided as GuoWang's are, against the squared periods, for
+# B2b-I has no pilot: its symbols are decided as GuoWang's are, on a carrier loop's phase, for
 # the nav-symbol feed (the combiner's bit_export above feeds the B-CNAV3 decoder).
 b2bi_symbols:
     kotekan_stage: GnssNavSymbols

@@ -9,9 +9,7 @@ namespace gnss {
 // record in those of the prompts' power: ~1 s.
 static constexpr double EMA_W = 0.01;
 static constexpr double EMA_W_REC = 0.001;
-// Without a pilot: weight of each period in the frequency estimate (~100 periods), and the pairs
-// of each parity seen before the symbols' pairing is chosen.
-static constexpr double EMA_W_FLL = 0.01;
+// Without a pilot: the pairs of each parity seen before the symbols' pairing is chosen.
 static constexpr long long PARITY_MIN = 25;
 
 NavSymbolTrack::NavSymbolTrack(int symbol_records, int periods_per_symbol, long long rec_samples,
@@ -69,9 +67,7 @@ void NavSymbolTrack::reset(End why) {
     _pow_data = 0.0;
     _pow_pilot = 0.0;
     _n_axis = 0;
-    _fll = {};
-    _have_sq = false;
-    _phase = 0.0;
+    _loop = SignLoop();
     carrier_hz = 0.0;
     restart(why);
 }
@@ -109,12 +105,13 @@ void NavSymbolTrack::restart(End why) {
     _parity = -1;
     _pair_lead = 0;
     _lead_parity = -1;
-    _have_th = false;
 }
 
 void NavSymbolTrack::push(const Rec& r) {
-    if (_next_seq >= 0 && r.seq != _next_seq)
+    if (_next_seq >= 0 && r.seq != _next_seq) {
         restart(END_GAP);
+        _loop.n = 0; // the phase starts again from the next period, at the rate known
+    }
     _next_seq = r.seq + _rec_samples;
     ++n_records;
     _pow_data += EMA_W_REC * (std::norm(r.data) - _pow_data);
@@ -187,23 +184,14 @@ void NavSymbolTrack::end_period(const Sym& s, double len) {
         end_symbol(s);
         return;
     }
-    // Without a pilot the carrier left over turns the symbols: a frequency-locked loop on the
-    // squared periods, which the data sign does not reach, measures it, and each period is
-    // turned back before the periods pair into symbols.
-    const std::complex<double> sq = s.data * s.data;
-    if (_have_sq) {
-        const std::complex<double> d = sq * std::conj(_last_sq);
-        const double a = std::abs(d);
-        if (a > 0.0)
-            _fll += EMA_W_FLL * (d / a - _fll);
-    }
-    _last_sq = sq;
-    _have_sq = true;
-    const double step = 0.5 * std::arg(_fll); // radians per period
-    _phase = std::remainder(_phase + step, 2.0 * M_PI);
-    carrier_hz = step / (2.0 * M_PI * _period_records * _rec_dt);
+    // Without a pilot the carrier left over turns the symbols: each period is turned back by the
+    // sign loop's phase as predicted from the periods before it, which its own noise is not in.
+    const double dt = _loop.n > 0 ? _period_records * _rec_dt : 0.0;
+    const double th = _loop.n > 0 ? _loop.predict(dt) : std::arg(s.data);
+    _loop.wipe(s.data, 0.0, dt);
+    carrier_hz = _loop.om / (2.0 * M_PI);
     Sym p = s;
-    p.data *= std::polar(1.0, -_phase);
+    p.data *= std::polar(1.0, -th);
     ++_n_period;
     if (_periods_per_symbol == 1) {
         end_symbol(p);
@@ -281,21 +269,10 @@ void NavSymbolTrack::end_symbol(const Sym& s) {
                 decide(k.t_start, yr.real(), 3.0 * yr.real() / ref_amp, yr);
             }
         } else {
-            // The data's own phase from the three squared symbols, kept continuous across the
-            // squaring's half-turn ambiguity, so only the stream's overall sign is open.
-            const std::complex<double> f = _ended.front().data, c = s.data;
-            const std::complex<double> S = f * f + k.data * k.data + c * c;
-            const double amp = std::sqrt(std::abs(S) / 3.0);
-            if (amp > 0.0) {
-                const double th = 0.5 * std::arg(S);
-                _th = _have_th ? _th + std::remainder(th - _th, M_PI) : th;
-                _have_th = true;
-                const double proj = std::real(k.data * std::polar(1.0, -_th));
-                // For its noise, the symbol on the axis of its neighbours alone: the decision's
-                // axis leans toward the symbol's own noise.
-                decide(k.t_start, proj, proj / amp,
-                       k.data * std::polar(1.0, -0.5 * std::arg(f * f + c * c)));
-            }
+            // Already on the loop's phase, which is open by half a turn: so is the stream's sign.
+            const double amp = _periods_per_symbol * _loop.amp;
+            if (amp > 0.0)
+                decide(k.t_start, k.data.real(), k.data.real() / amp, k.data);
         }
     }
     _ended.push_back(s);

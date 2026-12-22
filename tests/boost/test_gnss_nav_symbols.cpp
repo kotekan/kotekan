@@ -544,6 +544,23 @@ BOOST_AUTO_TEST_CASE(exact_edges_keep_one_record_periods) {
     }
 }
 
+// Without a pilot, 1 ms symbols at 6 dB (36 dB-Hz): over a minute the stream's sign never turns,
+// and the errors stay near the 0.24% of a known carrier phase.
+BOOST_AUTO_TEST_CASE(no_pilot_weak_symbols_keep_their_sign) {
+    OneRecSky sky;
+    sky.sigma = 0.5;
+    sky.symbols = random_symbols(60100, 19);
+    NavSymbolTrack t(1, 1, GW_REC, REC_DT, false, 0.0, 59000, false, true);
+    for (long long r = 0; r < 60000; ++r)
+        t.push(sky.record(r));
+    BOOST_CHECK_EQUAL(t.n_restart, 0);
+    BOOST_CHECK_CLOSE(t.carrier_hz, sky.resid_hz, 10.0);
+    const long double s = (long double)sky.seq0 + (long double)((t.t0 - 1000.0) / REC_DT) * GW_REC;
+    const long double cps = (long double)(B2B_CHIP_RATE / GW_FS);
+    const long long n = std::llround(((long double)sky.arg + s * cps) / B2B_CHIPS);
+    BOOST_CHECK_LT(errors(t, sky.symbols, (int)(n - sky.n0)), 0.0035 * t.sym.size());
+}
+
 // Where the message holds one sign for a while, both pairings give the same symbols. At ~11 dB
 // a pairing changed at the first crossing of the two running means flips there; with the
 // hysteresis it holds, and the stream is kept on the right pairing.
@@ -685,7 +702,8 @@ BOOST_AUTO_TEST_CASE(dropped_edges_keep_the_stream) {
         LongSky sky;
         sky.sym_rec = sym_rec;
         sky.symbols = random_symbols(6000, 12);
-        NavSymbolTrack keep(4, 1, REC_SAMP, REC_DT, false, 0.0, 6000, true);
+        // It holds the decisions after the loop has found the carrier (~130 symbols).
+        NavSymbolTrack keep(4, 1, REC_SAMP, REC_DT, false, 0.0, 4700, true);
         NavSymbolTrack strict(4, 1, REC_SAMP, REC_DT, false, 0.0, 6000);
         for (long long r = 0; r < 20000; ++r) {
             keep.push(sky.record(r));

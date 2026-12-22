@@ -35,23 +35,9 @@ static constexpr double DEEP_RATE_MAX_HZ = 25.0;
 // The longest span the ADR's phase product bridges: a record spacing, or a run of zero records.
 static constexpr double ADR_MAX_GAP_S = 0.050;
 
-// adr_wipe_signs' loop: 10 Hz noise bandwidth at damping 1/sqrt(2). On the DRAO site's records
-// with noise added it holds 1 ms symbols to 26 dB-Hz.
-static constexpr double LOOP_ZETA = 0.707;
-static constexpr double LOOP_WN = 10.0 / 0.53; // rad/s
-// Weights of each record in the running amplitude and in the lock measure's powers.
-static constexpr double LOOP_W_AMP = 0.01;
-static constexpr double LOOP_W_POW = 0.005;
-// Unlocked: the lock measure below which the loop may be moved to a measured rate, the records
-// between checks, how far the rate sum must stand out of its noise (sigma^2), and the smallest
-// move (nearer than that the loop pulls in alone).
-static constexpr double LOOP_LOCK_MIN = 0.2;
-// The lock measure from which the wiped records' signs are trusted over a whole window (the fit of
-// carrier_resid_hz).
+// The sign loop's lock measure from which the wiped records' signs are trusted over a whole window
+// (the fit of carrier_resid_hz).
 static constexpr double LOOP_LOCK_FIT = 0.5;
-static constexpr int LOOP_RATE_RECORDS = 128;
-static constexpr double LOOP_RATE_SIG2 = 25.0;
-static constexpr double LOOP_RATE_MIN_HZ = 3.0;
 static constexpr double NO_PSI = std::numeric_limits<double>::quiet_NaN();
 
 static double frac(double x) {
@@ -294,7 +280,7 @@ CombinerChain::CombinerChain(Config& config, const std::string& cfg_path, const 
     _adr_blk_cmd.assign(_n_prn, 0.0);
     _adr_blk_trim.assign(_n_prn, 0.0);
     _adr_ref.assign(_n_prn, {0.0, 0.0});
-    _loop.assign(_n_prn, SignLoop());
+    _loop.assign(_n_prn, SignLoop(2));
     _st_loop_lock.assign(_n_prn, 0.0f);
     _st_loop_hz.assign(_n_prn, 0.0f);
     _adr_ref_utc.assign(_n_prn, 0.0);
@@ -575,7 +561,7 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                         adr_correct(p, psi, dcmd);
                     // The record the phase is read from.
                     const std::complex<double> v =
-                        _adr_wipe_signs ? wipe_signs(p, head, G - head, dt_c) : A;
+                        _adr_wipe_signs ? _loop[p].wipe(head, G - head, dt_c) : A;
                     if (_adr_wipe_signs)
                         wiped = v;
                     if (_adr_sum_records > 1) {
@@ -615,9 +601,9 @@ bool CombinerChain::ingest(const float* in, long long cur_hop) {
                     // own (the standard carrier-phase ambiguity, one per arc). Under
                     // adr_absolute it begins at the received phase's fraction instead, the
                     // first block's when records are summed (adr_block).
-                    _loop[p] = SignLoop();
+                    _loop[p] = SignLoop(2);
                     const std::complex<double> v =
-                        _adr_wipe_signs ? wipe_signs(p, head, G - head, 0.0) : A;
+                        _adr_wipe_signs ? _loop[p].wipe(head, G - head, 0.0) : A;
                     if (_adr_wipe_signs)
                         wiped = v;
                     _adr_cyc[p] = 0.0;
@@ -1476,58 +1462,6 @@ void CombinerChain::adr_block(int p, std::complex<double> a, double dcmd, double
     _adr_blk[p] = {0.0, 0.0};
     _adr_blk_n[p] = 0;
     _adr_blk_cmd[p] = _adr_blk_trim[p] = 0.0;
-}
-
-std::complex<double> CombinerChain::wipe_signs(int p, std::complex<double> h,
-                                               std::complex<double> t, double dt) {
-    SignLoop& l = _loop[p];
-    l.th += l.om * dt;
-    if (std::norm(h + t) == 0.0)
-        return 0.0; // a record of zeros has no phase: the loop coasts
-    if (l.n == 0)
-        l.th = std::arg(h + t);
-    ++l.n;
-    const std::complex<double> rot = std::polar(1.0, -l.th);
-    h *= rot;
-    t *= rot;
-    const std::complex<double> z = (h.real() < 0.0 ? -h : h) + (t.real() < 0.0 ? -t : t);
-    const std::complex<double> v = z * std::conj(rot);
-
-    l.amp += std::max(LOOP_W_AMP, 1.0 / (double)l.n) * (z.real() - l.amp);
-    const double w = std::max(LOOP_W_POW, 1.0 / (double)l.n);
-    l.pow_i += w * (z.real() * z.real() - l.pow_i);
-    l.pow_q += w * (z.imag() * z.imag() - l.pow_q);
-    if (l.amp > 0.0) {
-        const double e = std::clamp(z.imag() / l.amp, -1.0, 1.0);
-        l.th += 2.0 * LOOP_ZETA * LOOP_WN * dt * e;
-        l.om += LOOP_WN * LOOP_WN * dt * e;
-    }
-
-    // Alone the loop pulls in a few Hz. While it is not locked, the squared products of records
-    // two apart (GW_1202 fills every other one), summed until they stand out of the noise,
-    // measure a larger rate, and the loop moves there once. The ADR's phase never reads them.
-    if (l.n > 2) {
-        const std::complex<double> d = v * std::conj(l.prev2);
-        l.rate_sum += d * d;
-        l.rate_pow += std::norm(d) * std::norm(d);
-    }
-    l.prev2 = l.prev1;
-    l.prev1 = v;
-    if (dt > 0.0 && l.n % LOOP_RATE_RECORDS == 0) {
-        const double rate = std::arg(l.rate_sum) / (4.0 * dt);
-        const bool unlocked = l.lock() < LOOP_LOCK_MIN;
-        const bool move = unlocked && std::norm(l.rate_sum) > LOOP_RATE_SIG2 * l.rate_pow
-                          && std::abs(rate - l.om) > 2.0 * M_PI * LOOP_RATE_MIN_HZ;
-        if (move) {
-            l.om = rate;
-            l.pow_i = l.pow_q = 0.0;
-        }
-        if (move || !unlocked || l.n % (8 * LOOP_RATE_RECORDS) == 0) {
-            l.rate_sum = 0.0;
-            l.rate_pow = 0.0;
-        }
-    }
-    return v;
 }
 
 void CombinerChain::adr_correct(int p, double psi, double& dcmd) {
