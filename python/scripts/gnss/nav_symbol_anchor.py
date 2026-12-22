@@ -135,7 +135,7 @@ DECODE_SOURCES = {"gw_symbols": ("W", 9, 0.004), "sbas_symbols": ("S", 13, 0.002
 # A decoded period this far from its receive time is not taken: a light time and the host label's
 # offset are ms, a misread second of week is seconds.
 DECODE_MAX_RESID_S = 0.5
-DECODE_MIN_SNR_DB = 6.0  # a stream under this decision SNR is not decoded (noise: ~2-5 dB)
+DECODE_MIN_SNR_DB = 4.5  # a stream under this decision SNR is not decoded (noise: ~2-5 dB)
 DECODE_RECHECK_S = 10.0  # an anchored stream is decoded again this often: a sign slip goes out <= ~15 s
 # Decode sources whose restarted streams are anchored from the previous stream (carried_sv0): the
 # previous stream's newest symbol seen at most CARRY_MAX_S before the new stream's first, and the
@@ -154,7 +154,7 @@ SBAS_MAX_RESID_S = 0.02
 GEO_MAX_RESID_S = 1e-3
 # Nor is a stream under this decision SNR (the symbol stage's snr_db, ~2-5 dB on noise): nothing
 # else shows it is a signal. The stage's min_snr_db holds back its symbols likewise.
-GEO_MIN_SNR_DB = 10.0
+GEO_MIN_SNR_DB = 8.5
 # The host label's offset from GPS time, taken over satellites, at least LABEL_MIN_SATS, two in
 # three of them within LABEL_AGREE_S of it: from the anchored streams' newest edges
 # (label_of_edges; an edge is placed to a record, ~1 ms) or, in label_offset, from the decoders'
