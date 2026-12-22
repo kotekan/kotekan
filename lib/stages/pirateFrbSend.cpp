@@ -323,56 +323,65 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
 
         double MHz = 1e6;
 
-        int channel_low = 0;
+        int channel_low = config.get<int>(unique_name, "min_frequency_channel");
         double freq_low = channel_low * adc_freq / samples_per_frame / MHz;
-        if (freq_low == 0.0)
-            freq_low = 1e-6;
+        //if (freq_low == 0.0)
+        //freq_low = 1e-6;
         meta.zone_freq_edges.push_back(freq_low);
 
-        // json upchan_ranges = config.get<std::vector<json> >(unique_name,
-        // "upchan_channel_ranges");
-
-        // if (!upchan_ranges.is_object()) {
-        // throw std::invalid_argument(fmt::format(fmt("Expect 'upchan_channel_ranges' to contain a
-        // dict")));
-        // }
-        // std::map<std::string, std::vector<int> >
+        // upchan_factors is in ascending order, starting with 2.
         auto upchan_factors = config.get<std::vector<int>>(unique_name, "upchan_factors");
         upchan_factors.insert(upchan_factors.begin(), 1);
 
-        // somehow it can't parse the map with int keys, they have to be strings.
-        // auto upchan_ranges = config.get<std::map<int, std::vector<int> > >(unique_name,
-        // "upchan_channel_ranges");
+        // it seems that json or the config code won't parse the upchan ranges map
+        // keys as ints; we get them as strings.
+        //   upchan_channel_ranges:
+        //      64: [0, 1750]
+        //      32: [1750, 2264]
+        //      ...
+
         auto upchan_ranges = config.get<std::map<std::string, std::vector<int>>>(
             unique_name, "upchan_channel_ranges");
-        // for (auto& it : upchan_ranges.items()) {
-        // for (auto& it : upchan_ranges) {
-        // int upchan_factor = it.key().get<int>();
-        // int upchan_factor = std::stoi(it.key());
-        // std::vector<int> channel_range = it.value().get<std::vector<int> >();
 
-        // argh, keys not generated in yaml order
-        // for (const auto& [key, value] : upchan_ranges) {
-        // int upchan_factor = std::stoi(key);
-        // std::vector<int> channel_range = value;
+        // save upchan values we'll need later
+        std::vector<std::tuple<int, int, int, int> > upchan_vals;
+
+        int last_upchan_factor = 1000000;
+        int global_output_channel = 0;
+
         while (upchan_factors.size()) {
-            int key = upchan_factors.back();
+            // Iterate in reverse order (descending order of upchan factor)
+            int upchan_factor = upchan_factors.back();
+            assert(upchan_factor < last_upchan_factor);
+            last_upchan_factor = upchan_factor;
             upchan_factors.pop_back();
-            std::vector<int> channel_range = upchan_ranges[std::to_string(key)];
-            int upchan_factor = key;
-
+            std::vector<int> channel_range = upchan_ranges[std::to_string(upchan_factor)];
+            INFO("Upchannelization factor: {:d}", upchan_factor);
             if (channel_range.size() != 2) {
                 throw std::invalid_argument(fmt::format(
                     fmt("Expect 'upchan_channel_ranges' values to be a pair of integers")));
             }
             int lo = channel_range[0];
             int channel_high = channel_range[1];
+            // first item is allowed to have zero rather than the min channel
+            if (lo == 0)
+                lo = channel_low;
             if (lo != channel_low) {
                 throw std::invalid_argument(
                     fmt::format(fmt("Expect 'upchan_channel_ranges' values to be contiguous: "
                                     "upchan {:d}, lo,hi [{:d}, {:d}], expected lo = {:d}"),
                                 upchan_factor, lo, channel_high, channel_low));
             }
+
+            // NOPE, this config value is the _local_ output index, not the _global_ one that we have to send.
+            //std::string key = "upchan_U" + std::to_string(upchan_factor) + "_min_output_channel";
+            //int min_output_channel = config.get<int>(unique_name, key);
+            upchan_vals.push_back(std::make_tuple(lo, channel_high, upchan_factor, global_output_channel));
+            INFO("Output channels {:d} to {:d} (input channels {:d} to {:d}) are for upchan U={:d}",
+                 global_output_channel, global_output_channel + (channel_high - lo) * upchan_factor,
+                 lo, channel_high, upchan_factor);
+            global_output_channel += (channel_high - lo) * upchan_factor;
+
             double freq_high = channel_high * adc_freq / samples_per_frame / MHz;
             meta.zone_freq_edges.push_back(freq_high);
             int nfreq = upchan_factor * (channel_high - lo);
@@ -385,7 +394,29 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
             channel_low = channel_high;
         }
 
-        meta.freq_channels = config.get<std::vector<long>>(unique_name, "frequency_channels");
+        // Can't do this:
+        //meta.freq_channels = config.get<std::vector<long>>(unique_name, "frequency_channels");
+        // because Pirate wants the post-upchannelization, global indices.
+
+        for (long c : config.get<std::vector<long>>(unique_name, "frequency_channels")) {
+            bool found = false;
+            for (auto v : upchan_vals) {
+                int c_lo, c_hi, U, out0;
+                std::tie(c_lo, c_hi, U, out0) = v;
+                if ((c >= c_lo) && (c < c_hi)) {
+                    found = true;
+                    INFO("freq channel {:d}: in upchan range {:d}: [{:d}, {:d}]; adding output channels {:d} to {:d}",
+                         c, U, c_lo, c_hi, out0 + (c - c_lo)*U, out0 + (c - c_lo)*U + U-1);
+                    for (int u=0; u<U; u++)
+                        meta.freq_channels.push_back(out0 + (c - c_lo)*U + u);
+                }
+                if (found)
+                    break;
+            }
+            assert(found);
+        }
+        INFO("Total output channels: {:d}", meta.freq_channels.size());
+        assert(meta.freq_channels.size() == upchan_total_channels);
 
         for (uint64_t b : dest->beam_ids) {
             INFO("Dest {:s}:{:d} gets beam id {:d}", dest->server_ip, dest->server_port, b);
@@ -437,7 +468,7 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
         header.config_length = config.size() + 1;
         size_t header_len = sizeof(struct pirateNetworkHeader);
 
-        DEBUG2("Sending header");
+        INFO("Sending X->FRB header: {:d} bytes", header_len);
         if (!dest->send_data((uint8_t*)&header, header_len)) {
             ERROR("Error {:s}, failed to send header to {:s}:{:d}", strerror(errno),
                   dest->server_ip, dest->server_port);
@@ -467,6 +498,9 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
             (uint64_t)(fpga_seq + time_downsampling_fpga * chunk * frb_chunk_size);
         uint8_t* header_ptr = (uint8_t*)(&chunk_header);
 
+        INFO("Sending minichunk header: frame {:d}, FPGA seq {:d}, time_downsampling_fpga {:d}, (mini)chunk {:d}, frb_chunk_size {:d}",
+             frame_id, fpga_seq, time_downsampling_fpga, chunk, frb_chunk_size);
+        INFO("Sending minichunk {:d} header: len {:d}, FPGA {:d}", chunk, header_size, chunk_header.fpga_seq);
         if (!dest->send_data(header_ptr, header_size)) {
             ERROR("Error {:s}, failed to send minichunk header to {:s}:{:d}", strerror(errno),
                   dest->server_ip, dest->server_port);
@@ -484,6 +518,8 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
         // HACK -- we're assuming contiguous data packing...
         size_t offset = total_chunk_size * chunk + dest->beam_index_min * size_per_beam;
 
+        INFO("Sending minichunk: nbeams {:d}, nfreq {:d}", dest_nbeams, upchan_total_channels);
+        INFO("Sending minichunk {:d} offset+scale: len {:d}", chunk, total_chunk_size);
         if (!dest->send_data(offset_scale_frame + offset, total_chunk_size)) {
             ERROR("Error {:s}, failed to send offset&scale to {:s}:{:d}", strerror(errno),
                   dest->server_ip, dest->server_port);
@@ -495,6 +531,7 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
         total_chunk_size = dest_nbeams * size_per_beam;
         offset = total_chunk_size * chunk + dest->beam_index_min * size_per_beam;
 
+        INFO("Sending minichunk {:d} intensities: len {:d}", chunk, total_chunk_size);
         if (!dest->send_data(intensity_frame + offset, total_chunk_size)) {
             ERROR("Error {:s}, failed to send intensities to {:s}:{:d}", strerror(errno),
                   dest->server_ip, dest->server_port);
@@ -504,8 +541,6 @@ bool pirateFrbSend::send_frame(int frame_id, int64_t fpga_seq, int time_downsamp
              dest->server_ip, dest->server_port);
     }
 
-    INFO("Sleeping");
-    std::this_thread::sleep_for(10000ms);
 
     return true;
 }

@@ -66,7 +66,7 @@ telescope:
 
     sampling_rate_MHz: adc_frequency / 1.0e+6
     fft_length: num_samples_per_frame
-    min_science_freq_MHz: 1536 * adc_frequency / num_samples_per_frame / 1.0e+6
+    min_science_freq_MHz: min_frequency_channel * adc_frequency / num_samples_per_frame / 1.0e+6
     max_science_freq_MHz: 7679 * adc_frequency / num_samples_per_frame / 1.0e+6
 
 ################################################################################
@@ -84,6 +84,9 @@ num_samples_per_frame: 16384
 
 frequency_pool_rank: 0
 frequency_pool_size: 16
+
+# Overall (x-engine-wide) minimum frequency channel.
+min_frequency_channel: 1536
 
 num_frequencies: 384       # 8192 frequencies / 16 gpus * 75% coverage
 # The frequency channels we keep.
