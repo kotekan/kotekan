@@ -4,7 +4,7 @@
 #include "gnssChannelizedAcquire.hpp"  // for channelized_accumulate, channelized_peak
 #include "gnssChannelizedDespread.hpp" // for channelized_despread (cp refine, as the stage does)
 #include "gnssChannelizedReplica.hpp"  // for ChannelizedReplicaBank (real production replica)
-#include "gnssSeedTransport.hpp"       // for detection_phase, period_label
+#include "gnssSeedTransport.hpp"       // for detection_phase, period_label, propagate_seed
 #include "gnssSignal.hpp"              // for signal_by_name, SignalDescriptor
 #include "gpsCACode.hpp"               // for generate_ca_code
 
@@ -767,6 +767,37 @@ BOOST_AUTO_TEST_CASE(period_label_is_invariant_under_the_lag_trade) {
         BOOST_CHECK_SMALL(dl, 1e-6);
     }
     BOOST_CHECK_EQUAL(gnss::period_label(bank, -1, n_nh, tau0, FS), -1);
+}
+
+// A seed's Doppler is a polynomial in the time since ref_hop and its code phase follows the
+// integral: dop_rate2 adds dop_rate2*dt^2/2 Hz and (f_chip/f_carrier)*dop_rate2*dt^3/6 chips, on
+// either side of ref_hop.
+BOOST_AUTO_TEST_CASE(propagate_seed_carries_the_second_doppler_rate) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("GPS_L5_Q");
+    BOOST_REQUIRE(sig != nullptr);
+    constexpr double FS = 20.0e6;
+    constexpr int N = 10;
+    gnss::ChannelizedReplicaBank bank(*sig, FS, 5.0e6, N, 4, dsp::Window::Hamming, {1});
+    gnss::SeedState sd;
+    sd.phase_ref_chips = 1234.5;
+    sd.doppler_hz = -1500.0;
+    sd.dop_rate = -40.0;
+    sd.ref_hop = 5000000;
+    gnss::SeedState sd2 = sd;
+    sd2.dop_rate2 = 0.8;
+    for (const long long dh : {-2000000LL, 0LL, 3000000LL}) {
+        const double dt = (double)dh * 2.0 * N / FS;
+        const gnss::SeedPropagation a =
+            gnss::propagate_seed(bank, sd, sd.ref_hop + dh, FS, sig->carrier_hz, 0.0);
+        const gnss::SeedPropagation b =
+            gnss::propagate_seed(bank, sd2, sd.ref_hop + dh, FS, sig->carrier_hz, 0.0);
+        BOOST_CHECK_SMALL(a.doppler_hz - (sd.doppler_hz + sd.dop_rate * dt), 1e-9);
+        BOOST_CHECK_SMALL(b.doppler_hz - a.doppler_hz - 0.5 * sd2.dop_rate2 * dt * dt, 1e-9);
+        BOOST_CHECK_SMALL(b.phase_now - a.phase_now
+                              - sig->chip_rate_hz / sig->carrier_hz * sd2.dop_rate2 * dt * dt * dt
+                                    / 6.0,
+                          1e-6);
+    }
 }
 
 // Doppler-hinted search: the broker sends the physical predicted Doppler, and

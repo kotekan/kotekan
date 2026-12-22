@@ -227,7 +227,7 @@ cudaEvent_t cudaGnssTrack::execute(cudaPipelineState& pipestate, const std::vect
     S.begin_frame(hop0_frame, (void*)stream);
 
     std::vector<int> expired;
-    std::vector<gnss::TrackChain::Seed> seeds = S.snapshot_seeds(expired);
+    std::vector<gnss::TrackChain::Seed> seeds = S.snapshot_seeds(hop0_frame, expired);
     for (int prn : expired)
         INFO("cudaGnssTrack: PRN {:d} seed expired", prn);
     std::vector<int> trim_gone;

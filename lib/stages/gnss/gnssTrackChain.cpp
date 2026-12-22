@@ -182,6 +182,7 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path, bool band) :
         set_channels(_channel_ids);
 
     seeds.assign((size_t)n_prn, Seed{});
+    seeds_staged.assign((size_t)n_prn, Seed{});
     trim.assign((size_t)n_prn, 0.0);
     trim_t_recv.assign((size_t)n_prn, 0.0);
 
@@ -374,6 +375,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         ss.phase_ref_chips = sd.phase_ref_chips;
         ss.doppler_hz = sd.doppler_hz;
         ss.dop_rate = sd.dop_rate;
+        ss.dop_rate2 = sd.dop_rate2;
         ss.cp_rate = sd.cp_rate;
         ss.ref_hop = sd.ref_hop;
         const gnss::SeedPropagation pr = gnss::propagate_seed(*replica, ss, hop0, sample_rate,
@@ -635,12 +637,23 @@ nlohmann::json TrackChain::get_prns() {
         pend = !pending_prns.empty();
         last_h = last_hop;
     }
+    int n_staged = 0;
+    uint64_t n_late = 0;
+    {
+        std::lock_guard<std::mutex> lk(seed_mtx);
+        for (const auto& st : seeds_staged)
+            n_staged += st.have ? 1 : 0;
+        n_late = seeds_late;
+    }
     nlohmann::json reply = {{"prns", out},
                             {"pending", pend},
                             // last_hop < 0 on a running node means nothing calls
-                            // note_frame_hop, so every scheduled swap applies immediately.
+                            // note_frame_hop, so every scheduled swap or seed applies
+                            // immediately.
                             {"last_hop", last_h},
-                            {"slots_config", _slots_config}};
+                            {"slots_config", _slots_config},
+                            {"seeds_staged", n_staged},
+                            {"seeds_late", n_late}};
     return reply;
 }
 
@@ -749,8 +762,10 @@ void TrackChain::apply_prn_swaps(void* stream) {
     // cleared here as well; the next post restores it.
     {
         std::lock_guard<std::mutex> lk(seed_mtx);
-        for (int p : changed)
+        for (int p : changed) {
             seeds[(size_t)p] = Seed{}; // have=false: the slot goes dark until the broker seeds it
+            seeds_staged[(size_t)p] = Seed{};
+        }
     }
     {
         std::lock_guard<std::mutex> lk(trim_mtx);
@@ -785,6 +800,7 @@ void TrackChain::set_seeds_callback(kotekan::connectionInstance& conn, nlohmann:
                     sd.cp_chips = s.at("code_phase_chips").get<double>();
                     sd.cp_rate = s.value("code_phase_rate", 0.0);
                     sd.dop_rate = s.value("doppler_rate_hz_s", 0.0);
+                    sd.dop_rate2 = s.value("doppler_rate2_hz_s2", 0.0);
                     sd.ctrim_hz = s.value("carrier_trim_hz", 0.0);
                     sd.ref_hop = s.value("ref_hop", (long long)0);
                     // Physical phase at ref_hop, when the sender supplies it. Preferred over
@@ -806,6 +822,7 @@ void TrackChain::set_seeds_callback(kotekan::connectionInstance& conn, nlohmann:
                             throw std::runtime_error("nav_pages: 79 hex digits per page");
                         sd.nav_pages = pages;
                     }
+                    sd.at_hop = s.value("at_hop", (long long)-1);
                     upd.emplace_back(i, sd);
                     break;
                 }
@@ -815,17 +832,26 @@ void TrackChain::set_seeds_callback(kotekan::connectionInstance& conn, nlohmann:
                         kotekan::HTTP_RESPONSE::BAD_REQUEST);
         return;
     }
-    {
-        const double now =
-            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
-                .count();
-        std::lock_guard<std::mutex> lk(seed_mtx);
-        for (auto& u : upd) {
-            u.second.t_recv = now;
-            seeds[(size_t)u.first] = u.second;
-        }
+    const double now =
+        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    for (auto& u : upd) {
+        u.second.t_recv = now;
+        stage_seed(u.first, u.second);
     }
     conn.send_empty_reply(kotekan::HTTP_RESPONSE::OK);
+}
+
+void TrackChain::stage_seed(int slot, const Seed& sd) {
+    const double max_lead_hops = seed_ttl_s * sample_rate / (double)fft_len;
+    const bool staged = sd.at_hop >= 0 && last_hop >= 0
+                        && (double)(sd.at_hop - (long long)last_hop) <= max_lead_hops;
+    std::lock_guard<std::mutex> lk(seed_mtx);
+    if (staged) {
+        seeds_staged[(size_t)slot] = sd;
+    } else {
+        seeds[(size_t)slot] = sd;
+        seeds_staged[(size_t)slot] = Seed{};
+    }
 }
 
 void TrackChain::expire_trims_locked(std::vector<int>& expired) {
@@ -848,12 +874,21 @@ std::vector<double> TrackChain::snapshot_trims(std::vector<int>& expired) {
     return trim;
 }
 
-std::vector<TrackChain::Seed> TrackChain::snapshot_seeds(std::vector<int>& expired) {
-    // Expire stale seeds under the same lock that copies them.
+std::vector<TrackChain::Seed> TrackChain::snapshot_seeds(long long hop0_frame,
+                                                         std::vector<int>& expired) {
+    // Promote due seeds and expire stale ones under the same lock that copies them.
     const double now =
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lk(seed_mtx);
     for (int p = 0; p < n_prn; ++p) {
+        auto& st = seeds_staged[(size_t)p];
+        if (st.have && hop0_frame >= st.at_hop) {
+            // Due on an earlier frame than this one: it arrived after its deadline.
+            if (hop0_frame - st.at_hop >= n_hops_frame)
+                ++seeds_late;
+            seeds[(size_t)p] = st;
+            st = Seed{};
+        }
         auto& sd = seeds[(size_t)p];
         if (sd.have && sd.t_recv > 0.0 && (now - sd.t_recv) > seed_ttl_s) {
             sd.have = false;

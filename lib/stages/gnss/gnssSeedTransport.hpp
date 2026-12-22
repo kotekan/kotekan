@@ -188,15 +188,16 @@ struct SeedState {
     double cp_chips = 0.0;         ///< argument at ref_hop, mod code_length
     double phase_ref_chips = -1.0; ///< physical phase at ref_hop, component chips; >= 0 wins
     double doppler_hz = 0.0;
-    double dop_rate = 0.0; ///< Hz/s
-    double cp_rate = 0.0;  ///< residual chips/hop; the geometric code Doppler is added separately
+    double dop_rate = 0.0;  ///< Hz/s
+    double dop_rate2 = 0.0; ///< Hz/s^2, the slope of dop_rate
+    double cp_rate = 0.0;   ///< residual chips/hop; the geometric code Doppler is added separately
     long long ref_hop = 0;
 };
 
 /// What one record's despread is commanded with.
 struct SeedPropagation {
     double cp = 0.0;         ///< argument to hand the generator for this window
-    double doppler_hz = 0.0; ///< Doppler for this window (seed + dop_rate*dt)
+    double doppler_hz = 0.0; ///< Doppler for this window (seed + dop_rate*dt + dop_rate2*dt^2/2)
     double phase_now = 0.0;  ///< the physical phase it came from, combined chips (diagnostics)
     double phase_ref = 0.0;  ///< the physical phase at ref_hop, combined chips (diagnostics)
 };
@@ -215,13 +216,13 @@ struct SeedPropagation {
 ///
 /// So the seed is lifted to a physical phase at its own epoch with its own Doppler (the lever
 /// cancels exactly), propagated as a phase (nominal chips/hop scaled by the code Doppler, plus
-/// the residual cp_rate, plus the dop_rate quadratic term), and converted back with the
-/// Doppler this record passes to the kernel. A Doppler error then accrues only over dt, at
+/// the residual cp_rate, plus the dop_rate quadratic and dop_rate2 cubic terms), and converted back
+/// with the Doppler this record passes to the kernel. A Doppler error then accrues only over dt, at
 /// chip_rate/carrier chips per Hz per second (0.0087 for L5), which the DLL trim absorbs.
 ///
 /// @param bank   the tracker's bank, whose phase_from_arg/arg_from_phase reduce at the code
 ///               length the seed lives at (204600 for GPS_L5_Q_NH, overlay tiled in).
-/// @param carrier_hz  the sky carrier, which divides the dop_rate term's code Doppler
+/// @param carrier_hz  the sky carrier, which divides the dop_rate terms' code Doppler
 ///               (chip_rate / carrier_hz). It is the stage's f_offset_hz only where the
 ///               F-engine samples at RF, as CHORD's does.
 /// @param trim_chips  the DLL trim, added unscaled to the propagated (combined-chip) phase. The

@@ -439,7 +439,7 @@ json enums() {
 // family's version when one of its endpoints adds, removes or renames a key, or changes a unit or
 // meaning.
 json rest() {
-    return {{"tracker", 5},    {"combiner", 1},         {"search", 1},
+    return {{"tracker", 6},    {"combiner", 1},         {"search", 1},
             {"fleet_trim", 1}, {"assembler", 2},        {"tap", 1},
             {"host_rows", 1},  {"fleet_trim_batch", 1}, {"fleet_coherent", 1}};
 }
