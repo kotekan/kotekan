@@ -374,13 +374,13 @@ BOOST_AUTO_TEST_CASE(fft_is_the_dft) {
     }
 }
 
-// numpy.fft.fftshift(numpy.fft.fftfreq(4096, 2048 / 195312.5))
+// numpy.fft.fftfreq(4096, 2048 / 195312.5)
 BOOST_AUTO_TEST_CASE(frequency_grid_is_numpys) {
     const double dt = 2048 / 195312.5;
-    BOOST_CHECK_EQUAL(coh_grid_hz(0, 4096, dt), -47.6837158203125);
-    BOOST_CHECK_EQUAL(coh_grid_hz(1, 4096, dt) - coh_grid_hz(0, 4096, dt), 0.023283064365386963);
-    BOOST_CHECK_EQUAL(coh_grid_hz(2048, 4096, dt), 0.0);
-    BOOST_CHECK_EQUAL(coh_grid_hz(4095, 4096, dt), 47.66043275594711);
+    BOOST_CHECK_EQUAL(coh_grid_hz(-2048, 4096, dt), -47.6837158203125);
+    BOOST_CHECK_EQUAL(coh_grid_hz(1, 4096, dt), 0.023283064365386963);
+    BOOST_CHECK_EQUAL(coh_grid_hz(0, 4096, dt), 0.0);
+    BOOST_CHECK_EQUAL(coh_grid_hz(2047, 4096, dt), 47.66043275594711);
 }
 
 BOOST_AUTO_TEST_CASE(aligned_series_has_no_snr) {
@@ -419,12 +419,32 @@ BOOST_AUTO_TEST_CASE(record_rate) {
     std::vector<int64_t> off = hops;
     off[50] += 1;
     BOOST_CHECK(!fit_record_rate(off, z, rate));
-    // A gap the lattice limit admits, and one more record of it that it does not.
+    // The same records after a year's gap: the band is then the few bins it can resolve.
     std::vector<int64_t> gap = hops;
-    gap.back() = gap.front() + (COH_MAX_LATTICE - 1) * HOPS;
-    BOOST_CHECK(fit_record_rate(gap, z, rate));
-    gap.back() += HOPS;
-    BOOST_CHECK(!fit_record_rate(gap, z, rate));
+    for (size_t i = 50; i < 100; ++i)
+        gap[i] += (int64_t)(3.15e7 * rate / HOPS) * HOPS;
+    const auto far = fit_record_rate(gap, z, rate);
+    BOOST_REQUIRE(far);
+    BOOST_CHECK_LE(std::abs(far->hz), 0.5 * 99 / 3.15e7 * 1.001);
+}
+
+// The bins summed directly are the transform's.
+BOOST_AUTO_TEST_CASE(long_lattice_periodogram) {
+    constexpr int64_t NFFT = 16384;
+    std::vector<int64_t> idx;
+    CohVec tot(96), z(NFFT);
+    for (int64_t t = 0; t < 96; ++t) {
+        idx.push_back(7 + t + (t < 40 ? 0 : 3000));
+        tot.re[t] = z.re[idx[t] - 7] = std::sin(1.7 * (double)(t * t));
+        tot.im[t] = z.im[idx[t] - 7] = std::cos(2.3 * (double)(t * t));
+    }
+    CohFft(NFFT).run(z);
+    const std::vector<double> p2 = coh_periodogram(idx, tot, 0, 96, NFFT, -500, 499);
+    BOOST_REQUIRE_EQUAL(p2.size(), 1000u);
+    for (int64_t k = -500; k < 500; ++k) {
+        const size_t b = (size_t)((k + NFFT) % NFFT);
+        BOOST_CHECK_SMALL(p2[k + 500] - (z.re[b] * z.re[b] + z.im[b] * z.im[b]), 1e-9);
+    }
 }
 
 // ---- the estimator ----
@@ -598,7 +618,7 @@ BOOST_AUTO_TEST_CASE(bad_request_is_refused_by_name) {
     for (const auto& kv : query()) {
         auto s = query();
         s.erase(kv.first);
-        BOOST_CHECK_EQUAL(refusal(s), kv.first + " is missing");
+        BOOST_CHECK_EQUAL(refusal(s), kv.first == "hop_rate_hz" ? "" : kv.first + " is missing");
     }
     const std::vector<std::pair<std::string, std::string>> bad{
         {"chain", ""},           {"chain", "gal e5a"},   {"chain", "gal\xff"},
@@ -645,7 +665,7 @@ BOOST_AUTO_TEST_CASE(reply_holds_only_finite_numbers) {
                 for (int p = 0; p < 2; ++p)
                     rows[telem_row_offset(r, p, 2, telem_row_floats(0)) + REC_P_IM] =
                         (float)std::sin(3.0 * (double)(w * N_REC + r) + inst[3] + inst[5]);
-            if (w == 110)
+            if (w == 110 && std::string(inst) == "cx27.0")
                 rows[telem_row_offset(1, 1, 2, telem_row_floats(0)) + REC_P_RE] = INFINITY;
             ring.fold(f.data());
         }

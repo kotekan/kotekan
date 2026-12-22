@@ -496,45 +496,58 @@ struct CohRate {
     double hz, sigma_hz;
 };
 
-/// The longest record lattice the rate fit takes, in records. A window set that straddles an
-/// outage has a lattice as long as the outage, and the transform is sized by it: a day would take
-/// hundreds of MB in the gather. At CHORD's 95.4 records/s this admits a gap of 171 s.
-constexpr int64_t COH_MAX_LATTICE = 1 << 14;
+/// The transform length of a record lattice of up to 1024 records.
+constexpr int64_t COH_NFFT = 4096;
 
-/// The frequency of bin `k` of the ascending n-point grid with sample spacing `dt`, as
-/// numpy.fft.fftshift(numpy.fft.fftfreq(n, dt))[k] forms it.
-inline double coh_grid_hz(size_t k, size_t n, double dt) {
-    return ((double)k - (double)(n / 2)) * (1.0 / ((double)n * dt));
+/// The frequency of bin `k` of an n-point transform with sample spacing `dt`, for k in
+/// [-n/2, n/2), as numpy.fft.fftfreq forms it.
+inline double coh_grid_hz(int64_t k, int64_t n, double dt) {
+    return (double)k * (1.0 / ((double)n * dt));
 }
 
-/// The peak frequency of the periodogram of records [lo, hi) of `tot`, over |f| <= fmax: `idx` are
-/// the records' places on a lattice of spacing dt. |DFT| does not depend on the time origin, so the
-/// slice starts at its own first record. `refine` fits a parabola through the peak's neighbours.
-inline double coh_peak_hz(const CohFft& fft, const std::vector<int64_t>& idx, const CohVec& tot,
-                          size_t lo, size_t hi, double dt, double fmax, bool refine) {
-    const size_t nfft = fft.size();
-    CohVec z(nfft);
+/// |DFT|^2 at bins [k_lo, k_hi] of the nfft-point transform of records [lo, hi) of `tot`, which
+/// stand at places `idx` of a lattice and are zero between. |DFT| does not depend on the time
+/// origin, so the slice starts at its own first record.
+inline std::vector<double> coh_periodogram(const std::vector<int64_t>& idx, const CohVec& tot,
+                                           size_t lo, size_t hi, int64_t nfft, int64_t k_lo,
+                                           int64_t k_hi) {
+    std::vector<double> p2((size_t)(k_hi - k_lo + 1));
+    if (nfft == COH_NFFT) {
+        static const CohFft fft(COH_NFFT);
+        CohVec z(COH_NFFT);
+        for (size_t i = lo; i < hi; ++i) {
+            z.re[idx[i] - idx[lo]] = tot.re[i];
+            z.im[idx[i] - idx[lo]] = tot.im[i];
+        }
+        fft.run(z);
+        for (size_t j = 0; j < p2.size(); ++j) {
+            const size_t b = (size_t)((k_lo + (int64_t)j + nfft) % nfft);
+            p2[j] = z.re[b] * z.re[b] + z.im[b] * z.im[b];
+        }
+        return p2;
+    }
+    // A longer lattice has a gap in it, and the gap sets its length: after a day's outage a
+    // transform would take hundreds of MB. The band shrinks as the gap grows, to at most eight
+    // bins per record, so sum those bins directly.
+    CohVec z(p2.size());
+    const double turn = -2.0 * M_PI / (double)nfft;
     for (size_t i = lo; i < hi; ++i) {
-        z.re[idx[i] - idx[lo]] = tot.re[i];
-        z.im[idx[i] - idx[lo]] = tot.im[i];
+        const int64_t at = idx[i] - idx[lo];
+        const double cs = std::cos(turn * (double)at), ss = std::sin(turn * (double)at);
+        const double a0 = turn * (double)(at * k_lo % nfft);
+        const double c0 = std::cos(a0), s0 = std::sin(a0);
+        double re = tot.re[i] * c0 - tot.im[i] * s0, im = tot.re[i] * s0 + tot.im[i] * c0;
+        for (size_t j = 0; j < p2.size(); ++j) {
+            z.re[j] += re;
+            z.im[j] += im;
+            const double next = re * cs - im * ss;
+            im = re * ss + im * cs;
+            re = next;
+        }
     }
-    fft.run(z);
-    // |z|^2 on the ascending grid, whose bin k is the transform's k + nfft/2; 0 outside the band.
-    std::vector<double> p2(nfft, 0.0);
-    for (size_t k = 0; k < nfft; ++k) {
-        const size_t b = (k + nfft / 2) % nfft;
-        if (std::abs(coh_grid_hz(k, nfft, dt)) <= fmax * (1.0 + 1e-12))
-            p2[k] = z.re[b] * z.re[b] + z.im[b] * z.im[b];
-    }
-    const size_t k = coh_argmax(p2);
-    double f = coh_grid_hz(k, nfft, dt);
-    if (refine && k > 0 && k + 1 < nfft) {
-        const double a = std::sqrt(p2[k - 1]), b = std::sqrt(p2[k]), c = std::sqrt(p2[k + 1]);
-        const double d = a - 2.0 * b + c;
-        if (d != 0.0)
-            f += 0.5 * (a - c) / d * (coh_grid_hz(1, nfft, dt) - coh_grid_hz(0, nfft, dt));
-    }
-    return f;
+    for (size_t j = 0; j < p2.size(); ++j)
+        p2[j] = z.re[j] * z.re[j] + z.im[j] * z.im[j];
+    return p2;
 }
 
 /// fleet.py _fit_record_rate: the rate of the fleet-summed series `tot` over the ascending `hops`,
@@ -548,8 +561,6 @@ inline std::optional<CohRate> fit_record_rate(const std::vector<int64_t>& hops, 
     const double span_s = (double)(hops[n - 1] - hops[0]) / hop_rate_hz;
     if (span_s <= 0.0)
         return std::nullopt;
-    // Search band: +-Nyquist of the mean record spacing.
-    const double fmax = 0.5 / (span_s / (double)(n - 1));
     int64_t step = hops[1] - hops[0];
     for (size_t i = 1; i < n; ++i)
         step = std::min(step, hops[i] - hops[i - 1]);
@@ -561,24 +572,35 @@ inline std::optional<CohRate> fit_record_rate(const std::vector<int64_t>& hops, 
             return std::nullopt;
         idx[i] = (hops[i] - hops[0]) / step;
     }
-    const int64_t len = idx[n - 1] + 1;
-    if (len > COH_MAX_LATTICE)
-        return std::nullopt;
     const double dt = (double)step / hop_rate_hz;
-    static const CohFft fft4096(4096);
-    std::optional<CohFft> longer;
-    size_t nfft = fft4096.size();
-    while ((int64_t)nfft < 4 * len)
+    int64_t nfft = COH_NFFT;
+    while (nfft < 4 * (idx[n - 1] + 1))
         nfft <<= 1;
-    if (nfft != fft4096.size())
-        longer.emplace(nfft);
-    const CohFft& fft = longer ? *longer : fft4096;
+    // The search band: +-Nyquist of the mean record spacing, as the bins [-k_band, k_top].
+    const double fmax = 0.5 / (span_s / (double)(n - 1)) * (1.0 + 1e-12);
+    int64_t k_band = std::min(nfft / 2, (int64_t)(fmax * (double)nfft * dt) + 1);
+    while (coh_grid_hz(k_band, nfft, dt) > fmax)
+        --k_band;
+    const int64_t k_top = std::min(k_band, nfft / 2 - 1);
 
     const size_t m = n / 2;
-    const double first = coh_peak_hz(fft, idx, tot, 0, m, dt, fmax, false);
-    const double second = coh_peak_hz(fft, idx, tot, m, n, dt, fmax, false);
-    return CohRate{coh_peak_hz(fft, idx, tot, 0, n, dt, fmax, true),
-                   std::abs(first - second) / 4.0};
+    const std::vector<double> full = coh_periodogram(idx, tot, 0, n, nfft, -k_band, k_top);
+    const size_t j = coh_argmax(full);
+    const int64_t k = -k_band + (int64_t)j;
+    double hz = coh_grid_hz(k, nfft, dt);
+    if (k > -nfft / 2 && k < nfft / 2 - 1) {
+        // A parabola through the peak's neighbours, which count as 0 outside the band.
+        const double a = j > 0 ? std::sqrt(full[j - 1]) : 0.0, b = std::sqrt(full[j]);
+        const double c = j + 1 < full.size() ? std::sqrt(full[j + 1]) : 0.0;
+        const double d = a - 2.0 * b + c;
+        if (d != 0.0)
+            hz += 0.5 * (a - c) / d * coh_grid_hz(1, nfft, dt);
+    }
+    const size_t j1 = coh_argmax(coh_periodogram(idx, tot, 0, m, nfft, -k_band, k_top));
+    const size_t j2 = coh_argmax(coh_periodogram(idx, tot, m, n, nfft, -k_band, k_top));
+    const double halves =
+        coh_grid_hz(-k_band + (int64_t)j1, nfft, dt) - coh_grid_hz(-k_band + (int64_t)j2, nfft, dt);
+    return CohRate{hz, std::abs(halves) / 4.0};
 }
 
 struct CohParams {
@@ -969,7 +991,8 @@ inline CohRequest parse_coh_request(const std::map<std::string, std::string>& qu
     q.params.min_records = coh_integer("min_rec", need("min_rec"), 1, INT_TOP);
     q.params.floor_margin = coh_number("floor_margin", need("floor_margin"));
     q.params.seed = coh_integer<uint64_t>("seed", need("seed"), 0, UINT64_MAX);
-    q.params.hop_rate_hz = coh_number("hop_rate_hz", need("hop_rate_hz"));
+    if (query.count("hop_rate_hz"))
+        q.params.hop_rate_hz = coh_number("hop_rate_hz", need("hop_rate_hz"));
     if (query.count("prns")) {
         q.params.prns.emplace();
         for (const auto& t : coh_list("prns", need("prns")))
