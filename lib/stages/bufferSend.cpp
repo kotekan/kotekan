@@ -266,10 +266,18 @@ void bufferSend::main_thread() {
             // Send buffer frame.
             DEBUG2("Sending frame with {:d} bytes", frame_size);
             n_sent = 0;
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::seconds(send_timeout);
             while ((n = send(socket_fd, &frame[n_sent], (int32_t)frame_size - n_sent, MSG_NOSIGNAL))
                    > 0) {
                 n_sent += n;
                 // DEBUG("Total sent: {:d}", n_sent);
+                if (distrust_server && send_timeout > 0 && n_sent < (int32_t)frame_size
+                    && std::chrono::steady_clock::now() > deadline) {
+                    errno = ETIMEDOUT;
+                    n = -1;
+                    break;
+                }
             }
             if (n < 0) {
                 ERROR("Error {:s}, failed to frame data to {:s}:{:d}", strerror(errno), server_ip,
@@ -334,6 +342,8 @@ void bufferSend::close_connection() {
 
 void bufferSend::connect_to_server() {
 
+    std::chrono::steady_clock::time_point next_warning; // the epoch: the first one is logged
+
     while (!stop_thread) {
 
         DEBUG("Trying to connecting to server: {:s}:{:d}", server_ip, server_port);
@@ -342,10 +352,13 @@ void bufferSend::connect_to_server() {
         // No socket (no free file descriptor) is a failed attempt like any other: an exception
         // would end kotekan.
         if (socket_fd == -1 || !connect_socket()) {
-            if (!stop_thread)
+            const auto now = std::chrono::steady_clock::now();
+            if (!stop_thread && (!distrust_server || now >= next_warning)) {
                 WARN("Could not connect to server {:s}:{:d}, error: {:s}({:d}), waiting {:d} "
                      "seconds to retry...",
                      server_ip, server_port, strerror(errno), errno, reconnect_time);
+                next_warning = now + std::chrono::seconds(WARN_SECONDS);
+            }
             if (socket_fd != -1)
                 close(socket_fd);
             socket_fd = -1;
@@ -396,6 +409,8 @@ void bufferSend::connect_to_server() {
 
         INFO("Connected to server {:s}:{:d} for sending buffer {:s}", server_ip, server_port,
              buf->buffer_name);
+        const auto connected_at = std::chrono::steady_clock::now();
+        next_warning = {};
         {
             std::unique_lock<std::mutex> connection_lock(connection_state_mutex);
             connected = true;
@@ -409,6 +424,10 @@ void bufferSend::connect_to_server() {
         // wait for connection to get closed
         std::unique_lock<std::mutex> connection_lock(connection_state_mutex);
         connection_state_cv.wait(connection_lock, [&]() { return !connected || stop_thread; });
+        if (distrust_server)
+            connection_state_cv.wait_until(connection_lock,
+                                           connected_at + std::chrono::seconds(reconnect_time),
+                                           [&]() { return (bool)stop_thread; });
     }
 }
 

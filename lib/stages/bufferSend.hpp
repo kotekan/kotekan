@@ -112,6 +112,17 @@ protected:
     /// subclass whose frames carry their own length may send less, never more.
     virtual size_t frame_send_bytes(int frame_id);
 
+    /**
+     * For a subclass whose server may be away for days, or misbehave, to set in its constructor:
+     * - send_timeout holds for a whole frame, not only for each send() call. So a server that
+     *   reads slowly keeps neither the stage nor its stop for more than about twice that.
+     * - Connections begin at least reconnect_time apart, also when the server accepts them and
+     *   then closes them.
+     * - While the server stays away, a failed attempt is logged once per WARN_SECONDS only.
+     */
+    bool distrust_server = false;
+    static constexpr int WARN_SECONDS = 600;
+
 private:
     /// The input buffer to send frames from.
     Buffer* buf;
