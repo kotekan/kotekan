@@ -35,6 +35,36 @@ void put_text(char (&to)[N], const std::string& s) {
     std::memcpy(to, s.data(), std::min(s.size(), N - 1));
 }
 
+/// Whether the end of a frame that check_frame() accepts is missing: bufferRecv fills what was
+/// not sent with zeros. Then the last cell is all zero, and so is a cell of a channel and record
+/// that has values for another satellite. A channel that is dead is zero for every satellite.
+bool cut_short(const uint8_t* f) {
+    const auto& h = *(const StreamHeader*)f;
+    const auto empty = [&](uint32_t k) {
+        const int16_t* v = values(f, k);
+        return std::all_of(v, v + 2 * h.n_input, [](int16_t x) { return x == 0; });
+    };
+    uint32_t last = h.n_cell;
+    while (last > 0 && !(cells(f)[last - 1].energy > 0.0))
+        --last;
+    if (last == 0 || !empty(last - 1))
+        return false;
+    std::map<std::pair<int32_t, uint16_t>, bool> has_values; // of a channel and record
+    for (uint32_t i = 0; i < h.n_row; ++i) {
+        const StreamRow& r = rows(f)[i];
+        const int32_t* freq = freq_ids(f) + chains(f)[r.chain].first_freq;
+        for (uint32_t k = r.first_cell; k < r.first_cell + r.n_cell; ++k) {
+            if (!(cells(f)[k].energy > 0.0))
+                continue;
+            const auto it =
+                has_values.emplace(std::pair(freq[cells(f)[k].chan], r.rec), !empty(k)).first;
+            if (it->second != !empty(k))
+                return true;
+        }
+    }
+    return false;
+}
+
 /// exp(2 pi i x), x in cycles.
 cd turn(double x) {
     return std::polar(1.0, 2.0 * M_PI * (x - std::nearbyint(x)));
@@ -391,6 +421,8 @@ void RecSum::frame(const uint8_t* f, size_t room, double clock) {
     const char* why = check_frame(f, room);
     if (!why)
         why = foreign(f);
+    if (!why && cut_short(f))
+        why = "its end is missing";
     if (why) {
         refuse(f, room, why);
         return;

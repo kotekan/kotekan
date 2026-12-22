@@ -1226,6 +1226,11 @@ BOOST_AUTO_TEST_CASE(damaged_frames) {
         },
         [](auto& f, StreamHeader&) { f.resize(100); },
         [](auto& f, StreamHeader&) { f.resize(f.size() - 1); },
+        // What was not sent of a frame is zero.
+        [](auto& f, StreamHeader&) { std::fill(f.end() - 512, f.end(), 0); },
+        [](auto& f, StreamHeader& h) {
+            std::fill(f.begin() + h.off_value + (f.size() - h.off_value) / 2, f.end(), 0);
+        },
     };
     Lab good, bad;
     good.feed(0, 96);
@@ -1243,6 +1248,26 @@ BOOST_AUTO_TEST_CASE(damaged_frames) {
     BOOST_CHECK_GE(n, std::size(spoil));
     BOOST_CHECK_EQUAL(bad.sum->counters().epochs, 0);
     check_same(good.finish(), bad.finish());
+}
+
+// A channel without data is not a frame whose end is missing.
+BOOST_AUTO_TEST_CASE(a_channel_without_data) {
+    Lab lab;
+    for (int64_t rec = 0; rec < 96; rec += 4) {
+        auto f = lab.sender.frame(lab.next_frame++, rec);
+        const auto* h = (const gnss_rec::StreamHeader*)f.data();
+        for (uint32_t k = 0; k < h->n_cell; ++k)
+            if (gnss_rec::cells(f.data())[k].chan == 1)
+                std::memset(f.data() + h->off_value + k * 512, 0, 512);
+        lab.give(f);
+    }
+    const Got g = lab.finish();
+    BOOST_CHECK_EQUAL(lab.sum->counters().refused, 0);
+    BOOST_CHECK_EQUAL(lab.sum->counters().used, 24);
+    BOOST_REQUIRE_EQUAL(g.rows.size(), 4);
+    for (const GotRow& r : g.rows)
+        for (size_t e = 0; e < 128; ++e)
+            BOOST_CHECK(r.power[e] > 0 && r.power[128 + e] == 0);
 }
 
 // Nothing a frame can hold makes the sums leave their arrays, throw or stop (run it with
