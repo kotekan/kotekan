@@ -1,18 +1,20 @@
 /**
  * @file
- * @brief Offline driver for gnss::FleetDll, the fast loop's discriminator, on a file.
+ * @brief Offline driver for the gather's fleet folds on a file: gnss::FleetDll, the fast loop's
+ *        discriminator, and with --coherent the cross-instance coherent combine.
  *
  * Reads telemetry frames in the gather's wire format (`[uint32 LE length][length bytes]`,
  * GnssTelemGather.hpp) and prints what the shipped arithmetic makes of them, as JSON on stdout.
  *
- * It includes gnssFleetDll.hpp and calls it rather than re-deriving the arithmetic (the rule of
- * scripts/gnss/e2e.cpp): a harness that re-derives it tests its author's understanding. If the
- * fold is wrong this is wrong in the same way, and scripts/gnss/fleetdll_gate.py, which
- * compares it with the Python arm, catches it.
+ * It includes gnssFleetDll.hpp and gnssFleetCoherent.hpp and calls them rather than re-deriving the
+ * arithmetic (the rule of scripts/gnss/e2e.cpp): a harness that re-derives it tests its author's
+ * understanding. If the fold is wrong this is wrong in the same way, and
+ * scripts/gnss/fleetdll_gate.py, which compares it with the Python arm, catches it.
  *
  *   scripts/gnss/site/build_tool.sh fleetdll && scripts/gnss/fleetdll frames.bin
  *
- * usage: fleetdll <file> [--n-win N] [--min-instances N] [--taps-win N] [--trim-in FILE]
+ * usage: fleetdll <file> [--coherent ...] [--n-win N] [--min-instances N] [--taps-win N] [--trim-in
+ * FILE]
  *                 [--no-flush] [--arm PRN,PRN,...] [--gain G] [--leak L] [--clamp C]
  *                 [--spacing S] [--p-floor-abs P]
  *
@@ -20,9 +22,25 @@
  * (the next frame closes a window). The default flushes so a fixture's final window is not
  * missing; a comparison with the Python arm must match how the Python arm windowed the file.
  *
+ * --coherent runs gnss::FleetCoherentRing and gnss::fleet_coherent instead, on the ring as the
+ * file leaves it, and prints
+ *
+ *     {"coherent": {chain: <the get_coherent reply>},
+ *      "coherent_ring": {chain: {"windows": [win, ...], "fleet_now": hop, "insts": [inst, ...],
+ *                                "hops": {inst: {prn: [hop, ...]}}, "prn_order": {inst: [prn,
+ * ...]}}}}
+ *
+ * for every chain that holds a window. `insts`, `prn_order` and each hop list are in the order the
+ * null draws in. Its flags are get_coherent's parameters:
+ *
+ *     --coh-n-win N (32)  --lag N (1)  --win-hi WIN  --min-inst N (3)  --min-rec N (32)
+ *     --floor-margin X (3)  --seed N (0)  --hop-rate HOPS_PER_S (0: no rate fit)
+ *     --prns PRN,...  --exclude NODE,...  and --coh-depth N (128), the ring's depth
+ *
  * @author Keith Vanderlinde
  */
 
+#include "gnssFleetCoherent.hpp"
 #include "gnssFleetDll.hpp"
 
 #include "json.hpp"
@@ -33,9 +51,13 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -70,6 +92,51 @@ void sample_series(const gnss::FleetDll& dll, std::map<std::string, std::map<int
         }
 }
 
+/// The driver's flag for each get_coherent parameter, and its value when the flag is absent; ""
+/// leaves the parameter out of the query.
+const std::map<std::string, std::pair<std::string, std::string>> COH_FLAGS{
+    {"--coh-n-win", {"n_win", "32"}}, {"--lag", {"lag", "1"}},
+    {"--win-hi", {"win_hi", ""}},     {"--min-inst", {"min_inst", "3"}},
+    {"--min-rec", {"min_rec", "32"}}, {"--floor-margin", {"floor_margin", "3"}},
+    {"--seed", {"seed", "0"}},        {"--hop-rate", {"hop_rate_hz", "0"}},
+    {"--prns", {"prns", ""}},         {"--exclude", {"exclude", ""}}};
+
+/// The --coherent output, from the ring as the file left it.
+nlohmann::json coherent_json(const gnss::FleetCoherentRing& ring,
+                             std::map<std::string, std::string> query) {
+    nlohmann::json replies = nlohmann::json::object(), rings = nlohmann::json::object();
+    for (const auto& cv : ring.chains()) {
+        if (cv.second.ring.empty())
+            continue; // only idle frames
+        query["chain"] = cv.first;
+        const gnss::CohRequest q = gnss::parse_coh_request(query, ring.depth());
+        const gnss::CohSnapshot snap = ring.snapshot(q.chain, q.n_win, q.lag, q.exclude, q.win_hi);
+        replies[cv.first] = gnss::coh_reply(q, snap);
+
+        const gnss::CohSource src = gnss::coherent_source(snap, q.params.prns);
+        nlohmann::json wins = nlohmann::json::array(), insts = nlohmann::json::array();
+        nlohmann::json hops = nlohmann::json::object(), order = nlohmann::json::object();
+        for (const auto& w : snap)
+            wins.push_back(w.win);
+        for (const auto& u : src.got) {
+            insts.push_back(u.inst);
+            hops[u.inst] = nlohmann::json::object();
+            order[u.inst] = nlohmann::json::array();
+            for (const auto& s : u.series) {
+                order[u.inst].push_back(s.prn);
+                for (const auto& r : s.rec)
+                    hops[u.inst][std::to_string(s.prn)].push_back(r.hop);
+            }
+        }
+        rings[cv.first] = {{"windows", wins},
+                           {"fleet_now", src.fleet_now},
+                           {"insts", insts},
+                           {"hops", hops},
+                           {"prn_order", order}};
+    }
+    return {{"coherent", replies}, {"coherent_ring", rings}};
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -78,7 +145,12 @@ int main(int argc, char** argv) {
                      "usage: %s <frames.bin> [--n-win N] [--min-instances N] [--taps-win N] "
                      "[--trim-in FILE]\n"
                      "        [--no-flush] [--arm PRN,PRN,...] [--gain G] [--leak L] "
-                     "[--clamp C] [--spacing S] [--p-floor-abs P]\n",
+                     "[--clamp C] [--spacing S] [--p-floor-abs P]\n"
+                     "        --coherent [--coh-n-win N] [--lag N] [--win-hi WIN] [--min-inst N] "
+                     "[--min-rec N]\n"
+                     "        [--floor-margin X] [--seed N] [--hop-rate HOPS_PER_S] "
+                     "[--prns PRN,...]\n"
+                     "        [--exclude NODE,...] [--coh-depth N]\n",
                      argv[0]);
         return 2;
     }
@@ -88,6 +160,12 @@ int main(int argc, char** argv) {
     bool do_flush = true;
     std::set<int> arm;
     gnss::TrimPolicy pol;
+    bool coherent = false;
+    int coh_depth = 128;
+    std::map<std::string, std::string> coh_query;
+    for (const auto& kv : COH_FLAGS)
+        if (!kv.second.second.empty())
+            coh_query[kv.second.first] = kv.second.second;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--n-win" && i + 1 < argc)
@@ -119,6 +197,12 @@ int main(int argc, char** argv) {
             // floor in p_pow units. 0 (the default) is no floor: every armed PRN's window is
             // leak-only and nothing steps.
             pol.p_floor_abs = std::atof(argv[++i]);
+        else if (a == "--coherent")
+            coherent = true;
+        else if (a == "--coh-depth" && i + 1 < argc)
+            coh_depth = std::atoi(argv[++i]);
+        else if (COH_FLAGS.count(a) && i + 1 < argc)
+            coh_query[COH_FLAGS.at(a).first] = argv[++i];
         else {
             std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
             return 2;
@@ -132,6 +216,14 @@ int main(int argc, char** argv) {
     }
 
     gnss::FleetDll dll(n_win, min_inst, taps_win);
+    std::unique_ptr<gnss::FleetCoherentRing> ring;
+    if (coherent)
+        try {
+            ring = std::make_unique<gnss::FleetCoherentRing>(coh_depth);
+        } catch (const std::invalid_argument& e) {
+            std::fprintf(stderr, "--coh-depth: %s\n", e.what());
+            return 2;
+        }
     std::map<std::string, std::map<int, double>> restore;
     int n_adopted = 0;
     if (!trim_in.empty()) {
@@ -181,6 +273,12 @@ int main(int argc, char** argv) {
             n_bad++;
         else if (st == gnss::FoldStatus::LATE)
             n_late++;
+        // Late frames too: the ring keeps what the discriminator drops.
+        if (ring) {
+            if (st != gnss::FoldStatus::BAD_HEADER)
+                ring->fold(buf.data());
+            continue;
+        }
         // Arm on first sight of a chain: the harness learns chain names from the wire, as the
         // stage does.
         if (!arm.empty() && st == gnss::FoldStatus::OK && !series.count(chain)) {
@@ -197,6 +295,15 @@ int main(int argc, char** argv) {
             }
         }
         sample_series(dll, seen, series);
+    }
+    if (ring) {
+        try {
+            std::cout << coherent_json(*ring, coh_query).dump(2) << std::endl;
+        } catch (const std::invalid_argument& e) {
+            std::fprintf(stderr, "--coherent: %s\n", e.what());
+            return 2;
+        }
+        return 0;
     }
     if (do_flush) {
         dll.flush();
