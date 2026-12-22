@@ -12,6 +12,8 @@
 #include "gnssGpuRows.hpp"    // for gpu_row, plan_row
 #include "gnssTrackChain.hpp" // for TrackChain
 #include "kotekanLogging.hpp" // for FatalError
+#include "restClient.hpp"     // for restClient
+#include "restServer.hpp"     // for restServer
 
 #include "json.hpp" // for json
 
@@ -193,6 +195,43 @@ BOOST_AUTO_TEST_CASE(scheduled_seed_goes_live_on_its_frame) {
     BOOST_CHECK_EQUAL(chain.snapshot_seeds(21 * F, expired)[0].doppler_hz, 8.0);
     BOOST_CHECK_EQUAL(late(), 1);
     BOOST_CHECK(expired.empty());
+}
+
+// The fields of a /set_seeds post that schedule it: at_hop absent or null is unscheduled, as in
+// /set_prns, and a post with one of the wrong type is refused whole.
+BOOST_AUTO_TEST_CASE(posted_at_hop) {
+    kotekan::Config config = chain_config("GPS_L1CA", 1575.42e6, {1, 2, 3}, L1CA_BAND, 1, true);
+    gnss::TrackChain chain(config, "/chain", true);
+    const long long F = chain.n_hops_frame;
+    kotekan::restServer& rest = kotekan::restServer::instance();
+    rest.start("127.0.0.1", 0);
+    rest.register_post_callback("/chain/set_seeds",
+                                [&chain](kotekan::connectionInstance& conn, json& request) {
+                                    chain.set_seeds_callback(conn, request);
+                                });
+    const auto post = [&rest](double doppler_hz, const json& at_hop) {
+        json seed = {{"prn", 1}, {"doppler_hz", doppler_hz}, {"code_phase_chips", 0.0}};
+        if (!at_hop.is_discarded())
+            seed["at_hop"] = at_hop;
+        return restClient::instance()
+            .make_request_blocking("/chain/set_seeds", json::array({seed}), "127.0.0.1",
+                                   rest.port())
+            .first;
+    };
+    std::vector<int> expired;
+    const auto live = [&](long long n) { return chain.snapshot_seeds(n * F, expired)[0]; };
+
+    chain.note_frame_hop(10 * F);
+    BOOST_CHECK(post(1.0, json(json::value_t::discarded)));
+    BOOST_CHECK_EQUAL(live(11).doppler_hz, 1.0);
+    BOOST_CHECK(post(2.0, 13 * F));
+    BOOST_CHECK_EQUAL(live(12).doppler_hz, 1.0);
+    BOOST_CHECK_EQUAL(live(13).doppler_hz, 2.0);
+    BOOST_CHECK(post(3.0, nullptr));
+    BOOST_CHECK_EQUAL(live(14).doppler_hz, 3.0);
+    BOOST_CHECK(!post(4.0, "15"));
+    BOOST_CHECK_EQUAL(live(15).doppler_hz, 3.0);
+    rest.remove_json_callback("/chain/set_seeds");
 }
 
 BOOST_AUTO_TEST_CASE(band_chain_over_max_chan_is_fatal) {

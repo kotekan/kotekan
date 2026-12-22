@@ -822,7 +822,8 @@ void TrackChain::set_seeds_callback(kotekan::connectionInstance& conn, nlohmann:
                             throw std::runtime_error("nav_pages: 79 hex digits per page");
                         sd.nav_pages = pages;
                     }
-                    sd.at_hop = s.value("at_hop", (long long)-1);
+                    if (s.contains("at_hop") && !s.at("at_hop").is_null())
+                        sd.at_hop = s.at("at_hop").get<long long>();
                     upd.emplace_back(i, sd);
                     break;
                 }
