@@ -7,7 +7,7 @@
 #include <limits>
 #include <unistd.h>
 
-using gnss::RecDir;
+using gnss::RecDirection;
 using gnss::RecDirFile;
 using gnss::RecDirHead;
 using gnss::RecDirPoint;
@@ -104,7 +104,7 @@ BOOST_AUTO_TEST_CASE(between_points) {
     BOOST_REQUIRE_MESSAGE(t, why);
     double worst = 0.0, worst_rate = 0.0;
     for (double s = T0 - 100; s <= T0 + 100; s += 0.0137) {
-        RecDir d;
+        RecDirection d;
         double u[3], du[3];
         BOOST_REQUIRE(t->at('W', 600, s, d));
         pass(s, 0.02, u, du);
@@ -127,7 +127,7 @@ BOOST_AUTO_TEST_CASE(no_direction) {
     std::string why;
     const auto t = RecDirTable::read(f.path, why);
     BOOST_REQUIRE(t);
-    RecDir d;
+    RecDirection d;
     BOOST_CHECK(t->at('G', 5, T0, d));
     BOOST_CHECK(t->at('G', 5, T0 + 20, d));      // the last point itself
     BOOST_CHECK(!t->at('G', 5, T0 + 20.001, d)); // between two stretches
@@ -149,7 +149,7 @@ BOOST_AUTO_TEST_CASE(two_satellites_on_one_code) {
     std::string why;
     const auto t = RecDirTable::read(f.path, why);
     BOOST_REQUIRE(t);
-    RecDir d;
+    RecDirection d;
     BOOST_REQUIRE(t->at('W', 7, T0, d));
     BOOST_CHECK_EQUAL(d.catnum, 222);
     BOOST_CHECK_EQUAL(d.src, 1u);

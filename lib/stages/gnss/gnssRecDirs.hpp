@@ -53,13 +53,13 @@ struct RecDirTrack {
 struct RecDirPoint {
     double u[3];   ///< unit vector, east north up
     float rate[3]; ///< du/dt, 1/s
-    uint32_t src;  ///< see RecDir::src
+    uint32_t src;  ///< see RecDirection::src
 };
 static_assert(sizeof(RecDirHead) == 64 && sizeof(RecDirTrack) == 40 && sizeof(RecDirPoint) == 40,
               "the direction table's layout");
 
 /// A direction at one instant.
-struct RecDir {
+struct RecDirection {
     double u[3];
     double rate[3];
     int32_t catnum;
@@ -102,7 +102,7 @@ public:
     /// The direction of satellite @p prn of @p sys at unix time @p t; false if there is none. A
     /// straight line between two points, made unit length again. If two satellites with this
     /// code are up together, the higher one, as the broker takes it.
-    bool at(char sys, int prn, double t, RecDir& out) const {
+    bool at(char sys, int prn, double t, RecDirection& out) const {
         const auto it = _index.find({sys, prn});
         if (it == _index.end())
             return false;
@@ -115,7 +115,7 @@ public:
             const uint32_t j = std::min((uint32_t)x, k.n - 2);
             const double f = x - j;
             const RecDirPoint* p = &_points[(size_t)k.first + j];
-            RecDir d;
+            RecDirection d;
             double nn = 0.0;
             for (int c = 0; c < 3; ++c) {
                 d.u[c] = (1.0 - f) * p[0].u[c] + f * p[1].u[c];
