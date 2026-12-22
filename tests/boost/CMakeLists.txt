@@ -340,6 +340,18 @@ if(FFTW_FOUND)
         target_include_directories(${test_name} PRIVATE ../../lib/stages ../../lib/stages/gnss)
     endforeach()
 
+    # The record stream's sums, against known answers and against RecordChain's beam cube.
+    add_executable(test_gnss_rec_sum test_gnss_rec_sum.cpp)
+    # A file of stream frames through the sums, and the stream of 16 GPU halves in real time for a
+    # kotekan that sums it: tools, not tests.
+    add_executable(gnss_rec_sum_file gnss_rec_sum_file.cpp)
+    add_executable(gnss_rec_sum_load gnss_rec_sum_load.cpp)
+    foreach(test_name test_gnss_rec_sum gnss_rec_sum_file gnss_rec_sum_load)
+        target_link_libraries(${test_name} PRIVATE libexternal kotekan_stages kotekan_libs
+                                                   kotekan_utils kotekan_core kotekan_metadata)
+        target_include_directories(${test_name} PRIVATE ../../lib/stages ../../lib/stages/gnss)
+    endforeach()
+
     # The row contract of the GNSS host stages and their REST registration. GnssMirrorLanes on a GPU
     # half's shared tiles and control arrays.
     add_executable(test_gnss_mirror_lanes test_gnss_mirror_lanes.cpp)
