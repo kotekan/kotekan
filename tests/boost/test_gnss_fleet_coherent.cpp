@@ -428,6 +428,28 @@ BOOST_AUTO_TEST_CASE(record_rate) {
     BOOST_CHECK_LE(std::abs(far->hz), 0.5 * 99 / 3.15e7 * 1.001);
 }
 
+// The broker's _fit_record_rate on ramps whose peak is the last bin of a band narrowed by a gap:
+// the higher bins outside it are not searched, and the refinement takes the one beside the peak as
+// 0.
+BOOST_AUTO_TEST_CASE(record_rate_at_the_band_edge) {
+    const double rate = 195312.5;
+    for (const double sign : {1.0, -1.0}) {
+        std::vector<int64_t> hops;
+        CohVec z(100);
+        for (int64_t i = 0; i < 100; ++i) {
+            const int64_t t = i + (i < 50 ? 0 : 3000);
+            const double a = 2.0 * M_PI * sign * 1.52 * (double)(t * HOPS) / rate;
+            z.re[i] = std::cos(a);
+            z.im[i] = std::sin(a);
+            hops.push_back((5000 + t) * HOPS);
+        }
+        const auto fit = fit_record_rate(hops, z, rate);
+        BOOST_REQUIRE(fit);
+        BOOST_CHECK_SMALL(fit->hz - sign * 1.5173180535430746, 1e-9);
+        BOOST_CHECK_EQUAL(fit->sigma_hz, 0.0);
+    }
+}
+
 // The bins summed directly are the transform's.
 BOOST_AUTO_TEST_CASE(long_lattice_periodogram) {
     constexpr int64_t NFFT = 16384;
