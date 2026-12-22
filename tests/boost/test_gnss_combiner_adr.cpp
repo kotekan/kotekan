@@ -43,6 +43,7 @@ struct Result {
     int slips = 0;        // whole-cycle steps in that error
     int emits = 0;        // emits checked
     int arcs = 0;         // arc ids seen
+    int lag_min = 1 << 30, lag_max = 0; // the emit's record less adr_records
 };
 
 // Zero records (bladeRFInput's fill for lost samples): @p len of every BLANK_EVERY after record
@@ -104,6 +105,9 @@ Result run(int sum_records, double sigma, int n, int blank_len = 0) {
             continue; // the arc's first block has not closed
         if (blank_len > 0 && ke > 100 && ke % BLANK_EVERY < blank_len + 2 * sum_records)
             continue; // the residual across the zero run is not measured yet
+        const int lag = ke - row.at("adr_records").get<int>();
+        r.lag_min = std::min(r.lag_min, lag);
+        r.lag_max = std::max(r.lag_max, lag);
         const double truth = DCMD * (ke - 1) - (phase(ke) - phase(1));
         const double err = row.at("adr_cycles").get<double>() - truth;
         const long cycles = std::lround(err);
@@ -282,6 +286,8 @@ BOOST_AUTO_TEST_CASE(block_adr_follows_the_phase) {
     const Result r = run(4, 0.0, 4000);
     BOOST_CHECK_GT(r.emits, 1000);
     BOOST_CHECK_LT(r.err_max, 0.03);
+    // adr_records counts to the emit's record, inside a block too.
+    BOOST_CHECK_EQUAL(r.lag_min, r.lag_max);
 }
 
 // At a per-record SNR near 0 dB the per-record product winds around the origin and the ADR slips

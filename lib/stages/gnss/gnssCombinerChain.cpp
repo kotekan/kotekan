@@ -1312,7 +1312,7 @@ void CombinerChain::emit(float* out) {
             _st_loop_hz[p] = (float)(_loop[p].om / (2.0 * M_PI));
             _st_trim[p] = _adr_ok[p] ? _trim_cyc[p] + _adr_blk_trim[p] : 0.0;
             _st_adr_arc[p] = _adr_arc[p];
-            _st_adr_n[p] = _adr_ok[p] ? _adr_n[p] : 0;
+            _st_adr_n[p] = _adr_ok[p] ? _adr_n[p] + (_adr_sum_records > 1 ? _adr_blk_n[p] : 0) : 0;
             _st_adr_abs[p] = _adr_ok[p] && _adr_abs[p];
             _st_adr_lock[p] = (_adr_ok[p] && _adr_t0[p] > 0.0) ? (utc_e - _adr_t0[p]) : 0.0;
         }
