@@ -117,8 +117,13 @@ struct Lab {
         put_model();
         replace_file(dir.path + "/positions.json", positions().dump());
     }
-    void put_table(int64_t id) {
-        replace_file(dir.path + "/dirs.bin", direction_table(sender.chains, id));
+    /// A table with id @p id, its directions @p off rad beside the true ones.
+    void put_table(int64_t id, double off = 0) {
+        std::vector<Chain> chains = sender.chains;
+        for (Chain& c : chains)
+            for (Satellite& s : c.slots)
+                s.az += off;
+        replace_file(dir.path + "/dirs.bin", direction_table(chains, id));
     }
     void put_model(double turn = 0) {
         replace_file(dir.path + "/model.json", model(sender.chains, turn).dump());
@@ -360,6 +365,12 @@ BOOST_AUTO_TEST_CASE(known_answers) {
         for (size_t c = 0; c < r.src.n_chan; ++c) {
             BOOST_CHECK_CLOSE(r.energy[c], energy[key][c], 1e-10);
             BOOST_CHECK_EQUAL(r.n[c], 96);
+            double most = 0;
+            for (size_t k = 0; k < 96; ++k) {
+                const cd z = r.z[k * r.src.n_chan + c];
+                most = std::max({most, std::abs(z.real()), std::abs(z.imag())});
+            }
+            BOOST_CHECK_CLOSE(most / r.z_scale[c], 32767, 1e-9);
         }
     }
     BOOST_TEST_MESSAGE("largest error: D and Q " << worst_d << ", phase " << worst_phase
@@ -394,8 +405,9 @@ BOOST_AUTO_TEST_CASE(known_answers) {
         const GotHalf& h = g.halves[i];
         BOOST_CHECK_EQUAL(h.start, FIRST + (int64_t)i * W);
         BOOST_CHECK(h.frame_first == 24 * i && h.frame_last == 24 * i + 23);
-        BOOST_CHECK(h.count[0] == h.frame_last && h.count[1] == 0 && h.count[6] == 3
-                    && h.count[7] == 17 * h.frame_last);
+        const uint64_t times[8] = {1, 2, 3, 5, 7, 11, 13, 17};
+        for (int k = 0; k < 8; ++k)
+            BOOST_CHECK_EQUAL(h.count[k], times[k] * h.frame_last);
         BOOST_CHECK_CLOSE(h.lag_s, 0.5f, 0.01);
         BOOST_CHECK(h.n_expected == 96 && h.n_received == 96 && h.flags == 0);
     }
@@ -622,7 +634,7 @@ BOOST_AUTO_TEST_CASE(what_leaves_the_power_alone) {
 BOOST_AUTO_TEST_CASE(files_that_change) {
     Lab lab;
     lab.feed(0, 40);
-    lab.put_table(ID0 + 10000);
+    lab.put_table(ID0 + 10000, 1e-7);
     lab.put_model(0.5);
     lab.feed(40, 96 + 40);
     unlink((lab.dir.path + "/dirs.bin").c_str());
@@ -631,7 +643,7 @@ BOOST_AUTO_TEST_CASE(files_that_change) {
     replace_file(lab.dir.path + "/dirs.bin", "GNSSDIRS and then nothing");
     replace_file(lab.dir.path + "/model.json", "{}");
     lab.feed(2 * 96 + 40, 3 * 96 + 40);
-    lab.put_table(ID0 + 20000);
+    lab.put_table(ID0 + 20000, 2e-7);
     lab.put_model(1.0);
     lab.feed(3 * 96 + 40, 5 * 96);
     const Got g = lab.finish();
@@ -644,6 +656,12 @@ BOOST_AUTO_TEST_CASE(files_that_change) {
         BOOST_CHECK_EQUAL(r.n_rec(), 96);
         BOOST_CHECK_EQUAL(r.flags, 0);
         BOOST_CHECK_EQUAL(r.table_id, ID0 + table[i]);
+        Satellite s = *truth(lab.sender.chains, r).sat;
+        s.az += (double)table[i] * 1e-11;
+        double u[3], du[3];
+        s.direction(UTC0 + (double)(r.start + r.dir_rec * L + L / 2) / FS, u, du);
+        for (int k = 0; k < 2; ++k)
+            BOOST_CHECK_SMALL(r.u[k] - u[k], 8e-9);
         if (r.src.chain == "gw_1202") {
             BOOST_CHECK(ids.emplace(table[i], r.ref_id).first->second == r.ref_id);
             const cd g0 = g.refs.at(r.ref_id).g[0];
@@ -911,22 +929,23 @@ BOOST_AUTO_TEST_CASE(two_satellites_with_one_code) {
         BOOST_CHECK_LT(wrong_d(chains, r), 1e-3);
     }
     // And inside one window, by a table in which the change comes there.
-    chains[0].slots[0].t1 = 40;
+    chains[0].slots[0].t0 = -399.5;
+    chains[0].slots[0].t1 = 40.5;
     chains[0].slots[1].t0 = 41;
     Lab in(chains);
     const auto rec_of = [](double t) { return (int64_t)(t * FS / (double)L); };
-    const int64_t mid = rec_of(40.5) / 96 * 96;
+    const int64_t window = rec_of(40.5) / 96 * 96;
     in.sender.run = [&](int, int s, int64_t rec) {
-        return s == 0 ? (rec < rec_of(40) - 1 ? 3 : 0) : (rec > rec_of(41) ? 3 : 0);
+        return s == 0 ? (rec < rec_of(40.5) - 1 ? 3 : 0) : (rec > rec_of(41) ? 3 : 0);
     };
-    in.feed(mid, mid + 192);
+    in.feed(window, window + 96);
     const Got h = in.finish();
-    std::map<int64_t, std::set<int>> cats;
-    for (const GotRow& r : h.rows) {
-        cats[r.start].insert(r.catnum);
-        BOOST_CHECK_LT(wrong_d(chains, r), 1e-3);
+    BOOST_REQUIRE_EQUAL(h.rows.size(), 2);
+    for (size_t i = 0; i < 2; ++i) {
+        BOOST_CHECK_EQUAL(h.rows[i].start, FIRST + window * L);
+        BOOST_CHECK_EQUAL(h.rows[i].catnum, i ? 67099 : 67001);
+        BOOST_CHECK_LT(wrong_d(chains, h.rows[i]), 1e-3);
     }
-    BOOST_CHECK_EQUAL(h.rows.size(), 2);
 }
 
 // The same satellite in two slots: the second record for a place is left out, and a row does not

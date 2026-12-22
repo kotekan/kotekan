@@ -250,10 +250,12 @@ int main(int argc, char** argv) {
         t.join();
     threads.clear();
 
-    const auto start = Clock::now() + std::chrono::seconds(1);
-    const double utc_start = utc() + 1 - std::max(0.0, rate - 1) * length;
+    // The end of the first frame, in sample time.
+    const double age = std::max(0.0, rate - 1) * length;
     if (argc > 4)
-        write_files(half, argv[4], utc_start, utc_start + rate * length);
+        write_files(half, argv[4], utc() - age, utc() + length);
+    const auto start = Clock::now() + std::chrono::seconds(1);
+    const double utc_start = utc() + 1 - age;
     const uint64_t n_frame = (uint64_t)(length * rate / FRAME_S);
     Totals t;
     for (int i = 0; i < N_HALF; ++i)

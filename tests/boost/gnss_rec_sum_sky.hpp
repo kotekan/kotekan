@@ -199,8 +199,14 @@ struct Sender {
         h.utc0 = utc0;
         h.seq0 = FIRST + rec * L;
         h.frame_no = frame_no;
+        // Counters that differ.
         h.n_packed = frame_no;
-        h.n_row_cut = 3;
+        h.n_off = 2 * frame_no;
+        h.n_late = 3 * frame_no;
+        h.n_full = 5 * frame_no;
+        h.n_mismatch = 7 * frame_no;
+        h.n_error = 11 * frame_no;
+        h.n_row_cut = 13 * frame_no;
         h.n_cell_shifted = 17 * frame_no;
         lay_out(h);
         std::vector<uint8_t> f(h.bytes);
