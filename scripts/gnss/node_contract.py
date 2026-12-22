@@ -210,6 +210,7 @@ def _assembler_verbs(scope):
             ("POST", "set_elem_sum_shared_ref"),
             ("GET", "get_elem_cal"),
             ("POST", "set_elem_pol_tau"),
+            ("POST", "set_elem_pol_freeze"),
         ]
         if _get(scope, "channel_ids", []):
             eps.append(("POST", "set_elem_proj"))
