@@ -443,7 +443,7 @@ def own_rec(catnum, t0=995.0, t1=1305.0):
         clk_rate=1e-11,
         clk_ref_gpst=1100.0,
         clk_sigma_s=3e-8,
-        fit_epoch_gpst=900.0,
+        fit_epoch_gpst=EPOCH + 900.0,
         source="own",
     )
 
@@ -479,6 +479,20 @@ class Own(unittest.TestCase):
             nt.with_own(self.tle, self.own, 0.0, 5000.0 + nt.OWN_STALE_S + 1), self.tle
         )
         self.assertIs(nt.with_own(self.tle, None, 0.0, 5000.0), self.tle)
+
+    def test_newer_elements_far_from_the_forecast_stand(self):
+        self.own["records"][0]["fit_epoch_gpst"] = EPOCH - 3600.0
+        r = nt.with_own(self.tle, self.own, 0.0, 5100.0)["records"][1]
+        self.assertNotIn("source", r)
+        self.assertEqual(r["pos"], self.tle["records"][1]["pos"])
+        self.assertGreater(r["own_off_km"], 1000.0)
+
+    def test_newer_elements_near_the_forecast_do_not(self):
+        self.own["records"][0]["fit_epoch_gpst"] = EPOCH - 3600.0
+        pos, _ = own_xyz(1000.0 + 10.0 * np.arange(31))
+        self.tle["records"][1]["pos"] = (pos + [0.0, 5e3, 0.0]).tolist()
+        r = nt.with_own(self.tle, self.own, 0.0, 5100.0)["records"][1]
+        self.assertEqual(r["source"], "own")
 
     def test_a_forecast_keeps_its_sigma_and_takes_no_tle_term(self):
         t = nt.with_own(self.tle, self.own, 0.0, 5100.0)

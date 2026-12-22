@@ -113,6 +113,9 @@ STREAM_STALE_S = 15.0
 # The own-orbit forecaster's file (--own-orbit, gw_own_orbit.py, rewritten every 5 minutes) is
 # ignored once this old.
 OWN_STALE_S = 900.0
+# A forecast this far (m) from elements newer than its fit missed a manoeuvre: the elements stand.
+# Without one the two agree to a few km.
+OWN_TLE_AGREE_M = 20e3
 SENTINEL = {
     "prn": "this table needs a reader with records_corr (gnss_ephemeris._gw_clk)",
     "corr_table": 1,
@@ -296,7 +299,9 @@ def with_own(tle, own, offset_s, now):
     """The TLE table with each record that one of the own-orbit forecaster's (--own-orbit) passes
     spans in its place, on the record's own grid: the forecast's position and velocity, and the
     newest issue's clock at the record's middle (+ offset_s, as an arc's) with the forecaster's
-    sigma. The TLE table itself once the forecaster's file is OWN_STALE_S old."""
+    sigma. A record whose elements are newer than the fit and more than OWN_TLE_AGREE_M from the
+    forecast stays as it is, with the distance under "own_off_km". The TLE table itself once the
+    forecaster's file is OWN_STALE_S old."""
     if own is None or now - own.get("generated_unix", 0.0) > OWN_STALE_S:
         return tle
     by = {}
@@ -308,6 +313,10 @@ def with_own(tle, own, offset_s, now):
             if o["t0_gpst"] <= r["t0_gpst"] and r["t1_gpst"] <= o["t1_gpst"]:
                 t = r["t0_gpst"] + r["dt"] * np.arange(len(r["pos"]))
                 pos, vel = hermite(o, t)
+                off = float(np.linalg.norm(pos - np.array(r["pos"]), axis=1).max())
+                if r["tle_epoch_gpst"] > o["fit_epoch_gpst"] and off > OWN_TLE_AGREE_M:
+                    r = dict(r, own_off_km=round(off / 1e3, 1))
+                    break
                 mid = 0.5 * (r["t0_gpst"] + r["t1_gpst"])
                 r = dict(
                     r,
