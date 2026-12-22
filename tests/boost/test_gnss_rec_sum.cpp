@@ -5,10 +5,12 @@
 // node's own beam cube (gnss::RecordChain) from the same tiles.
 
 #include "Config.hpp"                // for Config
-#include "GnssChanMetadata.hpp"      // for GnssChanMetadata
+#include "GnssChanMetadata.hpp"      // for GnssChanMetadata, get_gnss_chan_metadata
+#include "GnssRecStreamSend.hpp"     // for GnssRecStreamSend
 #include "GnssRecSum.hpp"            // for GnssRecSum
 #include "buffer.hpp"                // for Buffer
 #include "bufferContainer.hpp"       // for bufferContainer
+#include "bufferRecv.hpp"            // for bufferRecv
 #include "configUpdater.hpp"         // for configUpdater
 #include "gnssChanPower.hpp"         // for ChanPower
 #include "gnssEplAssemble.hpp"       // for EplShape
@@ -1491,6 +1493,19 @@ BOOST_AUTO_TEST_CASE(the_nodes_cube) {
 
 namespace {
 
+/// A port that nothing listens on.
+int free_port() {
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(addr);
+    BOOST_REQUIRE(fd >= 0 && bind(fd, (sockaddr*)&addr, len) == 0
+                  && getsockname(fd, (sockaddr*)&addr, &len) == 0);
+    close(fd);
+    return ntohs(addr.sin_port);
+}
+
 std::string http_get(const std::string& path) {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in addr{};
@@ -1511,8 +1526,8 @@ std::string http_get(const std::string& path) {
 
 } // namespace
 
-// Frames through a buffer, among them a damaged one: the state, the metrics and the file after the
-// stop.
+// Frames from the node's sender over a connection to bufferRecv and the stage, among them a damaged
+// one: the state, the metrics and the file after the stop.
 BOOST_AUTO_TEST_CASE(the_stage) {
     Lab lab;
     // The sky of a few seconds ago, for the stage's own clock.
@@ -1526,31 +1541,55 @@ BOOST_AUTO_TEST_CASE(the_stage) {
 
     kotekan::Config config;
     json block = lab.config;
-    block["in_buf"] = "frames";
-    config.update_config(
-        json{{"log_level", "error"}, {"cpu_affinity", {0, 1}}, {"rec_sum", block}});
+    block["in_buf"] = "in";
+    const int port = free_port();
+    config.update_config(json{{"log_level", "error"},
+                              {"cpu_affinity", {0, 1}},
+                              {"rec_sum", block},
+                              {"send",
+                               {{"buf", "out"},
+                                {"server_ip", "127.0.0.1"},
+                                {"server_port", port},
+                                {"reconnect_time", 1},
+                                {"drop_frames", false},
+                                {"use_config_tracker", false}}},
+                              {"recv",
+                               {{"buf", "in"},
+                                {"listen_port", port},
+                                {"num_threads", 2},
+                                {"allow_short_frames", true},
+                                {"drop_frames", false},
+                                {"use_config_tracker", false}}}});
     kotekan::bufferContainer bc;
     const auto pool =
         metadataPool::create(32, sizeof(GnssChanMetadata), "gnss", "GnssChanMetadata");
-    Buffer buf(8, 1 << 20, pool, "frames", "standard", 0, false, false, std::vector<int>{}, true);
-    bc.add_buffer("frames", &buf);
-    buf.register_producer("test");
+    Buffer out(8, 1 << 20, pool, "out", "standard", 0, false, false, std::vector<int>{}, true);
+    Buffer in(8, 1 << 20, pool, "in", "standard", 0, false, false, std::vector<int>{}, true);
+    bc.add_buffer("out", &out);
+    bc.add_buffer("in", &in);
+    out.register_producer("test");
     kotekan::restServer::instance().start("127.0.0.1", 0);
     {
         GnssRecSum stage(config, "/rec_sum", bc);
-        stage.start();
+        bufferRecv recv(config, "/recv", bc);
+        GnssRecStreamSend send(config, "/send", bc);
+        kotekan::Stage* const stages[] = {&stage, &recv, &send};
+        for (kotekan::Stage* t : stages)
+            t->start();
         int id = 0;
         for (int64_t rec = 0; rec < 96 * 2; rec += 4, id = (id + 1) % 8) {
             const auto f = lab.sender.frame((uint64_t)rec / 4, rec);
-            BOOST_REQUIRE_LE(f.size(), buf.frame_size);
-            uint8_t* to = buf.wait_for_empty_frame("test", id);
+            BOOST_REQUIRE_LE(f.size(), out.frame_size);
+            uint8_t* to = out.wait_for_empty_frame("test", id);
             BOOST_REQUIRE(to);
             std::memcpy(to, f.data(), f.size());
             if (rec == 40)
                 to[0] ^= 1;
-            buf.mark_frame_full("test", id);
+            out.allocate_new_metadata_object(id);
+            get_gnss_chan_metadata(&out, id)->sample_seq = FIRST + rec * L;
+            out.mark_frame_full("test", id);
         }
-        for (int k = 0; k < 40; ++k) {
+        for (int k = 0; k < 100; ++k) {
             const json s = json::parse(http_get("/rec_sum/state"));
             if (s["frames"]["used"] == 47)
                 break;
@@ -1584,9 +1623,12 @@ BOOST_AUTO_TEST_CASE(the_stage) {
         BOOST_CHECK(m.find("kotekan_gnss_rec_sum_half_age_seconds{stage_name=\"/rec_sum\","
                            "node=\"cx19\",half=\"0\"}")
                     != std::string::npos);
-        stage.stop();
-        buf.send_shutdown_signal();
-        stage.join();
+        for (kotekan::Stage* t : stages)
+            t->stop();
+        out.send_shutdown_signal();
+        in.send_shutdown_signal();
+        for (kotekan::Stage* t : stages)
+            t->join();
     }
     const Got g = read_all(lab.dir.path + "/sums");
     BOOST_CHECK_EQUAL(files(lab.dir.path + "/sums", ".part").size(), 0);
