@@ -1408,6 +1408,8 @@ gw_combine:
     n_prn: 70
     integration_length: 200
     record_export: 64
+    adr_wipe_signs: true  # no pilot, as b3i_combine
+    adr_sum_records: 4
     navwipe_bit_records: 4
     bit_export: true
 cs_assemble:
@@ -1424,6 +1426,8 @@ cs_combine:
     n_prn: 10
     integration_length: 200
     record_export: 64
+    adr_wipe_signs: true  # no pilot, as b3i_combine
+    adr_sum_records: 4
 # GuoWang's high-rate channel: the data half of every 2 ms frame is a second code cyclically
 # shifted by 0..63 chips (six bits per frame). Despread at all 64 shifts on the CPU, from the
 # search's channel data under the gw tracker's models, for the slots standing over the median.
@@ -1558,11 +1562,8 @@ b3i_combine:
     n_prn: 32
     integration_length: 200
     record_export: 64
-    # B3I has no pilot, so its ADR is the squared one (half cycles), and a D1 bit flips at the
-    # 20 ms boundary inside a record: squared whole, a record split near half way slipped the ADR
-    # by half a cycle (12-22: 63-68 % of dtv's 5 s steps with the edge at 0.4-0.6 of the record,
-    # 0.3-0.6 % away from it). Head and tail squared apart.
-    adr_segmented: true
+    adr_wipe_signs: true  # no pilot: its data signs wiped along a carrier loop
+    adr_sum_records: 4
 # B3I's D1 bits (50 bps; the NH20 is in the tracker code) for nav_decode's BDS_B3I_D1: a 2 s
 # window, each bit decided against the phase of the +-5 bits (100 ms) around it, as the
 # carrier residual here runs to a few tenths of a Hz.
@@ -1702,6 +1703,8 @@ sbas_combine:
     n_prn: 6
     integration_length: 200
     record_export: 64
+    adr_wipe_signs: true  # no pilot, as b3i_combine
+    adr_sum_records: 4
 qzss_assemble:
     kotekan_stage: GnssGpuRecordAssemble
     in_buf: qzss_epl_buf
@@ -1746,6 +1749,8 @@ glo_combine:
     n_prn: 26
     integration_length: 200
     record_export: 64
+    adr_wipe_signs: true  # no pilot, as b3i_combine
+    adr_sum_records: 4
 # GLONASS's 50 bps bits (the 10 ms meander is in the tracker code) for nav_decode's GLO_L2OF: a
 # 2 s window, one string, each bit decided against the phase of the +-5 bits around it, as B3I's.
 glo_bits:
@@ -1840,6 +1845,8 @@ l2p_combine:
     n_prn: 26
     integration_length: 200
     record_export: 64
+    adr_wipe_signs: true  # no pilot, as b3i_combine
+    adr_sum_records: 4
 # GLONASS P's 4 ms data symbols (R5, R11, R12 and R22 carry them, 12-04), for the nav-symbol feed:
 # decided from its own records as GuoWang's are, no pilot, the edges from each record's code
 # phase mod 4 ms. A record holding an edge is dropped, so a symbol is 3 of its 4 ms.
@@ -1879,6 +1886,8 @@ b2b_combine:
     n_prn: 34
     integration_length: 1500
     record_export: 64
+    adr_wipe_signs: true  # no pilot, as b3i_combine
+    adr_sum_records: 4
     navwipe_bit_records: 1
     bit_export: true
     bit_export_track: 100

@@ -101,12 +101,14 @@
  *                           overlay: a nav-bit or overlay sign flip would slip it by half a cycle.
  * @conf adr_sum_records     Int (default 1). Records summed before each ADR phase product, which
  *                           raises its SNR by this factor and divides the +-0.5 cycle range per
- *                           step by it. Over 1 needs adr_full_cycle.
- * @conf adr_segmented       Bool (default false). Without adr_full_cycle: square the prompt's head
- *                           and tail segments apart (H^2 + T^2) for the ADR's phase product, not
- *                           the whole record. A nav bit or overlay chip that flips at the
- *                           code-period boundary inside a record then cancels nothing; squared
- *                           whole, a record split near half way can slip the ADR by half a cycle.
+ *                           step by it. Over 1 needs adr_full_cycle or adr_wipe_signs.
+ * @conf adr_wipe_signs      Bool (default false). For a data signal, which adr_full_cycle cannot
+ *                           take: a carrier loop per PRN follows the prompt's phase, each record's
+ *                           head and tail are turned by the sign that puts them along it, and the
+ *                           ADR is the plain product of the wiped records, as a pilot's. Half-cycle
+ *                           ambiguity per arc, since the loop's own sign is open. Allows
+ *                           adr_sum_records over 1. The loop is for ~1 ms records: a sign may
+ *                           change at every record and code-period boundary.
  * @conf reset_on_prn_change Bool (default true). When a slot's records carry a new PRN (a live
  *                           swap), its state restarts cold, as GnssGpuRecordAssemble's does.
  * @conf chain               String, set by each row of @c chains. The row's broker chain (e.g.

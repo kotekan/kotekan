@@ -8,6 +8,7 @@
 
 #include "json.hpp" // for json
 
+#include <algorithm> // for nth_element
 #include <boost/test/included/unit_test.hpp>
 #include <chrono>     // for milliseconds
 #include <cmath>      // for sin, lround, abs
@@ -185,22 +186,19 @@ AbsResult run_abs(int sum_records, bool full_cycle, int n, int jump_at = -1) {
     return r;
 }
 
-// A data signal through the squared (half-cycle) ADR: a nav bit, random, that may flip at each
-// code-period boundary, every 20 records, at fraction @p f into its record (the record's head
-// segment is exported, as the tracker does). The residual is 5 Hz under a slow swing. Counts the
-// half-cycle steps of adr_cycles against the prompt's phase; @p dist_max is the largest distance
-// from a multiple of half a cycle.
+// A data signal: a nav bit, random, that may flip at the code-period boundary every @p period
+// records, at fraction @p f into the record holding it (whose head segment is exported, as the
+// tracker does). The residual is @p hz under a slow swing, and @p sigma the noise per axis of a
+// record. Counts, from record 500 on, the half-cycle steps of adr_cycles less the prompt's phase,
+// from its level over the first emits (the arc's own constant).
 struct BitResult {
     int slips = 0;
     int emits = 0;
-    double dist_max = 0.0;
+    double lock = 0.0;
+    double loop_hz = 0.0;
 };
 
-double bit_phase(double t) {
-    return 0.3 * std::sin(2.0 * M_PI * t / 3.0) + 5.0 * t;
-}
-
-BitResult run_bits(bool segmented, double f, double sigma, int n) {
+BitResult run_bits(bool wipe, int period, double f, double sigma, double hz, int n) {
     kotekan::Config config;
     config.update_config(json{{"log_level", "warn"},
                               {"c",
@@ -208,7 +206,8 @@ BitResult run_bits(bool segmented, double f, double sigma, int n) {
                                 {"n_prn", 1},
                                 {"fft_len", 64},
                                 {"integration_length", 20},
-                                {"adr_segmented", segmented}}}});
+                                {"adr_sum_records", wipe ? 4 : 1},
+                                {"adr_wipe_signs", wipe}}}});
     static int runs = 0;
     gnss::CombinerChain chain(config, "/c", "bits" + std::to_string(runs++));
     const gnss::RestGet status = chain.rest_verbs().at(0).get;
@@ -217,14 +216,15 @@ BitResult run_bits(bool segmented, double f, double sigma, int n) {
     std::mt19937 rng(11);
     std::normal_distribution<double> g;
     std::bernoulli_distribution flip(0.5);
-    const auto at = [](double t) { return std::polar(1.0, 2.0 * M_PI * bit_phase(t)); };
+    const auto phase = [hz](double t) { return 0.3 * std::sin(2.0 * M_PI * t / 3.0) + hz * t; };
+    const auto at = [&](double t) { return std::polar(1.0, 2.0 * M_PI * phase(t)); };
     BitResult r;
     double bit = 1.0;
-    long prev_m = 0;
+    std::vector<double> err;
     for (int k = 0; k < n; ++k) {
         std::fill(rec.begin(), rec.end(), 0.0f);
         cd a, head = 0.0;
-        if (k % 20 == 19) {
+        if (k % period == period - 1) {
             const double next = flip(rng) ? -bit : bit;
             head = f * bit * at((k + f / 2) * DT) + sigma * std::sqrt(f) * cd(g(rng), g(rng));
             a = head + (1.0 - f) * next * at((k + (1.0 + f) / 2) * DT)
@@ -247,19 +247,24 @@ BitResult run_bits(bool segmented, double f, double sigma, int n) {
         if (!chain.ingest(rec.data(), k))
             continue;
         chain.emit(out.data());
+        if (k < 500)
+            continue;
         const json row = status({}).at(0);
         const int ke = (int)std::lround((row.at("utc").get<double>() - T0) / DT);
-        if (ke < 2)
-            continue;
-        const double truth = DCMD * (ke - 1) - (bit_phase((ke + 0.5) * DT) - bit_phase(1.5 * DT));
-        const double err = (row.at("adr_cycles").get<double>() - truth) / 0.5;
-        const long m = std::lround(err);
-        if (r.emits > 0)
-            r.slips += (int)std::abs(m - prev_m);
-        prev_m = m;
-        r.dist_max = std::max(r.dist_max, 0.5 * std::abs(err - m));
-        r.emits++;
+        const double truth = DCMD * ke - phase((ke + 0.5) * DT);
+        err.push_back(row.at("adr_cycles").get<double>() - truth);
+        r.lock = row.at("adr_loop_lock").get<double>();
+        r.loop_hz = row.at("adr_loop_hz").get<double>();
     }
+    std::vector<double> first(err.begin(), err.begin() + 101);
+    std::nth_element(first.begin(), first.begin() + 50, first.end());
+    long prev = 0;
+    for (const double e : err) {
+        const long m = std::lround((e - first[50]) / 0.5);
+        r.slips += (int)std::abs(m - prev);
+        prev = m;
+    }
+    r.emits = (int)err.size();
     return r;
 }
 
@@ -408,28 +413,35 @@ BOOST_AUTO_TEST_CASE(adr_absolute_ends_on_a_disagreement) {
     BOOST_CHECK_LT(r.dist_max, 1e-3);
 }
 
-// A bit that flips half way into a record nulls its whole-record prompt; squared, that record's
-// phase is noise and the ADR slips half cycles (the site's B3I, 12-22: 63-68 % of 5 s steps with
-// the edge at 0.4-0.6 of the record against 0.3-0.6 % away from it). Squaring the head and tail
-// apart holds.
-BOOST_AUTO_TEST_CASE(segmented_square_holds_across_a_mid_record_bit_flip) {
-    const BitResult whole = run_bits(false, 0.5, 0.05, 40000);
-    const BitResult seg = run_bits(true, 0.5, 0.05, 40000);
-    BOOST_TEST_MESSAGE("half-cycle slips: whole record " << whole.slips << ", segmented "
-                                                         << seg.slips << " (dist_max "
-                                                         << seg.dist_max << ")");
-    BOOST_CHECK_GT(seg.emits, 19000);
-    BOOST_CHECK_GE(whole.slips, 5);
-    BOOST_CHECK_EQUAL(seg.slips, 0);
-    // The emit's error is its last record's phase noise (~0.008 cycles rms here): ~4 sigma over
-    // 20000 emits.
-    BOOST_CHECK_LT(seg.dist_max, 0.06);
-    // Edges near the record's ends hold too.
-    const BitResult seg_end = run_bits(true, 0.05, 0.05, 20000);
-    BOOST_CHECK_EQUAL(seg_end.slips, 0);
-    BOOST_CHECK_LT(seg_end.dist_max, 0.06);
-    // Noise-free: the segmented phase is the record's to within the residual's turn across it.
-    const BitResult clean = run_bits(true, 0.5, 0.0, 4000);
-    BOOST_CHECK_EQUAL(clean.slips, 0);
-    BOOST_CHECK_LT(clean.dist_max, 0.005);
+// A bit that flips half way into a record nulls its whole prompt; squared, that record's phase is
+// noise and the ADR slips half cycles. Wiped, its head and tail each keep their phase.
+BOOST_AUTO_TEST_CASE(wiped_signs_hold_across_a_mid_record_bit_flip) {
+    const BitResult squared = run_bits(false, 20, 0.5, 0.05, 2.0, 40000);
+    const BitResult wiped = run_bits(true, 20, 0.5, 0.05, 2.0, 40000);
+    BOOST_TEST_MESSAGE("half-cycle slips: squared " << squared.slips << ", wiped " << wiped.slips);
+    BOOST_CHECK_GT(wiped.emits, 19000);
+    BOOST_CHECK_GE(squared.slips, 5);
+    BOOST_CHECK_EQUAL(wiped.slips, 0);
+    BOOST_CHECK_GT(wiped.lock, 0.9);
+}
+
+// Symbols of one record (BDS_B2B_I) at 34 dB-Hz: the squared 1 ms steps pass a quarter cycle
+// several times a second, and the loop holds.
+BOOST_AUTO_TEST_CASE(wiped_signs_hold_a_weak_signal) {
+    const double sigma = std::sqrt(0.5 / std::pow(10.0, 0.4));
+    const BitResult squared = run_bits(false, 1, 0.3, sigma, 0.5, 40000);
+    const BitResult wiped = run_bits(true, 1, 0.3, sigma, 0.5, 40000);
+    BOOST_TEST_MESSAGE("half-cycle slips at 34 dB-Hz: squared " << squared.slips << ", wiped "
+                                                                << wiped.slips);
+    BOOST_CHECK_GE(squared.slips, 50);
+    BOOST_CHECK_EQUAL(wiped.slips, 0);
+}
+
+// A carrier well outside the loop's own pull-in, as GW_1202's satellites off a poor orbit have.
+BOOST_AUTO_TEST_CASE(wiped_signs_pull_in_a_large_residual) {
+    for (const double hz : {31.0, -45.0}) {
+        const BitResult wiped = run_bits(true, 2, 0.3, 0.2, hz, 20000);
+        BOOST_CHECK_EQUAL(wiped.slips, 0);
+        BOOST_CHECK_SMALL(wiped.loop_hz - hz, 1.5);
+    }
 }

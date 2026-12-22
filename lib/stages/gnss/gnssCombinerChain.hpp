@@ -206,7 +206,7 @@ private:
     int _navwipe_bit_records;  ///< records per nav bit (0 = no wipe)
     bool _adr_full_cycle;      ///< ADR from the plain record product (pilots), not its square
     int _adr_sum_records;      ///< records summed before each ADR phase product
-    bool _adr_segmented;       ///< half-cycle ADR from H^2 + T^2, not the whole record squared
+    bool _adr_wipe_signs;      ///< ADR from the plain product of sign-wiped records (data signals)
     /// Shared secondary overlay wiped ahead of the nav-bit wipe; empty if unused.
     std::vector<int8_t> _secondary;
     /// F-engine FFT length (samples per hop), used only to turn GnssChanMetadata::sample_seq, an
@@ -329,8 +329,6 @@ private:
     /// adr_sum_records 1: the arc's last record with a phase (the reference of the next
     /// increment) and its capture UTC.
     std::vector<std::complex<double>> _adr_ref;
-    /// adr_segmented: that record's squared prompt (H^2 + T^2).
-    std::vector<std::complex<double>> _adr_ref_sq;
     std::vector<double> _adr_ref_utc;
     /// adr_absolute: every arc starts at the received phase's fraction, so adr_cycles is the
     /// received carrier phase up to whole cycles (half cycles without adr_full_cycle), from an
@@ -348,6 +346,32 @@ private:
     std::vector<double> _adr_psi0; ///< psi at the arc's first record until its first block
                                    ///< closes (adr_sum_records > 1); NaN when not pending
     std::vector<uint8_t> _abs_warned;
+    /// adr_wipe_signs: one PRN's carrier loop, a second-order PLL on the wiped prompt.
+    struct SignLoop {
+        double th = 0.0;  ///< carrier phase of the prompt (rad)
+        double om = 0.0;  ///< its rate (rad/s)
+        double amp = 0.0; ///< running mean of the wiped prompt along the phase
+        /// Running mean powers along and across the phase: both hold the noise, and only the
+        /// first holds a locked signal.
+        double pow_i = 0.0, pow_q = 0.0;
+        /// Sum of the squared two-record products since the last check and of their powers, which
+        /// give the rate of a signal the loop has not locked to.
+        std::complex<double> rate_sum;
+        double rate_pow = 0.0;
+        std::complex<double> prev1, prev2; ///< the last two wiped records
+        long long n = 0;                   ///< records in the loop
+        /// Lock measure: signal over signal plus noise power in one record, ~0 unlocked.
+        double lock() const {
+            return pow_i + pow_q > 0.0 ? (pow_i - pow_q) / (pow_i + pow_q) : 0.0;
+        }
+    };
+    std::vector<SignLoop> _loop;
+    std::vector<float> _st_loop_lock, _st_loop_hz; ///< REST snapshots of the loop, at emit
+    /// Fold a record, @p dt seconds after the loop's last one, into PRN @p p's loop: its head
+    /// @p h and tail @p t (un-normalized, so each weighs by its replica energy). Returns the
+    /// record with both turned by the signs that put them along the loop's phase.
+    std::complex<double> wipe_signs(int p, std::complex<double> h, std::complex<double> t,
+                                    double dt);
     long long _origin_hop = -1; ///< first hop this process ingested: names the run, whose
                                 ///< carrier origin (LO phase, sample-0 alignment) is common
                                 ///< to every PRN
