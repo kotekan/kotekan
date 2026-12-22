@@ -88,6 +88,13 @@ sign, so the plain prompt A is folded instead: S_i = A, the increment arg(S_i(k)
 the prompt changing sign (a deep null, or a replica-side flip), its +-0.5 set by noise, so the arc
 ends there instead. The verdicts keep their operating points: power in dB, and the agreement of
 the squared steps.
+
+Sign wiping (FleetAdr wipe_signs, one instance only). A data signal's head and tail each carry a
+sign the receiver does not know. A carrier loop (SignLoop, the one GnssCoherentCombiner runs under
+adr_wipe_signs) turns each along its phase, and the wiped prompt is folded as a pilot's is, a step
+past a quarter cycle again ending the arc. The loop starts on either of two phases half a cycle
+apart, so an arc is ambiguous by half cycles. Noise wiped this way looks coherent, its signs being
+chosen to agree, so the lock is judged on S = H^2 + T^2, which the phase never reads.
 """
 import cmath
 import collections
@@ -163,6 +170,7 @@ class SatAdr(object):
         "run",
         "win",
         "blk",
+        "loop",
         "zb",
         "nb",
         "nb_seen",
@@ -217,6 +225,7 @@ class SatAdr(object):
         # last SOLO_POOL_BLK blocks; blocks closed, and closed blocks already judged
         self.win = {}
         self.blk = {}
+        self.loop = {}  # wipe_signs: inst -> its SignLoop
         self.zb = []
         self.nb = 0
         self.nb_seen = 0
@@ -253,6 +262,93 @@ LVL_WARM_REC = 100  # records (~1 s) an instance must have been seen before it c
 BREAK_LOG_MIN_REC = 100  # an arc shorter than this (~1 s) ends without a log line
 
 
+# SignLoop: the constants of adr_wipe_signs in gnssCombinerChain.cpp, where each is explained.
+LOOP_ZETA = 0.707
+LOOP_WN = 10.0 / 0.53
+LOOP_W_AMP = 0.01
+LOOP_W_POW = 0.005
+LOOP_LOCK_MIN = 0.2
+LOOP_RATE_RECORDS = 128
+LOOP_RATE_SIG2 = 25.0
+LOOP_RATE_MIN_HZ = 3.0
+LOOP_MAX_GAP_S = 0.050
+
+
+class SignLoop(object):
+    """A second-order carrier loop on one satellite's sign-wiped prompt: CombinerChain::wipe_signs
+    of gnssCombinerChain.cpp, in the same steps."""
+
+    __slots__ = ("th", "om", "amp", "pow_i", "pow_q", "rsum", "rpow", "p1", "p2", "n")
+
+    def __init__(self):
+        self.th = self.om = self.amp = self.pow_i = self.pow_q = self.rpow = 0.0
+        self.rsum = self.p1 = self.p2 = 0j
+        self.n = 0
+
+    def lock(self):
+        p = self.pow_i + self.pow_q
+        return (self.pow_i - self.pow_q) / p if p > 0.0 else 0.0
+
+    def wipe(self, h, t, dt):
+        """The record of head h and tail t (each weighing by its replica energy), dt seconds after
+        the last one, with both turned by the signs that put them along the loop's phase.
+        """
+        self.th += self.om * dt
+        a = h + t
+        if a == 0:
+            return 0j  # a record of zeros has no phase: the loop coasts
+        if self.n == 0:
+            self.th = cmath.phase(a)
+        self.n = n = self.n + 1
+        rot = cmath.rect(1.0, -self.th)
+        h *= rot
+        t *= rot
+        z = (-h if h.real < 0.0 else h) + (-t if t.real < 0.0 else t)
+        v = z * rot.conjugate()
+        zi, zq = z.real, z.imag
+        self.amp += max(LOOP_W_AMP, 1.0 / n) * (zi - self.amp)
+        w = max(LOOP_W_POW, 1.0 / n)
+        self.pow_i += w * (zi * zi - self.pow_i)
+        self.pow_q += w * (zq * zq - self.pow_q)
+        if self.amp > 0.0:
+            e = min(max(zq / self.amp, -1.0), 1.0)
+            self.th += 2.0 * LOOP_ZETA * LOOP_WN * dt * e
+            self.om += LOOP_WN * LOOP_WN * dt * e
+        if n > 2:
+            d = v * self.p2.conjugate()
+            d *= d
+            self.rsum += d
+            self.rpow += d.real * d.real + d.imag * d.imag
+        self.p2, self.p1 = self.p1, v
+        if dt > 0.0 and n % LOOP_RATE_RECORDS == 0:
+            rate = cmath.phase(self.rsum) / (4.0 * dt)
+            unlocked = self.lock() < LOOP_LOCK_MIN
+            move = (
+                unlocked
+                and abs(self.rsum) ** 2 > LOOP_RATE_SIG2 * self.rpow
+                and abs(rate - self.om) > TWO_PI * LOOP_RATE_MIN_HZ
+            )
+            if move:
+                self.om = rate
+                self.pow_i = self.pow_q = 0.0
+            if move or not unlocked or n % (8 * LOOP_RATE_RECORDS) == 0:
+                self.rsum, self.rpow = 0j, 0.0
+        return v
+
+
+def _wipe(st, i, v, hop, hps):
+    """A record of records_of_frame's wipe_signs form with S its sign-wiped prompt, and the squared
+    S behind it for the lock verdict (_solo_smooth)."""
+    pv = st.inst_prev.get(i)
+    dt = (hop - pv[0]) / float(hps) if pv is not None else 0.0
+    loop = st.loop.get(i)
+    if loop is None or not 0.0 < dt < LOOP_MAX_GAP_S:
+        loop = st.loop[i] = SignLoop()
+        dt = 0.0
+    e = v[6]
+    return v[:2] + (loop.wipe(v[7], v[8], dt) / e,) + v[3:7] + (v[2],)
+
+
 def _solo_smooth(st, i, v, hop, hpr, full_cycle=False):
     """A one-instance record (min_inst 1): (dop_hz, trim_inc, S, power) with S the instance's
     squared prompts over its last SOLO_WIN_REC records, weighted by replica energy (v[6], 1 when
@@ -265,10 +361,12 @@ def _solo_smooth(st, i, v, hop, hpr, full_cycle=False):
     behind `hop`: residual Hz x (SOLO_WIN_REC - 1) / 2 records of lag (~1e-3 cycles at 0.3 Hz).
     The window restarts after a missing record. Also closes the instance's disjoint
     SOLO_WIN_REC-record blocks and keeps the unit phase steps between them for the lock verdict.
-    With full_cycle S is the plain prompt's, and the power and the kept steps are its squares.
+    With full_cycle S is the plain prompt's, and the power and the kept steps are its squares. A
+    sign-wiped record (_wipe) brings the squared prompt the kept steps are formed from.
     """
     w = v[6] if len(v) > 6 else 1.0
     ws = w * v[2]
+    sq = v[7] if len(v) > 7 else None
     pv = st.inst_prev.get(i)
     q = st.win.get(i)
     b = st.blk.get(i)
@@ -279,12 +377,12 @@ def _solo_smooth(st, i, v, hop, hpr, full_cycle=False):
     z = sum(x[0] for x in q)
     wt = sum(x[1] for x in q)
     pw = sum(x[2] for x in q)
-    b[0] += ws
+    b[0] += ws if sq is None else w * sq
     b[1] += 1
     if b[1] == SOLO_WIN_REC:
         if b[2] is not None:
             d = b[0] * b[2].conjugate()
-            if full_cycle:
+            if full_cycle and sq is None:
                 d *= d
             st.zb.append(d / abs(d) if d else 0j)
             del st.zb[:-SOLO_POOL_BLK]
@@ -308,12 +406,14 @@ def fold_record(
     dark_db=DARK_DB,
     lvl_decay_db_h=LVL_DECAY_DB_H,
     full_cycle=False,
+    wipe_signs=False,
 ):
     """Fold one record hop into `st`.
 
     per_inst: {inst: (dop_hz, trim_inc, S_i, ...)} for the instances that despread this PRN at
     `hop`, S_i the instance's squared prompt as exported (its plain prompt with full_cycle, see the
-    module note); any further slots are not read here.
+    module note); any further slots are not read here. wipe_signs (min_inst 1 only) takes the
+    records of records_of_frame's wipe_signs form and folds their wiped prompts as full_cycle does.
     Returns True if the record extended the arc, False if it started a new one (or was dropped
     for having too few instances).
     """
@@ -335,7 +435,10 @@ def fold_record(
     # its replica energy (records_of_frame).
     decay_db = lvl_decay_db_h * (hpr / float(hps)) / 3600.0
     # radians of prompt phase per cycle, and the period (cycles) a step is ambiguous by
+    full_cycle = full_cycle or wipe_signs
     turn, per = (TWO_PI, 1.0) if full_cycle else (FOUR_PI, 0.5)
+    if wipe_signs:
+        per_inst = {i: _wipe(st, i, v, hop, hps) for i, v in per_inst.items()}
     if min_inst == 1:
         per_inst = {
             i: _solo_smooth(st, i, v, hop, hpr, full_cycle) for i, v in per_inst.items()
@@ -536,14 +639,15 @@ def fold_record(
     return ok
 
 
-def records_of_frame(f, want, full_cycle=False):
+def records_of_frame(f, want, full_cycle=False, wipe_signs=False):
     """{prn: {r: (dop_hz, trim_inc, S_i, proj_cost, proj_k, proj_src, e)}} for one sender's
     frame, decoded in one pass. proj_* are the projection slots (gnssRecord.hpp), carried for the
     published row only; the fold reads the first three, and a one-instance fold also the replica
     energy e (_solo_smooth).
 
     S_i = H^2 + T^2 with H the head amplitude and T = A - H, as exported (no phi0 rotation; see
-    the module note), or A with full_cycle. A record with no prompt energy (P_energy <= 0) or with
+    the module note), or A with full_cycle. wipe_signs appends the head and the tail before the
+    division by e, for _wipe. A record with no prompt energy (P_energy <= 0) or with
     a non-finite fold input is left out; non-finite projection slots are published as zeros.
     """
     idx = f._index()
@@ -579,7 +683,7 @@ def records_of_frame(f, want, full_cycle=False):
             if H == 0:
                 H = A  # an unsegmented tracker: head == A, tail 0
             T = A - H
-            out.setdefault(prn, {})[r] = (
+            v = (
                 dop,
                 trim,
                 A if full_cycle else H * H + T * T,
@@ -588,6 +692,7 @@ def records_of_frame(f, want, full_cycle=False):
                 int(src),
                 e,
             )
+            out.setdefault(prn, {})[r] = v + (H * e, T * e) if wipe_signs else v
     return out
 
 
@@ -603,12 +708,20 @@ class FleetAdr(object):
         hps=HPS,
         grid_s=None,
         full_cycle=False,
+        wipe_signs=False,
     ):
         """hps: the hop rate (exact). grid_s: None keeps GRID_HOPS, CHORD's; else the grid is the
         whole number of records nearest grid_s seconds, recomputed when the frames' record
         length (which overrides hpr) changes. full_cycle: fold the plain prompt, only for a chain
-        whose replica carries every sign change of the signal (module note)."""
+        whose replica carries every sign change of the signal (module note). wipe_signs: fold a
+        data signal's sign-wiped prompt, for one instance (min_inst 1) and not with full_cycle.
+        """
         self.full_cycle = bool(full_cycle)
+        self.wipe_signs = bool(wipe_signs)
+        if self.wipe_signs and (self.full_cycle or int(min_inst) != 1):
+            raise ValueError(
+                "fadr wipe_signs is for one instance, and not with full_cycle"
+            )
         self.log = log
         self.sats = {}
         self.last_win = None
@@ -661,7 +774,9 @@ class FleetAdr(object):
                     if f.has_record(r):
                         hops[r] = f.hop(r)
                         by_hop.setdefault(hops[r], {})
-                for prn, recs in records_of_frame(f, want, self.full_cycle).items():
+                for prn, recs in records_of_frame(
+                    f, want, self.full_cycle, self.wipe_signs
+                ).items():
                     for r, v in recs.items():
                         by_hop[hops[r]].setdefault(prn, {})[inst] = v
             for hop in sorted(by_hop):
@@ -694,6 +809,7 @@ class FleetAdr(object):
                         min_inst=self.min_inst,
                         grid_hops=self.grid_hops,
                         full_cycle=self.full_cycle,
+                        wipe_signs=self.wipe_signs,
                     )
                     st.t = now
             self.last_win = w
@@ -814,6 +930,7 @@ def stage_fleet_adr(ctx):
             grid_s=None if hps == HPS else 1.0,
             min_inst=min(2, int(ctx.args.dll_min_instances)),
             full_cycle=bool(ctx.args.fadr_full_cycle),
+            wipe_signs=bool(ctx.args.fadr_wipe_signs),
         )
     now = ctx.drp.now_w or 0.0
     fa.fold_windows(

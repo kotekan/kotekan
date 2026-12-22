@@ -640,6 +640,7 @@ class TestFrames(unittest.TestCase):
         raw = test_telem._make_frame(n_rec=4, n_prn=3, present=0b1101, rows=rows)
         f = telem.TelemFrame(telem._HDR.unpack_from(raw, 0), raw, 0.0)
         got = fa.records_of_frame(f, {1, 2, 9})  # PRN 3 is carried but not wanted
+        split = fa.records_of_frame(f, {1, 2, 9}, wipe_signs=True)
         self.assertEqual(
             {prn: sorted(v) for prn, v in got.items()}, {1: [0, 2], 2: [0, 2, 3]}
         )
@@ -661,6 +662,7 @@ class TestFrames(unittest.TestCase):
                     e,
                 )
                 self.assertEqual(v, want, (prn, r))
+                self.assertEqual(split[prn][r], want + (H * e, (A - H) * e))
                 self.assertEqual(
                     [type(x) for x in v],
                     [float, float, complex, float, int, int, float],
@@ -773,7 +775,7 @@ class TestFrames(unittest.TestCase):
         self.assertTrue(math.isfinite(pub[1]["cycles"]))
         # One missing record is bridged (max_gap_rec), so the arc is the one begun at window 100.
         self.assertEqual(lines, [])
-   
+
 
 class OneInstance(unittest.TestCase):
     """A one-receiver instrument (min_inst 1, the bladeRF): its own hop rate and record length,
@@ -962,3 +964,90 @@ class OneInstancePilot(unittest.TestCase):
                 full_cycle=True,
             )
         self.assertLess(ok, 400)
+
+
+class OneInstanceData(unittest.TestCase):
+    """wipe_signs on a one-receiver instrument: 1 ms records whose symbol boundary falls inside
+    them, so the head and the tail carry the signs of two symbols."""
+
+    R = 1920
+    HOP0 = 1920 * 10**6
+
+    def fold(self, cn0_dbhz, n, wipe, f=0.4, duty=(1.0,), resid_hz=1.0, seed=1):
+        """(st, records folded, lasting half-cycle slips). f: the head's share of a record; duty: the
+        replica energy of successive records; cn0_dbhz None: noise only."""
+        rng = random.Random(seed)
+        amp = 1.0 if cn0_dbhz is not None else 0.0
+        s = math.sqrt(1.0 / (2.0 * 10 ** ((cn0_dbhz or 40.0) / 10.0) * 1e-3))
+        st = fa.SatAdr()
+        sym = 1.0
+        err = {}
+        ok = 0
+        for k in range(n):
+            e = duty[k % len(duty)]
+            c = amp * cmath.exp(-2j * math.pi * resid_hz * 1e-3 * k)
+            nxt = rng.choice((1.0, -1.0))
+            h = f * e * sym * c + math.sqrt(f * e) * complex(
+                rng.gauss(0.0, s), rng.gauss(0.0, s)
+            )
+            t = (1.0 - f) * e * nxt * c + math.sqrt((1.0 - f) * e) * complex(
+                rng.gauss(0.0, s), rng.gauss(0.0, s)
+            )
+            sym = nxt
+            v = (-2000.0, 0.0, (h * h + t * t) / e**2, 0.0, 0, 0, e)
+            if fa.fold_record(
+                st,
+                self.HOP0 + k * self.R,
+                {0: v + (h, t) if wipe else v},
+                self.R,
+                hps=Fraction(1920000),
+                min_inst=1,
+                grid_hops=1920000,
+                wipe_signs=wipe,
+            ):
+                ok += 1
+                err.setdefault((st.arc, k // 500), []).append(
+                    st.res + resid_hz * 1e-3 * k
+                )
+        med = {b: sorted(v)[len(v) // 2] for b, v in err.items() if len(v) > 250}
+        return st, ok, OneInstancePilot.slips(med)
+
+    def test_wiped_fold_holds_where_the_squared_one_slips(self):
+        # a boundary inside each record, one record in two filled, no boundary
+        for cn0, f, duty in (
+            (32.0, 0.4, (1.0,)),
+            (34.0, 0.4, (1.0, 0.01)),
+            (32.0, 1.0, (1.0,)),
+        ):
+            with self.subTest(f=f, duty=duty):
+                sq, n_sq, slips_sq = self.fold(cn0, 40000, False, f, duty)
+                st, n, slips = self.fold(cn0, 40000, True, f, duty)
+                self.assertGreater(slips_sq, 5)
+                self.assertEqual(slips, 0)
+                self.assertEqual((st.arc, n), (sq.arc, n_sq), "the same lock verdict")
+
+    def test_both_folds_agree_on_a_strong_signal(self):
+        a, n_a, _ = self.fold(48.0, 5000, False)
+        b, n_b, _ = self.fold(48.0, 5000, True)
+        self.assertEqual((a.arc, n_a), (b.arc, n_b))
+        self.assertAlmostEqual(a.res, b.res, delta=0.01)
+        self.assertGreater(b.loop[0].lock(), 0.95)
+
+    def test_a_carrier_off_by_more_than_the_loop_bandwidth(self):
+        st, n, slips = self.fold(42.0, 10000, True, resid_hz=20.0)
+        self.assertEqual((st.arc, slips), (1, 0))
+        self.assertGreater(n, 9500)
+        self.assertAlmostEqual(st.loop[0].om / (2 * math.pi), -20.0, delta=1.0)
+
+    def test_noise_folds_nothing(self):
+        _st, n, _ = self.fold(None, 20000, True, f=0.5)
+        self.assertLess(n, 400)
+
+    def test_one_instance_only(self):
+        for kw in ({}, {"min_inst": 1, "full_cycle": True}):
+            with self.assertRaises(ValueError):
+                fa.FleetAdr(wipe_signs=True, **kw)
+        pub = fa.FleetAdr(min_inst=1, wipe_signs=True, hps=Fraction(1920000))
+        st = pub.sats[7] = self.fold(45.0, 1000, True)[0]
+        self.assertGreater(st.n, 1)
+        self.assertEqual(pub.publish(1207.14e6, 0.0)[7]["abs_mod"], 0.5)

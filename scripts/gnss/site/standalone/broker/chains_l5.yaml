@@ -216,6 +216,8 @@ chains:
         inav-combiner: http://localhost:12048/e5bi_symbols
     bds_b2b:
         signal: bds_b2b
+        # A data signal: its signs wiped by a carrier loop, as in its combiner (adr_wipe_signs).
+        fadr-wipe-signs: 1
         # As bds_b2a (same PRN slots, same 11-25 C56 probe).
         # Dynamic slots (KV 12-21: "make those PRN lists dynamic and include everything that can be
         # seen"), as at CHORD and as cs_1176: the map follows the BRDC sky, a satellite admitted
@@ -245,6 +247,7 @@ chains:
     # CHORD runs bds_b3i and gal_e6; each band's tracker-fed joint state takes over once fit.
     bds_b3i:
         signal: bds_b3i
+        fadr-wipe-signs: 1
         # Noise probes only from PRNs the tracker holds: the darkest BeiDou can be C09/C10, which
         # it has no slot for, and on 11-23 07:58 probe 9 never reported, the presence gate had
         # 2 of its 3 probes and nobody was admitted for an hour.
@@ -303,6 +306,7 @@ chains:
     # GuoWang 1202.025 MHz (bladerf/gw/README.md).
     gw_1202:
         signal: gw_1202
+        fadr-wipe-signs: 1
         # Search only what the model cannot seed (gnss_broker/searchhint.py), 11-21.
         hint-skip-dr: true
         gw-table: /home/lwlab/gnss/bladerf/gw/gw_ephem.json
@@ -344,6 +348,7 @@ chains:
     # As gw_1202: hinted searches, the joint clock adopted from the trackers.
     cs_1176:
         signal: cs_1176
+        fadr-wipe-signs: 1
         hint-skip-dr: true
         gw-table: /home/lwlab/gnss/bladerf/cs/cs_ephem.json
         fit-hist-len: 8
@@ -377,6 +382,7 @@ chains:
     # anchored, so nothing was trimmed.
     sbas_l5:
         signal: sbas_l5
+        fadr-wipe-signs: 1
         # A search for the GEOs not locked: a seed that drifted off its GEO (a clock step left
         # 133 and 135 10196 chips from their model on 11-23) comes back only by a detection.
         detectors: http://localhost:12048/sbas_search
@@ -487,6 +493,7 @@ chains:
     # until it has shown it tracks (the 11-23 donor lesson).
     glo_l2of:
         signal: glo_l2of
+        fadr-wipe-signs: 1
         prn-reconfig: read
         # Its search's Doppler residuals spread for FDMA reasons (near-horizon detections at mask 0,
         # twin slots on one carrier: R13 -296 Hz at 28 deg): it raised 42 of 43 time-base verdicts
@@ -584,6 +591,7 @@ chains:
     # state, as glo_l3oc. New here, so it neither votes on the time base nor publishes its clock.
     glo_l2p:
         signal: glo_l2p
+        fadr-wipe-signs: 1
         prn-reconfig: read
         no-timebase-vote: true
         probe-require-slot: true

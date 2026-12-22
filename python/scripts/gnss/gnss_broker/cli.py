@@ -1868,6 +1868,15 @@ def build_parser(description):
         "give the ambiguity per arc (fadr_abs_mod, 1 here, 0.5 otherwise). Default 0.",
     )
     ap.add_argument(
+        "--fadr-wipe-signs",
+        type=int,
+        default=0,
+        help="fleet ADR: fold the prompt with its data signs wiped by a carrier loop (the "
+        "combiner's adr_wipe_signs) instead of its square: increments unambiguous to +-0.5 "
+        "cycles, still half cycles per arc (fadr_abs_mod 0.5). For a data signal on a "
+        "one-receiver instrument (--dll-min-instances 1). Default 0.",
+    )
+    ap.add_argument(
         "--coh-min-instances",
         type=int,
         default=3,
