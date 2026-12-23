@@ -1400,6 +1400,59 @@ def stage_detections_to_seeds(ctx):
         ctx.hold.low_hits[prn] = 0
 
 
+# No satellite is received beyond this Doppler: a LEO at 8 km/s gives 43 kHz at 1.61 GHz.
+MAX_SEED_DOPPLER_HZ = 100e3
+
+
+def probe_fields(row, bias_hz, axis_s, utc0_s, hops_per_sec):
+    """A noise probe's Doppler, its rate and their hop, from its almanac row. The tracker
+    propagates the Doppler from ref_hop, so the hop is the row's own epoch: labelled hop 0, a
+    probe ran at rate x uptime (0.2 Hz/s over 2.4 days: 41 kHz). A row without an epoch (a TLE
+    or a dark row) is of this pass, axis_s; with no axis there is no hop to refer to, and the
+    probe holds its Doppler."""
+    t = row[8] - utc0_s if len(row) > 8 and utc0_s else axis_s
+    if t is None:
+        return dict(doppler_hz=row[0] + bias_hz, ref_hop=0, doppler_rate_hz_s=0.0)
+    return dict(
+        doppler_hz=row[0] + bias_hz,
+        ref_hop=int(round(t * hops_per_sec)),
+        doppler_rate_hz_s=row[1],
+    )
+
+
+def refuse_impossible(payload, axis_s, hops_per_sec):
+    """`payload` without the seeds the tracker would run beyond MAX_SEED_DOPPLER_HZ now, each
+    logged. A tracker given one aborts (GnssCudaDespread: far carrier image), and every node
+    gets the same payload. A refused satellite keeps its last seed until that expires.
+    A Doppler that is not a number is refused too."""
+    out = []
+    for d in payload:
+        f = d.get("doppler_hz", 0.0)
+        if axis_s is not None:
+            dt = axis_s - (d.get("ref_hop") or 0) / hops_per_sec
+            f += (
+                d.get("doppler_rate_hz_s", 0.0)
+                + 0.5 * d.get("doppler_rate2_hz_s2", 0.0) * dt
+            ) * dt
+        if abs(f) <= MAX_SEED_DOPPLER_HZ:
+            out.append(d)
+            continue
+        _log_rl(
+            "seed-impossible-%s" % d.get("prn"),
+            "*** SEED REFUSED PRN %s: Doppler %+.0f Hz now (%+.1f Hz at hop %s, rate %+.4f "
+            "Hz/s) -- not posted; the model behind it is wrong."
+            % (
+                d.get("prn"),
+                f,
+                d.get("doppler_hz", 0.0),
+                d.get("ref_hop", 0),
+                d.get("doppler_rate_hz_s", 0.0),
+            ),
+            every_s=60.0,
+        )
+    return out
+
+
 def stage_push_seeds(ctx):
     """4: PUSH the consensus seeds to every tracker.
 

@@ -200,11 +200,22 @@ def parse_rinex_nav(paths):
                     b.setdefault(
                         round(e["toe_gpst"], 3), e
                     )  # first (best) source wins same toe
-        return {
-            k: EphRecords(sorted(v.values(), key=lambda e: e["toe_gpst"]))
+        out = {
+            k: sorted(v.values(), key=lambda e: e["toe_gpst"])
             for k, v in merged.items()
         }
-    return _parse_rinex_nav_file(paths)
+    else:
+        out = _parse_rinex_nav_file(paths)
+    return {
+        k: EphRecords(_pointing_only(v) if k[0] == "C" else v) for k, v in out.items()
+    }
+
+
+def _pointing_only(recs):
+    """A BeiDou satellite's pointing records (POINTING_MARK) alone where it has any, else recs
+    as they are. It has them because no broadcast product carries it, so a broadcast record of
+    its PRN is another satellite's."""
+    return [e for e in recs if e.get("pointing")] or recs
 
 
 def glonass_freq_channels(paths=None):
@@ -374,6 +385,7 @@ def _parse_rinex_nav_file(path):
             e["toe_gpst"] = (e["week"] + 1356.0) * 604800.0 + e["toe_sow"] - BDT_GPST
         if pointing:
             e["clk_sigma_s"] = POINTING_CLK_SIGMA_S
+            e["pointing"] = True
         if e["sqrta"] > 1000.0:  # sanity: reject empty/garbled records
             out.setdefault((sysc, prn), []).append(e)
         # (NavIC records are skipped by the sysc filter.)

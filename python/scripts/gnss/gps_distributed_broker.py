@@ -2112,16 +2112,23 @@ def main(argv=None, rx=None, publisher=None):
                             "" if p in _ctx.pred else ", dark: signal-free here",
                         )
                     )
+                _pf = seeding.probe_fields(
+                    _pp,
+                    _cb.value,
+                    axis_now(_ctx),
+                    getattr(_ctx, "utc0_sample0", 0.0),
+                    args.hops_per_sec,
+                )
                 seeds[p] = Seed.born(
                     "probe",
-                    epoch=0,
-                    doppler_hz=_pp[0] + _cb.value,
+                    epoch=_pf["ref_hop"],
+                    doppler_hz=_pf["doppler_hz"],
                     code_phase_chips=0.0,
                     code_phase_rate=cp_rate_from_code_bias(
                         _cb.code_ema or 0.0, args.hops_per_sec, args.chip_rate_hz,
                     ),
-                    ref_hop=0,
-                    doppler_rate_hz_s=_pp[1],
+                    ref_hop=_pf["ref_hop"],
+                    doppler_rate_hz_s=_pf["doppler_rate_hz_s"],
                 )
         seeding.stage_coast_drop(_ctx)
 
@@ -2446,6 +2453,9 @@ def main(argv=None, rx=None, publisher=None):
         # posted to every tracker below.
         _ctx.payload = []
         seeding.stage_push_seeds(_ctx)
+        _ctx.payload = seeding.refuse_impossible(
+            _ctx.payload, axis_now(_ctx), args.hops_per_sec
+        )
         # The commands shipped this poll become the rrate feed's reference next poll. Rebuilt,
         # not updated: a sat that stopped being commanded (row widened, seed dropped) must fall
         # back to referencing 0, or a stale command would re-enter its measurements forever.
