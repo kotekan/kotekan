@@ -799,7 +799,8 @@ def cached_brdc(cache_dir=CACHE):
 # away the carrier level of every satellite on every chain. The loop is handed what is already
 # on disk, and one daemon thread at a time refreshes it; the next call after it lands sees the
 # new files. The synchronous path remains for when there is nothing to hand out: a pinned
-# replay, an empty cache, or a caller with no ephemeris at all (block=True).
+# replay, an empty cache, or a caller with no ephemeris at all (block=True) whose cache is too
+# old or too thin to start on.
 _REFRESH = {"thread": None, "lock": threading.Lock()}
 
 
@@ -893,21 +894,61 @@ def _offline_cache_dir(when, cache_dir):
     return d
 
 
+# A caller with no ephemeris yet (block=True) starts on the cache when the station-hourly merge
+# there met its target and is no older than this. A running broker rewrites the merge about every
+# 15 min and its chains predict from files up to ~30 min old, so an hour covers any restart. The
+# refresh runs behind it, and the chains take the new files as they land.
+_START_MAX_AGE_S = 3600.0
+
+
+def _cache_starts(cache_dir):
+    """Whether the cache is good enough to start on without the network (_START_MAX_AGE_S)."""
+    try:
+        age = time.time() - os.path.getmtime(
+            os.path.join(cache_dir, "hourly_MN.rnx.gz")
+        )
+    except OSError:
+        return False
+    return age < _START_MAX_AGE_S and not _hourly_cov_read(cache_dir)[0]
+
+
+# The synchronous fetch, once for all who wait for it: every chain of a starting broker asks in
+# its first pass, and each would download the same files.
+_SYNC = {"lock": threading.Lock(), "key": None, "end": 0.0, "got": None}
+
+
+def _fetch_brdc_sync(when, cache_dir):
+    """_fetch_brdc_now, except that a caller who waited while another thread fetched the same
+    files gets that result. A failure is not shared: the next one in line tries again.
+    """
+    asked = time.monotonic()
+    day = (when or datetime.now(timezone.utc)).strftime("%Y%m%d")
+    key = (day, cache_dir, os.environ.get("GNSS_BRDC_DIR"))
+    with _SYNC["lock"]:
+        if _SYNC["key"] == key and _SYNC["end"] >= asked:
+            return list(_SYNC["got"])
+        got = _fetch_brdc_now(when, cache_dir)
+        _SYNC.update(key=key, end=time.monotonic(), got=list(got))
+        return got
+
+
 def fetch_brdc(when=None, cache_dir=CACHE, block=False):
     """Ordered list of BRDC nav-source files for `when`, without blocking the caller on the
     network: the files already on disk are returned and a refresh starts on a daemon thread
     (see the note above _REFRESH). Synchronous (the full _fetch_brdc_now) only when
-    GNSS_BRDC_DIR pins the sky, when nothing is cached, or when block=True: a caller with no
-    ephemeris yet must wait, one with an ephemeris must not.
+    GNSS_BRDC_DIR pins the sky, when nothing is cached, or when block=True (a caller with no
+    ephemeris yet) and the cache is too old or too thin to start on (_cache_starts).
 
     The ordering and merging contract is documented on _fetch_brdc_now."""
-    if os.environ.get("GNSS_BRDC_DIR") or block:
-        return _with_extra(_fetch_brdc_now(when, cache_dir))
+    if os.environ.get("GNSS_BRDC_DIR"):
+        return _with_extra(_fetch_brdc_sync(when, cache_dir))
     when = when or datetime.now(timezone.utc)
-    cache_dir = _offline_cache_dir(when, cache_dir)
+    live, cache_dir = cache_dir, _offline_cache_dir(when, cache_dir)
+    if block and not (cache_dir == live and _cache_starts(cache_dir)):
+        return _with_extra(_fetch_brdc_sync(when, cache_dir))
     have = _cached_sources(when, cache_dir)
     if not have:
-        return _with_extra(_fetch_brdc_now(when, cache_dir))
+        return _with_extra(_fetch_brdc_sync(when, cache_dir))
     _refresh_in_background(when, cache_dir)
     return _with_extra(have)
 

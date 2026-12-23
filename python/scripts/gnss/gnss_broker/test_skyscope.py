@@ -1184,6 +1184,93 @@ def test_fetch_brdc_off_the_loop():
             os.environ["GNSS_BRDC_DIR"] = pin
 
 
+def test_start_uses_a_recent_cache():
+    """block=True (a caller with no ephemeris yet) starts on a recent merge that met its target
+    and refreshes behind it; an old, thin or foreign one is waited for, and callers waiting at the
+    same time share one fetch."""
+    import threading
+    import gnss_brdc_supply as sup
+
+    print("\nfetch_brdc: a start takes the cache when it is recent and complete")
+    calls = []
+    real = sup._fetch_brdc_now
+
+    def fetch(when=None, cache_dir=sup.CACHE):
+        calls.append(threading.current_thread().name)
+        time.sleep(0.2)
+        if fail:
+            raise RuntimeError("no network")
+        return ["fresh"]
+
+    def ask(age, thin, cov_age=None):
+        """One start against a merge of that age: (the files, the fetching threads)."""
+        calls.clear()
+        with tempfile.TemporaryDirectory() as d:
+            merged = os.path.join(d, "hourly_MN.rnx.gz")
+            open(merged, "wb").close()
+            t = time.time() - age
+            os.utime(merged, (t, t))
+            if thin is not None:
+                sup._hourly_cov_write(d, thin, "G32")
+                c = t if cov_age is None else time.time() - cov_age
+                os.utime(os.path.join(d, sup._HOURLY_COV), (c, c))
+            got = sup.fetch_brdc(cache_dir=d, block=True)
+            if sup._REFRESH["thread"] is not None:
+                sup._REFRESH["thread"].join(3.0)
+            return [os.path.basename(x) for x in got], list(calls)
+
+    fail = False
+    sup._fetch_brdc_now = fetch
+    pin = os.environ.pop("GNSS_BRDC_DIR", None)
+    me = threading.main_thread().name
+    try:
+        got, by = ask(1200.0, False)
+        check(
+            got == ["hourly_MN.rnx.gz"] and by == ["brdc-refresh"],
+            "a complete merge 20 min old: used at once, refreshed behind (%s, %s)"
+            % (got, by),
+        )
+        for name, a in (
+            ("two hours old", (7200.0, False)),
+            ("below its target", (1200.0, True)),
+            ("of unknown coverage", (1200.0, None)),
+            ("written by another process", (1200.0, False, 1300.0)),
+        ):
+            got, by = ask(*a)
+            check(got == ["fresh"] and by == [me], "a merge %s is waited for" % name)
+        for fail, n in ((False, 1), (True, 8)):
+            calls.clear()
+            out = []
+
+            def start(d):
+                try:
+                    out.append(sup.fetch_brdc(cache_dir=d, block=True))
+                except RuntimeError:
+                    out.append(None)
+
+            with tempfile.TemporaryDirectory() as d:
+                th = [threading.Thread(target=start, args=(d,)) for _ in range(8)]
+                for x in th:
+                    x.start()
+                for x in th:
+                    x.join(10.0)
+            check(
+                out == [None if fail else ["fresh"]] * 8 and len(calls) == n,
+                "eight starts at once, fetch %s: %d fetch(es)"
+                % ("failing" if fail else "working", len(calls)),
+            )
+        fail = False
+        calls.clear()
+        with tempfile.TemporaryDirectory() as d:
+            sup.fetch_brdc(cache_dir=d, block=True)
+            sup.fetch_brdc(cache_dir=d, block=True)
+        check(len(calls) == 2, "a later start fetches again (%d)" % len(calls))
+    finally:
+        sup._fetch_brdc_now = real
+        if pin is not None:
+            os.environ["GNSS_BRDC_DIR"] = pin
+
+
 def test_hint_sky_outlives_the_seed_window():
     """The hint sky takes GPS, Galileo and BeiDou records up to HINT_MAX_AGE_S from their toe,
     so a receiver offline for days still hints its search from the cache; GLONASS and SBAS keep
@@ -1455,6 +1542,7 @@ def main():
     test_refresh_cadence_matches_the_product()
     test_current_day_daily_ttl()
     test_fetch_brdc_off_the_loop()
+    test_start_uses_a_recent_cache()
     test_hint_sky_outlives_the_seed_window()
     test_cache_falls_back_to_the_newest_daily()
     test_cache_keeps_the_previous_day_after_midnight()
