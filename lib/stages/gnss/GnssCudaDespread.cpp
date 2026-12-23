@@ -3,8 +3,9 @@
 #include "cudaGnssChordDespread.hpp"
 #include "cudaGnssDespreadKernel.hpp"
 #include "cudaGnssPsiSynth.hpp"
-#include "gnssNavMask.hpp"    // for nav_symbol_edges
-#include "guowang1202Nav.hpp" // for gw1202_nav_signs
+#include "gnssNavMask.hpp"       // for nav_symbol_edges
+#include "gnssSeedTransport.hpp" // for SEED_MAX_DOPPLER_FRAC
+#include "guowang1202Nav.hpp"    // for gw1202_nav_signs
 #include "kotekanLogging.hpp"
 #include "kotekanNvtx.hpp"
 
@@ -139,7 +140,7 @@ struct GnssCudaDespread::Impl {
         uint32_t gen = 0;
         int P = 0;
         gnss_cuda::PsiSplit S;
-        std::string error; ///< a build that threw: rethrown on the enqueue thread (psi_ready)
+        std::string error; ///< a build that threw: psi_ready logs it and leaves the slot dark
         double wait_ms = 0.0, build_ms = 0.0;
         std::chrono::steady_clock::time_point t_done;
     };
@@ -166,6 +167,17 @@ struct GnssCudaDespread::Impl {
     // its upload (one request per slot at a time), and the finished builds awaiting upload.
     std::vector<uint8_t> psi_pending;
     std::deque<PsiDone> psi_ready_q;
+    /// Each slot's last failed build, not to be repeated at the same Doppler for the same code
+    /// within PSI_RETRY_S: a failure that passes (no memory) must not hold a satellite whose
+    /// Doppler never moves.
+    struct PsiFailed {
+        bool set = false;
+        double doppler = 0.0;
+        uint32_t gen = 0;
+        std::chrono::steady_clock::time_point t;
+    };
+    static constexpr std::chrono::seconds PSI_RETRY_S{60};
+    std::vector<PsiFailed> psi_failed;
     int psi_uploads_left = 1; ///< per-record upload budget, reset by enqueue_psi_pack
 
     /// Pinned upload buffers for ensure_phi on a caller's stream, used in turn. A slot is
@@ -282,6 +294,7 @@ struct GnssCudaDespread::Impl {
         slot_gen.assign((size_t)np, 0);
         psi_P_builder.assign((size_t)np, 0);
         psi_pending.assign((size_t)np, 0);
+        psi_failed.resize((size_t)np);
         h_pjobs.resize(maxs);
         h_theta.assign(maxs * nc, 0.0f);
         // NaN, not 0: "no job built for this PRN" must not read as ang0 == 0, a legal value of
@@ -486,6 +499,22 @@ struct GnssCudaDespread::Impl {
         return pc;
     }
 
+    /// The Psi table holds the near carrier image only: "" if that serves every channel at
+    /// carrier @p wc (rad/sample), else the first channel whose far image is the nearer one (a
+    /// carrier above fs/2) or not far enough to be negligible.
+    std::string psi_far_image(double wc, double inv_cps) const {
+        for (int c : all_chans) {
+            double far = 0.0;
+            const double near = std::fabs(gnss_cuda::psi_theta(c, bank.fft_len(), wc, &far));
+            if (far <= near || far * inv_cps < 50.0)
+                return "channel " + std::to_string(c) + ": far carrier image at |theta| "
+                       + std::to_string(far) + " rad/sample (" + std::to_string(far * inv_cps)
+                       + " rad/chip, near image " + std::to_string(near)
+                       + ") -- the Psi table carries the near image only";
+        }
+        return "";
+    }
+
     /// Queue a build of slot p's tables at this Doppler unless one is already queued, building
     /// or waiting for its upload (psi_pending). Starts the builder thread on the first call.
     /// Under psi_sync, returns once the build is in psi_done.
@@ -573,21 +602,9 @@ struct GnssCudaDespread::Impl {
                     const int G = gnss_cuda::psi_grid_for(1.0 / cps);
                     gnss_cuda::build_psi_split_into(d.S, psi_work, bank, r.p, all_chans, r.doppler,
                                                     fs, G, cs);
-                    // The table holds the near carrier image only. Refuse a channel whose far
-                    // image is the nearer one (a carrier above fs/2) or is not far enough to be
-                    // negligible.
-                    for (int ci = 0; ci < n_chan; ++ci) {
-                        double far = 0.0;
-                        const double thB = gnss_cuda::psi_theta(all_chans[(size_t)ci],
-                                                                bank.fft_len(), d.S.wc, &far);
-                        if (far <= std::fabs(thB) || far * d.S.inv_cps < 50.0)
-                            throw std::runtime_error(
-                                "GnssCudaDespread: channel " + std::to_string(all_chans[(size_t)ci])
-                                + ": far carrier image at |theta| " + std::to_string(far)
-                                + " rad/sample (" + std::to_string(far * d.S.inv_cps)
-                                + " rad/chip, near image " + std::to_string(std::fabs(thB))
-                                + ") -- the Psi table carries the near image only");
-                    }
+                    const std::string far = psi_far_image(d.S.wc, d.S.inv_cps);
+                    if (!far.empty())
+                        throw std::runtime_error(far);
                 }
             } catch (const std::exception& e) {
                 d.error = e.what();
@@ -733,7 +750,8 @@ struct GnssCudaDespread::Impl {
     bool psi_ready(int p, double doppler, cudaStream_t st) {
         psi_drain();
         // This slot's finished build, if it has one: upload it (one per record), drop it if
-        // the slot was swapped since, rethrow if it failed.
+        // the slot was swapped since. A failed build costs its own slot only: a throw here
+        // would stop the whole pipeline.
         for (auto it = psi_ready_q.begin(); it != psi_ready_q.end(); ++it) {
             if (it->p != p)
                 continue;
@@ -741,10 +759,15 @@ struct GnssCudaDespread::Impl {
                 psi_retire(it);
                 psi_pending[(size_t)p] = 0;
             } else if (!it->error.empty()) {
-                const std::string e = it->error;
+                WARN_NON_OO("GnssCudaDespread: Psi build FAILED for slot {:d} (PRN {:d}) at "
+                            "Doppler {:.6g} Hz: {:s}; tried again when the Doppler has moved, or "
+                            "in {:d} s",
+                            p, slot_prn[(size_t)p], it->doppler, it->error,
+                            (int)PSI_RETRY_S.count());
+                psi_failed[(size_t)p] = {true, it->doppler, it->gen,
+                                         std::chrono::steady_clock::now()};
                 psi_retire(it);
                 psi_pending[(size_t)p] = 0;
-                throw std::runtime_error(e);
             } else if (psi_uploads_left > 0 && psi_upload(*it, st)) {
                 --psi_uploads_left;
                 psi_retire(it);
@@ -755,7 +778,11 @@ struct GnssCudaDespread::Impl {
         PsiCache& pc = psi[(size_t)p];
         const double dd =
             pc.valid ? std::fabs(doppler - pc.doppler) : std::numeric_limits<double>::infinity();
-        if (dd > psi_refresh_hz)
+        const PsiFailed& pf = psi_failed[(size_t)p];
+        const bool failed_here = pf.set && pf.gen == slot_gen[(size_t)p]
+                                 && !(std::fabs(doppler - pf.doppler) > psi_refresh_hz)
+                                 && std::chrono::steady_clock::now() - pf.t < PSI_RETRY_S;
+        if (dd > psi_refresh_hz && !failed_here)
             psi_request(p, doppler);
         // A table within the refresh band is current; one past it keeps serving while its
         // replacement builds (the filter response barely moves over tens of Hz, and going dark
@@ -1047,7 +1074,7 @@ void GnssCudaDespread::set_epl_from_prompt() {
 static constexpr double PSI_SLOT_MAX_BYTES = 64.0 * 1048576.0;
 static constexpr double PSI_ENGINE_MAX_BYTES = 512.0 * 1048576.0;
 /// The largest |Doppler| / carrier the bound is checked at (+-60 kHz at L band).
-static constexpr double PSI_MAX_DOPPLER_FRAC = 5e-5;
+static constexpr double PSI_MAX_DOPPLER_FRAC = gnss::SEED_MAX_DOPPLER_FRAC;
 
 void GnssCudaDespread::set_psi_synth(double refresh_hz) {
     Impl& im = *_impl;
@@ -1088,6 +1115,15 @@ void GnssCudaDespread::set_psi_synth(double refresh_hz) {
                 + std::to_string(im.code_len) + "), " + std::to_string((long)(slot / 1048576.0))
                 + " MiB, over the " + std::to_string((long)(PSI_SLOT_MAX_BYTES / 1048576.0))
                 + " MiB limit: run this chain without psi_synth");
+        // A channel the near image alone cannot serve is a chain set up wrong: refuse it here
+        // too, as the builder's failure would only leave its slots dark.
+        for (double d : {-PSI_MAX_DOPPLER_FRAC, PSI_MAX_DOPPLER_FRAC}) {
+            const std::string far = im.psi_far_image(im.wc_for(p, d * im.bank.carrier_hz()),
+                                                     im.fs / (im.bank.eff_chip_rate() * (1.0 + d)));
+            if (!far.empty())
+                throw std::runtime_error("GnssCudaDespread: PRN slot " + std::to_string(p) + ": "
+                                         + far);
+        }
         total += slot;
     }
     if (total > PSI_ENGINE_MAX_BYTES)

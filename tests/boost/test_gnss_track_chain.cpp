@@ -3,12 +3,14 @@
 // A gnss::TrackChain given by its band (cudaGnssInject's rows given by their bands): its
 // channels learned from the frames' coarse_freq. A comb without the band leaves the chain idle,
 // with no despread, while its slot map still follows /set_prns; a comb carrying more than
-// n_channels of the band is FATAL. The cases that make a despread need a GPU and are skipped
+// n_channels of the band is FATAL. A seed no satellite can have leaves its own slot dark and
+// stops nothing. The cases that make a despread need a GPU and are skipped
 // without one.
 
 #include "Config.hpp"         // for Config
 #include "Telescope.hpp"      // for Telescope
 #include "gnssCombPlan.hpp"   // for plan_real_comb, ChainComb
+#include "gnssGpuChain.hpp"   // for PrnCtl
 #include "gnssGpuRows.hpp"    // for gpu_row, plan_row
 #include "gnssTrackChain.hpp" // for TrackChain
 #include "kotekanLogging.hpp" // for FatalError
@@ -17,6 +19,7 @@
 
 #include "json.hpp" // for json
 
+#include <algorithm>
 #include <boost/test/included/unit_test.hpp>
 #include <csignal>
 #include <cuda_runtime_api.h>
@@ -366,4 +369,83 @@ BOOST_AUTO_TEST_CASE(glonass_l1of_band_in_the_rows_order) {
     BOOST_CHECK(c.local == ref.local);
     BOOST_CHECK_EQUAL(chain.n_chan, 3);
     BOOST_CHECK(chain.despread != nullptr);
+}
+
+// On 2026-12-23 one seed whose Doppler rate had run up 173 MHz threw on the GPU thread of all
+// eight nodes and stopped them. It must cost its own slot only, on either table path.
+BOOST_AUTO_TEST_CASE(impossible_seed_leaves_its_slot_dark) {
+    if (!have_gpu()) {
+        BOOST_TEST_MESSAGE("no GPU: no despread to seed");
+        return;
+    }
+    for (const bool psi : {true, false}) {
+        kotekan::Config config = chain_config("GPS_L1CA", 1575.42e6, {1, 2}, L1CA_BAND, 1, psi);
+        gnss::TrackChain chain(config, "/chain", true);
+        BOOST_REQUIRE(!chain.plan_comb({8048, 8064, 8080}).empty());
+        BOOST_REQUIRE(chain.despread != nullptr);
+        if (psi)
+            chain.despread->set_psi_sync_build();
+
+        const long long hop0 = (long long)(204914.0 * chain.sample_rate / chain.fft_len);
+        std::vector<gnss::TrackChain::Seed> seeds(2);
+        seeds[0].have = seeds[1].have = true;
+        seeds[0].doppler_hz = seeds[1].doppler_hz = -157.0;
+        seeds[0].ref_hop = hop0;
+        seeds[1].ref_hop = 0;
+        seeds[1].dop_rate = 845.25;
+        const std::vector<double> trim(2, 0.0);
+        std::vector<gnss_gpu::PrnCtl> pctl(2);
+        int slot2spec[2] = {0, 0};
+        const auto record = [&](int r) {
+            std::fill(pctl.begin(), pctl.end(), gnss_gpu::PrnCtl{});
+            int n_psi_dark = 0;
+            return chain.record_specs(hop0 + (long long)r * chain.hops_per_record, seeds, trim, 0,
+                                      pctl.data(), slot2spec, nullptr, n_psi_dark);
+        };
+        std::vector<GnssCudaDespread::Spec> specs;
+        for (int r = 0; r < 4; ++r) // the first records wait for slot 0's Psi table
+            BOOST_REQUIRE_NO_THROW(specs = record(r));
+        BOOST_REQUIRE_EQUAL(specs.size(), 1u);
+        BOOST_CHECK_EQUAL(specs[0].p, 0);
+        BOOST_CHECK_EQUAL(slot2spec[0], 0);
+        BOOST_CHECK_EQUAL(slot2spec[1], -1);
+        BOOST_CHECK_EQUAL((int)pctl[0].run != 0, true);
+        BOOST_CHECK_EQUAL((int)pctl[1].run, 0);
+
+        if (psi) {
+            // A build that fails, should one still be asked for: dark, not a throw.
+            for (int k = 0; k < 4; ++k) {
+                bool ready = true;
+                BOOST_REQUIRE_NO_THROW(ready = chain.despread->psi_ready(1, 173.2e6, nullptr));
+                BOOST_CHECK(!ready);
+            }
+        }
+        // The slot takes the next plausible seed. The engine uploads one Psi table per pack and
+        // this test packs nothing, so on that path a second chain, with this slot alone, is asked.
+        seeds[1].dop_rate = 0.0;
+        if (!psi) {
+            BOOST_REQUIRE_NO_THROW(specs = record(4));
+            BOOST_CHECK_EQUAL(specs.size(), 2u);
+            continue;
+        }
+        gnss::TrackChain alone(config, "/chain", true);
+        BOOST_REQUIRE(!alone.plan_comb({8048, 8064, 8080}).empty());
+        alone.despread->set_psi_sync_build();
+        seeds[0].have = false;
+        const auto record_alone = [&](int r) {
+            int n_psi_dark = 0;
+            return alone.record_specs(hop0 + (long long)r * alone.hops_per_record, seeds, trim, 0,
+                                      pctl.data(), slot2spec, nullptr, n_psi_dark);
+        };
+        bool ready = true;
+        BOOST_REQUIRE_NO_THROW(ready = alone.despread->psi_ready(1, 173.2e6, nullptr));
+        seeds[1].dop_rate = 845.25;
+        BOOST_REQUIRE_NO_THROW(specs = record_alone(0));
+        BOOST_CHECK(!ready && specs.empty());
+        seeds[1].dop_rate = 0.0;
+        for (int r = 1; r < 4; ++r) // one record sees the failed build, one queues the next
+            BOOST_REQUIRE_NO_THROW(specs = record_alone(r));
+        BOOST_REQUIRE_EQUAL(specs.size(), 1u);
+        BOOST_CHECK_EQUAL(specs[0].p, 1);
+    }
 }

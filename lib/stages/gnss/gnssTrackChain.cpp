@@ -190,6 +190,7 @@ TrackChain::TrackChain(Config& config, const std::string& cfg_path, bool band) :
     // Sized once here: the slot count never changes, and the producer indexes it from the
     // first frame.
     fold.init(n_prn);
+    _seed_refused.assign((size_t)n_prn, 0);
     csk_seen.init(n_prn);
 
     _seed_ep = config.get<std::string>(cfg_path, "seed_endpoint");
@@ -360,6 +361,7 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
             // meaningless across the gap, so drop it. The next record this PRN produces
             // emits reanchored = 1 and the assembler breaks the arc.
             fold.ok[(size_t)p] = 0;
+            _seed_refused[(size_t)p] = 0;
             continue;
         }
         // FDMA: a slot whose lobe has no channel on this GPU is dark here, as unseeded.
@@ -380,6 +382,26 @@ TrackChain::record_specs(long long hop0, const std::vector<Seed>& seeds,
         ss.ref_hop = sd.ref_hop;
         const gnss::SeedPropagation pr = gnss::propagate_seed(*replica, ss, hop0, sample_rate,
                                                               sig->carrier_hz, trim_now[(size_t)p]);
+
+        // A seed no satellite can have leaves its own slot dark, as unseeded. Nothing posted
+        // to a node may stop it: the other slots and the rest of the pipeline go on.
+        const bool refused = !gnss::seed_plausible(pr, sd.ctrim_hz, sig->carrier_hz);
+        if (refused != (bool)_seed_refused[(size_t)p]) {
+            _seed_refused[(size_t)p] = refused;
+            if (refused)
+                WARN_NON_OO("{:s}: PRN {:d} (slot {:d}) seed REFUSED: Doppler {:.6g} Hz, {:.6g} "
+                            "Hz/s over {:d} hops since ref_hop, gives {:.6g} Hz; dark until a "
+                            "plausible one arrives",
+                            sig->name, prns[(size_t)p], p, sd.doppler_hz, sd.dop_rate,
+                            hop0 - sd.ref_hop, pr.doppler_hz);
+            else
+                INFO_NON_OO("{:s}: PRN {:d} (slot {:d}) seed plausible again", sig->name,
+                            prns[(size_t)p], p);
+        }
+        if (refused) {
+            fold.ok[(size_t)p] = 0;
+            continue;
+        }
 
         // Psi tables are built on the despread's builder thread and uploaded one per
         // record: a slot whose tables are not on the device yet (first seed, a swap, a

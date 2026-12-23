@@ -231,6 +231,16 @@ SeedPropagation propagate_seed(const ChannelizedReplicaBank& bank, const SeedSta
                                long long hop0, double sample_rate, double carrier_hz,
                                double trim_chips);
 
+/// The largest |Doppler| / carrier a seed may command: 15 km/s along the line of sight, about
+/// twice a low orbit's.
+constexpr double SEED_MAX_DOPPLER_FRAC = 5e-5;
+
+/// May a record be despread with this propagated seed? False when its Doppler plus
+/// @p ctrim_hz is beyond SEED_MAX_DOPPLER_FRAC of @p carrier_hz, or its code phase is not
+/// finite or beyond any uptime's (1e15 chips). Seeds come from outside the node, and a wrong
+/// rate grows with the time since ref_hop, so this is asked of the propagated values.
+bool seed_plausible(const SeedPropagation& pr, double ctrim_hz, double carrier_hz);
+
 } // namespace gnss
 
 #endif // GNSS_SEED_TRANSPORT_HPP
