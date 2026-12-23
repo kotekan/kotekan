@@ -25,10 +25,12 @@ for c in gps_l5:G gal_e5a:E bds_b2a:C qzss_l5:J; do
         --frame0-url http://localhost:12048 --samples-per-hop 64 --sample-rate-hz 122.88e6 \
         --out "$O/${chain}_%Y%m%d.jsonl" >> $O/$chain.log 2>&1 &
 done
-# The mid band: chain:sys:carrier:chip rate:code length.
+# chain:sys:carrier:chip rate:code length.
 for c in gps_l2c:G:1227600000:511500:10230 qzss_l2c:J:1227600000:511500:10230 \
          bds_b3i:C:1268520000:10230000:10230 \
-         gal_e6:E:1278750000:5115000:5115; do
+         gal_e6:E:1278750000:5115000:5115 \
+         gal_e5b:E:1207140000:10230000:10230 bds_b2b:C:1207140000:10230000:10230 \
+         sbas_l5:S:1176450000:10230000:10230; do
     IFS=: read chain sys fc chip len <<< "$c"
     nohup python3 -u gnss_observables.py --url http://127.0.0.1:12060 --combiner $chain \
         --search $chain --sys $sys --band $chain --carrier-hz $fc \
