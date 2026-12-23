@@ -32,8 +32,11 @@
  * the bytes are the telemetry frame as it arrived (gnssTelem.hpp). Frame sizes differ between
  * senders; the prefix lets a reader split the stream without parsing headers.
  *
- * A client that cannot take a frame within 200 ms is disconnected rather than left
- * with a partial frame, which would offset every later read without any error.
+ * A client that cannot take a frame within @c send_deadline_ms is disconnected rather than left
+ * with a partial frame, which would offset every later read without any error. The log line then
+ * carries the kernel's view of the connection, which tells a client that stopped reading from a
+ * TCP stall: on Linux the shortest retransmission timeout is 200 ms, so a deadline near that value
+ * drops a client for one late acknowledgement.
  *
  * @par buffers
  * @buffer in_buf  telemetry frames as received (producer: bufferRecv)
@@ -42,12 +45,18 @@
  * @conf serve_port      Int, default 11061.
  * @conf stale_after_s   Double, default 5.0, > 0. A sender silent this long is stale: logged
  *                       once, left out of the alignment spread, and live again on its next frame.
+ * @conf send_deadline_ms  Int, default 200, > 0. Longest wait for one client to take one frame.
+ *                       Clients are served one after the other, so in_buf has to hold the frames of
+ *                       this long times the number of clients, for its other consumers too.
+ *                       While a client stalls, get_stats and with it the instance's other REST
+ *                       endpoints wait as long, and past stale_after_s live senders are reported
+ *                       stale: keep it at 1 s or less.
  *
  * @par REST
  * `<unique_name>/get_stats` -- per-sender frame counts, sequence gaps, last window and age;
  * per-chain window spread over live senders, with stale senders named; bad frames, client
- * drops and hangups, and the client count. Loss is reported as sequence gaps rather than a
- * rate, because a rate can look right while frames are missing.
+ * drops and hangups, the client count, and the longest wait for a client. Loss is reported as
+ * sequence gaps rather than a rate, because a rate can look right while frames are missing.
  */
 class GnssTelemGather : public kotekan::Stage {
 public:
@@ -61,9 +70,8 @@ private:
 
     std::string _serve_host;
     int _serve_port = 11061;
-    /// A client that cannot take a write (the length prefix or the frame) within this long is
-    /// dropped.
-    static constexpr int send_deadline_ms = 200;
+    /// A client that cannot take a frame and its length prefix within this long is dropped.
+    int _send_deadline_ms = 200;
     double _stale_after_s = 5.0;
 
     /// Listener and accepted clients. @c _clients is guarded by @c _client_mtx; it is touched by
@@ -96,6 +104,10 @@ private:
     /// closed; both guarded by @c _client_mtx.
     uint64_t _client_drops = 0;
     uint64_t _client_hangups = 0;
+    /// Longest wait for a client to take a frame, and the frames that took over half the deadline;
+    /// guarded by @c _client_mtx.
+    double _max_send_ms = 0.0;
+    uint64_t _slow_sends = 0;
     double _last_reap = 0.0; ///< rate limit for reap_clients: it polls every client fd
 
     /// Mark senders silent for stale_after_s as stale, logging each transition once. Runs on
@@ -110,8 +122,9 @@ private:
     void reap_clients();
 
     void accept_loop();
-    /// Write the whole buffer or fail. Returns false if the client should be dropped.
-    bool send_all(int fd, const uint8_t* p, size_t n);
+    /// Write the whole buffer by @p deadline (current_time()) or fail. Returns false if the client
+    /// should be dropped.
+    bool send_all(int fd, const uint8_t* p, size_t n, double deadline);
     void broadcast(const uint8_t* frame, size_t n);
     void stats_callback(kotekan::connectionInstance& conn);
 };
