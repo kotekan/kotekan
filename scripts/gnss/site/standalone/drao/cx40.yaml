@@ -72,8 +72,9 @@ navsym_relay: 127.0.0.1
 # The codeless squared lines on L2 (sq_valve, GnssSqLine, sa-sq-line), for the SVN 49 test: retired with the mirror
 # 12-22 (KV; ~0.7 core, nothing read its MPHS: coord, dtv, thinking). The SVN 49 test needs both back to resume.
 sq_line: false
-# The GLONASS L2OF search (~half a core on 40-43), dropped 12-23 (KV): glo_l2p tracks the same satellites without one.
-glo_search: false
+# The GLONASS L2OF search (~half a core on 40-43 for all slots): only for the spares R25 and R28, which are in no BRDC
+# and have no known clock, so nothing else can seed them. CHORD takes R25's orbit from here.
+glo_search_prns: [25, 28]
 # Bundle units not rendered here. gnss-viewer: the older viewer, retired (KV 12-10; sa-sky serves :8090).
 drop_units: [gnss-viewer.service]
 # Stages pinned to their own idle isolated cores (node cores, not mapped). On the pool (8-15, 70-90% busy)
