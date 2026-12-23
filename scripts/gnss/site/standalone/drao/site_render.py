@@ -258,6 +258,11 @@ class Render:
                              txt, flags=re.M | re.S)
             if n != 1 or re.search(r"kotekan_stage: GnssSqLine|sq_valve|sq_in_buf", txt):
                 raise SystemExit("site_render: expected one squared-line section to drop, found %d" % n)
+        if not self.node.get("glo_search", True):
+            # NODE.yaml glo_search: false: no GLONASS L2OF search; broker_config drops its detector.
+            txt, n = re.subn(r"^# GLONASS L2OF search \(FDMA\).*?(?=^# GLONASS L3OC search)", "", txt, flags=re.M | re.S)
+            if n != 1 or "glo_search" in txt:
+                raise SystemExit("site_render: expected one glo_search section to drop, found %d" % n)
         # NODE.yaml navsym_relay: the nav-symbol feed straight to CHORD's navrelay, not through a tunnel.
         if self.node.get("navsym_relay"):
             txt, n = re.subn(r"^(\s+server_ip: )127\.0\.0\.1(\n\s+server_port: 12080)$",
@@ -337,6 +342,12 @@ class Render:
                 txt, n = re.subn(r"^(\s+%s: )null$" % k, lambda m: m.group(1) + repr(float(v)), txt, flags=re.M)
                 if n != 1:
                     raise SystemExit("site_render: expected one '%s: null' in chains_l5.yaml, found %d" % (k, n))
+        if not self.node.get("glo_search", True):
+            txt, n = re.subn(r"^        # The L2OF search \(kotekan glo_search.*?^        warm-search-prns: 1\n",
+                             "        # No search: seeded from the model and the joint clock, as glo_l2p.\n"
+                             "        freq-bias-adopt: true\n", txt, flags=re.M | re.S)
+            if n != 1 or "glo_search" in txt:
+                raise SystemExit("site_render: expected one glo_search detector to drop, found %d" % n)
         opts = "".join("    %s: %s  # NODE.yaml broker_common\n" % (k, v) for k, v in (self.node.get("broker_common") or {}).items())
         if opts:
             txt, n = re.subn(r"^common:\n", lambda m: m.group(0) + opts, txt, flags=re.M)
