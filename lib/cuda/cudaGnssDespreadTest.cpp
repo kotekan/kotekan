@@ -1216,27 +1216,34 @@ int main(int argc, char** argv) {
         cudaFree(d_scale);
     }
 
-    // --- set_psi_synth's table bound: GLO_L2P's 1 s m-sequence has no period below its length,
-    // so its Psi table would be the whole code and set_psi_synth refuses it; L1 C/A's 1023-chip
-    // period passes.
-    for (const char* name : {"GLO_L2P", "GPS_L1CA"}) {
+    // --- What set_psi_synth refuses. GLO_L2P's 1 s m-sequence has no period below its length, so
+    // its Psi table would be the whole code; L1 C/A's 1023-chip period passes, on the channels
+    // around the 5 MHz carrier. Channel 0 lies at 0 Hz, where the carrier's two images are equally
+    // far: the table, which holds the near one only, cannot serve it.
+    struct PsiCase {
+        const char* name;
+        std::vector<int> channels;
+        const char* refusal; ///< in the message, nullptr = accepted
+    };
+    for (const PsiCase& pc :
+         {PsiCase{"GLO_L2P", {4, 5, 6}, "primary period"}, PsiCase{"GPS_L1CA", {4, 5, 6}, nullptr},
+          PsiCase{"GPS_L1CA", {0, 4, 5, 6}, "far carrier image"}}) {
+        const char* name = pc.name;
         const double pfs = 20.0e6;
         const int pN = 10;
         gnss::ChannelizedReplicaBank pbank(*gnss::signal_by_name(name), pfs, 5.0e6, pN, taps,
                                            dsp::window_from_string("hamming"), {1, 2});
-        std::vector<int> pids((size_t)pN);
-        std::iota(pids.begin(), pids.end(), 0);
-        GnssCudaDespread pgpu(pbank, 2, pids, 1000, pfs);
-        bool refused = false;
+        GnssCudaDespread pgpu(pbank, 2, pc.channels, 1000, pfs);
+        std::string why;
         try {
             pgpu.set_psi_synth();
         } catch (const std::runtime_error& e) {
-            refused = true;
-            printf("psi bound %s: %s\n", name, e.what());
+            why = e.what();
         }
-        const bool ok = refused == (std::string(name) == "GLO_L2P");
-        printf("psi bound %s: %s (%s)\n", name, refused ? "refused" : "accepted",
-               ok ? "PASS" : "FAIL");
+        const bool ok =
+            pc.refusal != nullptr ? why.find(pc.refusal) != std::string::npos : why.empty();
+        printf("psi bound %s from channel %d: %s (%s)\n", name, pc.channels[0],
+               why.empty() ? "accepted" : why.c_str(), ok ? "PASS" : "FAIL");
         pass &= ok;
     }
 
