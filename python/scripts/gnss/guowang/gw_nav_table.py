@@ -467,6 +467,15 @@ def site_sats(live, now):
     }
 
 
+def site_checks(chk, terms, now):
+    """(terms, checks, sats) for --site-checks without --site-live: the checks of the feed's
+    file `chk` beside the terms the table has from elsewhere (the stream's, or none). A table
+    with no terms still takes the corrected form, which is the one that carries a clock
+    correction."""
+    _, checks = site_live(chk, now)
+    return ([] if terms is None else terms), checks, site_sats(chk, now)
+
+
 def stream_terms(stream, now):
     """The stream's terms (--site-stream), or [] once its file is STREAM_STALE_S old."""
     if stream is None or now - stream.get("generated_unix", 0.0) > STREAM_STALE_S:
@@ -543,7 +552,8 @@ def main():
     ap.add_argument(
         "--site-checks",
         help="the feed's file again, for its arc and sender checks alone: for a table that "
-        "takes no pass terms from it (the site's own)",
+        "takes no pass terms from it (the site's own). The table is written in the corrected "
+        "form",
     )
     ap.add_argument(
         "--site-stream",
@@ -721,9 +731,7 @@ def main():
         elif a.site_stream:
             terms = stream_terms(stream, time.time())
         if a.site_checks and not a.site_live:
-            t_now = time.time()
-            _, checks = site_live(chk, t_now)
-            sats = site_sats(chk, t_now)
+            terms, checks, sats = site_checks(chk, terms, time.time())
         # Every complete issue whose arc reaches from 5 minutes ago into the future.
         now_sow = (
             time.time() - 315964800 + 18 + BDT_GPST
