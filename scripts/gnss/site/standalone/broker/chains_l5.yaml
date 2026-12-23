@@ -46,6 +46,8 @@ common:
     # needs 2 and 3 instances). The broker's published table, which the viewer reads, comes
     # from that loop. The presence gate's noise floor needs >= 3 signal-free probe PRNs.
     dll-min-instances: 1
+    # The fleet ADR fold in C++ (fleetadr.py): 2 runs it, 1 compares it with the Python one.
+    fadr-native: 2
     coh-min-instances: 1
     noise-probes: 3
     # One detection per 1 s cycle: 40 snapshots span ~39 s, past fit_maturity_span_s (30 s), so
