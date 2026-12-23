@@ -4,6 +4,7 @@ One publisher serves every chain on one port, keyed by chain id. scripts/gnss/br
 starts it on the first --publish-port and each chain claims a slot (register); a chain run
 alone binds its own. A request names a chain as /<chain>/get_status or /get_status?chain=<id>.
 """
+
 import collections
 import json
 import math
@@ -13,7 +14,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .transport import _now
-from . import timebase
+from . import stackprof, timebase
 
 # Prompt-intensity Rayleigh bar for prompt_rayleigh / prompt_lock. A prompt tap on noise has a
 # Rayleigh amplitude, so s4_raw ~= 1; a tap holding a coherent signal sits well below 1. 0.90 sits
@@ -33,6 +34,7 @@ DUTY_WIN_S = 120.0
 # per-satellite biases relax. A larger move (an antenna moved) goes in the yaml, with a restart.
 SITE_LIVE_MAX_M = 5.0
 LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
 
 class FleetPublisher:
     """Serve the broker's fleet-merged per-PRN state over REST, in a combiner's schema.
@@ -142,6 +144,28 @@ class FleetPublisher:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _profile(self, q):
+                """?s=SECONDS&hz=RATE: where the broker's threads spend their time (stackprof),
+                for the broker's own host only: each sample stops the broker for some ms.
+                """
+                if self.client_address[0] != "127.0.0.1":
+                    return self.send_error(403, "only from the broker's own host")
+                try:
+                    r = stackprof.collect(
+                        float((q.get("s") or ["30"])[0]),
+                        float((q.get("hz") or ["10"])[0]),
+                    )
+                except stackprof.Busy as e:
+                    return self.send_error(409, str(e))
+                except ValueError as e:
+                    return self.send_error(400, str(e))
+                body = json.dumps(r).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_GET(self):
                 # The viewer builds every URL as <base>/<stage>/<endpoint> from one host:port,
                 # so it cannot straddle the search stage and this publisher; the search
@@ -158,6 +182,8 @@ class FleetPublisher:
                 raw = self.path.split("?", 1)
                 p = raw[0].rstrip("/")
                 q = urllib.parse.parse_qs(raw[1]) if len(raw) > 1 else {}
+                if p == "/get_profile":
+                    return self._profile(q)
                 want = (q.get("chain") or [None])[0]
                 segs = [s for s in p.strip("/").split("/") if s]
                 # An unknown chain must not fall through to the merged table. "No selector"
@@ -188,10 +214,13 @@ class FleetPublisher:
                         _w = pub.iface
                         body = json.dumps(
                             [
-                                pub._chains[c]["desc"]
-                                if _w is None
-                                else dict(
-                                    pub._chains[c]["desc"], iface=_w.chain_summary(c)
+                                (
+                                    pub._chains[c]["desc"]
+                                    if _w is None
+                                    else dict(
+                                        pub._chains[c]["desc"],
+                                        iface=_w.chain_summary(c),
+                                    )
                                 )
                                 for c in pub._order
                             ]
@@ -332,7 +361,8 @@ class FleetPublisher:
     def set_joint(self, snap, feed, t, chain=None):
         """The tracker-fed shadow joint state (receiver.joint_trk_snapshot) and one chain's
         feed (jtrk.stage_joint_trk), served on /get_joint. The state is receiver-wide, so the
-        newest snapshot replaces the last whichever chain sent it; the feeds are per chain."""
+        newest snapshot replaces the last whichever chain sent it; the feeds are per chain.
+        """
         with self._lock:
             self._joint["t"] = t
             self._joint["trk"] = snap
