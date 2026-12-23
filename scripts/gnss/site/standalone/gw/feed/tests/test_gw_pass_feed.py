@@ -57,6 +57,29 @@ class TestMidnight(unittest.TestCase):
         self.feed.read(now + 2 * F.KEEP_ROWS_S)
         self.assertNotIn(928, self.feed.rows)
 
+    def test_clock_follows_new_rows(self):
+        """A bin's clock is redone when a row is added to it, and gone when its rows are."""
+        def l5(t, prn, m):
+            return json.dumps(dict(t=t, prn=prn, code_resid_m=m, code_resid_src="trk", noise_probe=False,
+                                   fleet_present=True, code_resid_sign="meas-model"), separators=(",", ":")) + "\n"
+
+        def write(text):
+            with open(os.path.join(self.tmp.name, "gps_l5_20261223.jsonl"), "a") as fh:
+                fh.write(text)
+
+        t, b = MIDNIGHT + 1000, int((MIDNIGHT + 1000) // F.G.CLK_BIN_S)
+        write("".join(l5(t, prn, 30.0) for prn in (1, 2, 3)))
+        self.feed.read(t)
+        self.assertNotIn(b, self.feed.clock())  # three satellites are too few
+        write(l5(t, 4, 30.0))
+        self.feed.read(t)
+        self.assertAlmostEqual(self.feed.clock()[b], 30.0 / F.G.C * 1e9)
+        write("".join(l5(t, prn, 36.0) for prn in (5, 6, 7, 8)))
+        self.feed.read(t)
+        self.assertAlmostEqual(self.feed.clock()[b], 33.0 / F.G.C * 1e9)
+        self.feed.read(t + 2 * F.KEEP_CLK_S)
+        self.assertEqual(self.feed.clock(), {})
+
 
 if __name__ == "__main__":
     unittest.main()

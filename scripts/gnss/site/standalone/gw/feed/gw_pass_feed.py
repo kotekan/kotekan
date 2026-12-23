@@ -46,6 +46,7 @@ sys.path.insert(0, HERE)
 import gw_pass_fit as G  # noqa: E402
 
 VM_OMM_DIR = "/home/kvand/.cache/guowang"  # read only: the VM table builder's cache
+OMM_EVERY_S = 10.0  # how often the cache is looked at for a newer set
 KEEP_ROWS_S = 45 * 60.0
 KEEP_CLK_S = 3 * 3600.0
 RECENT_S = 300.0  # a satellite tracked this recently has a current pass
@@ -68,8 +69,13 @@ def newest_elements(omm_dir):
     """gw_pass_fit.elements_at in place of its own: the newest set in omm_dir, whatever the time
     asked, so passes, arcs and terms all use the elements the VM's table is built from."""
 
+    last = [0.0, None]  # when the directory was last looked at, and what it gave
+
     def at(t_unix, _omm_dir=None):
-        return _elements_at(time.time(), omm_dir)
+        now = time.time()
+        if last[1] is None or not 0.0 <= now - last[0] < OMM_EVERY_S:
+            last[:] = now, _elements_at(now, omm_dir)
+        return last[1]
 
     return at
 
@@ -111,6 +117,7 @@ class Feed:
         self.a = a
         self.rows = {}  # code -> {key: list}
         self.res = {1e-3: {}, 20e-3: {}}  # period -> {bin: {prn: [code_resid_m]}}
+        self.bin_clk = {1e-3: {}, 20e-3: {}}  # period -> {bin: clock_ns or None}, until a row is added to the bin
         self.tails = {"gw": Tail("gw_1202"), 1e-3: Tail("gps_l5"), 20e-3: Tail("gps_l2c")}
         self.lib, self.lib_mtime = {}, 0.0
         self.arcs, self.arcs_t = {}, 0.0
@@ -155,6 +162,7 @@ class Feed:
                         continue
                     b = int(r["t"] // G.CLK_BIN_S)
                     self.res[period].setdefault(b, {}).setdefault(r["prn"], []).append(r["code_resid_m"])
+                    self.bin_clk[period].pop(b, None)
         for code in list(self.rows):
             d = self.rows[code]
             keep = np.asarray(d["t"]) >= now - KEEP_ROWS_S
@@ -166,20 +174,27 @@ class Feed:
         for period in self.res:
             for b in [b for b in self.res[period] if b * G.CLK_BIN_S < now - KEEP_CLK_S]:
                 del self.res[period][b]
+                self.bin_clk[period].pop(b, None)
+
+    @staticmethod
+    def bin_clock(sats, P):
+        """One bin's clock (ns) from its satellites' code residuals (m), modulo the code period P (m)."""
+        meds = [float(np.median(v)) for v in sats.values()]
+        m0 = float(np.median(meds))
+        vals = [m0 + (v - m0 + P / 2) % P - P / 2 for v in meds]
+        m1 = float(np.median(vals))
+        kept = [v for v in vals if abs(v - m1) <= 60.0]
+        return float(np.mean(kept)) / G.C * 1e9 if len(kept) >= 4 else None
 
     def clock(self):
         """{bin: clock_ns}, gw_pass_fit.rx_clock's arithmetic on the bins held."""
         out = {}
         for period in (1e-3, 20e-3):
-            per, P = {}, period * G.C
+            held = self.bin_clk[period]
             for b, sats in self.res[period].items():
-                meds = [float(np.median(v)) for v in sats.values()]
-                m0 = float(np.median(meds))
-                vals = [m0 + (v - m0 + P / 2) % P - P / 2 for v in meds]
-                m1 = float(np.median(vals))
-                kept = [v for v in vals if abs(v - m1) <= 60.0]
-                if len(kept) >= 4:
-                    per[b] = float(np.mean(kept)) / G.C * 1e9
+                if b not in held:
+                    held[b] = self.bin_clock(sats, period * G.C)
+            per = {b: held[b] for b in self.res[period] if held[b] is not None}
             out[period] = per
         clk = {}
         for b, v in out[1e-3].items():
