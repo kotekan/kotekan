@@ -19,6 +19,32 @@ def row(t, prn=928):
     return json.dumps(r, separators=(",", ":")) + "\n"
 
 
+class TestSatChecks(unittest.TestCase):
+    """Each sender's broadcast-clock error over its issues, and how long it is kept."""
+
+    def feed(self, issues):
+        f = types.SimpleNamespace(state={}, issue_mma={(c, toe): (t, m, n, 5) for c, toe, t, m, n in issues})
+        return f, lambda ref, now: F.Feed.sat_checks(f, ref, now)
+
+    def test_median_of_the_issues_with_enough_rows(self):
+        now = MIDNIGHT
+        f, checks = self.feed([(62973, 100, now - 600, 1.51, 300), (62973, 400, now - 300, 1.56, 150),
+                               (62973, 700, now - 100, 9.0, 50),  # too few rows
+                               (67244, 100, now - 500, 0.09, 400)])
+        got = {k["catnum"]: k for k in checks(0.07, now)}
+        self.assertAlmostEqual(got[62973]["arc_err_us"], 1.465, places=3)
+        self.assertEqual((got[62973]["n_issues"], got[62973]["t_unix"]), (2, now - 300))
+        self.assertEqual((got[67244]["n_issues"], got[67244]["arc_err_us"]), (1, 0.02))
+
+    def test_kept_after_its_issues_are_gone_then_dropped(self):
+        now = MIDNIGHT
+        f, checks = self.feed([(62973, 100, now - 600, 1.5, 300), (62973, 400, now - 300, 1.5, 300)])
+        checks(0.0, now)
+        f.issue_mma.clear()
+        self.assertEqual([k["catnum"] for k in checks(0.0, now + 40 * 3600)], [62973])
+        self.assertEqual(checks(0.0, now + 49 * 3600), [])
+
+
 class TestMidnight(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

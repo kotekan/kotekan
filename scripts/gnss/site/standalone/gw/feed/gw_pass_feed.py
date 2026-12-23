@@ -28,7 +28,10 @@ without an arc for its satellite: gw_nav_table decides which records take one. I
 arc_checks, every broadcast issue the site tracked in the last ARC_CHECK_KEEP_S: the median of the
 measured arrival minus the arrival the issue's arc predicts (orbit and clock, no TLE), less the
 receiver constant. An issue far off is a sender broadcasting a wrong clock (12-09: three senders
-1.2-1.5 us off on every issue); gw_nav_table then puts the measured clock on that arc. A full pass (range
+1.2-1.5 us off on every issue); gw_nav_table then puts the measured clock on that arc. And, as
+sat_checks, each sender's median over its issues of the last REF_WINDOW_S, kept SAT_CHECK_KEEP_S past
+its newest issue: gw_nav_table puts it on the sender's own-orbit records and on its arcs that have no
+check yet. A full pass (range
 rate spanning 8 km/s, clk_err under 0.05 us, fitted without a prior) becomes the next pass's prior
 (--state). Never prints the site.
 """
@@ -53,6 +56,7 @@ RECENT_S = 300.0  # a satellite tracked this recently has a current pass
 ENDED_S = 120.0  # no rows for this long: the pass has ended
 REF_WINDOW_S = 3 * 3600.0
 ARC_CHECK_KEEP_S = 1800.0
+SAT_CHECK_KEEP_S = 48 * 3600.0
 # The receiver constant takes issues of this many rows only: a row scatters ~0.6 us, and medians of
 # ~20 rows pulled it to +0.014 us on 12-09 06:08Z where the 100-row issues read +0.076.
 REF_MIN_ROWS = 100
@@ -259,6 +263,22 @@ class Feed:
                 self.state["rx_const_n"] = len(good)
         return self.state["rx_const_us"]
 
+    def sat_checks(self, ref, now):
+        """Each sender's broadcast-clock error: the median of its issues' measured minus arc arrival
+        (REF_MIN_ROWS rows or more, the last REF_WINDOW_S) less the receiver constant, with the number
+        of issues and the newest one's time. Kept in the state SAT_CHECK_KEEP_S past that time."""
+        by = {}
+        for (cat, _), (t, m, n, prn) in self.issue_mma.items():
+            if t >= now - REF_WINDOW_S and n >= REF_MIN_ROWS:
+                by.setdefault(cat, []).append((t, m - ref, prn))
+        kept = self.state.setdefault("sat_checks", {})
+        for cat, v in by.items():
+            kept[str(cat)] = dict(catnum=int(cat), prn=v[-1][2], arc_err_us=round(float(np.median([e for _, e, _ in v])), 4),
+                                  n_issues=len(v), t_unix=round(max(t for t, _, _ in v), 1))
+        for cat in [c for c, k in kept.items() if k["t_unix"] < now - SAT_CHECK_KEEP_S]:
+            del kept[cat]
+        return sorted(kept.values(), key=lambda k: k["catnum"])
+
     def cycle(self, now):
         self.read(now)
         segs = G.clock_segments(self.clock())
@@ -319,6 +339,7 @@ class Feed:
             out["arc_checks"] = [
                 dict(catnum=cat, prn=prn, toe_gpst=toe, n_rows=n, arc_err_us=round(m - ref, 4))
                 for (cat, toe), (t, m, n, prn) in sorted(self.issue_mma.items()) if t >= now - ARC_CHECK_KEEP_S]
+            out["sat_checks"] = self.sat_checks(ref, now)
         self.write(out, now)
 
     def term(self, code, name, cat, sat, P, f, sig, prior, ended, now):

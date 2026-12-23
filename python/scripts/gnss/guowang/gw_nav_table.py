@@ -28,7 +28,9 @@ TLE epoch, the term's pass overlapping the record): clk_s 0 and the term's "corr
 shift and the whole clock, gnss_ephemeris._gw_state and _gw_clk) with its clk_sigma_s. An arc
 keeps its orbit, and takes a clock correction only when the site measured its issue's arrivals
 more than SITE_CLOCK_DISAGREE_S off what the arc predicts (the outbox's arc_checks, no TLE
-involved): some senders broadcast a bias microseconds off. The table is rewritten when an applied
+involved): some senders broadcast a bias microseconds off. Such a sender's own-orbit records, and
+its arcs until their own check is ready, take its error over its earlier issues (the outbox's
+sat_checks). The table is rewritten when an applied
 term moves by SITE_REWRITE_CLK_S or SITE_REWRITE_DT_S. With --clock-offset-from-site the arcs'
 offset is the site's measurement of it instead of --clock-offset-us: the feed's reference offset
 less its receiver constant (the median of its decoded issues' measured minus arc arrival), while
@@ -106,6 +108,13 @@ SITE_REWRITE_OFFSET_S = 5e-9
 SITE_STALE_S = 180.0
 SITE_ARC_SIGMA_S = 0.1e-6
 SITE_ARC_MIN_ROWS = 100
+# A sender whose broadcast clock the site has measured off on several issues (the feed's
+# sat_checks: three senders ~1.4 us off on every issue, 12-09 and 12-23) gets that error on its
+# own-orbit records, which are fitted to those issues, and on its arcs before their own check has
+# SITE_ARC_MIN_ROWS rows. The measurement must rest on SITE_SAT_MIN_ISSUES issues and be at most
+# SITE_SAT_MAX_AGE_S old.
+SITE_SAT_MIN_ISSUES = 2
+SITE_SAT_MAX_AGE_S = 48 * 3600.0
 SITE_PAD_S = 120.0
 TLE_EPOCH_MATCH_S = 1.0
 SITE_REWRITE_CLK_S, SITE_REWRITE_DT_S = 10e-9, 5e-3
@@ -333,14 +342,48 @@ def with_own(tle, own, offset_s, now):
     return dict(tle, records=recs)
 
 
-def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
+def clock_corr(err_s, ref_gpst, src, **note):
+    """A record's correction for a broadcast clock measured err_s late: measured later than the
+    record predicts = the sender's clock earlier than it broadcasts."""
+    return dict(
+        along_dt_s=0.0,
+        dR_m=0.0,
+        dN_m=0.0,
+        clk_s=-err_s,
+        clk_rate=0.0,
+        clk_ref_gpst=ref_gpst,
+        src=src,
+        arc_err_us=round(err_s * 1e6, 3),
+        **note
+    )
+
+
+def sat_corr(sats, r, now):
+    """The correction of record r from its sender's check in `sats` (site_sats), or None."""
+    c = sats.get(r.get("catnum"))
+    if c is None:
+        return None
+    return clock_corr(
+        c["arc_err_us"] * 1e-6,
+        r["toe_gpst"],
+        "site arc history",
+        n_issues=c["n_issues"],
+        age_h=round((now - c["t_unix"]) / 3600.0, 1),
+    )
+
+
+def build(tle, nav, terms=None, checks=(), term_shift_s=0.0, sats=None, now=0.0):
     """The TLE table with the nav records in and each satellite's TLE records cut around its own
     arcs (codes are shared: another satellite on the code keeps its TLE). With `terms` (the
     site's, --site-live), the corrected form: a TLE record with no arc takes its pass's term,
-    and an arc whose arrivals the site measured off (`checks`) takes the measured clock. The
-    terms are on the feed's reference offset; term_shift_s (the arcs' offset less that) moves
-    them with the arcs.
+    and an arc whose arrivals the site measured off (`checks`) takes the measured clock. An arc
+    with no check yet and an own-orbit record take their sender's measured error (`sats`,
+    site_sats), if it has one. Each correction says where it is from: corr.src "site arc check"
+    (this issue) or "site arc history" (the sender's earlier issues, with n_issues and age_h).
+    The terms are on the feed's reference offset; term_shift_s (the arcs' offset less that)
+    moves them with the arcs.
     """
+    sats = sats or {}
     doc = copy.deepcopy(tle)
     spans = {}
     for r in nav:
@@ -360,10 +403,15 @@ def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
     if terms is None:
         doc["records"] = recs + nav
         return doc
-    n_tle = n_arc = 0
+    n_tle = n_arc = n_own = 0
     for r in recs:
         # the site's terms are against the TLE
         if r.get("source") == "own":
+            c = sat_corr(sats, r, now)
+            if c is not None:
+                r["clk_sigma_s"] = SITE_ARC_SIGMA_S
+                r["corr"] = c
+                n_own += 1
             continue
         t = site_term(terms, r)
         if t is not None:
@@ -378,24 +426,21 @@ def build(tle, nav, terms=None, checks=(), term_shift_s=0.0):
     for r in nav:
         # measured later than the arc predicts = the sender's clock earlier than it broadcasts
         e = arc_check(checks, r)
-        if e is not None and abs(e) > SITE_CLOCK_DISAGREE_S:
+        if e is None:
+            c = sat_corr(sats, r, now)
+        elif abs(e) > SITE_CLOCK_DISAGREE_S:
+            c = clock_corr(e, r["toe_gpst"], "site arc check")
+        else:
+            c = None
+        if c is not None:
             r["clk_sigma_s"] = SITE_ARC_SIGMA_S
-            r["corr"] = dict(
-                along_dt_s=0.0,
-                dR_m=0.0,
-                dN_m=0.0,
-                clk_s=-e,
-                clk_rate=0.0,
-                clk_ref_gpst=r["toe_gpst"],
-                src="site arc check",
-                arc_err_us=round(e * 1e6, 3),
-            )
+            r["corr"] = c
             n_arc += 1
     doc.update(
         schema="chord-gnss-gw-ephem/1",
         records=[SENTINEL],
         records_corr=recs + nav,
-        site_corr=dict(tle_records=n_tle, arcs=n_arc),
+        site_corr=dict(tle_records=n_tle, arcs=n_arc, own=n_own),
     )
     return doc
 
@@ -405,6 +450,21 @@ def site_live(live, now):
     if live is None or now - live.get("generated_unix", 0.0) > SITE_STALE_S:
         return [], []
     return live.get("terms", []), live.get("arc_checks", [])
+
+
+def site_sats(live, now):
+    """{catnum: check} of the feed's sat_checks that are to be applied: over SITE_CLOCK_DISAGREE_S,
+    on SITE_SAT_MIN_ISSUES issues, at most SITE_SAT_MAX_AGE_S old. {} once the file is
+    SITE_STALE_S old."""
+    if live is None or now - live.get("generated_unix", 0.0) > SITE_STALE_S:
+        return {}
+    return {
+        c["catnum"]: c
+        for c in live.get("sat_checks", [])
+        if abs(c["arc_err_us"]) * 1e-6 > SITE_CLOCK_DISAGREE_S
+        and c["n_issues"] >= SITE_SAT_MIN_ISSUES
+        and now - c["t_unix"] <= SITE_SAT_MAX_AGE_S
+    }
 
 
 def stream_terms(stream, now):
@@ -481,6 +541,11 @@ def main():
         "--site-live", help="the site receiver's per-pass terms (gw_pass_feed.py)"
     )
     ap.add_argument(
+        "--site-checks",
+        help="the feed's file again, for its arc and sender checks alone: for a table that "
+        "takes no pass terms from it (the site's own)",
+    )
+    ap.add_argument(
         "--site-stream",
         help="the site's per-second terms and last-pass priors (gw_clock_stream.py --terms-out)",
     )
@@ -515,6 +580,7 @@ def main():
     tle, tle_mtime, written = None, None, None
     live, site_mtime, stale = None, None, False
     stream, stream_mtime, stream_err = None, None, None
+    chk, chk_mtime = None, None
     own, own_mtime, own_err = None, None, None
     logf = open(a.log, "a") if a.log else None
     failed = set()  # (prn, where, error) already reported
@@ -544,6 +610,15 @@ def main():
                     site_mtime = m
             except (OSError, ValueError) as e:
                 print("site terms unreadable: %s" % e, flush=True)
+        if a.site_checks:
+            try:
+                m = os.stat(a.site_checks).st_mtime_ns
+                if m != chk_mtime:
+                    with open(a.site_checks) as fh:
+                        chk = json.load(fh)
+                    chk_mtime = m
+            except (OSError, ValueError) as e:
+                print("site checks unreadable: %s" % e, flush=True)
         if a.site_stream:
             try:
                 m = os.stat(a.site_stream).st_mtime_ns
@@ -627,12 +702,13 @@ def main():
         if tle is None:
             time.sleep(a.every)
             continue
-        terms, checks = None, []
+        terms, checks, sats = None, [], {}
         if a.site_live and a.clock_offset_from_site:
             offset_s = arc_offset_s(a.clock_offset_us, live, time.time())
         if a.site_live:
             t_now = time.time()
             terms, checks = site_live(live, t_now)
+            sats = site_sats(live, t_now)
             terms = terms + stream_terms(stream, t_now)
             old = live is None or t_now - live.get("generated_unix", 0.0) > SITE_STALE_S
             if old != stale:
@@ -644,6 +720,10 @@ def main():
                 )
         elif a.site_stream:
             terms = stream_terms(stream, time.time())
+        if a.site_checks and not a.site_live:
+            t_now = time.time()
+            _, checks = site_live(chk, t_now)
+            sats = site_sats(chk, t_now)
         # Every complete issue whose arc reaches from 5 minutes ago into the future.
         now_sow = (
             time.time() - 315964800 + 18 + BDT_GPST
@@ -697,6 +777,7 @@ def main():
                 and c["n_rows"] >= SITE_ARC_MIN_ROWS
             ),
             round(offset_s / SITE_REWRITE_OFFSET_S),
+            tuple(sorted((k, round(c["arc_err_us"], 1)) for k, c in sats.items())),
         )
         if state != written and (
             written is not None or time.time() - t_start >= FIRST_WRITE_S
@@ -704,7 +785,7 @@ def main():
             shift = 0.0
             if terms is not None and live is not None and "clock_offset_us" in live:
                 shift = offset_s - live["clock_offset_us"] * 1e-6
-            doc = build(tle_used, nav, terms, checks, shift)
+            doc = build(tle_used, nav, terms, checks, shift, sats, time.time())
             write(doc, a.out)
             written = state
             print(
@@ -717,7 +798,8 @@ def main():
                     sum(r.get("source") == "own" for r in tle_used["records"]),
                     offset_s * 1e6,
                     (
-                        "; site terms on %(tle_records)d TLE record(s), %(arcs)d arc clock(s)"
+                        "; site terms on %(tle_records)d TLE record(s), %(arcs)d arc clock(s), "
+                        "%(own)d own-orbit clock(s)"
                         % doc["site_corr"]
                         if "site_corr" in doc
                         else ""
