@@ -85,24 +85,24 @@ def omm_fetch_unix(path):
 
 
 class Tail:
-    """The new complete lines of a day's obs log (the file changes at the UTC day)."""
+    """The new complete lines of a day's obs log. Around 00:00Z two days' logs are read in turn, so
+    each keeps its own offset."""
 
     def __init__(self, band):
-        self.band, self.path, self.off = band, None, 0
+        self.band, self.offs = band, {}  # path -> bytes read
 
     def lines(self, day):
         path = os.path.join(G.OBS, "%s_%s.jsonl" % (self.band, day))
-        if path != self.path:
-            self.path, self.off = path, 0
         if not os.path.exists(path):
             return []
+        off = self.offs.setdefault(path, 0)
         with open(path, "rb") as fh:
-            fh.seek(self.off)
+            fh.seek(off)
             data = fh.read()
         k = data.rfind(b"\n")
         if k < 0:
             return []
-        self.off += k + 1
+        self.offs[path] = off + k + 1
         return data[:k].split(b"\n")
 
 
@@ -157,11 +157,10 @@ class Feed:
                     self.res[period].setdefault(b, {}).setdefault(r["prn"], []).append(r["code_resid_m"])
         for code in list(self.rows):
             d = self.rows[code]
-            t = np.asarray(d["t"])
-            k = int(np.searchsorted(t, now - KEEP_ROWS_S)) if len(t) and np.all(np.diff(t) >= 0) else 0
-            if k:
+            keep = np.asarray(d["t"]) >= now - KEEP_ROWS_S
+            if not keep.all():
                 for key in ROW_KEYS:
-                    del d[key][:k]
+                    d[key] = [v for v, m in zip(d[key], keep) if m]
             if not d["t"]:
                 del self.rows[code]
         for period in self.res:

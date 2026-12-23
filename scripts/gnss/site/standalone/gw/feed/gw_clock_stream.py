@@ -72,11 +72,11 @@ class Stream(F.Feed):
     def __init__(self, a):
         super().__init__(a)
         self.state_t = time.time()
-        day = time.strftime("%Y%m%d", time.gmtime(self.state_t))
         for tail in self.tails.values():
-            path = os.path.join(G.OBS, "%s_%s.jsonl" % (tail.band, day))
-            if os.path.exists(path):
-                tail.path, tail.off = path, max(0, os.path.getsize(path) - START_BACK_BYTES)
+            for t in (self.state_t - 120, self.state_t):
+                path = os.path.join(G.OBS, "%s_%s.jsonl" % (tail.band, time.strftime("%Y%m%d", time.gmtime(t))))
+                if os.path.exists(path):
+                    tail.offs[path] = max(0, os.path.getsize(path) - START_BACK_BYTES)
         self.sock, self.dest = None, None
         if a.udp:
             host, port = a.udp.rsplit(":", 1)
