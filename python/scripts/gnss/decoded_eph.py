@@ -121,7 +121,8 @@ def _week_wrap(dt):
 def toe_gpst_near(sys, toe_sow, gpst_now):
     """A decoded ephemeris's reference time (seconds of week) as continuous GPST, in the week
     that puts it within half a week of gpst_now: the `toe_gpst` of an entry. BeiDou's t_oe is
-    BDT seconds of week (BDT = GPST - 14 s); GPS and Galileo count from the GPST week."""
+    BDT seconds of week (BDT = GPST - 14 s); GPS and Galileo count from the GPST week.
+    """
     toe = toe_sow - BDT_GPST if sys in BDT_SYS else toe_sow
     toe_gpst = int(gpst_now // 604800) * 604800 + toe
     if toe_gpst - gpst_now > 302400:
@@ -147,7 +148,7 @@ def _sat_clock(eph, sys, signal, t_sow, wrap=True):
     if wrap:
         dt, tk = _week_wrap(dt), _week_wrap(tk)
     a = eph["sqrtA"] ** 2
-    n = math.sqrt(MU[sys] / a ** 3) + eph["dn"]
+    n = math.sqrt(MU[sys] / a**3) + eph["dn"]
     m = eph["M0"] + n * tk
     ek = m
     for _ in range(12):
@@ -227,7 +228,9 @@ class Reader:
     def __init__(self, paths, almanac=False):
         self.paths = list(paths)
         self.table = ALM_POS if almanac else SV_POS
-        self.files = {}  # path -> (mtime_ns, its rows)
+        self.files = (
+            {}
+        )  # path -> (mtime_ns, {sys, or None for all: [(entry, toe_field, max age)]})
 
     def entries(self, gpst_now, sys=None):
         out = []
@@ -237,28 +240,30 @@ class Reader:
                 if self.files.get(path, (None,))[0] != mt:
                     with open(path) as fh:
                         doc = json.load(fh)
-                    rows = [
-                        r
-                        for r in doc.get("eph", [])
-                        if r.get("signal") in self.table
-                        and r.get("toe_field") in r.get("eph", {})
-                    ]
+                    rows = {None: []}
+                    for r in doc.get("eph", []):
+                        if r.get("signal") not in self.table:
+                            continue
+                        if r.get("toe_field") not in r.get("eph", {}):
+                            continue
+                        mod, fn = self.table[r["signal"]]
+                        sv_pos = getattr(importlib.import_module(mod), fn)
+                        e = (r["sys"], int(r["prn"]), r["signal"], r["eph"], sv_pos)
+                        e = (
+                            e + (r.get("toe_gpst"),),
+                            r["toe_field"],
+                            MAX_AGE_S.get(r["signal"], float("inf")),
+                        )
+                        rows[None].append(e)
+                        rows.setdefault(r["sys"], []).append(e)
                     self.files[path] = (mt, rows)
             except (OSError, ValueError):
                 pass
-            for r in self.files.get(path, (None, []))[1]:
-                if sys is not None and r["sys"] != sys:
-                    continue
-                mod, fn = self.table[r["signal"]]
-                toe = r.get("toe_gpst")
-                if toe is None:
-                    toe = toe_gpst_near(r["sys"], r["eph"][r["toe_field"]], gpst_now)
-                if abs(gpst_now - toe) > MAX_AGE_S.get(r["signal"], float("inf")):
-                    continue
-                sv_pos = getattr(importlib.import_module(mod), fn)
-                out.append(
-                    (r["sys"], int(r["prn"]), r["signal"], r["eph"], sv_pos, toe)
-                )
+            for e, field, max_age in self.files.get(path, (None, {}))[1].get(sys, ()):
+                if e[5] is None:
+                    e = e[:5] + (toe_gpst_near(e[0], e[3][field], gpst_now),)
+                if abs(gpst_now - e[5]) <= max_age:
+                    out.append(e)
         return out
 
 
@@ -302,7 +307,8 @@ def predict_from_decoders(entries, lat, lon, alt, t_utc, mask_deg=0.0, max_age=1
     predict_one). Returns {(sys, prn): {...}}.
 
     Independent per-entry guards: one malformed ephemeris drops that satellite, never the set.
-    Side-effect free, so a caller can wrap it in try/except without risk to the running loop."""
+    Side-effect free, so a caller can wrap it in try/except without risk to the running loop.
+    """
     t = gpst_of_utc(t_utc)
     t_sow = (
         t - (t // 604800) * 604800
