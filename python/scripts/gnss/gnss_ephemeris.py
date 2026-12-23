@@ -25,6 +25,7 @@ import gzip
 import math
 
 import gnss_atmos
+import threading
 import warnings
 from datetime import datetime, timezone
 
@@ -428,7 +429,62 @@ def _sbas_record(prn, af, orb, toe_gpst):
     )
 
 
-def _twobody_deriv(s):
+# Integrated states kept for the next call: every chain asks for the same satellites every pass, at
+# epochs seconds apart and up to a day (geometry callers) past the record's own.
+_GRIDS_MAX = 256
+_grids = {}
+_grids_lock = threading.Lock()
+
+
+class _Grid:
+    """One record's states at whole steps from its epoch, in one direction of time, and what each
+    step's derivative was taken with. Lists only grow, so a reader needs no lock."""
+
+    def __init__(self, s0):
+        self.states = [s0]
+        self.args = []
+        self.lock = threading.Lock()
+
+
+def _rk4(deriv, s, h, arg):
+    """One 4th-order Runge-Kutta step of h seconds."""
+    k1 = deriv(s, arg)
+    k2 = deriv([s[i] + 0.5 * h * k1[i] for i in range(6)], arg)
+    k3 = deriv([s[i] + 0.5 * h * k2[i] for i in range(6)], arg)
+    k4 = deriv([s[i] + h * k3[i] for i in range(6)], arg)
+    return tuple(
+        s[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]) for i in range(6)
+    )
+
+
+def _integrate(name, e, s0, dt, step, deriv, arg_of):
+    """The state `dt` seconds from `s0`, the state of record `e` at its epoch: whole steps of
+    `step`, shared by all callers and threads, then one step of what is left. arg_of(tau) is the
+    second argument of `deriv` for the whole step whose midpoint is tau seconds from the epoch, and
+    serves the last, shorter step too. The result depends on the record and dt alone, not on what
+    was asked before, and is continuous in dt."""
+    h = math.copysign(step, dt)
+    key = (name, h, e["toe_gpst"], tuple(s0), tuple(e["acc"]))
+    g = _grids.get(key)
+    if g is None:
+        with _grids_lock:
+            g = _grids.get(key)
+            if g is None:
+                while len(_grids) >= _GRIDS_MAX:
+                    del _grids[next(iter(_grids))]  # the oldest
+                g = _grids[key] = _Grid(tuple(s0))
+    k = int(abs(dt) / step)
+    if len(g.args) <= k:
+        with g.lock:
+            while len(g.args) <= k:
+                n = len(g.args)
+                if len(g.states) <= n:
+                    g.states.append(_rk4(deriv, g.states[n - 1], h, g.args[n - 1]))
+                g.args.append(arg_of((n + 0.5) * h))
+    return _rk4(deriv, g.states[k], dt - k * h, g.args[k])
+
+
+def _twobody_deriv(s, _=None):
     """d/dt of the inertial state (x, y, z, vx, vy, vz) under point-mass gravity (WGS84 GM)."""
     x, y, z, vx, vy, vz = s
     r2 = x * x + y * y + z * z
@@ -537,7 +593,7 @@ def sbas_state(e, t_gpst, model=None):
 
     "perturbed" (the default): the record's (position, velocity) is taken into an inertial frame
     whose axes coincide with ECEF at the record epoch (the velocity gains omega x r), integrated
-    by 4th-order Runge-Kutta at SBAS_STEP_S or finer under the point mass, J2 and the Sun and the
+    by 4th-order Runge-Kutta at SBAS_STEP_S (_integrate) under the point mass, J2 and the Sun and the
     Moon (_sun_eci, _moon_eci, placed once per step at its midpoint and turned into the frame by
     the Greenwich sidereal angle at the epoch), and rotated back to ECEF by the Earth rotation
     over the elapsed time. Against the later records of the WAAS GEOs (the BRDC of 2026-12-12,
@@ -575,30 +631,20 @@ def sbas_state(e, t_gpst, model=None):
     # Inertial axes = ECEF axes at the epoch: the position carries over, the velocity gains the
     # frame's own motion omega x r = (-w y, w x, 0).
     s = [x, y, z, vx - w * y, vy + w * x, vz]
-    n = max(1, int(math.ceil(abs(dt) / SBAS_STEP_S)))
-    h = dt / n
     if model == "twobody":
-        deriv = lambda st, bodies: _twobody_deriv(st)  # noqa: E731
+        s = _integrate(model, e, s, dt, SBAS_STEP_S, _twobody_deriv, lambda tau: None)
     else:
-        deriv = _perturbed_deriv
         g0 = _gmst_rad(e["toe_gpst"])
         c0, s0 = math.cos(g0), math.sin(g0)
-    for step in range(n):
-        bodies = ()
-        if model == "perturbed":
-            tm = e["toe_gpst"] + (step + 0.5) * h
-            bodies = tuple(
+
+        def bodies(tau):
+            tm = e["toe_gpst"] + tau
+            return tuple(
                 (mu_b, (c0 * px + s0 * py, c0 * py - s0 * px, pz))
                 for mu_b, (px, py, pz) in ((MU_SUN, _sun_eci(tm)), (MU_MOON, _moon_eci(tm)))
             )
-        k1 = deriv(s, bodies)
-        k2 = deriv([s[i] + 0.5 * h * k1[i] for i in range(6)], bodies)
-        k3 = deriv([s[i] + 0.5 * h * k2[i] for i in range(6)], bodies)
-        k4 = deriv([s[i] + h * k3[i] for i in range(6)], bodies)
-        s = [
-            s[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i])
-            for i in range(6)
-        ]
+
+        s = _integrate(model, e, s, dt, SBAS_STEP_S, _perturbed_deriv, bodies)
     # ECEF has turned eastward by w dt since the epoch: take omega x r back out of the velocity
     # and rotate both vectors about z by -w dt.
     x, y, z, vx, vy, vz = s
@@ -658,26 +704,22 @@ def _glonass_deriv(s, acc):
 
 def glonass_state(e, t_gpst):
     """PZ-90.11 ECEF position (m) and velocity (m/s) at t_gpst: 4th-order Runge-Kutta from the
-    record's state at tb, at GLONASS_STEP_S or finer. A record is meant for +-15 min about tb;
+    record's state at tb, at GLONASS_STEP_S (_integrate). A record is meant for +-15 min about tb;
     further is allowed with a warning, since the oblateness-only model drifts past that."""
     dt = t_gpst - e["toe_gpst"]
     if abs(dt) > GLONASS_INTENDED_S:
         warnings.warn(
             "GLONASS record propagated beyond 15 min of its epoch", stacklevel=2
         )
-    n = max(1, int(math.ceil(abs(dt) / GLONASS_STEP_S)))
-    h = dt / n
-    acc = e["acc"]
-    s = e["pos"] + e["vel"]
-    for _ in range(n):
-        k1 = _glonass_deriv(s, acc)
-        k2 = _glonass_deriv([s[i] + 0.5 * h * k1[i] for i in range(6)], acc)
-        k3 = _glonass_deriv([s[i] + 0.5 * h * k2[i] for i in range(6)], acc)
-        k4 = _glonass_deriv([s[i] + h * k3[i] for i in range(6)], acc)
-        s = [
-            s[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i])
-            for i in range(6)
-        ]
+    s = _integrate(
+        "R",
+        e,
+        tuple(e["pos"]) + tuple(e["vel"]),
+        dt,
+        GLONASS_STEP_S,
+        _glonass_deriv,
+        lambda tau: e["acc"],
+    )
     return tuple(s[:3]), tuple(s[3:])
 
 
