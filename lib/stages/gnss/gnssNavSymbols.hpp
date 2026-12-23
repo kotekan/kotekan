@@ -38,12 +38,13 @@ namespace gnss {
  * the carrier the tracker left, and each period is turned back by the phase predicted from those
  * before it. A symbol is one period or two; two are paired the way that gives the larger symbols,
  * since the sign changes only between symbols. Symbol k is decided once k+1 has ended, by its
- * projection on the loop's phase, which is open by half a turn. A carrier more than a few Hz off
- * is found from the first SignLoop::RATE_RECORDS periods, whose decisions are unreliable. A pairing
- * is chosen once its symbols have been PAIR_MARGIN stronger than the other way's for PAIR_CHOOSE
- * periods in a row, and changed only when the other way's stay that much stronger for @c pair_hold
- * periods, so a stretch of the message where both ways look alike (a run of one sign) neither
- * chooses nor flips it.
+ * projection on the loop's phase, which is open by half a turn. The carrier is taken within a
+ * quarter of a cycle a period of the tracker's, as carriers half a cycle a period apart look alike.
+ * One more than a few Hz off is found from the first SignLoop::RATE_RECORDS periods, whose
+ * decisions are unreliable. A pairing is chosen once its symbols have been PAIR_MARGIN stronger
+ * than the other way's for PAIR_CHOOSE periods in a row, and changed only when the other way's stay
+ * that much stronger for @c pair_hold periods, so a stretch of the message where both ways look
+ * alike (a run of one sign) neither chooses nor flips it.
  *
  * Either way the decisions' overall sign is open, and a decoder resolves it (a CRC).
  *

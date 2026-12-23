@@ -290,6 +290,44 @@ BOOST_AUTO_TEST_CASE(no_pilot_pairs_and_tracks_the_carrier) {
     }
 }
 
+// B3I's 20 ms periods: the carrier drifts 13 to 20 Hz off in a second, the loop with it, and comes
+// back at once, as when a stale tracker is seeded anew. That can leave the loop half a cycle a
+// period off. Seven seconds after each no decision may be inverted against its neighbour.
+BOOST_AUTO_TEST_CASE(no_pilot_carrier_transients_leave_no_alternation) {
+    const std::vector<int> sym = random_symbols(8000, 21);
+    std::mt19937 rng(5);
+    std::normal_distribution<double> g(0.0, 0.05);
+    NavSymbolTrack t(20, 1, REC_SAMP, REC_DT, false, 0.0, 6000);
+    double ph = 0.4;
+    std::vector<bool> settled(sym.size(), false);
+    for (long long r = 0; r < 20 * 6000; ++r) {
+        const long long c = r % 12000, push = r / 12000;
+        const double hz = 0.3 + (c < 1000 ? (13.0 + push % 8) * (double)c / 1000 : 0.0);
+        ph += 2 * M_PI * hz * REC_DT;
+        NavSymbolTrack::Rec rec;
+        rec.seq = r * REC_SAMP;
+        rec.utc = 1000.0 + r * REC_DT;
+        rec.head_frac = r % 20 == 0 ? 0.0 : 1.0;
+        rec.data = std::polar(1.0, ph) * (double)sym[(size_t)(r / 20)] + cd(g(rng), g(rng));
+        settled[(size_t)(r / 20)] = c >= 8000;
+        t.push(rec);
+        BOOST_REQUIRE_LE(std::abs(t.carrier_hz), 12.5 + 1e-6);
+    }
+    BOOST_CHECK_EQUAL(t.n_restart, 0);
+    const long long k0 = std::llround((t.t0 - 1000.0) / (20 * REC_DT));
+    int inverted = 0, n = 0;
+    const long long first = t.n_sym - (long long)t.sym.size();
+    for (size_t i = 1; i < t.sym.size(); ++i) {
+        const size_t k = (size_t)(k0 + first + (long long)i);
+        if (!settled[k] || !settled[k - 1])
+            continue;
+        ++n;
+        inverted += t.sym[i] * sym[k] != t.sym[i - 1] * sym[k - 1];
+    }
+    BOOST_CHECK_GT(n, 1900);
+    BOOST_CHECK_EQUAL(inverted, 0);
+}
+
 // A loss of signal ends a pilot-less stream (end_if_lost, as GnssNavSymbols calls it after each
 // record): the decisions after the loss belong to a new stream, decided without error once the
 // satellite is back, instead of carrying on with a reference the loss may have turned.

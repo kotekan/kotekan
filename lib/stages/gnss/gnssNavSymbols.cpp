@@ -189,6 +189,10 @@ void NavSymbolTrack::end_period(const Sym& s, double len) {
     const double dt = _loop.n > 0 ? _period_records * _rec_dt : 0.0;
     const double th = _loop.n > 0 ? _loop.predict(dt) : std::arg(s.data);
     _loop.wipe(s.data, 0.0, dt);
+    // Carriers half a cycle a period apart look alike to the loop, but at an odd multiple of that
+    // every other decision is inverted: the loop keeps to the one nearest the tracker's.
+    if (dt > 0.0)
+        _loop.om -= M_PI / dt * std::round(_loop.om * dt / M_PI);
     carrier_hz = _loop.om / (2.0 * M_PI);
     Sym p = s;
     p.data *= std::polar(1.0, -th);
