@@ -258,23 +258,43 @@ class TestNative(unittest.TestCase):
             for k, v in tot.items():
                 self.assertGreater(v, 0, "the streams never showed: " + k)
 
-    def test_two_senders_are_refused(self):
+    def test_senders(self):
         rng = random.Random(1)
         f = frame(7, [Sat(3, rng, "pilot")], 1, 0)
-        cc = fa.NativeFleetAdr(min_inst=1, hps=Fraction(1920000))
+        log = []
+        cc = fa.NativeFleetAdr(min_inst=1, hps=Fraction(1920000), log=log.append)
         with self.assertRaises(ValueError):
             cc._fold([{"a": f, "b": f}], {3}, 0.0)
         cc._fold([{"a": f}], {3}, 0.0)
-        with self.assertRaises(ValueError):
-            cc._fold([{"b": f}], {3}, 0.0)
+        one = cc.probe(3)
+        cc._fold([{"a": f}], {3}, 0.0)
+        self.assertNotEqual(cc.probe(3), one)
+        self.assertEqual(log, [])
+        cc._fold([{"b": f}], {3}, 0.0)
+        self.assertEqual(cc.probe(3), one, "the new sender starts from nothing")
+        self.assertEqual(len(log), 1)
 
-    def test_a_short_frame_is_refused(self):
+    def test_an_error_does_not_fold_a_window_twice(self):
         f = frame(7, [Sat(3, random.Random(1), "pilot")], 1, 0)
-        f._buf = f._buf[:-4]
-        with self.assertRaises(ValueError):
-            fa.NativeFleetAdr(min_inst=1, hps=Fraction(1920000))._fold(
-                [{"a": f}], {3}, 0.0
-            )
+        f._buf = f._buf[: telem._HDR_BYTES]
+        for cls in (fa.FleetAdr, fa.NativeFleetAdr):
+            fl = cls(min_inst=1, hps=Fraction(1920000))
+            cl = Client()
+            cl.f = {7: {"a": f}}
+            with self.assertRaises(Exception):
+                fl.fold_windows(cl, "c", {3}, 0.0)
+            self.assertEqual(fl.fold_windows(cl, "c", {3}, 0.0), 0)
+
+    def test_a_malformed_frame_is_refused(self):
+        for what in ("short", "fft_len"):
+            f = frame(7, [Sat(3, random.Random(1), "pilot")], 1, 0)
+            if what == "short":
+                f._buf = f._buf[:-4]
+            else:
+                f.fft_len = 0
+            fl = fa.NativeFleetAdr(min_inst=1, hps=Fraction(1920000))
+            with self.assertRaises(ValueError):
+                fl._fold([{"a": f}], {3}, 0.0)
 
     def test_the_shadow_counts_a_difference(self):
         log = []

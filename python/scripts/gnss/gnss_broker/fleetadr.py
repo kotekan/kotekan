@@ -770,9 +770,12 @@ class FleetAdr(object):
             self.last_win = None
             self._clear_sats()
         wins = [w for w in ws if self.last_win is None or w > self.last_win]
-        self._fold([client.frame_set(chain, w) for w in wins], want, now)
-        if wins:
+        todo = [client.frame_set(chain, w) for w in wins]
+        if (
+            wins
+        ):  # before the fold: an error in it loses these windows, never folds one twice
             self.last_win = wins[-1]
+        self._fold(todo, want, now)
         self._log_breaks(chain)
         return len(wins)
 
@@ -980,12 +983,13 @@ _Sat = _struct(
     i brk_flip pad
     """,
 )
+assert GRID_KEEP <= _Sat.grid_hop.size // ctypes.sizeof(ctypes.c_int64)
 
 
 class NativeFleetAdr(FleetAdr):
     """FleetAdr for one instance (min_inst 1) with the fold in C++ (native/fadr_solo.cpp): the same
     windows, bits, rows and log lines. self.sats holds what publish() and the log read of each
-    satellite. A window with more than one sender, or another sender than before, is refused.
+    satellite. Windows from more than one sender are refused; a new sender starts every arc again.
     """
 
     _lib = None
@@ -1062,9 +1066,17 @@ class NativeFleetAdr(FleetAdr):
     def _fold(self, todo, want, now):
         todo = [w for w in todo if w]
         names = {i for w in todo for i in w}
-        if len(names | {self._sender or min(names, default=None)}) > 1:
+        if len(names) > 1:
             raise ValueError("the one-instance fold got senders %s" % sorted(names))
-        self._sender = self._sender or min(names, default=None)
+        sender = min(names, default=self._sender)
+        if self._sender not in (None, sender):
+            if self.log is not None:
+                self.log(
+                    "FADR: sender %s after %s, every arc starts again"
+                    % (sender, self._sender)
+                )
+            self._clear_sats()
+        self._sender = sender
         frames = [f for w in todo for f in w.values()]
         n = len(frames)
         bufs = (ctypes.c_char_p * max(1, n))(*(f._buf for f in frames))
@@ -1082,7 +1094,7 @@ class NativeFleetAdr(FleetAdr):
         )
         self._clear = 0
         if n < 0:
-            raise ValueError("a telemetry frame is shorter than its header says")
+            raise ValueError("a telemetry frame does not fit its header")
         out = (_Sat * max(1, n))()
         self._lib.solo_state(self._h, out)
         self.sats = {o.prn: self._sat(o) for o in out[:n]}

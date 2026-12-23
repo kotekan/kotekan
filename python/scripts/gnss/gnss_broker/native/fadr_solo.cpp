@@ -216,7 +216,7 @@ public:
     explicit Solo(const SoloConf& c) : _c(c), _full(c.full_cycle || c.wipe_signs) {}
 
     /// Folds the frames, one per window, in order. Returns the satellites held, or -1 for a frame
-    /// shorter than its header says.
+    /// that does not fit its header.
     int fold(double now, int clear, const char* const* bufs, const SoloFrame* fr, int n_fr,
              const int32_t* want, int n_want) {
         if (clear)
@@ -269,7 +269,8 @@ public:
 private:
     bool frame(double now, const char* buf, const SoloFrame& f, const std::set<int>& want) {
         const int64_t row = (int64_t)f.row_total * 4;
-        if (_c.hdr_bytes + (int64_t)f.n_rec * f.n_prn * row > f.len)
+        if (f.fft_len <= 0 || f.grid_hops <= 0
+            || _c.hdr_bytes + (int64_t)f.n_rec * f.n_prn * row > f.len)
             return false;
         // the wanted rows, in the order of TelemFrame._index()
         std::vector<std::pair<int, int>> rows;
