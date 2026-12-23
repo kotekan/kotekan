@@ -46,6 +46,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <sys/file.h>
 #include <sys/statvfs.h>
 #include <system_error>
 #include <unistd.h>
@@ -267,11 +268,23 @@ public:
     }
     virtual ~RecFile() {
         close();
+        if (_lock >= 0)
+            ::close(_lock);
     }
     RecFile(const RecFile&) = delete;
     RecFile& operator=(const RecFile&) = delete;
 
-    /// Gives every file left open by a process that died its final name; returns how many.
+    /// Keeps base_dir for this object until it or its process ends. False if another one has it.
+    /// A directory that cannot be used now belongs to nobody, and is no reason to stop.
+    bool lock() {
+        std::error_code ec;
+        std::filesystem::create_directories(_s.base_dir, ec);
+        _lock = ::open((_s.base_dir + "/.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        return _lock < 0 || ::flock(_lock, LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK;
+    }
+
+    /// Gives every file left open by a process that died its final name; returns how many. Only
+    /// after lock(): the open file of a process that lives looks the same.
     int recover() {
         namespace fs = std::filesystem;
         std::vector<fs::path> left;
@@ -500,7 +513,7 @@ private:
     }
 
     Setup _s;
-    int _fd = -1;
+    int _fd = -1, _lock = -1;
     std::string _path, _problem;
     double _part = 0;    ///< the open file's multiple of file_s
     double _look_at = 0; ///< when to look at the disk again

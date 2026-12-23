@@ -134,7 +134,8 @@ struct SumCounters {
  * group's end, when the half was silent for close_after_s, at a new epoch and at stop(). A row
  * holds only records that are treated alike, so all its sums cover the same records.
  *
- * Only the constructor throws, for a config or a positions file that is wrong.
+ * Only the constructor throws, for a config or a positions file that is wrong, and if another
+ * process writes below base_dir.
  */
 class RecSum {
 public:

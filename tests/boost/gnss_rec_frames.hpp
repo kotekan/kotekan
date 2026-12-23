@@ -35,7 +35,7 @@ struct ChainDef {
 inline std::vector<ChainDef> node_chains() {
     return {{"gps_l5", 32, 7},   {"gal_e5a", 32, 7},  {"bds_b2a", 32, 7},        {"gal_e5b", 32, 7},
             {"bds_b2b", 32, 7},  {"sbas_l5", 6, 7},   {"bds_b3i", 32, 7},        {"gal_e6", 32, 4},
-            {"gps_l2c", 28, 1},  {"gps_l2pw", 28, 7}, {"glo_l3oc", 14, 7},       {"gw_1202", 24, 6},
+            {"gps_l2c", 28, 1},  {"gps_l2pw", 28, 7}, {"glo_l3oc", 14, 7},       {"gw_1202", 32, 6},
             {"glo_l2oc", 14, 2}, {"glo_l2of", 25, 3}, {"glo_l1of", 19, 3, true}, {"bds_b1i", 31, 2},
             {"gps_l1ca", 32, 1}, {"gal_e1c", 32, 2},  {"sbas_l1", 6, 1},         {"qzss_l5", 7, 7},
             {"qzss_l2c", 6, 1},  {"glo_l2p", 25, 6},  {"bds_b1c", 31, 2},        {"gps_l1c", 10, 2},

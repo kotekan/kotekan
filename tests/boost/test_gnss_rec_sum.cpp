@@ -1103,6 +1103,28 @@ BOOST_AUTO_TEST_CASE(the_files) {
     BOOST_CHECK_EQUAL(g.rows.size(), 24);
 }
 
+// The files below a base_dir belong to one process at a time: the open file of one that lives looks
+// like one that was left behind.
+BOOST_AUTO_TEST_CASE(a_second_process) {
+    Lab lab;
+    lab.feed(0, 96 + 4);
+    const std::string out = lab.dir.path + "/sums";
+    const std::vector<std::string> open = files(out, ".part");
+    BOOST_REQUIRE_EQUAL(open.size(), 1);
+    const auto second = [&] {
+        return RecSum(SumConfig::read(lab.config), "testcode", [](bool, const std::string&) {});
+    };
+    BOOST_CHECK_EXCEPTION(second(), std::invalid_argument, [](const std::invalid_argument& e) {
+        return std::string(e.what()).find("another process") == 0;
+    });
+    BOOST_CHECK(files(out, ".part") == open);
+    lab.feed(96 + 4, 2 * 96);
+    BOOST_CHECK_EQUAL(lab.finish().rows.size(), 8);
+    // When the first one is gone, the next may start.
+    lab.sum.reset();
+    BOOST_CHECK_NO_THROW(second());
+}
+
 BOOST_AUTO_TEST_CASE(a_disk_that_is_full) {
     Lab lab;
     lab.config["min_free_gb"] = 1000;
@@ -1224,6 +1246,11 @@ BOOST_AUTO_TEST_CASE(damaged_frames) {
         [](auto& f, StreamHeader& h) {
             ((gnss_rec::StreamChain*)(f.data() + h.off_chain))[1].n_chan = 65;
         },
+        // Two chains of one name.
+        [](auto& f, StreamHeader& h) {
+            auto* c = (gnss_rec::StreamChain*)(f.data() + h.off_chain);
+            std::memcpy(c[1].name, c[0].name, sizeof(c[0].name));
+        },
         [](auto& f, StreamHeader&) { f.resize(100); },
         [](auto& f, StreamHeader&) { f.resize(f.size() - 1); },
         // What was not sent of a frame is zero.
@@ -1268,6 +1295,44 @@ BOOST_AUTO_TEST_CASE(a_channel_without_data) {
     for (const GotRow& r : g.rows)
         for (size_t e = 0; e < 128; ++e)
             BOOST_CHECK(r.power[e] > 0 && r.power[128 + e] == 0);
+}
+
+// A slot whose replica was empty in the first record of the frame has the scale 0, and zeros in all
+// its records, also where the replica has energy later. That is no frame whose end is missing.
+BOOST_AUTO_TEST_CASE(a_slot_without_a_scale) {
+    Lab lab, good;
+    good.feed(0, 96);
+    for (int64_t rec = 0; rec < 96; rec += 4) {
+        auto f = lab.sender.frame(lab.next_frame++, rec);
+        const auto* h = (const gnss_rec::StreamHeader*)f.data();
+        const uint8_t* p = f.data();
+        const uint16_t chain = gnss_rec::rows(p)[h->n_row - 1].chain;
+        const uint16_t slot = gnss_rec::rows(p)[h->n_row - 1].slot;
+        for (uint32_t i = 0; i < h->n_row; ++i) {
+            const gnss_rec::StreamRow& r = gnss_rec::rows(p)[i];
+            if (r.chain != chain || r.slot != slot)
+                continue;
+            for (uint32_t k = r.first_cell; k < r.first_cell + r.n_cell; ++k) {
+                auto& c = ((gnss_rec::StreamCell*)(f.data() + h->off_cell))[k];
+                c.scale = 0;
+                if (r.rec == 0)
+                    c.energy = 0;
+                std::memset(f.data() + h->off_value + k * 512, 0, 512);
+            }
+        }
+        lab.give(f);
+    }
+    const Got g = lab.finish(), all = good.finish();
+    BOOST_CHECK_EQUAL(lab.sum->counters().refused, 0);
+    BOOST_CHECK_EQUAL(lab.sum->counters().used, 24);
+    const auto last = [](const GotRow& r) { return r.src.chain == "cs_1176" && r.prn == 9; };
+    const GotRow r = only(g, last);
+    BOOST_CHECK(std::all_of(r.power.begin(), r.power.end(), [](float p) { return p == 0; }));
+    BOOST_CHECK(r.n == std::vector<int64_t>(r.src.n_chan, 72));
+    BOOST_REQUIRE_EQUAL(g.rows.size(), all.rows.size());
+    for (size_t i = 0; i < g.rows.size(); ++i)
+        if (!last(g.rows[i]))
+            check_same(g.rows[i], all.rows[i]);
 }
 
 // Nothing a frame can hold makes the sums leave their arrays, throw or stop (run it with

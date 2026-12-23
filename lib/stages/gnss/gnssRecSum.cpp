@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 using nlohmann::json;
@@ -38,14 +39,19 @@ void put_text(char (&to)[N], const std::string& s) {
 /// Whether the end of a frame that check_frame() accepts is missing: bufferRecv fills what was
 /// not sent with zeros. Then the last cell is all zero, and so is a cell of a channel and record
 /// that has values for another satellite. A channel that is dead is zero for every satellite.
+/// Cells without a scale are honest zeros and say nothing: the replica of that slot was empty in
+/// its first record of the frame.
 bool cut_short(const uint8_t* f) {
     const auto& h = *(const StreamHeader*)f;
+    const auto has_replica = [&](uint32_t k) {
+        return cells(f)[k].energy > 0.0 && cells(f)[k].scale > 0.0;
+    };
     const auto empty = [&](uint32_t k) {
         const int16_t* v = values(f, k);
         return std::all_of(v, v + 2 * h.n_input, [](int16_t x) { return x == 0; });
     };
     uint32_t last = h.n_cell;
-    while (last > 0 && !(cells(f)[last - 1].energy > 0.0))
+    while (last > 0 && !has_replica(last - 1))
         --last;
     if (last == 0 || !empty(last - 1))
         return false;
@@ -54,7 +60,7 @@ bool cut_short(const uint8_t* f) {
         const StreamRow& r = rows(f)[i];
         const int32_t* freq = freq_ids(f) + chains(f)[r.chain].first_freq;
         for (uint32_t k = r.first_cell; k < r.first_cell + r.n_cell; ++k) {
-            if (!(cells(f)[k].energy > 0.0))
+            if (!has_replica(k))
                 continue;
             const auto it =
                 has_values.emplace(std::pair(freq[cells(f)[k].chan], r.rec), !empty(k)).first;
@@ -360,6 +366,8 @@ RecSum::RecSum(const SumConfig& config, const std::string& code, SumLog log,
     s.code = code;
     s.text = json{{"config", config.to_json()}, {"positions", positions}}.dump();
     _file = file ? file(std::move(s)) : std::make_unique<RecFile>(std::move(s));
+    if (!_file->lock())
+        throw std::invalid_argument("another process writes its files below " + config.base_dir);
     const int left = _file->recover();
     if (left > 0)
         _log(true, std::to_string(left) + " files were left open by a process that died");
@@ -395,6 +403,10 @@ const char* RecSum::foreign(const uint8_t* f) const {
     if (node.empty()
         || !std::all_of(node.begin(), node.end(), [](char c) { return c > ' ' && c <= '~'; }))
         return "no node name";
+    std::set<std::string> names;
+    for (uint32_t i = 0; i < h.n_chain; ++i)
+        if (!names.insert(text_of(chains(f)[i].name, STREAM_NAME)).second)
+            return "two chains of one name";
     for (uint32_t i = 0; i < h.n_row; ++i)
         if (rows(f)[i].window_start != h.seq0 + rows(f)[i].rec * RECORD_SAMPLES)
             return "a record that is not at its place";
