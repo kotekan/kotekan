@@ -267,10 +267,11 @@ BOOST_AUTO_TEST_CASE(every_slot_live_fits) {
     BOOST_REQUIRE_EQUAL(
         packer.pack(f.ctl.data(), f.tiles.data(), 0, ALL_ON, h, out.data(), out.size()), "");
     BOOST_CHECK(check_frame(out.data(), out.size()) == nullptr);
-    BOOST_CHECK_EQUAL(h.n_cell, 2679 * N_REC);
-    BOOST_CHECK_EQUAL(h.n_row, 592 * N_REC);
+    BOOST_CHECK_EQUAL(h.n_cell, 2727 * N_REC);
+    BOOST_CHECK_EQUAL(h.n_row, 600 * N_REC);
     BOOST_CHECK_EQUAL(h.n_row_cut, 0);
     BOOST_CHECK_EQUAL(h.bytes, packer.max_frame_bytes());
+    BOOST_CHECK_LT(h.bytes, 6815744); // rec_stream_buf's frames in the nodes' config
     BOOST_TEST_MESSAGE("every slot: " << h.bytes << " bytes");
 }
 
