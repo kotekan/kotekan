@@ -375,4 +375,10 @@ SeedPropagation propagate_seed(const ChannelizedReplicaBank& bank, const SeedSta
     return out;
 }
 
+bool seed_plausible(const SeedPropagation& pr, double ctrim_hz, double carrier_hz) {
+    // Written so that a NaN fails.
+    return std::fabs(pr.doppler_hz + ctrim_hz) <= SEED_MAX_DOPPLER_FRAC * carrier_hz
+           && std::fabs(pr.phase_now) <= 1e15 && std::isfinite(pr.cp);
+}
+
 } // namespace gnss

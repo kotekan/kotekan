@@ -252,7 +252,7 @@ public:
     /// @p seeds and @p trim_now are the frame's snapshots. @p slot2spec, if not null, takes
     /// each slot's index in the result, -1 for a slot left out. Under psi_synth a slot whose
     /// tables are not on the device is left out and counted in @p n_psi_dark; @p stream is
-    /// GnssCudaDespread::psi_ready's.
+    /// GnssCudaDespread::psi_ready's. A slot whose seed fails gnss::seed_plausible is left out.
     std::vector<GnssCudaDespread::Spec> record_specs(long long hop0, const std::vector<Seed>& seeds,
                                                      const std::vector<double>& trim_now,
                                                      int jobs_before, gnss_gpu::PrnCtl* pctl,
@@ -314,6 +314,9 @@ public:
         }
     };
     FoldHist fold;
+    /// [n_prn] 1 while a slot's live seed fails gnss::seed_plausible, so each refusal is logged
+    /// once; GPU thread only.
+    std::vector<uint8_t> _seed_refused;
 
 
     std::unique_ptr<gnss::ChannelizedReplicaBank> replica;

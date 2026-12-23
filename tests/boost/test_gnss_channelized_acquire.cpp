@@ -4,13 +4,14 @@
 #include "gnssChannelizedAcquire.hpp"  // for channelized_accumulate, channelized_peak
 #include "gnssChannelizedDespread.hpp" // for channelized_despread (cp refine, as the stage does)
 #include "gnssChannelizedReplica.hpp"  // for ChannelizedReplicaBank (real production replica)
-#include "gnssSeedTransport.hpp"       // for detection_phase
+#include "gnssSeedTransport.hpp"       // for detection_phase, propagate_seed, seed_plausible
 #include "gnssSignal.hpp"              // for signal_by_name, SignalDescriptor
 #include "gpsCACode.hpp"               // for generate_ca_code
 
 #include <boost/test/included/unit_test.hpp>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -1054,4 +1055,35 @@ BOOST_AUTO_TEST_CASE(code_drift_shift_keeps_the_peak_in_one_row) {
     const auto rs = gnss::channelized_peak(shifted, dims, grid, FS, CHIP_RATE, CODE_LEN);
     BOOST_CHECK_LE(std::abs(rs.peak_tau_samples - tau0), (long)SP);
     BOOST_CHECK_GT(rs.snr, 4.0 * rp.snr);
+}
+
+// A seed is judged on what it propagates to. The first case stopped eight nodes on 2026-12-23: a
+// rate of 845 Hz/s, harmless at its own epoch, over the 2.4 days since hop 0.
+BOOST_AUTO_TEST_CASE(seed_plausible_refuses_what_no_satellite_has) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("GPS_L5_Q");
+    BOOST_REQUIRE(sig != nullptr);
+    constexpr double FS = 20.0e6;
+    constexpr int N = 10;
+    gnss::ChannelizedReplicaBank bank(*sig, FS, 5.0e6, N, 4, dsp::Window::Hamming, {1});
+    const double inf = std::numeric_limits<double>::infinity();
+    const auto ok = [&](double dop, double rate, double age_s, double cp_rate = 0.0,
+                        double ctrim = 0.0) {
+        gnss::SeedState sd;
+        sd.phase_ref_chips = 10.0;
+        sd.doppler_hz = dop;
+        sd.dop_rate = rate;
+        sd.cp_rate = cp_rate;
+        const long long hop0 = std::llround(age_s * FS / (2.0 * N));
+        return gnss::seed_plausible(gnss::propagate_seed(bank, sd, hop0, FS, sig->carrier_hz, 0.0),
+                                    ctrim, sig->carrier_hz);
+    };
+    BOOST_CHECK(!ok(-157.0, 845.25, 204914.0));
+    BOOST_CHECK(ok(-157.0, 845.25, 1.0));
+    BOOST_CHECK(ok(35e3, -300.0, 30.0)); // a low orbit
+    BOOST_CHECK(!ok(70e3, 0.0, 0.0));
+    BOOST_CHECK(!ok(0.0, 0.0, 0.0, 0.0, -70e3));
+    BOOST_CHECK(!ok(std::nan(""), 0.0, 0.0));
+    BOOST_CHECK(!ok(inf, 0.0, 0.0));
+    BOOST_CHECK(!ok(0.0, 0.0, 0.0, 0.0, std::nan("")));
+    BOOST_CHECK(!ok(0.0, 0.0, 1.0, 1e300)); // a code phase past any uptime's
 }
