@@ -29,11 +29,16 @@ Summary:
 
 ## 0. Conventions that matter here
 
-- **The gold map is built from the pol-0 series.** The fleet carrier as deployed follows the continuous
-  inter-pol convention of `gnssPolCombine.hpp`, which depends on the path a satellite took and is not a beam
-  property. The absolute phase of the X sub-beam is the fleet carrier plus `Da = dop - fadr_abs[0] +
-  frac(46 hop / 125)` (mod one cycle; `gwabs_1220/mk_abs.py`). Every comparison below uses it. With the
-  fleet carrier as deployed the LEO-only map shows only 0.37 of the gold structure.
+- **The gold map is built from the pol-0 series.** The absolute phase of the X sub-beam is the fleet carrier
+  plus `Da = dop - fadr_abs[0] + frac(46 hop / 125)` (mod one cycle; `gwabs_1220/mk_abs.py`): it comes from
+  the fraction of a cycle recorded with each row and is not accumulated. Every comparison below uses it. With
+  the fleet carrier as deployed the LEO-only map shows only 0.37 of the gold structure. The accumulated fleet
+  carrier differs from the pol-0 series in two ways (measured 2026-12-21). The larger on a LEO pass: it steps,
+  about once in 30 s per satellite by more than 10 mm, because updates of the Doppler model reach the
+  instances 40-100 ms apart while the fleet value pairs the median increment with the median accumulated
+  phase. The smaller: it follows the continuous inter-pol convention of `gnssPolCombine.hpp`, which depends
+  on the path a satellite took. For MEO tracks neither matters at track crossings (10.1 mm against 10.5 mm,
+  samples with X share of at least 0.30), and the MEO maps are made from the fleet carrier as deployed.
 - **A lane vector has no array-mean phase.** It is `(R - N) w`, normalised, with `w^H v` real and positive. So
   a lane-built map cannot be set against the gold map directly; what the two share is any difference between
   parts of the array, of which Y against X is the cleanest.
