@@ -255,6 +255,8 @@ class TestNative(unittest.TestCase):
                 for k, v in self.stream(mode, seed).items():
                     tot[k] = tot.get(k, 0) + v
             print(mode, tot)
+            # past the LVL_EMA_REC records at which the average of a level is full
+            self.stream(mode, 1000, n_pass=300)
             for k, v in tot.items():
                 self.assertGreater(v, 0, "the streams never showed: " + k)
 
