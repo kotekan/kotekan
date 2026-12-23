@@ -432,6 +432,7 @@ def _sbas_record(prn, af, orb, toe_gpst):
 # Integrated states kept for the next call: every chain asks for the same satellites every pass, at
 # epochs seconds apart and up to a day (geometry callers) past the record's own.
 _GRIDS_MAX = 256
+_GRID_STEPS = 1500  # kept per record: past them (a day at 60 s) a call integrates on alone
 _grids = {}
 _grids_lock = threading.Lock()
 
@@ -473,7 +474,8 @@ def _integrate(name, e, s0, dt, step, deriv, arg_of):
                 while len(_grids) >= _GRIDS_MAX:
                     del _grids[next(iter(_grids))]  # the oldest
                 g = _grids[key] = _Grid(tuple(s0))
-    k = int(abs(dt) / step)
+    n_step = int(abs(dt) / step)
+    k = min(n_step, _GRID_STEPS)
     if len(g.args) <= k:
         with g.lock:
             while len(g.args) <= k:
@@ -481,7 +483,11 @@ def _integrate(name, e, s0, dt, step, deriv, arg_of):
                 if len(g.states) <= n:
                     g.states.append(_rk4(deriv, g.states[n - 1], h, g.args[n - 1]))
                 g.args.append(arg_of((n + 0.5) * h))
-    return _rk4(deriv, g.states[k], dt - k * h, g.args[k])
+    s, arg = g.states[k], g.args[k]
+    while k < n_step:
+        s, k = _rk4(deriv, s, h, arg), k + 1
+        arg = arg_of((k + 0.5) * h)
+    return _rk4(deriv, s, dt - k * h, arg)
 
 
 def _twobody_deriv(s, _=None):

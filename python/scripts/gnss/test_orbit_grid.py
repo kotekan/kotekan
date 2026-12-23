@@ -175,6 +175,19 @@ class OrbitGrid(unittest.TestCase):
             _state(dict(_glo(), pos=(25508000.0 + k, 0.0, 0.0)), T0 + 61.0)
         self.assertEqual(len(ge._grids), ge._GRIDS_MAX)
 
+    def test_a_time_far_off_keeps_no_more_states(self):
+        old = ge._GRID_STEPS
+        for e in (_sbas(), _glo()):
+            want = [_state(e, T0 + dt) for dt in (1230.0, -4000.5)]
+            ge._grids.clear()
+            ge._GRID_STEPS = 10
+            try:
+                got = [_state(e, T0 + dt) for dt in (1230.0, -4000.5)]
+            finally:
+                ge._GRID_STEPS = old
+            self.assertEqual(got, want)
+            self.assertTrue(all(len(g.states) == 11 for g in ge._grids.values()))
+
 
 if __name__ == "__main__":
     unittest.main()
