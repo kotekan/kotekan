@@ -217,6 +217,7 @@ private:
     std::vector<int32_t> _mixed; ///< a block of mixed input
     int64_t _base = 0, _end = 0, _valid_from = 0;
     bool _have = false;
+    bool _wide = false; ///< the CPU has the vector form of the chip sums
     std::map<int, Sat> _sats;
 };
 
