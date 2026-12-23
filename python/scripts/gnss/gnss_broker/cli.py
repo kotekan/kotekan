@@ -1894,6 +1894,17 @@ def build_parser(description):
         "give the ambiguity per arc (fadr_abs_mod, 1 here, 0.5 otherwise). Default 0.",
     )
     ap.add_argument(
+        "--fadr-native",
+        type=int,
+        default=0,
+        choices=(0, 1, 2),
+        help="fleet ADR of a one-receiver instrument (--dll-min-instances 1): 2 folds in C++ "
+        "(gnss_broker/native/fadr_solo.cpp, the bits of the Python fold), 0 in Python, 1 in Python "
+        "with the C++ fold run on the same frames and every difference counted (FADR NATIVE lines, "
+        "one a minute per chain). The library is built with python3 -m gnss_broker.native; without "
+        "one for this source the fold is the Python one and the log says so. Default 0.",
+    )
+    ap.add_argument(
         "--fadr-wipe-signs",
         type=int,
         default=0,
