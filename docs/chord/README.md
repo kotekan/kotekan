@@ -39,6 +39,9 @@ what each Claude session is doing next) lives in the sessions' memory, not here.
 - [../CHORD_BEAM_MAPS.md](../CHORD_BEAM_MAPS.md), [../CHORD_BEAMCUBE_RUNBOOK.md](../CHORD_BEAMCUBE_RUNBOOK.md):
   building and reading the maps.
 - [../CHORD_VIS_CAPTURE.md](../CHORD_VIS_CAPTURE.md): the visibility capture.
+- [BEAM_CROSSCHECKS.md](BEAM_CROSSCHECKS.md): the beam phase maps checked against each other (the
+  standalone against IGS DRAO, CHORD from GuoWang alone against the standalone-referenced map, tracker
+  pol weights against lane vectors and their change with frequency), December 2026.
 
 ## Projection and subtraction
 
