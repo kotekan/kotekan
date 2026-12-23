@@ -12,11 +12,14 @@
 #include <cerrno>
 #include <cstring>
 #include <functional>
+#include <linux/sockios.h> // for SIOCOUTQ
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility> // for std::pair
 
 using kotekan::bufferContainer;
 using kotekan::Config;
@@ -36,6 +39,12 @@ GnssTelemGather::GnssTelemGather(Config& config, const std::string& unique_name,
     if (_stale_after_s <= 0.0) {
         FATAL_ERROR("GnssTelemGather[{:s}]: stale_after_s {:g} must be > 0", unique_name,
                     _stale_after_s);
+        return;
+    }
+    _send_deadline_ms = config.get_default<int>(unique_name, "send_deadline_ms", 200);
+    if (_send_deadline_ms <= 0) {
+        FATAL_ERROR("GnssTelemGather[{:s}]: send_deadline_ms {:d} must be > 0", unique_name,
+                    _send_deadline_ms);
         return;
     }
 
@@ -85,9 +94,25 @@ void GnssTelemGather::accept_loop() {
     }
 }
 
-bool GnssTelemGather::send_all(int fd, const uint8_t* p, size_t n) {
+/// The kernel's view of a connection, for the log line of a dropped client. Segments in flight mean
+/// that the peer's kernel has not acknowledged data (a TCP stall); none, with bytes queued, that
+/// the peer's window is closed (the client stopped reading). The timer backs off in both cases.
+static std::string tcp_state(int fd) {
+    struct tcp_info ti;
+    std::memset(&ti, 0, sizeof(ti));
+    socklen_t len = sizeof(ti);
+    int queued = -1;
+    if (::getsockopt(fd, IPPROTO_TCP, TCP_INFO, &ti, &len) != 0 || ::ioctl(fd, SIOCOUTQ, &queued))
+        return "unknown";
+    return fmt::format(
+        "state {:d}, {:d} B queued, {:d} segment(s) in flight, {:d} lost, {:d} window "
+        "probe(s), backoff {:d}, rto {:d} us, last ack {:d} ms ago",
+        (int)ti.tcpi_state, queued, ti.tcpi_unacked, ti.tcpi_lost, (int)ti.tcpi_probes,
+        (int)ti.tcpi_backoff, ti.tcpi_rto, ti.tcpi_last_ack_recv);
+}
+
+bool GnssTelemGather::send_all(int fd, const uint8_t* p, size_t n, double deadline) {
     size_t sent = 0;
-    const double deadline = current_time() + 1e-3 * send_deadline_ms;
     while (sent < n) {
         const ssize_t w = ::send(fd, p + sent, n - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
         if (w > 0) {
@@ -109,29 +134,37 @@ bool GnssTelemGather::send_all(int fd, const uint8_t* p, size_t n) {
 }
 
 void GnssTelemGather::broadcast(const uint8_t* frame, size_t n) {
-    std::vector<int> dead;
+    std::vector<std::pair<int, std::string>> dead;
     {
         std::lock_guard<std::mutex> lk(_client_mtx);
         if (_clients.empty())
             return;
         const uint32_t len = (uint32_t)n;
+        double t0 = current_time();
         for (int fd : _clients) {
-            if (!send_all(fd, (const uint8_t*)&len, sizeof(len)) || !send_all(fd, frame, n))
-                dead.push_back(fd);
+            const double deadline = t0 + 1e-3 * _send_deadline_ms;
+            if (!send_all(fd, (const uint8_t*)&len, sizeof(len), deadline)
+                || !send_all(fd, frame, n, deadline))
+                dead.push_back({fd, tcp_state(fd)});
+            const double t1 = current_time();
+            const double ms = 1e3 * (t1 - t0);
+            _max_send_ms = std::max(_max_send_ms, ms);
+            _slow_sends += ms > 0.5 * _send_deadline_ms;
+            t0 = t1;
         }
         if (!dead.empty()) {
-            for (int fd : dead) {
+            for (const auto& [fd, state] : dead) {
                 _clients.erase(std::remove(_clients.begin(), _clients.end(), fd), _clients.end());
                 ::close(fd);
                 _client_drops++;
             }
         }
     }
-    for (int fd : dead)
+    for (const auto& [fd, state] : dead)
         WARN("GnssTelemGather[{:s}]: dropped client fd {:d} -- it could not take a frame within "
-             "{:d} ms. A frame is delivered whole or not at all; a partial write would "
-             "desynchronise the stream silently.",
-             unique_name, fd, send_deadline_ms);
+             "{:d} ms, or it closed. A frame is delivered whole or not at all; a partial write "
+             "would desynchronise the stream silently. Connection: {:s}.",
+             unique_name, fd, _send_deadline_ms, state);
 }
 
 void GnssTelemGather::main_thread() {
@@ -369,7 +402,10 @@ void GnssTelemGather::stats_callback(kotekan::connectionInstance& conn) {
         reply["clients"] = _clients.size();
         reply["client_drops"] = _client_drops;
         reply["client_hangups"] = _client_hangups;
+        reply["max_send_ms"] = _max_send_ms;
+        reply["slow_sends"] = _slow_sends;
     }
+    reply["send_deadline_ms"] = _send_deadline_ms;
     reply["frame_bytes"] = (size_t)in_buf->frame_size;
     reply["serve"] = _serve_host + ":" + std::to_string(_serve_port);
     conn.send_json_reply(reply);
