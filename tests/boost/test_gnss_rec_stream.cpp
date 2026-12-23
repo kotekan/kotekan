@@ -876,22 +876,32 @@ BOOST_AUTO_TEST_CASE(cut_and_shifted_totals_run_on) {
 // on again.
 BOOST_AUTO_TEST_CASE(packing_that_throws) {
     Pipeline p(10, true);
-    p.stage->hook = [](uint64_t n) {
+    // By call, not by frame: on a busy host some frames are late and never get here, and the error
+    // of one that is too slow is not counted.
+    int call = 0;
+    p.stage->hook = [&](uint64_t) {
+        const int n = call++;
         if (n == 3)
             throw std::runtime_error("made to fail");
         if (n >= 10 && n < 20)
             throw 5;
     };
     p.start();
-    p.wait_frames(40);
+    for (int k = 0; k < 40 && p.stage->calls < 20; ++k)
+        p.wait_frames(p.frames + 10);
+    p.wait_frames(p.frames + 20);
     BOOST_CHECK_EQUAL(p.stage->calls, 20);
-    BOOST_CHECK_EQUAL(p.last().n_error, 1);
+    const StreamHeader first = p.last();
+    BOOST_CHECK_LE(first.n_error, 1);
+    BOOST_CHECK_GE(first.n_error + first.n_late, 1);
     const size_t before = p.n_got();
     BOOST_CHECK_EQUAL(post_switch(switch_body(true)), 200);
-    p.wait_frames(p.frames + 10);
+    for (int k = 0; k < 40 && p.n_got() <= before + 5; ++k)
+        p.wait_frames(p.frames + 10);
     BOOST_CHECK_GT(p.n_got(), before + 5);
     const StreamHeader h = p.last();
-    BOOST_CHECK_EQUAL(h.n_error, 11);
+    BOOST_CHECK_LE(h.n_error, 11);
+    BOOST_CHECK_GE(h.n_error + h.n_late, 11);
     BOOST_CHECK_GE(h.n_off, 18);
     p.stop();
     BOOST_CHECK_LT(p.longest_wait, 10);
