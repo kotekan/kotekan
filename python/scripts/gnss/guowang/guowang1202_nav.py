@@ -15,7 +15,7 @@ harmonic terms, good to ~1 cm from toe - 100 s to toe + 600 s, and a clock bias 
 drift. Ephemeris assembles one issue from the four pages and evaluates it.
 
     decode_subframes(symbols) -> [Subframe]          symbols: +-1 (or soft), 4 ms apart
-    Ephemeris.add(subframe); Ephemeris.ready(); Ephemeris.position(sow)
+    Ephemeris.add(subframe); .complete(toe); .words(toe); .position(words, sow)
 
 Self-test: python3 guowang1202_nav.py (encode, corrupt, decode, and evaluate an ephemeris).
 """
@@ -199,8 +199,10 @@ ORBIT_BITS = {
     pg: [(w[1], w[2]) for k, w in WORDS.items() if w[0] == pg and k not in CLOCK_WORDS]
     for pg in (1, 2, 3, 4)
 }
+# Page versions that put an issue this close to its previous issue's arc belong together, m.
+AGREE_M = 20.0
 # An issue whose page versions all put it farther than this from its previous issue's arc
-# (a manoeuvre) takes the most-seen ones, m.
+# (a manoeuvre) takes the newest ones, m.
 NEAREST_MAX_M = 1000.0
 
 
@@ -215,20 +217,18 @@ class Ephemeris:
     (the inclination shell; the satellite's TLE says which). Pages are keyed by the issue, the
     BDT 5-minute boundary their subframe follows (a page is rewritten 12 s after it).
 
-    A page's orbit words can change within an issue (12-12/13: some page of 38 % of issues
-    carried two or more versions, 0.1 m to thousands of km apart). Each page holds its
-    most-seen version, the first seen of a tie, with that version's newest payload (the clock
-    words change every cycle); `words` takes, where a page has several versions, the
-    combination that puts the issue nearest its previous issue's arc (that rule put none of
-    576 such issues > 10 m off the position both neighbouring issues agreed on; the most-seen
-    put 1.4 % > 100 m off, the last seen 12 %)."""
+    A page's orbit words can change within an issue, and pages of two versions together give an
+    orbit up to kilometres off. Versions are combined only where all four were on the air at one
+    time (the spans from first to last sighting overlap) or where they continue the previous
+    issue's arc to AGREE_M. An issue with no such combination is not complete yet. A page that
+    still carries the previous issue's orbit words is left out."""
 
     shell: int
-    pages: dict = field(default_factory=dict)  # issue toe -> {page: payload}
+    pages: dict = field(default_factory=dict)  # issue toe -> {page: newest payload}
     versions: dict = field(
         default_factory=dict
-    )  # toe -> {page: {orbit_key: [n, payload]}}
-    nearest: dict = field(default_factory=dict)  # toe -> {page: payload}, words' choice
+    )  # toe -> {page: {orbit_key: [first sow, last sow, payload]}}
+    picked: dict = field(default_factory=dict)  # toe -> {page: orbit_key} or None
 
     @staticmethod
     def issue_of(sow):
@@ -238,59 +238,86 @@ class Ephemeris:
         if sf.page not in ORBIT_BITS:
             return
         toe = self.issue_of(sf.sow)
-        v = self.versions.setdefault(toe, {}).setdefault(sf.page, {})
         k = orbit_key(sf.page, sf.payload)
-        if k not in v:
-            v[k] = [0, None]
-            # A new version can change this issue's choice and so every later one's.
-            for t in [t for t in self.nearest if t >= toe]:
-                del self.nearest[t]
-        v[k][0] += 1
-        v[k][1] = sf.payload
-        self.pages.setdefault(toe, {})[sf.page] = max(v.values(), key=lambda c: c[0])[1]
+        if k in self.versions.get(toe - 300, {}).get(sf.page, {}):
+            return
+        c = (
+            self.versions.setdefault(toe, {})
+            .setdefault(sf.page, {})
+            .setdefault(k, [sf.sow, sf.sow, sf.payload])
+        )
+        c[0] = min(c[0], sf.sow)
+        if sf.sow >= c[1]:
+            c[1:] = [sf.sow, sf.payload]
+        self.pages.setdefault(toe, {})[sf.page] = sf.payload
+        # This issue's choice can change, and so every later one's.
+        for t in [t for t in self.picked if t >= toe]:
+            del self.picked[t]
         # Issues a caller dropped from pages leave the other maps too.
         if len(self.versions) > len(self.pages):
-            for d in (self.versions, self.nearest):
+            for d in (self.versions, self.picked):
                 for t in [t for t in d if t not in self.pages]:
                     del d[t]
 
-    def _complete(self, toe):
-        return all(k in self.pages.get(toe, {}) for k in (1, 2, 3, 4))
+    def complete(self, toe):
+        """True if issue `toe` has four pages that belong together."""
+        return self._pick(toe) is not None
 
     def _pick(self, toe):
-        """Issue `toe`'s pages: where a page has several versions and the previous issue is
-        complete, the combination whose position at toe + 150 s lies nearest the previous
-        issue's on either shell (the four most-seen versions of each page)."""
+        """Issue `toe`'s page versions that belong together, {page: orbit_key}, or None (of the
+        four newest versions of each page)."""
+        # Each choice needs the previous issue's: from the oldest one not yet made.
+        t = toe
+        while t not in self.picked and t in self.versions:
+            t -= 300
+        for t in range(t + 300, toe + 1, 300):
+            self.picked[t] = self._choose(t)
+        return self.picked.get(toe)
+
+    def _choose(self, toe):
         v = self.versions.get(toe, {})
-        if (
-            len(v) < 4
-            or all(len(x) == 1 for x in v.values())
-            or not self._complete(toe - 300)
-        ):
-            return self.pages[toe]
-        if toe not in self.nearest:
+        if len(v) < 4:
+            return None
+        combos = [
+            dict(zip((1, 2, 3, 4), ks))
+            for ks in itertools.product(
+                *(sorted(v[pg], key=lambda k: -v[pg][k][1])[:4] for pg in (1, 2, 3, 4))
+            )
+        ]
+        together = [
+            p
+            for p in combos
+            if max(v[pg][k][0] for pg, k in p.items())
+            <= min(v[pg][k][1] for pg, k in p.items())
+        ]
+        if self.complete(toe - 300):
             t = toe + 150
             prev = self.words(toe - 300)
             ref = {sh: Ephemeris(shell=sh).position(prev, t) for sh in SHELL}
-            opts = [
-                sorted(v[pg].values(), key=lambda c: -c[0])[:4] for pg in (1, 2, 3, 4)
-            ]
-            best, best_m = self.pages[toe], NEAREST_MAX_M
-            for combo in itertools.product(*opts):
-                p = {pg: c[1] for pg, c in zip((1, 2, 3, 4), combo)}
-                w = self._words(p, toe)
-                m = min(
+
+            def miss(p):
+                w = self._words({pg: v[pg][k][2] for pg, k in p.items()}, toe)
+                return min(
                     np.linalg.norm(Ephemeris(shell=sh).position(w, t) - ref[sh])
                     for sh in SHELL
                 )
-                if m < best_m:
-                    best, best_m = p, m
-            self.nearest[toe] = best
-        return self.nearest[toe]
+
+            for opts, limit in ((combos, AGREE_M), (together, NEAREST_MAX_M)):
+                m, i = min(
+                    ((miss(p), i) for i, p in enumerate(opts)), default=(limit, 0)
+                )
+                if m < limit:
+                    return opts[i]
+        return max(
+            together,
+            key=lambda p: min(v[pg][k][1] for pg, k in p.items()),
+            default=None,
+        )
 
     def words(self, toe):
-        """The words of issue `toe`, which must have all four pages."""
-        return self._words(self._pick(toe), toe)
+        """The words of issue `toe`, which must be complete."""
+        v = self.versions[toe]
+        return self._words({pg: v[pg][k][2] for pg, k in self._pick(toe).items()}, toe)
 
     @staticmethod
     def _words(p, toe):
@@ -302,9 +329,9 @@ class Ephemeris:
         return w
 
     def latest(self):
-        """(toe, words) of the newest issue with all four pages, or None."""
+        """(toe, words) of the newest complete issue, or None."""
         for toe in sorted(self.pages, reverse=True):
-            if all(k in self.pages[toe] for k in (1, 2, 3, 4)):
+            if self.complete(toe):
                 return toe, self.words(toe)
         return None
 
@@ -384,9 +411,13 @@ def _selftest():
     # A preamble followed by zeroed symbols, and a CRC-valid page 0 or 5: nothing.
     assert decode_subframes(np.concatenate([pre, np.zeros(SUBFRAME_SYMS)])) == []
     for page, n in ((1, 1), (0, 0), (5, 0)):
-        head = [int(b) for b in format(page, "03b") + format(300000, "020b")] + [1] * PAYLOAD_BITS
+        head = [int(b) for b in format(page, "03b") + format(300000, "020b")] + [
+            1
+        ] * PAYLOAD_BITS
         bits = head + [int(b) for b in format(crc24q(head), "024b")]
-        assert len(decode_subframes(np.concatenate([pre, conv_encode(bits)]))) == n, page
+        assert (
+            len(decode_subframes(np.concatenate([pre, conv_encode(bits)]))) == n
+        ), page
     eph = Ephemeris(shell=50)
     eph.add(Subframe(0, 1, 0, 300000, np.zeros(PAYLOAD_BITS, dtype=int)))
     assert not eph.pages
@@ -400,40 +431,62 @@ def _selftest():
     r = np.linalg.norm(eph.position(w, 300000.0))
     assert abs(r - (RE + 1150e3) * (1 - 1e-4)) < 1.0, r
 
-    # Two versions of page 3 in the next issue, the most-seen one ~750 m along track: words
-    # takes the one that continues the previous issue's arc.
     def put(p, name, value):
         pg, first, width, sg, scale = WORDS[name]
         v = int(round(value / scale)) % (1 << width)
         p[first : first + width] = [int(b) for b in format(v, "0%db" % width)]
 
-    def issue(m0):
-        pp = {pg: np.zeros(PAYLOAD_BITS, dtype=int) for pg in (1, 2, 3, 4)}
-        put(pp[3], "M0", m0)
+    n = math.sqrt(MU / (RE + SHELL[50][0]) ** 3)
+
+    def issue(toe, off_rad=0.0, tag=0):
+        """The four pages of an issue `off_rad` along track from the arc through M0 = 1 at
+        300000; tag moves words of the other pages by less than 1 mm."""
+        pp = {pg: np.zeros(PAYLOAD_BITS, dtype=int) for pg in PAGES}
+        put(pp[3], "M0", 1.0 + n * (toe - 300000) + off_rad)
         put(pp[3], "e", 1e-4)
+        k = toe // 300 % 100 + tag
+        for pg, name in ((1, "Cis3"), (2, "dn"), (4, "Crs3")):
+            put(pp[pg], name, k * WORDS[name][4])
         return pp
 
-    n = math.sqrt(MU / (RE + SHELL[50][0]) ** 3)
+    def send(eph, pp, sows):
+        for sow in sows:
+            pg = sow // 3 % 4 + 1
+            eph.add(Subframe(0, 1, pg, sow, pp[pg]))
+
+    def miss(eph, toe, off_rad=0.0):
+        w = Ephemeris._words(issue(toe, off_rad), toe)
+        t = toe + 150
+        return np.linalg.norm(eph.position(eph.words(toe), t) - eph.position(w, t))
+
+    JUMP = 1e-4  # ~750 m along track
+    # Rewritten part-way through a first issue: not complete until all four pages are the new
+    # ones, or while the page seen before the change may be old.
     eph = Ephemeris(shell=50)
-    for toe, pp, reps in (
-        (300000, issue(1.0), 1),
-        (300300, issue(1.0 + n * 300), 1),
-        (300300, issue(1.0 + n * 300 + 1e-4), 3),
-    ):
-        for pg in (1, 2, 3, 4):
-            for _ in range(reps):
-                eph.add(Subframe(0, 1, pg, toe + 12 + 3 * (pg - 1), pp[pg]))
-    assert len(eph.versions[300300][3]) == 2
-    t = 300450
-
-    def off(w):
-        return np.linalg.norm(eph.position(w, t) - eph.position(eph.words(300000), t))
-
-    assert off(eph._words(eph.pages[300300], 300300)) > 500
-    assert off(eph.words(300300)) < 1.0
+    send(eph, issue(300000), range(300012, 300048, 3))
+    assert eph.complete(300000) and miss(eph, 300000) < 1.0
+    send(eph, issue(300000, JUMP, 1), range(300048, 300060, 3))
+    assert miss(eph, 300000) < 1.0  # the last four sightings do not overlap yet
+    send(eph, issue(300000, JUMP, 1), range(300060, 300072, 3))
+    assert miss(eph, 300000, JUMP) < 1.0
+    # Only pages 1 and 3 before the change and 2 and 4 after it.
+    eph = Ephemeris(shell=50)
+    send(eph, issue(300000), range(300012, 300048, 6))
+    send(eph, issue(300000, JUMP, 1), range(300051, 300087, 6))
+    assert len(eph.pages[300000]) == 4 and not eph.complete(300000)
+    assert eph.latest() is None
+    # A page that still carries the previous issue's words is not the new issue's.
+    eph = Ephemeris(shell=50)
+    send(eph, issue(300000), range(300012, 300048, 3))
+    send(eph, issue(300000), range(300312, 300324, 3))
+    assert 300300 not in eph.pages
+    # One sighting of each page that continues the previous arc is enough.
+    send(eph, issue(300300), range(300324, 300336, 3))
+    assert eph.latest()[0] == 300300 and miss(eph, 300300) < 1.0
+    # A caller drops an issue.
     del eph.pages[300000]
-    eph.add(Subframe(0, 1, 1, 300312, issue(1.0)[1]))
-    assert 300000 not in eph.versions and 300000 not in eph.nearest
+    send(eph, issue(300600), range(300612, 300615, 3))
+    assert 300000 not in eph.versions and 300000 not in eph.picked
     print(
         "guowang1202_nav self-test OK: 6/6 subframes through noise and an inverted stream"
     )

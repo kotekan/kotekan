@@ -54,7 +54,7 @@ whether a broadcast arc is in the table. With --progress-file it writes nav_deco
 file: each code's subframe count and when each subframe ended, over the last 2 minutes.
 
     gw_nav_table.py --tle-table gw_ephem_tle.json --out gw_ephem.json [--clock-offset-us 0]
-                    [--symbols http://localhost:12048/gw_symbols] [--every 5] [--log PATH]
+                    [--symbols http://localhost:12048/gw_symbols] [--every 2] [--log PATH]
                     [--decode-health-file PATH] [--progress-file PATH] [--site-live PATH]
                     [--site-stream PATH] [--site LAT,LON,H]
 """
@@ -534,7 +534,13 @@ def main():
         default=0.0,
         help="the receiver's GuoWang code against its GPS clock: +0.47 on the bladeRF",
     )
-    ap.add_argument("--every", type=float, default=5.0)
+    ap.add_argument(
+        "--every",
+        type=float,
+        default=2.0,
+        help="seconds between reads of the symbols; under 3: the receiver keeps 6 s of them "
+        "and a subframe is 3 s",
+    )
     ap.add_argument(
         "--min-snr", type=float, default=8.0, help="symbol SNR to decode, dB"
     )
@@ -742,7 +748,7 @@ def main():
             recs.setdefault(r["prn"], []).append(r)
         for prn, eph in sorted(ephs.items()):
             for toe in sorted(eph.pages):
-                if not all(k in eph.pages[toe] for k in (1, 2, 3, 4)):
+                if not eph.complete(toe):
                     continue
                 if not (toe + ARC[0] - 300 <= now_sow <= toe + ARC[1]):
                     continue
