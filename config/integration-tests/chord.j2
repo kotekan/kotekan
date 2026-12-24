@@ -1,0 +1,65 @@
+# -*-yaml-*-
+
+################################################################################
+#
+# CHORD X-engine integration test
+#
+# python/integration-tests/run.py renders this template and passes the YAML to kotekan.
+# See docs/sphinx/dev/dev_integration_tests.rst.
+#
+# Jinja variables:
+#     out_dir       directory for the written HDF5 files
+#     log_level     (default: info)
+#     rfi_excision_enabled
+#                   first-stage RFI excision (default: true)
+#     upchan_gains  dict from U (as a string) to the U fine-channel gains (default: 0.8 sqrt(U))
+#     bb_gain       (default: 2)
+#     frb1_input_scale
+#                   (default: 1)
+#     half_filled   mark the northern half of the dishes as Missing (default: false), see
+#                   include/fengine_chord.j2
+#     bb_beam_layout, frb2_beam_layout
+#                   the setBBBeams and setFRBBeams keys that place the beams: `fixed_mode`
+#                   (`mode`) and its keys (default: the production grids)
+#     frb2_weights_lifetime_in_samples
+#                   (default: 240 FRB2 frames, about 60 s)
+#     rfi_feed_averaged_min_good_frac
+#                   (default: 0.8)
+#     frequency_channels
+#                   the coarse channels (default: the production list). The upchannelizers read
+#                   fixed local slots (upchan_U<U>_min_channel to _max_channel in
+#                   include/upchan_chord.j2), so each range of upchan_channel_ranges must keep
+#                   its number of channels; the list must be sorted and without duplicates,
+#                   and should stay in the science band (channels 1536 to 7679)
+#     bb_tracking_beams
+#                   the setBBBeams `tracking_beams`, a list of pointings
+#                   (default: none); the BB kernel forms bb_num_beams beams, so bb_beam_layout
+#                   must then give that many fewer fixed beams
+#     n2_num_subintegrations_per_bin
+#                   N2 integration length in frames, even (default: 24, about 1 s)
+#     fringestop_rest
+#                   N2Accumulate takes do_fringestop from POSTs to /fringestop_enabled
+#                   (`fringestop_updatable_config`), starting as do_fringestop (default: false)
+#     and those listed in include/input_test_chord.j2 and include/output_test_chord.j2
+#
+################################################################################
+
+---
+log_level: {{ log_level | default('info') }}
+
+base_dir: {{ out_dir | default('/tmp/kotekan-integration-tests') }}
+prefix_hostname: false
+prefix_host_rank: false
+
+{% include "include/defs.j2" %}
+{% include "include/fengine_chord.j2" %}
+
+{% include "include/rfi_chord.j2" %}
+{% include "include/n2k_chord.j2" %}
+{% include "include/bb_chord.j2" %}
+{% include "include/upchan_chord.j2" %}
+{% include "include/frb_chord.j2" %}
+
+{% include "include/input_test_chord.j2" %}
+{% include "include/output_test_chord.j2" %}
+...
