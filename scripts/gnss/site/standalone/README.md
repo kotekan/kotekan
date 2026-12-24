@@ -66,3 +66,16 @@ stopped the satellites stop after 10 s. `get_status` on the stage shows each sat
 code offset and C/N0, and mirror_sink.py `--wbit-port` checks the records. The stage needs about
 a third of a core for six satellites; give it a core of its own where the pool is busy.
 
+
+## The archive on cs00
+
+`obs_archive.py` copies each closed day of the receiver's records (tracking rows, GuoWang CSK symbols,
+clock stream and messages, CentiSpace half-symbols, L2P and L3OC symbols) to
+`/mnt/cs00/data/kvand/obs_archive/site/<YYYYMM>/`, zstd, and reads each copy back. It also deletes the
+local tracking rows after 60 days, only those with a verified copy. On cx40, cron:
+
+    10 17,21 * * * .../gnss-broker/scripts/gnss/site/reduce_run.sh site-obs-archive /usr/bin/python3 -B .../standalone/obs_archive.py
+
+The last run is in `run/obs_archive_status.json` (`clash`, `errors` and `kept_past_expiry` are empty
+when all is well), the verified copies in `run/obs_archive_ledger.json`, and the log is
+`/var/tmp/gnss-logs/reduce_site-obs-archive.log`.
