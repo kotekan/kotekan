@@ -48,7 +48,10 @@ UTC, which are index 500 mod 1000 on GPST (12-07 analysis, bladerf/glonass/l2p_a
 
 GuoWang's 4 ms symbols (gw_symbols) carry their own time: the stream's newest CRC-checked
 3 s period (guowang1202_nav.decode_subframes on the stage's get_status decisions) starts at the
-BDT second of week it holds, and its preamble gives the stream's sign. An anchored stream is
+BDT second of week it holds, and its preamble gives the stream's sign. CHORD places a symbol by
+the clock of its table record, and a satellite's message time can be far from that, so the index
+is the message's less the whole symbols its time is ahead of the transmit time the site's table
+record gives (gw_lead, gw_symbols_ahead); such a satellite is logged. An anchored stream is
 decoded again every DECODE_RECHECK_S. CHORD's tracker wipes one sign per 2 ms frame, so each
 symbol stands for the two frames it spans. A GuoWang stream that restarts mid-track (a period
 miscount) keeps the old stream's symbol grid; when its first symbol sits within CARRY_TOL symbols
@@ -144,6 +147,17 @@ DECODE_RECHECK_S = 10.0  # an anchored stream is decoded again this often: a sig
 CARRY_SOURCES = {"gw_symbols"}
 CARRY_MAX_S = 10.0
 CARRY_TOL = 0.1
+# GuoWang: a stream's lead is its message time less its transmit time by the table record, with
+# the host label's offset still in it. The offset is taken out as the median lead of the streams
+# within GW_LEAD_MAX_S of the label (the satellites on system time), from GW_BASE_MIN of them;
+# with fewer, a stream within GW_LEAD_MAX_S keeps its message's index. A stream with no table
+# record is anchored only within GW_LEAD_MAX_S. On 12-24 DIGUI-188's periods left 0.495 s before
+# the second they hold, on every pass since 12-12; the other 66 codes' were within 1 ms.
+GW_LEAD_MAX_S = 0.05
+GW_BASE_MIN = 3
+GW_EDGE_LOG_S = 0.5e-3  # a stream whose symbol edges are this far off its record's clock is logged
+GW_TABLE_RELOAD_S = 60.0
+GW_RECORD_PAST_S = 60.0  # a record gives the light time this far past its ends (a track outlasts it)
 # SBAS: messages a stream's window must hold on one 500-symbol lattice, more than on any other, all
 # of one polarity (sbas_l5_predictor's lattice rule); and the largest offset of the newest one's
 # transmit time from its whole GPS second. The offset is the stream grid's: it labels symbols to
@@ -364,6 +378,51 @@ def carried_sv0(ref, new_t0, t_sym, tol=CARRY_TOL, max_s=CARRY_MAX_S):
     return sv - k + k_last + int(round(m))
 
 
+def load_gw_table(path):
+    """{code: [gridded records]} of the GuoWang table (gw_nav_table.py's output)."""
+    with open(path) as fh:
+        doc = json.load(fh)
+    by = {}
+    for rec in doc.get("records_corr") or doc["records"]:
+        if len(rec.get("pos", ())) >= 2:
+            by.setdefault(rec["prn"], []).append(rec)
+    return by
+
+
+def gw_lead(row, k, sv, t_sym, recs, rx):
+    """(lead s, record) of a GuoWang stream anchored at symbol k = message index sv: its message
+    time less its transmit time, which is symbol k's receive time (the newest symbol's host
+    label, counted back) less the light time from the table record, plus the record's clock. Of
+    the code's records within GW_RECORD_PAST_S of the receive time (`recs`), the one with the
+    smallest lead. With none, the lead is against the receive time and the record None. The host
+    label's offset is left in."""
+    t_rx = ge.gpst_of_utc(float(row["t_last"])) - (int(row["n_sym"]) - 1 - k) * t_sym
+    best = (sv * t_sym - t_rx, None)
+    for rec in recs:
+        if not rec["t0_gpst"] - GW_RECORD_PAST_S <= t_rx <= rec["t1_gpst"] + GW_RECORD_PAST_S:
+            continue
+        x = (t_rx - rec["t0_gpst"]) / rec["dt"]
+        i = min(max(int(x), 0), len(rec["pos"]) - 2)
+        pos = [p + (x - i) * (q - p) for p, q in zip(rec["pos"][i], rec["pos"][i + 1])]
+        clk = rec.get("clk_s", 0.0) + (rec.get("corr") or {}).get("clk_s", 0.0)
+        lead = sv * t_sym - (t_rx - math.dist(pos, rx) / ge.C_LIGHT + clk)
+        if best[1] is None or abs(lead) < abs(best[0]):
+            best = (lead, rec)
+    return best
+
+
+def gw_symbols_ahead(lead, rec, base, t_sym):
+    """The whole symbols a GuoWang stream's message index is ahead of its transmit-time index,
+    from its lead and record (gw_lead) and the host label's part of a lead, `base` (the median
+    lead of the satellites on system time; None with too few up). None for a stream that is not
+    to be anchored: no table record, and a lead over GW_LEAD_MAX_S."""
+    if rec is None:
+        return 0 if abs(lead) <= GW_LEAD_MAX_S else None
+    if base is None:
+        return 0 if abs(lead) <= GW_LEAD_MAX_S else int(round(lead / t_sym))
+    return int(round((lead - base) / t_sym))
+
+
 def sign_log(path, event, key, sv0, true_sign):
     """One line of --sign-log: a carried stream's event, its symbol 0's index, and its true sign
     (None before a decode). stream_id_u32 is the id the NSYM records carry."""
@@ -581,6 +640,11 @@ def run(a):
     ref = {}  # (sig, prn) -> (key, (k, sv, k_last, t_last)): the newest verified stream, for carrying
     carried = {}  # carried stream -> its symbol 0's index, until its first decode
     kept = {}  # carried stream -> its true sign (its posted sign stays +1)
+    gw_recs, t_gw = {}, -math.inf  # the GuoWang table's records by code, and when it was read
+    leads = {}  # GuoWang stream in the status -> (lead s, table record or None) at its last decode
+    ahead = {}  # GuoWang stream -> (symbols its message index is ahead, edges off) as last logged
+    off_time = {}  # GuoWang stream off system time -> its satellite, for the log
+    off_logged = []
     t_full = -math.inf  # when every stage was last read
     # (stage, sys, sig, symbol period, timemarks file or None for a decode source, marks' signal)
     sources = [(ep,) + v for ep, v in SOURCES.items()] + [
@@ -593,6 +657,7 @@ def run(a):
         post = []
         if full:
             edges = {}  # this pass's streams: (sig, prn, sid) -> (sys, T, n_sym, t_last)
+        gw_keys = set()  # the GuoWang streams in this pass's status
         for ep, sysc, sig, t_sym, fname, signal in sources:
             if not full and ep not in CARRY_SOURCES:
                 continue
@@ -627,6 +692,7 @@ def run(a):
                 key = (sig, prn, sid)
                 seen[key] = t
                 if ep in CARRY_SOURCES:
+                    gw_keys.add(key)
                     if key in verified and "t_last" in r and int(r.get("n_sym", 0)) > 0:
                         k0, sv0 = anchors[key][0], anchors[key][1]
                         ref[(sig, prn)] = (key, (k0, sv0, int(r["n_sym"]) - 1, float(r["t_last"])))
@@ -661,6 +727,43 @@ def run(a):
                             got = got[:3]
                     else:
                         got = decode_anchor(r, t_sym)
+                        if got is not None and "t_last" in r:
+                            if t - t_gw >= GW_TABLE_RELOAD_S:
+                                t_gw = t
+                                try:
+                                    gw_recs = load_gw_table(a.gw_table)
+                                except (OSError, ValueError, KeyError) as e:
+                                    log("GuoWang table: %s" % e)
+                            lead, rec = gw_lead(r, got[0], got[1], t_sym, gw_recs.get(prn, ()), rx)
+                            leads[key] = (lead, rec)
+                            near = [
+                                v for v, c in leads.values()
+                                if c is not None and abs(v) <= GW_LEAD_MAX_S
+                            ]
+                            base = statistics.median(near) if len(near) >= GW_BASE_MIN else None
+                            n = gw_symbols_ahead(lead, rec, base, t_sym)
+                            edge = 0.0 if None in (n, rec, base) else lead - base - n * t_sym
+                            sat = "no table record" if rec is None else "%s, %s" % (
+                                rec.get("name"), rec.get("catnum"))
+                            note = (n, abs(edge) > GW_EDGE_LOG_S)
+                            if note != (0, False) and ahead.get(key) != note:
+                                log(
+                                    "%s %s%02d stream %d: message time %+.2f ms from its %s time "
+                                    "(%s), %s%s"
+                                    % (ep, sysc, prn, sid, (lead - (base or 0.0)) * 1e3,
+                                       "receive" if rec is None else "transmit", sat,
+                                       "NOT anchored" if n is None
+                                       else "numbered %+d symbols from its message" % -n,
+                                       "" if None in (n, rec, base)
+                                       else ", symbol edges %+.2f ms off the record's clock"
+                                       % (edge * 1e3))
+                                )
+                            ahead[key] = note
+                            if n != 0:
+                                off_time[key] = sat
+                            else:
+                                off_time.pop(key, None)
+                            got = None if n is None else (got[0], got[1] - n, got[2])
                 else:
                     got = anchor_of(
                         r, [m for m in marks if m["prn"] == prn], signal, sysc, t_sym
@@ -792,6 +895,14 @@ def run(a):
                 if path is None:
                     verified.add(key)
                 post.append(key)
+        for d in (leads, ahead, off_time):
+            for key in [k for k in d if k not in gw_keys]:
+                del d[key]
+        off = sorted(set(off_time.values()))
+        if off != off_logged:
+            off_logged = off
+            log("GuoWang message time off system time on %d satellite(s)%s"
+                % (len(off), ": " + "; ".join(off) if off else ""))
         for key in [
             k for k in unstable if k in anchors and k not in young and t - flips[k][-1] > FLIP_HOLD_S
         ]:
@@ -978,6 +1089,13 @@ def main():
             os.environ.get("GNSS_BLADERF_DIR", "/home/lwlab/gnss/bladerf"), "navsym", "gw_stream_sign.jsonl"
         ),
         help="JSONL of every carried stream's events: carried, resolved (its true sign), sign_slip, index_fix",
+    )
+    ap.add_argument(
+        "--gw-table",
+        default=os.path.join(
+            os.environ.get("GNSS_BLADERF_DIR", "/home/lwlab/gnss/bladerf"), "gw", "gw_ephem.json"
+        ),
+        help="the site's GuoWang table (gw_nav_table.py --out): its records give a stream's light time",
     )
     ap.add_argument(
         "--hold-sats",

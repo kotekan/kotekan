@@ -539,6 +539,87 @@ class TestSbas(unittest.TestCase):
         self.assertIsNone(self.anchor(self.row(n_msg=3)))
 
 
+class TestGwLead(unittest.TestCase):
+    """GuoWang: a stream's message time against its transmit time by the table record."""
+
+    T = 0.004
+    RX = (6378137.0, 0.0, 0.0)
+    TAU = 1.2e6 / ge.C_LIGHT  # the record's satellite, 1200 km overhead
+    T_TX = 1482106934.0  # symbol K's transmit time, GPST, on the symbol grid
+    K, N_SYM = 344, 1500
+
+    def rec(self, t0=None, up_m=1.2e6, clk_s=-950e-6):
+        t0 = self.T_TX - 300.0 if t0 is None else t0
+        pos = [self.RX[0] + up_m, 0.0, 0.0]
+        return {"name": "DIGUI-188", "catnum": 100357, "t0_gpst": t0, "t1_gpst": t0 + 600.0, "dt": 10.0,
+                "pos": [pos] * 61, "clk_s": clk_s}
+
+    def row(self, label_s=0.0, clk_s=-950e-6):
+        # symbol K leaves at T_TX by the record's clock; the newest symbol is N_SYM - 1
+        t_rx = self.T_TX + self.TAU - clk_s + (self.N_SYM - 1 - self.K) * self.T
+        return {"t_last": utc_of_gpst(t_rx) + label_s, "n_sym": self.N_SYM}
+
+    def lead(self, sv, recs, **kw):
+        return na.gw_lead(self.row(**kw), self.K, sv, self.T, recs, self.RX)
+
+    def test_on_system_time(self):
+        lead, rec = self.lead(round(self.T_TX / self.T), [self.rec()], label_s=0.8e-3)
+        self.assertAlmostEqual(lead, -0.8e-3, places=6)
+        self.assertEqual(rec["catnum"], 100357)
+
+    def test_message_ahead(self):
+        # the period claims a time 124 symbols after it left
+        lead, _ = self.lead(round(self.T_TX / self.T) + 124, [self.rec()], label_s=0.8e-3)
+        self.assertAlmostEqual(lead, 0.496 - 0.8e-3, places=6)
+
+    def test_clock_correction(self):
+        rec = dict(self.rec(clk_s=0.0), corr={"clk_s": -950e-6})
+        self.assertAlmostEqual(self.lead(round(self.T_TX / self.T), [rec])[0], 0.0, places=6)
+
+    def test_past_the_record_end(self):
+        sv = round(self.T_TX / self.T)
+        near = self.rec(t0=self.T_TX - 600.0 - 30.0)  # ended 30 s before
+        self.assertAlmostEqual(self.lead(sv, [near])[0], 0.0, places=6)
+        far = self.rec(t0=self.T_TX - 600.0 - 90.0)
+        lead, rec = self.lead(sv, [far])
+        self.assertIsNone(rec)
+        self.assertAlmostEqual(lead, -(self.TAU + 950e-6), places=6)  # against the receive time
+
+    def test_smallest_lead_of_two(self):
+        other = dict(self.rec(up_m=3.0e6), catnum=66000)  # 6 ms more light time
+        lead, rec = self.lead(round(self.T_TX / self.T), [other, self.rec()])
+        self.assertEqual(rec["catnum"], 100357)
+        self.assertAlmostEqual(lead, 0.0, places=6)
+
+    def test_symbols_ahead(self):
+        rec = self.rec()
+        self.assertEqual(na.gw_symbols_ahead(0.496 - 0.8e-3, rec, -0.8e-3, self.T), 124)
+        self.assertEqual(na.gw_symbols_ahead(0.495 - 0.8e-3, rec, -0.8e-3, self.T), 124)  # edges 1 ms off
+        self.assertEqual(na.gw_symbols_ahead(-0.6e-3, rec, -0.8e-3, self.T), 0)
+        # a label 3 ms off moves nothing once the satellites on system time show it
+        self.assertEqual(na.gw_symbols_ahead(-3.0e-3, rec, -3.1e-3, self.T), 0)
+
+    def test_symbols_ahead_without_the_label(self):
+        rec = self.rec()
+        self.assertEqual(na.gw_symbols_ahead(-3.0e-3, rec, None, self.T), 0)
+        self.assertEqual(na.gw_symbols_ahead(0.496, rec, None, self.T), 124)
+
+    def test_symbols_ahead_without_a_record(self):
+        self.assertEqual(na.gw_symbols_ahead(-8e-3, None, -0.8e-3, self.T), 0)
+        self.assertIsNone(na.gw_symbols_ahead(-0.484, None, -0.8e-3, self.T))
+
+    def test_table(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "gw_ephem.json")
+            sentinel = {"prn": 0, "pos": [[0.0, 0.0, 0.0]]}
+            with open(path, "w") as fh:
+                json.dump({"records": [sentinel], "records_corr": [dict(self.rec(), prn=188)]}, fh)
+            self.assertEqual(list(na.load_gw_table(path)), [188])
+        finally:
+            shutil.rmtree(d)
+
+
 class CarriedSv0Test(unittest.TestCase):
     """carried_sv0: a restarted GuoWang stream inherits the old stream's index only on its grid."""
 
