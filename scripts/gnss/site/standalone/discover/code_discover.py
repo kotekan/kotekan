@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Site code discovery: find the spreading codes of catalogued GuoWang and CentiSpace objects whose
-code is unknown, with kotekan's gw_discover and cs_discover searches (bladerf_gnss.yaml).
+code is unknown, and hear GuoWang satellites the library has as silent when they transmit again, with kotekan's gw_discover and cs_discover searches (bladerf_gnss.yaml).
 
     code_discover.py --site LAT,LON,ALT [--families gw,cs] [--el-min 25] [--margin-hz 2000]
                      [--plan]
 
 Targets: catalogued objects above --el-min whose code is unknown (GuoWang: not in the library, or
-g2_phase null; CentiSpace: not in cs_db.json), highest first, one per family at a time, each
+g2_phase null, or a code but status no_transmission; CentiSpace: not in cs_db.json), highest first, one per family at a time, each
 swept again only after --resweep-s.
 
 Sweep: the family's 2047 codes 64 a pass (set_prns, then set_doppler_hints at the target's SGP4
@@ -15,7 +15,7 @@ minute.
 
 Attribution: among the family's catalogue objects above the horizon whose predicted Doppler is
 within --attr-hz of a detection, an owner of the detected code takes it (a known satellite at its
-Doppler: not a discovery); otherwise the closest object does, and the hit is a candidate when that
+Doppler: not a discovery; a GuoWang satellite owns its data half's code too, csk_g2 of kotekan's config), a transmitting one before a silent one, whose own code is a candidate; otherwise the closest object does, and the hit is a candidate when that
 object is uncoded, whichever satellites already use the code (GuoWang codes are shared).
 
 Confirmation (KV 12-12): the candidate's object is re-queued every --recheck-s, --rechecks times,
@@ -27,8 +27,12 @@ the code clears threshold T within the tolerance with p = 1 - (1 - Q(k, kT))^N, 
 tolerance's Doppler bins, and the rule with P(Binomial(rechecks, p) >= need).
 
 Results:
-- GuoWang: a confirmed code goes to the census inbox (--census-inbox, gw-census-site-discover/1),
-  which proposes it for the library as it does a gx10 code day; nothing here writes the library.
+- GuoWang: a code confirmed twice at least --repeat-s apart, each time within the family's
+  tolerance of the object's prediction and with no other object as near, goes to the census inbox
+  (--census-inbox, gw-census-site-discover/1), which proposes it for the library as it does a gx10
+  code day; nothing here writes the library. Of two codes of one object the stronger is the
+  ranging code, the other its data half's. A silent satellite heard on its library code goes there
+  at its first confirmation.
 - CentiSpace: a pilot and a data code confirmed on one object, seen at one code phase in a joint
   re-check, are added to cs_db.json ("<group> <norad> P1" the stronger, "P2" the other; backup
   <file>.bak_YYYYMMDD_discover, atomic write). One code alone is reported, not applied.
@@ -242,6 +246,7 @@ class Catalogue:
     def __init__(self, fam, objs, site, omm_path):
         self.fam, self.objs, self.omm_path = fam, objs, omm_path
         self.by_cat = {o["catnum"]: i for i, o in enumerate(objs)}
+        self.data = {}  # GuoWang: {ranging PRN: the PRN of its data half's code}
         self.owners = {}
         for o in objs:
             for c in o["codes"]:
@@ -258,16 +263,17 @@ def load_gw(omm_path, lib_path, site):
     by_cat = {}
     for name, e in lib.items():
         if isinstance(e, dict) and e.get("catnum") is not None:
-            by_cat[int(e["catnum"])] = (name, e.get("g2_phase"))
+            by_cat[int(e["catnum"])] = (name, e.get("g2_phase"), e.get("status") == "no_transmission")
     objs, seen = [], set()
     for row in omm_rows(omm_path):
         cat = int(row["NORAD_CAT_ID"])
         if cat in seen:
             continue
         seen.add(cat)
-        name, g2 = by_cat.get(cat, (gw_name(row["OBJECT_NAME"]), None))
+        name, g2, silent = by_cat.get(cat, (gw_name(row["OBJECT_NAME"]), None, False))
         objs.append(dict(catnum=cat, name=name, cospar=row.get("OBJECT_ID", ""), rec=satrec(row),
-                         codes=[] if g2 is None else [int(g2) + 1], in_lib=cat in by_cat))
+                         codes=[] if g2 is None else [int(g2) + 1], in_lib=cat in by_cat,
+                         silent=silent and g2 is not None))
     return Catalogue("gw", objs, site, omm_path)
 
 
@@ -445,17 +451,18 @@ class Family:
         el, dop = self.cat.sky.look(t)
         return {o["catnum"]: (el[i], dop[i]) for i, o in enumerate(self.cat.objs)}
 
-    def uncoded(self, o):
-        """No code yet, or (CentiSpace, two codes a satellite) only its pilot from a single."""
+    def wanted(self, o):
+        """No code yet, or (CentiSpace, two codes a satellite) only its pilot from a single, or
+        (GuoWang) a satellite the library has as silent."""
         want = 2 if self.fam == "cs" else 1
-        return len(o["codes"]) < want and str(o["catnum"]) not in self.st["found"]
+        return (len(o["codes"]) < want or o.get("silent", False)) and str(o["catnum"]) not in self.st["found"]
 
     def eligible(self, now, view):
-        """Targets: uncoded objects above el_min not swept within resweep_s, highest first."""
+        """Targets: wanted objects above el_min not swept within resweep_s, highest first."""
         out = []
         for o in self.cat.objs:
             el = view[o["catnum"]][0]
-            if not self.uncoded(o) or not el >= self.a.el_min:
+            if not self.wanted(o) or not el >= self.a.el_min:
                 continue
             if now - self.st["last_swept"].get(str(o["catnum"]), -1e18) < self.a.resweep_s:
                 continue
@@ -466,8 +473,9 @@ class Family:
     def attribute(self, code, dop, view):
         """(kind, catnum) of a detection of `code` at Doppler `dop`, among the objects above the
         horizon whose predicted Doppler is within attr_hz: known when an owner of the code is among
-        them (the nearest owner); else the nearest object, a candidate when it is uncoded and other
-        when it is coded (on another code); none when no object is near."""
+        them (the nearest owner, one transmitting before a silent one, which is a candidate while
+        wanted); else the nearest object, a candidate when it is wanted and other when it is not
+        (coded, on another code); none when no object is near."""
         near = []
         for o in self.cat.objs:
             el, d = view[o["catnum"]]
@@ -476,11 +484,14 @@ class Family:
         if not near:
             return "none", None
         near.sort(key=lambda x: x[:2])
-        owners = [o for _, _, o in near if code in o["codes"]]
+        owners = [o for _, _, o in near if code in o["codes"] or code in [self.cat.data.get(c) for c in o["codes"]]]
         if owners:
-            return "known", owners[0]["catnum"]
+            o = min(owners, key=lambda o: o.get("silent", False))
+            if code not in o["codes"]:
+                return "known", o["catnum"]
+            return ("candidate" if self.wanted(o) else "known"), o["catnum"]
         o = near[0][2]
-        return ("candidate" if self.uncoded(o) else "other"), o["catnum"]
+        return ("candidate" if self.wanted(o) else "other"), o["catnum"]
 
     # ---------------- candidates
     def shift(self, i, t, dop):
@@ -523,6 +534,8 @@ class Family:
         cand = dict(id=self.next_id, catnum=catnum, name=o["name"], code=code, t_hit=t_det,
                     dop_hit=round(det["doppler_hz"], 1), snr_hit=round(det["snr"], 2), pred_hit=round(pred, 1),
                     offset_hz=round(det["doppler_hz"] - pred, 1), dt_shift=None if dt is None else round(dt, 2),
+                    alone=not any(c != catnum and el >= self.a.attr_el and abs(d - det["doppler_hz"]) <= self.cfg["tol"]
+                                  for c, (el, d) in view.items()),
                     results=[], status="open", t_status=now, source=source, chance=ch)
         self.next_id += 1
         self.st["cands"].append(cand)
@@ -566,13 +579,31 @@ class Family:
 
     def on_confirmed(self, now, cand, o):
         if self.fam == "gw":
-            self.out.census(now, cand)
-            cand["status"], cand["t_status"] = "reported", now
-            self.st["found"][str(cand["catnum"])] = dict(codes=[cand["code"]], t=now, action="census")
+            good = self.repeated(cand) or (o.get("silent", False) and cand["code"] in o["codes"])
+            if good:
+                self.out.census(now, cand)
+            cand["status"], cand["t_status"] = "reported" if good else "once", now
+            self.st["found"][str(cand["catnum"])] = dict(codes=[cand["code"]], t=now, action="census" if good else "once",
+                                                         keep_s=self.a.found_keep_s if good else self.a.repeat_s)
             if self.st["target"] == cand["catnum"]:
                 self.end_sweep(now, "found")
             return
         self.try_pair(now, cand["catnum"])
+
+    def repeated(self, cand):
+        """A GuoWang object's code confirmed before, at least repeat_s earlier, both times near its
+        prediction with no other object as near, and the strongest of the object's confirmed codes."""
+        def near(c):
+            return c.get("alone", False) and abs(c["offset_hz"]) <= self.cfg["tol"]
+
+        def best(c):
+            return max([c["snr_hit"]] + [r[2] for r in c["results"] if r[1]])
+
+        conf = [c for c in self.st["cands"] if c["catnum"] == cand["catnum"] and c["status"] in ("confirmed", "once", "reported")]
+        if max(conf, key=best)["code"] != cand["code"]:
+            return False
+        return near(cand) and any(c["code"] == cand["code"] and near(c) and cand["t_hit"] - c["t_hit"] >= self.a.repeat_s
+                                  for c in conf)
 
     def try_pair(self, now, catnum):
         """CentiSpace: two confirmed codes of one object seen at one code phase -> cs_db."""
@@ -706,8 +737,8 @@ class Family:
         if tgt is not None:
             el, dop = view.get(tgt, (np.nan, np.nan))
             o = self.cat.obj(tgt)
-            if o is None or not self.uncoded(o) or not el >= self.a.el_min - self.a.el_hyst:
-                self.end_sweep(now, "set" if o is not None and self.uncoded(o) else "coded")
+            if o is None or not self.wanted(o) or not el >= self.a.el_min - self.a.el_hyst:
+                self.end_sweep(now, "set" if o is not None and self.wanted(o) else "coded")
                 tgt = None
         if tgt is None:
             el_ok = self.eligible(now, view)
@@ -950,6 +981,7 @@ class Daemon:
                     key = (omm, os.path.getmtime(self.a.gw_db) if os.path.exists(self.a.gw_db) else 0)
                     if omm and self.sources.get(f) != key:
                         fam.cat = load_gw(omm, self.a.gw_db, self.a.site)
+                        fam.cat.data = self.a.gw_data
                         self.sources[f] = key
                 else:
                     omm = newest(os.path.join(self.a.cs_cache, "gp_centispace_*.csv"))
@@ -978,7 +1010,7 @@ class Daemon:
             tgt = s.get("target")
             o = fam.cat.obj(tgt) if (fam.cat and tgt is not None) else None
             p = s["progress"].get(str(tgt), {}) if tgt is not None else {}
-            n_unc = sum(1 for x in fam.cat.objs if fam.uncoded(x)) if fam.cat else None
+            n_unc = sum(1 for x in fam.cat.objs if fam.wanted(x)) if fam.cat else None
             snap["families"][f] = dict(
                 label=FAMILIES[f]["label"], stage_ok=fam.stage_ok, uncoded=n_unc,
                 target=None if o is None else dict(catnum=tgt, name=o["name"], tried=p.get("tried"),
@@ -990,12 +1022,13 @@ class Daemon:
         self.st["recent"][:] = [r for r in self.st["recent"] if now - r["unix"] < 7 * 86400]
         snap["recent"] = self.st["recent"]
         self.st["public"] = snap
-        # closed candidates are kept 8 days; a found object is a target again after found_keep_s
+        # closed candidates are kept 8 days, those confirmed once 60; a found object is a target again after found_keep_s
         # unless its library has its code by then
         for fam in self.fams.values():
-            fam.st["found"] = {k: v for k, v in fam.st["found"].items() if now - v["t"] < self.a.found_keep_s}
+            fam.st["found"] = {k: v for k, v in fam.st["found"].items()
+                               if now - v["t"] < v.get("keep_s", self.a.found_keep_s)}
             fam.st["cands"] = [c for c in fam.st["cands"] if c["status"] in ("open", "confirmed")
-                               or now - c["t_status"] < 8 * 86400]
+                               or now - c["t_status"] < (60 if c["status"] == "once" else 8) * 86400]
         write_json(self.state_path, self.st)
 
     def step(self):
@@ -1050,7 +1083,7 @@ def parse_args(argv=None):
     ap.add_argument("--cs-db", required=False, default="", help="the CentiSpace database (cs_db.json)")
     ap.add_argument("--out-dir", default="discover", help="discoveries.jsonl and state.json")
     ap.add_argument("--census-inbox", default="/home/kvand/gnss/builds/gwcensus/inbox/site_discover")
-    ap.add_argument("--kotekan-config", default="", help="kotekan's config, for gps_time/frame0_nano")
+    ap.add_argument("--kotekan-config", default="", help="kotekan's config, for gps_time/frame0_nano and csk_g2")
     ap.add_argument("--el-min", type=float, default=25.0, help="a target's least elevation, deg")
     ap.add_argument("--el-hyst", type=float, default=3.0, help="a sweep stops below el-min less this")
     ap.add_argument("--attr-el", type=float, default=5.0, help="attribution and re-check horizon, deg")
@@ -1076,6 +1109,8 @@ def parse_args(argv=None):
                     help="a single's Doppler within this of its object's prediction to be applied")
     ap.add_argument("--found-keep-s", type=float, default=7 * 86400.0,
                     help="a found object is not a target again for this long")
+    ap.add_argument("--repeat-s", type=float, default=12 * 3600.0,
+                    help="least time between the two confirmations that send a GuoWang code to the census")
     ap.add_argument("--reload-s", type=float, default=60.0)
     ap.add_argument("--save-s", type=float, default=10.0)
     ap.add_argument("--poll-s", type=float, default=0.25)
@@ -1088,10 +1123,13 @@ def parse_args(argv=None):
     for f in a.families:
         if f not in FAMILIES:
             ap.error("unknown family %s" % f)
-    a.frame0 = None
+    a.frame0, a.gw_data = None, {}
     if a.kotekan_config:
-        m = re.search(r"^\s+frame0_nano:\s*(\d+)", open(a.kotekan_config).read(), re.M)
+        text = open(a.kotekan_config).read()
+        m = re.search(r"^\s+frame0_nano:\s*(\d+)", text, re.M)
         a.frame0 = int(m.group(1)) / 1e9 if m else None
+        m = re.search(r"^\s+csk_g2:\s*(\[\[.*?\]\])", text, re.M | re.S)  # [[ranging PRN, data G2'], ...]
+        a.gw_data = {r: g2 + 1 for r, g2 in json.loads(m.group(1))} if m else {}
     return a
 
 

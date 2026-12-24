@@ -230,6 +230,11 @@ class TestTargetsAttribution(Base):
         # a coded satellite on another code, nearest: other
         self.assertEqual(f.attribute(777, d166 + 50, view)[0], "other")
         self.assertEqual(f.attribute(777, 39000.0, view), ("none", None))
+        # the owner silent: its code is a candidate, unless a transmitting owner is near too
+        f.cat.obj(DIGUI_166)["silent"] = True
+        self.assertEqual(f.attribute(556, d166, view), ("candidate", DIGUI_166))
+        f.cat.obj(DIGUI_126)["codes"] = [556]
+        self.assertEqual(f.attribute(556, d166, view), ("known", DIGUI_126))
 
     def test_shift_inverts_the_doppler_curve(self):
         f = self.fam(T_GW)
@@ -253,12 +258,12 @@ class TestRule(Base):
         c = self.cand(f, results)
         f.st["cands"].append(c)
         f.judge(T_GW + 300, c)
-        # a confirmed GuoWang code goes to the census at once and is closed as reported
-        return {"reported": "confirmed"}.get(c["status"], c["status"])
+        # a GuoWang code confirmed for the first time is kept for its repeat
+        return {"once": "confirmed"}.get(c["status"], c["status"])
 
     def test_two_of_three(self):
         self.assertEqual(self.judge([True, True]), "confirmed")
-        self.assertEqual(len(os.listdir(self.inbox)), 1)
+        self.assertFalse(os.path.exists(self.inbox))  # not in the census inbox before it repeats
         self.assertEqual(self.judge([True, False, True]), "confirmed")
         self.assertEqual(self.judge([False, False]), "rejected")
         self.assertEqual(self.judge([True, False, False]), "rejected")
@@ -361,7 +366,7 @@ class TestReplay(Base):
     """The daemon against FakeStage, pass by pass."""
 
     def test_gw_discovery(self):
-        d, stages, clock = self.daemon("gw", T_GW)
+        d, stages, clock = self.daemon("gw", T_GW, "--repeat-s", "0")  # one confirmation is enough
         st = stages["gw"]
         st.tx[777] = (DIGUI_126, 3.0, 0.0, 40.0, 100.0)  # DIGUI-126 on code 777, 3 s along-track
         st.tx[556] = (DIGUI_166, 0.0, 0.0, 60.0, 50.0)  # DIGUI-166 on its own code
@@ -386,6 +391,38 @@ class TestReplay(Base):
         self.assertTrue(any(r["catnum"] == DIGUI_214 for r in self.records("target")))
         st_json = load(os.path.join(self.out, "state.json"))
         self.assertIn("gw", st_json["public"]["families"])
+
+    def test_gw_silent_satellite_heard_again(self):
+        """A satellite the library has as silent, back on its own code: reported at once."""
+        d, stages, clock = self.daemon("gw", T_GW)
+        d.reload(T_GW)
+        d.fams["gw"].cat.obj(DIGUI_166)["silent"] = True
+        stages["gw"].tx[556] = (DIGUI_166, 0.0, 0.0, 60.0, 50.0)
+        self.drive(d, stages, clock, T_GW, 200)
+        self.assertEqual([(r["catnum"], r["code"]) for r in self.records("confirmed")], [(DIGUI_166, 556)])
+        self.assertTrue(os.listdir(self.inbox))
+
+    def test_gw_repeat_rule(self):
+        d, _, _ = self.daemon("gw", T_GW)
+        d.reload(T_GW)
+        f = d.fams["gw"]
+        def cand(code, t, snr, off=100.0, alone=True):
+            return dict(id=0, catnum=DIGUI_126, code=code, t_hit=t, snr_hit=snr, offset_hz=off, alone=alone, results=[], status="once")
+        a, day = cand(777, T_GW, 40.0), 86400.0
+        for second, extra, want in ((cand(777, T_GW + day, 30.0), [], True), (cand(777, T_GW + 3600, 30.0), [], False),
+                                    (cand(777, T_GW + day, 30.0, off=900.0), [], False),
+                                    (cand(777, T_GW + day, 30.0, alone=False), [], False),
+                                    (cand(777, T_GW + day, 30.0), [cand(900, T_GW, 90.0)], False)):  # its data half's code
+            f.st["cands"] = [a, second] + extra
+            self.assertEqual(f.repeated(second), want)
+
+    def test_gw_data_half_code_is_its_owners(self):
+        d, _, _ = self.daemon("gw", T_GW)
+        d.reload(T_GW)
+        f = d.fams["gw"]
+        f.cat.data = {556: 1120}
+        view = f.look(T_GW)
+        self.assertEqual(f.attribute(1120, float(view[DIGUI_126][1]) + 100, view), ("known", DIGUI_166))
 
     def test_gw_negative_sweep_and_false_hit(self):
         d, stages, clock = self.daemon("gw", T_GW)
