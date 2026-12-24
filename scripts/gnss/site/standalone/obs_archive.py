@@ -13,6 +13,8 @@ A day is taken once it is over and its files have been still for SETTLE_S. It is
 host's disk, copied at --mbps, then read back from cs00 and decompressed: the ledger
 (RUN/obs_archive_ledger.json, a copy in ROOT) records it when that SHA-256 is the source's. A file
 already on cs00 is never written over: if its content is not the source's it is reported as a clash.
+The copy and the read-back hold rec_archive.py's lock, so that one job at a time is on cs00; when it
+stays taken for --lock-wait the run ends and the next one goes on.
 
 Only the tracking rows expire here, after --keep-days, and only when the ledger has the file as it
 is now and its copy is on cs00 at the recorded size. A kill at any moment loses nothing.
@@ -21,6 +23,7 @@ is now and its copy is on cs00 at the recorded size. A kill at any moment loses 
     obs_archive.py --dry-run       what it would archive and delete
 """
 import argparse
+import contextlib
 import fcntl
 import glob
 import hashlib
@@ -35,6 +38,7 @@ import time
 RUN = "/home/kvand/gnss/standalone/run"
 ROOT = "/mnt/cs00/data/kvand/obs_archive/site"
 SPOOL = "/var/tmp/kvand-sa/obs_archive"
+LOCK = "/var/tmp/gnss-rec/archive.lock"  # held by whatever writes to cs00 from this host (rec_archive.py)
 SETTLE_S = 3600.0
 CHUNK = 4 << 20
 DAY_FILES = ("obs/*_%s.jsonl", "gw/csk/gw_csk_%s.jsonl", "gw/stream/gw_clock_stream_%s.jsonl")
@@ -231,6 +235,25 @@ def content(path, mbps):
 
 
 # ------------------------------------------------------------------ a run
+class Busy(Exception):
+    """Another job kept cs00's lock."""
+
+
+@contextlib.contextmanager
+def cs00(path, wait_s):
+    with open(path, "a") as fh:
+        end = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= end:
+                    raise Busy(path)
+                time.sleep(min(5.0, wait_s))
+        yield
+
+
 def archive(it, a):
     """One item on cs00 and read back: its ledger entry, or None when the file there is another."""
     dst = os.path.join(a.root, it["day"][:6], it["name"])
@@ -239,9 +262,10 @@ def archive(it, a):
         sha, n = compress(it, tmp, a)
         if it["kind"] != "decoded" and key_of(it["paths"]) != it["key"]:
             raise OSError("changed while it was read")
-        if not os.path.exists(dst):
-            copy(tmp, dst, a.mbps)
-        back = content(dst, a.mbps)
+        with cs00(a.lock, a.lock_wait):
+            if not os.path.exists(dst):
+                copy(tmp, dst, a.mbps)
+            back = content(dst, a.mbps)
         if back != (sha, n):
             return None
     finally:
@@ -276,9 +300,10 @@ def run(a, now=None):
         raise OSError("%s is not there: cs00 not mounted?" % os.path.dirname(a.root))
     path = os.path.join(a.run, "obs_archive_ledger.json")
     ledger = read_json(path)
-    res = dict(at=round(now), archived=0, bytes=0, size=0, deleted=0, clash=[], errors=[], kept_past_expiry=[])
-    todo = [i for i in items(a.run, ledger, now)
-            if (i["name"] not in ledger if i["kind"] == "decoded" else ledger.get(i["name"], {}).get("key") != i["key"])]
+    res = dict(at=round(now), archived=0, bytes=0, size=0, deleted=0, clash=[], errors=[], kept_past_expiry=[],
+               busy=False)
+    todo = [i for i in items(a.run, ledger, now) if i["name"] not in ledger
+            or i["kind"] != "decoded" and ledger[i["name"]]["key"] != i["key"]]
     if a.dry_run:
         for i in todo:
             print("archive %-40s %10.1f MB" % (i["name"], i["key"][1] / 1e6))
@@ -291,6 +316,9 @@ def run(a, now=None):
     for i in todo[: a.max_files or None]:
         try:
             e = archive(i, a)
+        except Busy:
+            res["busy"] = True
+            break
         except OSError as x:
             res["errors"].append("%s: %s" % (i["name"], x))
             continue
@@ -324,6 +352,8 @@ def parser():
     ap.add_argument("--read-mbps", type=float, default=60.0, help="pace of the local read, MB/s (0: unpaced)")
     ap.add_argument("--level", type=int, default=3, help="zstd level")
     ap.add_argument("--max-files", type=int, default=0, help="archive at most this many (0: all)")
+    ap.add_argument("--lock", default=LOCK, help="rec_archive.py's lock")
+    ap.add_argument("--lock-wait", type=float, default=1200.0, help="wait this long for it (s)")
     ap.add_argument("--dry-run", action="store_true")
     return ap
 

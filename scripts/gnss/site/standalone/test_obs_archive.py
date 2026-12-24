@@ -1,4 +1,5 @@
 """obs_archive.py: closed days reach the archive whole, and no row goes without a verified copy."""
+import fcntl
 import io
 import json
 import os
@@ -40,7 +41,7 @@ def site(tmp_path):
     lines = [json.dumps({"prn": 1, "t_unix": t}) + "\n" for t in (OLD - 86400, OLD, OLD + 1, NOW)]
     put(run + "/gw/decoded.jsonl", "".join(lines).encode() + b'{"prn": 1, "t_uni')
     a = O.parser().parse_args(["--run", run, "--root", root, "--spool", str(tmp_path / "spool"), "--mbps", "0",
-                               "--read-mbps", "0"])
+                               "--read-mbps", "0", "--lock", str(tmp_path / "lock"), "--lock-wait", "0"])
     return a, lines
 
 
@@ -114,6 +115,15 @@ def test_rows_expire_only_with_a_verified_copy(site, monkeypatch, break_it):
     O.run(a, NOW + 61 * 86400)
     assert os.path.exists(src) == (break_it != "none")
     assert os.path.exists(a.run + "/gw/csk/gw_csk_20261223.jsonl")
+
+
+def test_it_waits_for_the_other_jobs_on_cs00(site):
+    a, _ = site
+    with open(a.lock, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        r = O.run(a, NOW)
+        assert r["busy"] and r["waiting"] == 6 and not os.listdir(a.root) and not os.listdir(a.spool)
+    assert O.run(a, NOW)["archived"] == 6
 
 
 def test_dry_run_changes_nothing(site):
