@@ -530,7 +530,7 @@ gw_epl_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 8
-    frame_size: 663216
+    frame_size: 710576
 gw_rec_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
