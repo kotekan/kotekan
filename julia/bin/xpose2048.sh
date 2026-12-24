@@ -1,6 +1,7 @@
 #!/bin/bash
 
-# This script generates the Julia-based CUDA kernels for the 2048-byte transpose kernel.
+# This script generates the Julia-based CUDA transpose kernels: xpose2048 for CHIME and xpose256
+# for HIRAX.
 # Run it from the kotekan base directory like ./julia/bin/xpose2048.sh
 
 set -euxo pipefail
@@ -8,53 +9,53 @@ set -euxo pipefail
 scriptdir=$(dirname "$0")
 cd "$scriptdir/.."
 
-setups='chime'
+kernels='xpose2048_chime xpose256_hirax128'
 
 mkdir -p output
 
 # Delete previous output (so that we don't accidentally re-use it)
-for setup in ${setups}; do
-    rm -f output/xpose2048_${setup}.cxx
-    rm -f output/xpose2048_${setup}.jl
-    rm -f output/xpose2048_${setup}.ptx
-    rm -f output/xpose2048_${setup}.sass
-    rm -f output/xpose2048_${setup}.yaml
-    rm -f ../lib/cuda/generated/cudaTranspose2048_${setup}.cpp
-    rm -f ../lib/cuda/generated/Transpose2048_${setup}.jl
-    rm -f ../lib/cuda/generated/Transpose2048_${setup}.ptx
-    rm -f ../lib/cuda/generated/Transpose2048_${setup}.yaml
+for kernel in ${kernels}; do
+    rm -f output/${kernel}.cxx
+    rm -f output/${kernel}.jl
+    rm -f output/${kernel}.ptx
+    rm -f output/${kernel}.sass
+    rm -f output/${kernel}.yaml
+    rm -f ../lib/cuda/generated/cudaTranspose${kernel#xpose}.cpp
+    rm -f ../lib/cuda/generated/Transpose${kernel#xpose}.jl
+    rm -f ../lib/cuda/generated/Transpose${kernel#xpose}.ptx
+    rm -f ../lib/cuda/generated/Transpose${kernel#xpose}.yaml
 done
 
 # Generate kernel
-for setup in ${setups}; do
-    julia --project=@. --optimize kernels/xpose2048_${setup}.jl 2>&1 | tee output/xpose2048_${setup}.out &
+for kernel in ${kernels}; do
+    julia --project=@. --optimize kernels/${kernel}.jl 2>&1 | tee output/${kernel}.out &
 done
 wait
 
 # Check whether kernels were generated
-for setup in ${setups}; do
-    test -f output/xpose2048_${setup}.cxx
-    test -f output/xpose2048_${setup}.jl
-    test -f output/xpose2048_${setup}.ptx
-    test -f output/xpose2048_${setup}.sass
-    test -f output/xpose2048_${setup}.yaml
+for kernel in ${kernels}; do
+    test -f output/${kernel}.cxx
+    test -f output/${kernel}.jl
+    test -f output/${kernel}.ptx
+    test -f output/${kernel}.sass
+    test -f output/${kernel}.yaml
 done
 
 # Format generated C++ code
-for setup in ${setups}; do
-    clang-format-18 -i output/xpose2048_${setup}.cxx &
+for kernel in ${kernels}; do
+    clang-format-18 -i output/${kernel}.cxx &
 done
 
 # Format generated Julia code
-for setup in ${setups}; do
-    julia --project=@. --eval 'using JuliaFormatter; JuliaFormatter.format_file("'output/xpose2048_${setup}.jl'")' &
+for kernel in ${kernels}; do
+    julia --project=@. --eval 'using JuliaFormatter; JuliaFormatter.format_file("'output/${kernel}.jl'")' &
 done
 wait
 
 # Copy kernels into Kotekan
-for setup in ${setups}; do
-    cp output/xpose2048_${setup}.cxx ../lib/cuda/generated/cudaTranspose2048_${setup}.cpp
-    cp output/xpose2048_${setup}.jl ../lib/cuda/generated/Transpose2048_${setup}.jl
-    cp output/xpose2048_${setup}.ptx ../lib/cuda/generated/Transpose2048_${setup}.ptx
-    cp output/xpose2048_${setup}.yaml ../lib/cuda/generated/Transpose2048_${setup}.yaml
+for kernel in ${kernels}; do
+    cp output/${kernel}.cxx ../lib/cuda/generated/cudaTranspose${kernel#xpose}.cpp
+    cp output/${kernel}.jl ../lib/cuda/generated/Transpose${kernel#xpose}.jl
+    cp output/${kernel}.ptx ../lib/cuda/generated/Transpose${kernel#xpose}.ptx
+    cp output/${kernel}.yaml ../lib/cuda/generated/Transpose${kernel#xpose}.yaml
 done

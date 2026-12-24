@@ -70,16 +70,24 @@ testXpose::testXpose(Config& config, const std::string& unique_name,
     scatter_indices_buf->require_frame_desc(kotekan::GenericNDArray::describe(
         kotekan::int32, "scatter_indices", {num_polarizations, num_dishes}, {"P", "D"}, {1, 1}));
 
-    // Register as producer for all xpose2048 input buffers
+    // Register as producer for all xpose2048 input buffers. Frames with one frequency are
+    // (F, T, E) (CHIME), frames with several frequencies are (T, F, E) (HIRAX). Both have the
+    // same memory layout when there is one frequency.
     json bufs = config.get_value(unique_name, "out_bufs");
     for (json::iterator it = bufs.begin(); it != bufs.end(); ++it) {
         Buffer* buf = buffer_container.get_buffer(it.value().get<std::string>());
         out_bufs.push_back(buf);
         buf->register_producer(unique_name);
-        buf->require_frame_desc(kotekan::GenericNDArray::describe(
-            kotekan::int4x2_swapped_withoffset, "E",
-            {num_frequencies, num_times, num_polarizations * num_dishes}, {"F", "T", "E"},
-            {1, 1, 1}));
+        if (num_frequencies == 1)
+            buf->require_frame_desc(kotekan::GenericNDArray::describe(
+                kotekan::int4x2_swapped_withoffset, "E",
+                {num_frequencies, num_times, num_polarizations * num_dishes}, {"F", "T", "E"},
+                {1, 1, 1}));
+        else
+            buf->require_frame_desc(kotekan::GenericNDArray::describe(
+                kotekan::int4x2_swapped_withoffset, "E",
+                {num_times, num_frequencies, num_polarizations * num_dishes}, {"T", "F", "E"},
+                {1, 1, 1}));
         if (buf->frame_size
             != num_polarizations * num_dishes * num_times * num_frequencies * sizeof(uint8_t))
             FATAL_ERROR("Input samples bufferer {:s} has unexpected size {:d} instead of {:d}",
@@ -96,9 +104,6 @@ testXpose::testXpose(Config& config, const std::string& unique_name,
         FATAL_ERROR("Number of frequencies in input buffers and expected output buffer do not "
                     "match: {:d} != {:d}",
                     num_freq_bins * num_frequencies, num_xposed_frequencies);
-
-    assert(num_frequencies == 1
-           && "More than 1 frequency in CPU buffer is strange and may not be supported");
 }
 
 testXpose::~testXpose() {}
@@ -161,7 +166,7 @@ void testXpose::main_thread() {
                 const int f_xposed = buf_num * num_frequencies + f;
                 assert(f_xposed < num_xposed_frequencies);
                 for (int t = 0; t < num_times; ++t) {
-                    const int block_idx = f * num_times * num_elements + t * num_elements;
+                    const int block_idx = t * num_frequencies * num_elements + f * num_elements;
                     const int xposed_block_idx =
                         t * num_xposed_frequencies * num_elements + f_xposed * num_elements;
                     for (int v = 0; v < 15 * 15 - 1; ++v) {
