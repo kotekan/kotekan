@@ -53,37 +53,38 @@ telescope:
 
     sampling_rate_MHz: adc_frequency / 1.0e+6
     fft_length: num_samples_per_frame
-    min_science_freq_MHz: 1025 * adc_frequency / num_samples_per_frame / 1.0e+6
-    max_science_freq_MHz: 2048 * adc_frequency / num_samples_per_frame / 1.0e+6
+    nyquist_zone: 2
+    min_science_freq_MHz: (2048 - 1023) * adc_frequency / num_samples_per_frame / 1.0e+6
+    max_science_freq_MHz: (2048 -    0) * adc_frequency / num_samples_per_frame / 1.0e+6
 
 ################################################################################
 
 # ADC
 
-adc_frequency: 1.6e+9           # [Hz]
+adc_frequency: 0.8e+9           # [Hz]
 
 ################################################################################
 
 # PFB
 
 num_taps: 4
-num_samples_per_frame: 4096
+num_samples_per_frame: 2048
 
 frequency_pool_rank: 0
 frequency_pool_size: 16
 
 num_frequencies: 64        # 2048 frequencies / 16 gpus * 50% coverage
 # The frequency channels we keep.
-#     A channel's frequency is   freq = channel * adc_frequency / num_samples_per_frame
-#     Note that   channel = freq = 0   is the DC channel.
-#     Channel 1024 has 400 MHz for CHIME, channel 2048 has 800 MHz.
+#     HIRAX samples in the second Nyquist zone, as CHIME does.
+#     A channel's frequency is   freq = (2048 - channel) * adc_frequency / num_samples_per_frame
+#     Channel 0 has 800 MHz, channel 1023 has 400.390625 MHz.
 #     There are 2.56 channels per MHz, with a channel width of 390625 Hz.
 # (These particular channels were chosen with a fixed step size between these channel boundaries.)
 frequency_channels: [
-    1025, 1041, 1057, 1073, 1089, 1105, 1121, 1137, 1153, 1169, 1185, 1201, 1217, 1233, 1249, 1265,
-    1281, 1297, 1313, 1329, 1345, 1361, 1377, 1393, 1409, 1425, 1441, 1457, 1473, 1489, 1505, 1521,
-    1537, 1553, 1569, 1585, 1601, 1617, 1633, 1649, 1665, 1681, 1697, 1713, 1729, 1745, 1761, 1777,
-    1793, 1809, 1825, 1841, 1857, 1873, 1889, 1905, 1921, 1937, 1953, 1969, 1985, 2001, 2017, 2033,
+      15,   31,   47,   63,   79,   95,  111,  127,  143,  159,  175,  191,  207,  223,  239,  255,
+     271,  287,  303,  319,  335,  351,  367,  383,  399,  415,  431,  447,  463,  479,  495,  511,
+     527,  543,  559,  575,  591,  607,  623,  639,  655,  671,  687,  703,  719,  735,  751,  767,
+     783,  799,  815,  831,  847,  863,  879,  895,  911,  927,  943,  959,  975,  991, 1007, 1023,
 ]
 
 ################################################################################
