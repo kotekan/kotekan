@@ -36,6 +36,34 @@ class TestSatChecks(unittest.TestCase):
         self.assertEqual((got[62973]["n_issues"], got[62973]["t_unix"]), (2, now - 300))
         self.assertEqual((got[67244]["n_issues"], got[67244]["arc_err_us"]), (1, 0.02))
 
+    def test_one_issue_off_is_left_out(self):
+        now = MIDNIGHT
+        f, checks = self.feed([(62973, 100, now - 900, 1.50, 300), (62973, 400, now - 600, 0.2, 300),
+                               (62973, 700, now - 300, 1.52, 300)])
+        (got,) = checks(0.0, now)
+        self.assertEqual((got["arc_err_us"], got["n_issues"], got["t_unix"]), (1.51, 2, now - 300))
+
+    def test_two_issues_that_disagree_give_no_check(self):
+        # DIGUI-109, 12-24: one issue -1.11 us, the next +0.02
+        now = MIDNIGHT
+        f, checks = self.feed([(66919, 100, now - 600, -1.175, 425), (66919, 400, now - 300, -0.047, 322)])
+        self.assertEqual(checks(-0.065, now), [])
+        # and take away a check made before
+        f.state["sat_checks"] = {"66919": dict(catnum=66919, prn=5, arc_err_us=-0.5466, n_issues=2, t_unix=now - 300)}
+        self.assertEqual(checks(-0.065, now), [])
+
+    def test_a_single_issue_does_not_replace_a_check_of_several(self):
+        now = MIDNIGHT
+        f, checks = self.feed([(62973, 100, now - 600, 1.5, 300), (62973, 400, now - 300, 1.5, 300)])
+        checks(0.0, now)
+        f.issue_mma.clear()
+        f.issue_mma[(62973, 900)] = (now + 5 * 3600, 0.4, 300, 5)  # the next pass's first issue
+        (got,) = checks(0.0, now + 5 * 3600)
+        self.assertEqual((got["arc_err_us"], got["n_issues"]), (1.5, 2))
+        f.issue_mma[(62973, 1200)] = (now + 5 * 3600 + 300, 0.45, 300, 5)
+        (got,) = checks(0.0, now + 5 * 3600 + 300)
+        self.assertEqual((got["arc_err_us"], got["n_issues"]), (0.425, 2))
+
     def test_kept_after_its_issues_are_gone_then_dropped(self):
         now = MIDNIGHT
         f, checks = self.feed([(62973, 100, now - 600, 1.5, 300), (62973, 400, now - 300, 1.5, 300)])
