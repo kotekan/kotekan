@@ -440,7 +440,7 @@ class Census:
                 eph.add(gn.Subframe(0, 1, page, sow, bits))
         out = {}
         for toe in sorted(eph.pages):
-            if not all(k in eph.pages[toe] for k in (1, 2, 3, 4)):
+            if not eph.complete(toe):
                 continue
             w = eph.words(toe)
             u = G.gpst_bdt(int(w["week"]), toe) - G.GPS_UTC + G.GPS_EPOCH

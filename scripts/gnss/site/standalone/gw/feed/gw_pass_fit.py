@@ -76,6 +76,9 @@ RECORD_PRECISION = os.path.join(SITE_RUN, "record_precision.json")
 os.environ.setdefault("GNSS_SITE_YAML", os.path.join(SITE_RUN, "broker", "chains_l5.yaml"))
 sys.path.insert(0, os.path.join(WT, "scripts/gnss/site/standalone/cs/p2_symbols"))
 sys.path.insert(0, os.path.join(WT, "python/scripts/gnss"))
+sys.path.insert(0, os.path.join(HERE, *[".."] * 6, "python/scripts/gnss/guowang"))
+import guowang1202_nav  # noqa: E402,F401  (this checkout's; guowang_passes is gnss-broker's)
+
 sys.path.insert(0, os.path.join(BROKER, "guowang"))
 from gnss_broker.trkresid import phys_chips  # noqa: E402
 import rxsite  # noqa: E402  (site: used, never printed)
@@ -515,7 +518,7 @@ def build_arcs(lib, t0, t1, path=DECODED):
     arcs = {}
     issues = [(prn, toe, e) for prn, e in sorted(ephs.items()) for toe in sorted(e.pages)]
     for prn, toe, eph in issues:
-        if not all(k in eph.pages[toe] for k in (1, 2, 3, 4)):
+        if not eph.complete(toe):
             continue
         w = eph.words(toe)
         g_toe = gpst_bdt(int(w["week"]), toe)
