@@ -32,6 +32,7 @@ class N2Metadata(ctypes.Structure):
         ("n_valid_fpga_ticks", ctypes.c_uint64),
         ("n_rfi_fpga_ticks", ctypes.c_uint64),
         ("n_rfi_only_fpga_ticks", ctypes.c_uint64),
+        ("n_rfi_second_stage_only_fpga_ticks", ctypes.c_uint64),
         ("n_pl_fpga_ticks", ctypes.c_uint64),
         ("n_rfi_first_stage_enabled_fpga_ticks", ctypes.c_uint64),
         ("n_dtv_mask_enabled_fpga_ticks", ctypes.c_uint64),
