@@ -10,8 +10,9 @@ grid. gnss_ephemeris.load_gw_table reads the file and interpolates (cubic Hermit
 is good to well under a metre), so predict_all, seeding, the PRN map and the element steering
 see GuoWang satellites as constellation W, PRN = G2' phase + 1. The satellites of
 --extra-elements, if given, are tabled with the others.
-Some satellites share a G2' phase; where their segments overlap, the satellite closer to the boresight keeps the time
-(one_per_prn), so the broker sees one satellite per PRN at a time.
+Some satellites share a G2' phase; where their segments overlap, a satellite last known transmitting
+keeps the time over a silent one, then the one closer to the boresight (one_per_prn), so the
+broker sees one satellite per PRN at a time.
 
 The file also carries the passes within --transit-deg of the boresight of every DIGUI satellite,
 code known or not, and of the other objects in the database ("transits", keyed by catalogue
@@ -132,6 +133,13 @@ def load_db(path=guowang_codes.GUOWANG_1202_DB):
         if s.get("g2_phase") is not None
     }
     return sats, d["theta_unknown_us"] * 1e-6
+
+
+def silent_names(path=guowang_codes.GUOWANG_1202_DB):
+    """The satellites whose newest conclusive pass in the database had no signal."""
+    with open(path) as fh:
+        sats = json.load(fh)["satellites"]
+    return {n for n, s in sats.items() if s.get("status") == "no_transmission"}
 
 
 LIVE_PAGES = "/home/kvand/gnss/builds/gw1202/nav_pages_live.json"
@@ -288,9 +296,10 @@ def transits(sats, ts, t_start, t_end, radius_deg=10.0, step=30.0, coarse=10.0):
     return out
 
 
-def one_per_prn(records):
+def one_per_prn(records, silent=()):
     """(records, names cut): where satellites that share a prn (a G2' phase) have overlapping
-    segments, each grid point goes to the one closer to the boresight, and a record keeps its
+    segments, each grid point goes to one not in silent (names) before one that is, then to the
+    one closer to the boresight, and a record keeps its
     runs of two points or more, so no two records of one prn overlap in time. A handover
     leaves one grid step with neither, so the broker drops the first satellite's seed before
     it seeds the second. Every record of one build shares the grid (t0_gpst is a multiple of
@@ -306,7 +315,7 @@ def one_per_prn(records):
         if len(recs) == 1:
             out += recs
             continue
-        # grid index -> (separation, index in recs) of the closest satellite
+        # grid index -> ((silent, separation), index in recs) of the satellite that keeps it
         owner = {}
         for i, r in enumerate(recs):
             k0 = round(r["t0_gpst"] / r["dt"])
@@ -314,8 +323,9 @@ def one_per_prn(records):
                 az, el, _ = gnss_ephemeris._azel(rx, p, lat, lon)
                 c = float(gp.enu_unit(az, el) @ bore)
                 sep = math.degrees(math.acos(max(-1.0, min(1.0, c))))
-                if k0 + j not in owner or sep < owner[k0 + j][0]:
-                    owner[k0 + j] = (sep, i)
+                rank = (r["name"] in silent, sep)
+                if k0 + j not in owner or rank < owner[k0 + j][0]:
+                    owner[k0 + j] = (rank, i)
         for i, r in enumerate(recs):
             k0 = round(r["t0_gpst"] / r["dt"])
             n = len(r["pos"])
@@ -594,7 +604,7 @@ def main(argv=None):
         theta_unknown_s,
         a.el_min,
     )
-    records, cut = one_per_prn(records)
+    records, cut = one_per_prn(records, silent_names(a.db))
     for r in records:
         if r["name"] in implied:
             r["implied"] = True

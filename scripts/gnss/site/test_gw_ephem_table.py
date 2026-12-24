@@ -136,6 +136,18 @@ class TestTable(unittest.TestCase):
         self.assertLess(math.dist(p, pb), 1e-6)
         self.assertLess(math.dist(v, vb), 1e-9)
 
+    def test_a_shared_prn_goes_to_the_transmitting_satellite(self):
+        """The silent satellite of a pair keeps only the time the other has no segment."""
+        a = self.records[0]
+        b = dict(a, name="DIGUI-X", catnum=1)
+        for k in ("t0_gpst", "t1_gpst", "toe_gpst"):
+            b[k] = a[k] + 120.0
+        for silent, whole in (({"DIGUI-79"}, b), ({"DIGUI-X"}, a)):
+            out, _ = gw.one_per_prn([b, a], silent)
+            got = {r["name"]: r for r in out}
+            self.assertEqual(got[whole["name"]]["t0_gpst"], whole["t0_gpst"])
+            self.assertEqual(got[whole["name"]]["t1_gpst"], whole["t1_gpst"])
+
     def test_a_sweep_steps_theta_with_a_gap_between_steps(self):
         a = self.records[0]
         other = dict(a, prn=7, g2_phase=6, name="DIGUI-Y", catnum=2)
