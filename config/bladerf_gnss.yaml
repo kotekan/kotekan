@@ -314,7 +314,8 @@ gw_search:
                     613, 648, 665, 703, 729, 747, 779, 793, 831, 857, 894, 896, 906, 910, 916,
                     928, 943, 1094, 1101, 1135, 1145, 1158, 1214, 1234, 1243, 1276, 1293, 1352, 1375,
                     1378, 1381, 1403, 1425, 1443, 1457, 1459, 1483, 1519, 1554, 1561, 1586, 1606,
-                    1611, 1676, 1696, 1829, 1836, 1891, 1897, 1923, 1941, 1951, 2028]
+                    1611, 1676, 1696, 1829, 1836, 1891, 1897, 1923, 1941, 1951, 2028,
+                    610, 756, 1006, 1156, 1947]
     f_offset: -22.975e6
     n_channels: 64
     channel_ids: [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
@@ -523,7 +524,7 @@ cs_rec_buf:
     frame_size: 10 * 44 * 4 + 10 * 5 * 9 * 4
 
 # GuoWang (1202.025 MHz, 22.975 MHz below the LO): DFT bins 50 to 54, frame positions 18 to 22,
-# the main lobe and part of the first sidelobes. gnss_gpu::frame_bytes(70 PRNs, 5 channels, 4 rows,
+# the main lobe and part of the first sidelobes. gnss_gpu::frame_bytes(75 PRNs, 5 channels, 4 rows,
 # 1 element).
 gw_epl_buf:
     kotekan_buffer: standard
@@ -535,7 +536,7 @@ gw_rec_buf:
     metadata_pool: gnss_pool
     num_frames: 64
     # The records, then the comb block (chan_export): 5 channels of 9 floats per PRN.
-    frame_size: 70 * 44 * 4 + 70 * 5 * 9 * 4
+    frame_size: 75 * 44 * 4 + 75 * 5 * 9 * 4
 
 # BeiDou B2a pilot: the same channels again, dead-reckoned as E5a.
 # gnss_gpu::frame_bytes(31 PRNs, 12 channels, 4 rows, 1 element).
@@ -1408,7 +1409,7 @@ gw_assemble:
 gw_combine:
     kotekan_stage: GnssCoherentCombiner
     in_bufs: [gw_rec_buf]
-    n_prn: 70
+    n_prn: 75
     integration_length: 200
     record_export: 64
     adr_wipe_signs: true  # no pilot, as b3i_combine
@@ -1462,7 +1463,8 @@ gw_csk:
              [1403, 1726], [1425, 1669], [1443, 1632], [1457, 196], [1459, 1107], [1483, 181],
              [1519, 1209], [1554, 208], [1561, 241], [1586, 1002], [1606, 1673], [1611, 1008],
              [1676, 673], [1696, 164], [1829, 160], [1836, 1667], [1891, 463], [1897, 1740],
-             [1923, 1955], [1941, 809], [1951, 473], [2028, 2011]]
+             [1923, 1955], [1941, 809], [1951, 473], [2028, 2011],
+             [610, 1889], [756, 630], [1006, 1576], [1156, 1328], [1947, 1760]]
     # Shift k puts code chip j - k at chip j: the sync word 56 36 55 40 opens each UTC second.
     shift_sign: -1
     n_workers: 2
@@ -1523,7 +1525,7 @@ cs_halves:
 gw_symbols:
     kotekan_stage: GnssNavSymbols
     data_buf: gw_rec_buf
-    n_prn: 70
+    n_prn: 75
     symbol_records: 4
     periods_per_symbol: 2
     # Period boundaries from each record's code phase (the 4092-chip, 2 ms code), not from its
@@ -1969,8 +1971,8 @@ gw_navsym_buf:
     kotekan_buffer: standard
     metadata_pool: gnss_pool
     num_frames: 512
-    # gnss::nav_sym_frame_bytes(70), GuoWang's 70 slots
-    frame_size: 5048
+    # gnss::nav_sym_frame_bytes(75), GuoWang's 75 slots
+    frame_size: 5408
 navsym_send:
     kotekan_stage: GnssNavSymbolSend
     in_bufs: [l2cm_navsym_buf, b2bi_navsym_buf, l5i_navsym_buf, e5ai_navsym_buf, b2ad_navsym_buf,
@@ -2061,8 +2063,8 @@ telem_buf:
     # 17 chains send ~4250 frames/s: 8192 frames ride out a 1.9 s stall of either consumer
     # (telem_gather, fleet_trim); a stall longer than that drops frames on every chain.
     num_frames: 8192
-    # The widest row's frame: gnss::telem_frame_bytes(4 records, 70 PRNs, 5 channels).
-    frame_size: 86352
+    # The widest row's frame: gnss::telem_frame_bytes(4 records, 75 PRNs, 5 channels).
+    frame_size: 92512
 telem_pack:
     kotekan_stage: GnssTelemPack
     out_buf: telem_buf
@@ -2094,8 +2096,8 @@ telem_pack:
         gw:
             in_buf: gw_rec_buf
             chain: gw_1202
-            n_prn: 70
-            max_prn: 70
+            n_prn: 75
+            max_prn: 75
             n_chan: 5
             channel_ids: [50, 51, 52, 53, 54]
         cs:
