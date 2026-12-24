@@ -160,3 +160,6 @@ root_config:
 # standalone with its dead-reckon solution, so the site tracks it and its nav bits flow). CHORD's broker writes the file
 # in the site stream's schema; gw_nav_table reads it with --site-stream alone, and ignores it while missing or stale.
 gw_seed_stream: /home/kvand/gnss/standalone/run/gw/chord_gw_seed.json
+# The site's own table takes the pass feed's measured broadcast-clock errors (gw_pass_feed's arc_checks and
+# sat_checks): a sender whose broadcast clock is off has its arcs and own-orbit records corrected.
+gw_site_checks: /home/kvand/gnss/standalone/run/gw/gw_site_live.json

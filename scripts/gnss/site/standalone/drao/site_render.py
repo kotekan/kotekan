@@ -181,6 +181,11 @@ class Render:
                              flags=re.M)
             if n:
                 notes.append("--site-stream is NODE.yaml's gw_seed_stream: CHORD's GuoWang locks seed the site's table.")
+        if self.node.get("gw_site_checks"):
+            txt, n = re.subn(r"^(ExecStart=.*gw_nav_table\.py)", r"\1 --site-checks " + self.node["gw_site_checks"], txt,
+                             flags=re.M)
+            if n:
+                notes.append("--site-checks is NODE.yaml's gw_site_checks: the feed's measured broadcast-clock errors.")
         if f == "gnss-kotekan.service":
             # kotekan places sample 0 from the system clock once, at start: wait for chrony (synced, under
             # 5 ms left to correct; up to 10 min, then start anyway). After cx40's 12-11 reboot it started
