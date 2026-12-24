@@ -19,7 +19,10 @@ crossing with no issue stays on it. Here (builds/orbitfc_1213, 12-09..12-13, 114
 - a manoeuvre (DIGUI-97 moved ~330 m along track on 12-13): a new issue further from the standing forecast
   than manoeuvre_m(age) starts the fit window at its own pass from then on.
 The clock: the newest issue's af0 + af1 extrapolated, with clk_sigma_s from CLK_SIGMA (the broadcast clock
-extrapolated pass to pass, 48 h: |error| p90 64 ns at 1-3 h, 258 ns at 6-12 h, 1.7 us at 12-24 h).
+extrapolated pass to pass, 48 h: |error| p90 64 ns at 1-3 h, 258 ns at 6-12 h, 1.7 us at 12-24 h). A
+few satellites' clocks jump (0.5-280 us between passes): one whose own issues last missed that by
+JUMP_X has its largest such miss as clk_sigma_s until a pass starts without one (12-15..12-24, 139
+satellites, 5598 pass starts: 62 marked, 22 of the 75 misses over 5 sigma among them).
 
 Every EVERY_S the issues of the last WINDOW_S are read (gw_pass_fit.build_arcs: decoded.jsonl, attributed to
 their library satellite by TLE within 20 km), a satellite whose newest issue changed is refitted, and each
@@ -66,6 +69,7 @@ DR_SHELL = {50: 1.83, 86: 1.45}
 # The clock's uncertainty by the age of the newest issue (h, s); never above the TLE record's.
 CLK_SIGMA = ((0.0, 10e-9), (2.0, 60e-9), (9.0, 260e-9), (18.0, 1.7e-6), (30.0, 3e-6))
 CLK_SIGMA_TLE_S = 5e-6
+JUMP_X = 10.0
 
 
 def manoeuvre_m(age_s):
@@ -74,9 +78,25 @@ def manoeuvre_m(age_s):
     return max(50.0, 3.0 * float(np.interp(age_s / 3600.0, (2.0, 4.5, 9.0, 18.0, 27.0), (6.0, 11.0, 30.0, 84.0, 88.0))))
 
 
-def clk_sigma_s(age_s):
+def clk_sigma_s(age_s, jump_s=0.0):
     h, s = zip(*CLK_SIGMA)
-    return min(CLK_SIGMA_TLE_S, float(np.interp(age_s / 3600.0, h, s)))
+    return max(jump_s, min(CLK_SIGMA_TLE_S, float(np.interp(age_s / 3600.0, h, s))))
+
+
+def clk_jump_s(arcs):
+    """The largest miss (s) of an issue's clock, extrapolated to the next issue, over JUMP_X times
+    clk_sigma_s among arcs (one satellite's, toe order); 0 without one, or once a later pass started
+    without one."""
+    g = groups(arcs)
+    jump = 0.0
+    for a, b, ga, gb in zip(arcs, arcs[1:], g, g[1:]):
+        dt = b["toe_gpst"] - a["toe_gpst"]
+        miss = abs(a["eph"].clock(a["w"], a["toe"] + dt) - b["eph"].clock(b["w"], b["toe"]))
+        if miss > JUMP_X * clk_sigma_s(dt):
+            jump = max(jump, miss)
+        elif gb != ga:
+            jump = 0.0
+    return jump
 
 
 # ------------------------------------------------------------------ the propagator (orbit_rk.c)
@@ -370,13 +390,13 @@ class Sat:
                         rms_m=round(rms, 2), dropped=dropped, n_issues=len(use), n_passes=len(set(groups(use))),
                         span_h=round((newest["toe_gpst"] - use[0]["toe_gpst"]) / 3600.0, 2), prn=newest["prn"],
                         name=newest["name"], shell=newest["shell"], w=newest["w"], toe=newest["toe"],
-                        eph=newest["eph"])
+                        eph=newest["eph"], clk_jump_s=clk_jump_s(usable))
         return True
 
     def summary(self):
         f = self.fit
         out = {k: f[k] for k in ("prn", "name", "shell", "epoch_gpst", "rms_m", "dropped", "n_issues", "n_passes",
-                                 "span_h", "dr")}
+                                 "span_h", "dr", "clk_jump_s")}
         if self.check:
             out["check"] = self.check
         if np.isfinite(self.since_gpst):
@@ -437,7 +457,7 @@ def records(L, sats, now_u, site):
             out.append(dict(catnum=s.cat, prn=f["prn"], name=f["name"], t0_gpst=g0, t1_gpst=float(g[-1]), dt=GRID_S,
                             pos=np.round(q[0], 3).tolist(), vel=np.round(q[2] - q[1], 4).tolist(),
                             clk_s=f["eph"].clock(f["w"], f["toe"] + age), clk_rate=f["w"]["af1"], clk_ref_gpst=mid,
-                            clk_sigma_s=clk_sigma_s(age), fit_epoch_gpst=f["epoch_gpst"], age_s=round(age, 1),
+                            clk_sigma_s=clk_sigma_s(age, f["clk_jump_s"]), fit_epoch_gpst=f["epoch_gpst"], age_s=round(age, 1),
                             source="own"))
     return out
 
