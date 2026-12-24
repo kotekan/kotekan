@@ -267,7 +267,7 @@ class Ephemeris:
         """Issue `toe`'s page versions that belong together, {page: orbit_key}, or None (of the
         four newest versions of each page)."""
         # Each choice needs the previous issue's: from the oldest one not yet made.
-        t = toe
+        t = toe = int(toe)  # issue_of a float sow is a float
         while t not in self.picked and t in self.versions:
             t -= 300
         for t in range(t + 300, toe + 1, 300):
