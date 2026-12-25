@@ -37,6 +37,8 @@ import os
 import sys
 import time
 import urllib.request
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,9 +74,13 @@ INTEG_MAX_AGE_S = 90.0
 # network gap (Keplerian propagation stays sub-degree for many hours). eph_age_s rides every
 # row with geometry so precision consumers can still gate on freshness.
 EPH_GEOM_WINDOW_S = 21600.0
-# Poll period. Rows are written once per combiner emit (deduped on the arc/record counters),
-# so polling faster than the emit costs nothing.
-POLL_S = 1.0
+# Poll period, half the combiner's 1 s emit. Rows are written once per emit (deduped on the
+# arc/record counters). The status holds only the latest emit, so a poll at the emit period
+# loses one whenever jitter puts two emits between polls.
+POLL_S = 0.5
+# The loaded nav is checked against the cache this often, at a phase set by the chain's name.
+# The writers of a host start together, and on one phase they would all parse the cache at once.
+NAV_PROBE_S = 300
 
 
 def _get(url, timeout=3.0):
@@ -83,6 +89,22 @@ def _get(url, timeout=3.0):
             return json.load(r)
     except Exception:
         return None
+
+
+def load_nav():
+    """(eph, Klobuchar coefficients, newest file mtime) from the nav cache. Read-only
+    (gnss_brdc_supply.cached_brdc): the broker is the nav cache's one writer, and an empty
+    cache never triggers a fetch."""
+    srcs = cached_brdc()
+    if not srcs:
+        raise RuntimeError("nav cache empty -- the broker has not fetched yet")
+    eph = parse_rinex_nav(srcs)
+    iono = gnss_atmos.iono_params(srcs, write=False)
+    try:
+        mtime = max(os.path.getmtime(p) for p in srcs)
+    except Exception:
+        mtime = time.time()
+    return eph, iono, mtime
 
 
 def cn0_dbhz(row, deep_snr, coherence_s):
@@ -319,9 +341,12 @@ def main():
     )
     t_rec = args.code_length / args.chip_rate_hz
 
-    eph, eph_t, eph_probe_t = None, 0.0, 0.0
+    eph, eph_t = None, 0.0
     eph_mtime = 0.0  # newest mtime among the cache files the loaded eph was parsed from
     _iono = None  # Klobuchar coefficients beside eph (gnss_atmos.iono_params)
+    # The parse takes about 1 s of CPU, so it runs off the poll loop (nav_load is its future).
+    nav_pool, nav_load = ThreadPoolExecutor(max_workers=1), None
+    probe_off, probe_slot = zlib.crc32(args.combiner.encode()) % NAV_PROBE_S, None
     frame0_check_t, frame0_warn_t = time.time(), 0.0
     last = {}  # prn -> (adr_arc, adr_records) of the last row written (emit dedup)
     dropped, dropped_t = (
@@ -366,8 +391,7 @@ def main():
             )
             dropped, dropped_t = {}, t0
         status = _get("%s/%s/get_status" % (args.url, args.combiner))
-        dets = _get("%s/%s/get_detections" % (args.url, args.search)) or []
-        det_snr = {int(d["prn"]): d.get("snr") for d in dets if "prn" in d}
+        det_snr = None  # read once the status holds a new emit
         now = time.time()
         # The anchor is re-read, and a change is fatal on purpose. frame0 is latched once per
         # process, and an F-engine re-base restarts the hop counter: t_epoch = frame0 + hop
@@ -408,12 +432,15 @@ def main():
                         file=sys.stderr,
                     )
 
+        probe_now = False
+        if eph is not None:
+            _slot = (now - probe_off) // NAV_PROBE_S
+            probe_now, probe_slot = _slot != probe_slot, _slot
         # Stale-geometry probe: a loaded eph whose newest toe has aged past the window yields
-        # no satellites, so az/el/range silently vanish until the 2 h reload. Probe every
-        # 5 min; an empty predict for this constellation forces a reload now.
+        # no satellites, so az/el/range silently vanish until the 2 h reload. An empty predict
+        # for this constellation forces a reload now.
         stale_geom = False
-        if eph is not None and now - eph_probe_t > 300.0:
-            eph_probe_t = now
+        if probe_now:
             try:
                 probe = predict_all(
                     eph,
@@ -430,9 +457,9 @@ def main():
         # Reload when the cache has a newer file than the loaded eph was parsed from (the
         # broker refreshes the hourly merge every 30 min, so a 2 h timer alone left eph_age_s
         # up to 2 h behind the seed's record), on the 2 h timer regardless, or when the
-        # geometry went stale. The mtime probe is a stat per cache file every 5 min.
+        # geometry went stale. The mtime probe is a stat per cache file.
         cache_newer = False
-        if eph is not None and now - eph_probe_t < 1.0:
+        if probe_now:
             try:
                 cache_newer = any(
                     os.path.getmtime(p) > eph_mtime + 1.0 for p in cached_brdc()
@@ -452,32 +479,25 @@ def main():
                     eph_mtime = m
             except (OSError, ValueError, KeyError, TypeError) as e:
                 print("%s table unreadable (%s)" % (args.sys, e), file=sys.stderr)
-        elif eph is None or now - eph_t > 7200 or stale_geom or cache_newer:
+        elif nav_load is None and (
+            eph is None or now - eph_t > 7200 or stale_geom or cache_newer
+        ):
+            if stale_geom:
+                print(
+                    "BRDC geometry is stale for %s; reloading the nav cache" % args.sys,
+                    file=sys.stderr,
+                )
+            nav_load = nav_pool.submit(load_nav)
+        # The first load is waited for, so a writer starts with geometry on its rows.
+        if nav_load is not None and (eph is None or nav_load.done()):
             try:
-                # Read-only (gnss_brdc_supply.cached_brdc): the broker is the nav cache's one
-                # writer. An empty cache omits geometry; it never triggers a fetch.
-                srcs = cached_brdc()
-                if not srcs:
-                    raise RuntimeError(
-                        "nav cache empty -- the broker has not fetched yet"
-                    )
-                eph = parse_rinex_nav(srcs)
-                # Klobuchar coefficients beside the ephemeris (gnss_atmos): the row's iono_m
-                _iono = gnss_atmos.iono_params(srcs, write=False)
+                # _iono: the Klobuchar coefficients behind the row's iono_m
+                eph, _iono, eph_mtime = nav_load.result()
                 eph_t = now
-                try:
-                    eph_mtime = max(os.path.getmtime(p) for p in srcs)
-                except Exception:
-                    eph_mtime = now
-                if stale_geom:
-                    print(
-                        "BRDC geometry was stale for %s; reloaded the nav cache"
-                        % args.sys,
-                        file=sys.stderr,
-                    )
             except Exception as e:
                 print("BRDC unavailable (%s); geometry omitted" % e, file=sys.stderr)
                 eph_t = now - 7200 + 600
+            nav_load = None
 
         if isinstance(status, list):
             for r in status:
@@ -512,6 +532,11 @@ def main():
                             dropped["_skew_max"] = _sk
                     last.pop(prn, None)  # never dedup a later good row against this one
                     continue
+                if det_snr is None:
+                    dets = _get("%s/%s/get_detections" % (args.url, args.search))
+                    det_snr = {
+                        int(d["prn"]): d.get("snr") for d in dets or [] if "prn" in d
+                    }
                 v = None
                 # While the broker says the epoch is suspect (gnss_broker/timebase) the row
                 # carries no geometry: evaluated at a wrong instant it is not degraded geometry
