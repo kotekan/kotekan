@@ -60,9 +60,9 @@ common:
     # kotekan's GnssTelemGather (bladerf_gnss.yaml telem_gather): every record of a window, for the
     # tracker code residual and the joint state it feeds.
     telem-gather: 127.0.0.1:11061
-    # 768 of our 4 ms telemetry windows, ~3 s: the fleet ADR folds every window since its
-    # last pass, and the default 256 is only ~1 s here.
-    telem-depth: 768
+    # 2560 of our 4 ms telemetry windows, ~10 s as at CHORD: the fleet ADR folds every window
+    # since its last pass, and a pass that waits on the NFS home can take 5 s.
+    telem-depth: 2560
     # The fast code loop runs in kotekan (fleet_trim, GnssFleetTrim), as at the site: the
     # trims, which carry each band's delay, survive a broker restart and are stored across
     # a kotekan one. The broker posts the policy and reads the standing trims back.
