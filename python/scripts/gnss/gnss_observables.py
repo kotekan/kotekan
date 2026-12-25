@@ -75,7 +75,8 @@ INTEG_MAX_AGE_S = 90.0
 # row with geometry so precision consumers can still gate on freshness.
 EPH_GEOM_WINDOW_S = 21600.0
 # Default poll period (--poll-s), half the bladeRF combiners' 1 s emit. Rows are written once
-# per emit (deduped on its hop, emit_key). The status holds only the latest emit, so a poll at
+# per emit (deduped on its hop, emit_key). The fleet broker serves every emit since the last
+# poll (get_status?since=); a combiner's own status holds only the latest, so there a poll at
 # the emit period loses one whenever jitter puts two emits between polls.
 POLL_S = 0.5
 # The loaded nav is checked against the cache this often, at a phase set by the chain's name.
@@ -247,7 +248,13 @@ def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--url", required=True)
+    ap.add_argument(
+        "--url",
+        required=True,
+        help="REST base of the fleet broker (or of a combiner's node). The first poll asks "
+        "for the emits since this host's own time, so run on the broker's host or on one "
+        "whose clock agrees with it",
+    )
     ap.add_argument("--combiner", required=True)
     ap.add_argument("--search", required=True)
     ap.add_argument(
@@ -366,6 +373,7 @@ def main():
     probe_off, probe_slot = zlib.crc32(args.combiner.encode()) % NAV_PROBE_S, None
     frame0_check_t, frame0_warn_t = time.time(), 0.0
     last = {}  # prn -> emit_key of the last row written (emit dedup)
+    since = time.time()  # the newest pub_t read: the broker's emits after it are new
     dropped, dropped_t = (
         {},
         time.time(),
@@ -407,7 +415,7 @@ def main():
                 file=sys.stderr,
             )
             dropped, dropped_t = {}, t0
-        status = _get("%s/%s/get_status" % (args.url, args.combiner))
+        status = _get("%s/%s/get_status?since=%r" % (args.url, args.combiner, since))
         det_snr = None  # read once the status holds a new emit
         now = time.time()
         # The anchor is re-read, and a change is fatal on purpose. frame0 is latched once per
@@ -518,6 +526,7 @@ def main():
 
         if isinstance(status, list):
             for r in status:
+                since = max(since, r.get("pub_t") or 0.0)
                 prn = r.get("prn")
                 if not prn:
                     continue

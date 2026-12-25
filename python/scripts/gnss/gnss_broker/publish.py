@@ -28,6 +28,9 @@ PROMPT_RAYLEIGH_S4 = 0.90
 # smoothing constant to tune for looks.
 DUTY_WIN_S = 120.0
 
+# Emits of each chain kept for GET /get_status?since= (32 s at CHORD's 2 s cycle).
+EMITS_KEPT = 16
+
 
 # The largest site move /set_site makes live. Every satellite's model range moves by at most
 # this, 0.17 chips at 10.23 Mcps: within the tracking loops, which re-lock nothing, while the
@@ -62,6 +65,11 @@ class FleetPublisher:
       * Broker-owned: doppler_hz, code_phase_chips, code_phase_rate, dll_trim -- the shared
         model, which no single combiner knows.
 
+    /get_status serves the newest emit. /get_status?since=T serves every emit kept
+    (EMITS_KEPT) that was published after time T, oldest first, each row with its emit's time
+    pub_t: a recorder that passes the last pub_t it read gets each emit once, whatever the
+    cycle's timing against its polls.
+
     Read-only and optional (without --publish-port nothing starts), with one write: POST
     /set_site moves the receiver's site by an east/north/up offset of at most SITE_LIVE_MAX_M
     (receiver.Receiver.request_site_offset), from loopback only and as JSON only.
@@ -82,9 +90,9 @@ class FleetPublisher:
         # constellation (l5/l2c, b2a/b2b/b3i), each through its own signal-capability filter,
         # so one constellation's satellites come from the union (sky_rows), not the last writer.
         self._sky = {}  # sysc -> chain -> {"t": float, "sats": {prn: (el, az)}}
-        # One port, many chains: each registered chain has its own store ({"rows", "dets",
-        # "meta", "elem", "sig", "band", "desc"}, see register), and a request selects one
-        # chain or gets them all, tagged.
+        # One port, many chains: each registered chain has its own store ({"rows", "emits",
+        # "dets", "meta", "elem", "sig", "band", "desc"}, see register), and a request selects
+        # one chain or gets them all, tagged.
         self._chains = {}  # chain id -> its store
         self._order = []  # registration order, so output is deterministic
         self._lock = threading.Lock()
@@ -194,6 +202,10 @@ class FleetPublisher:
                 # indistinguishable from real tracking. It answers 404 with the running chains
                 # rather than an empty list, so the request reads as wrong instead of as a chain
                 # with nothing tracked, and curl shows which chains exist.
+                try:
+                    since = float(q["since"][0]) if "since" in q else None
+                except ValueError:
+                    return self.send_error(400, "want since=<a pub_t, in seconds>")
                 _EPS = ("get_status", "get_detections", "get_chains", "get_elements")
                 asked = want
                 if asked is None and len(segs) >= 2 and segs[-1] in _EPS:
@@ -265,7 +277,11 @@ class FleetPublisher:
                         # each chain's dark instances, keyed by the tap URLs of `instances`.
                         body = json.dumps(dict(pub._rf, dark=pub._dark)).encode()
                     elif p.endswith("get_status"):
-                        body = json.dumps(pub._collect(ids, "rows")).encode()
+                        body = json.dumps(
+                            pub._collect(ids, "rows")
+                            if since is None
+                            else pub._collect_since(ids, since)
+                        ).encode()
                     else:
                         body = json.dumps(pub._collect_meta(ids)).encode()
                 if unknown is not None:
@@ -309,6 +325,7 @@ class FleetPublisher:
             if chain not in self._chains:
                 self._chains[chain] = {
                     "rows": [],
+                    "emits": collections.deque(maxlen=EMITS_KEPT),  # (pub_t, rows)
                     "dets": [],
                     "meta": {},
                     "elem": {},
@@ -334,6 +351,18 @@ class FleetPublisher:
                     r = dict(r)
                     r["chain"], r["signal"], r["band"] = c, st["sig"], st["band"]
                 out.append(r)
+        return out
+
+    def _collect_since(self, ids, since):
+        """The rows of every kept emit published after `since`, oldest emit first, tagged as
+        _collect does and with the emit's pub_t."""
+        out = []
+        for c in ids:
+            st = self._chains[c]
+            tags = {"chain": c, "signal": st["sig"], "band": st["band"]}
+            for t, rows in st["emits"]:
+                if t > since:
+                    out.extend(dict(r, pub_t=t, **tags) for r in rows)
         return out
 
     def _collect_meta(self, ids):
@@ -830,6 +859,7 @@ class FleetPublisher:
             st = self._chains.get(chain)
             if st is not None:
                 st["rows"] = rows
+                st["emits"].append((meta["utc"], rows))
                 if dets is not None:
                     st["dets"] = dets
                 st["meta"] = meta
