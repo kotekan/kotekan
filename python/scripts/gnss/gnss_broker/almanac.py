@@ -63,9 +63,10 @@ def _unpredicted(ctx, t_pred):
 
 def _refresh_capable(ctx):
     """Re-read the signal-capability set from the cached IGS registry every
-    prnmap.CAPABLE_REFRESH_S. The set is otherwise fixed at startup, and a slot that changes
-    hands (GLONASS re-slots a few times a year) would stay seeded, or unseeded, until a
-    restart. No fetch here: ensure_registry() runs at process start, outside the cycle."""
+    prnmap.CAPABLE_REFRESH_S, or CAPABLE_RETRY_S after a read that gave nothing. The set is
+    otherwise fixed at startup, and a slot that changes hands (GLONASS re-slots a few times a
+    year) would stay seeded, or unseeded, until a restart. No fetch here: ensure_registry()
+    runs at process start, outside the cycle."""
     if ctx.capable_t is None or _now() - ctx.capable_t < prnmap.CAPABLE_REFRESH_S:
         return
     ctx.capable_t = _now()
@@ -77,11 +78,16 @@ def _refresh_capable(ctx):
             % (ctx.args.signal_capability, e)
         )
         return
-    if new is None or new == ctx.capable:
+    if new is None:
+        ctx.capable_t += prnmap.CAPABLE_RETRY_S - prnmap.CAPABLE_REFRESH_S
+        return
+    if ctx.alm_sys == "C":
+        ctx.alm_min_prn = ctx.dr_min_prn = 1  # the registry decides, as at startup
+    if new == ctx.capable:
         return
     old = ctx.capable or set()
     _log(
-        "signal-capability %s: registry changed, now %d capable PRN(s): +%s -%s"
+        "signal-capability %s: registry re-read, now %d capable PRN(s): +%s -%s"
         % (
             ctx.args.signal_capability,
             len(new),

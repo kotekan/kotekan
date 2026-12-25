@@ -49,10 +49,11 @@ import json
 import math
 import os
 import re
+import threading
 import time
 import urllib.parse
 
-from gnss_broker import node_api, sky
+from gnss_broker import filewatch, node_api, sky
 from gnss_broker.transport import _get, _post, _log, _log_rl, axis_now_utc, log_tag
 
 
@@ -394,6 +395,7 @@ _IGS_SNX_URL = "https://files.igs.org/pub/station/general/igs_satellite_metadata
 # download never sits inside the cycle.
 REGISTRY_MAX_AGE_S = 7 * 86400.0
 CAPABLE_REFRESH_S = 6 * 3600.0
+CAPABLE_RETRY_S = 60.0  # after a read that gave nothing
 
 
 def ensure_registry(max_age_s=REGISTRY_MAX_AGE_S, timeout_s=20.0):
@@ -413,7 +415,9 @@ def ensure_registry(max_age_s=REGISTRY_MAX_AGE_S, timeout_s=20.0):
         import urllib.request
 
         os.makedirs(os.path.dirname(_IGS_SNX), exist_ok=True)
-        tmp = _IGS_SNX + ".tmp.%d" % os.getpid()
+        # One per thread: chains that start together each fetch, and a shared one would let a
+        # chain truncate the file another has just renamed into place.
+        tmp = _IGS_SNX + ".tmp.%d.%d" % (os.getpid(), threading.get_ident())
         with urllib.request.urlopen(_IGS_SNX_URL, timeout=timeout_s) as r, open(
             tmp, "wb"
         ) as f:
@@ -539,7 +543,7 @@ def svn_lacks(signal, svn):
     return any(fam in s for fam in SVN_LACKS.get(svn or "", ()))
 
 
-def signal_incapable_prns(signal):
+def signal_incapable_prns(signal, fresh=False):
     """PRNs that cannot broadcast `signal`, or an empty set if that cannot be established.
 
     A satellite that predates the signal (Block IIR / IIR-M on L5, for example) would
@@ -557,6 +561,8 @@ def signal_incapable_prns(signal):
     BDS-2 blocks; for GLONASS, the CDMA L3OC/L2OC against the plain GLO-M blocks); every other
     constellation returns an empty set. Galileo needs no model: every Galileo satellite carries
     the signals the chains track.
+
+    `fresh` reads the registry now (_registry), for a chain's startup.
     """
     s = (signal or "").upper()
     sysc = (
@@ -572,7 +578,7 @@ def signal_incapable_prns(signal):
         return set()
     return {
         p
-        for p, (svn, b) in _prn_svn_blocks(sysc).items()
+        for p, (svn, b) in _prn_svn_blocks(sysc, fresh).items()
         if (not _block_carries(signal, b) or svn_lacks(signal, svn))
         and not slot_carries(signal, sysc, p)
     }
@@ -590,23 +596,36 @@ def gps_prn_blocks():
     return prn_blocks("G")
 
 
-# The last parse of the registry: (key, svn_block, svn_prn). stage_prn_membership asks on
+# The last parse of the registry, "read": (key, svn_block, svn_prn). stage_prn_membership asks on
 # every cycle of every armed chain and the answer moves at most daily, so the file is re-read
 # only when its identity (path, inode, size, mtime) or today's date changes: a fetch's rename
-# or any rewrite is seen on the next call, and so is an assignment starting or ending.
-_parsed = (None, None, None)
+# or any rewrite is seen on the next check, and so is an assignment starting or ending.
+_parsed = {"read": None}
+_REGISTRY_CHECK_S = 60.0  # between the live broker's checks of the file (filewatch.poll)
 
 
-def _read_registry():
+def _registry(fresh=False):
     """(svn -> block, svn -> PRN in force today) from the registry, as prn_blocks describes.
-    Raises on a failed read, which is not kept, so the next call tries the file again."""
-    global _parsed
+    Raises on a failed read, except in the live broker, where the last good one stands; with
+    `fresh` the read is made here and now, and raises there too."""
+    if fresh:
+        _read_registry(_parsed)
+    else:
+        filewatch.poll(
+            "igs-registry", _parsed, _read_registry, _IGS_SNX, _REGISTRY_CHECK_S
+        )
+    if _parsed["read"] is None:
+        raise OSError("%s has not been read" % _IGS_SNX)
+    return _parsed["read"][1:]
+
+
+def _read_registry(store):
+    """Parse the registry into `store` when it or the date has changed."""
     now = time.strftime("%Y:%j:00000", time.gmtime())
     st = os.stat(_IGS_SNX)
     key = (_IGS_SNX, st.st_ino, st.st_size, st.st_mtime_ns, now)
-    last = _parsed
-    if last[0] == key:
-        return last[1], last[2]
+    if store["read"] is not None and store["read"][0] == key:
+        return
     svn_block, svn_prn = {}, {}
     section = None
     for line in open(_IGS_SNX, errors="replace"):
@@ -629,8 +648,7 @@ def _read_registry():
                 and re.fullmatch(r"[A-Z]\d{2}", prn)
             ):
                 svn_prn[svn] = prn
-    _parsed = (key, svn_block, svn_prn)
-    return svn_block, svn_prn
+    store["read"] = (key, svn_block, svn_prn)
 
 
 def prn_blocks(sysc):
@@ -648,11 +666,11 @@ def prn_blocks(sysc):
     return {p: b for p, (_svn, b) in _prn_svn_blocks(sysc).items()}
 
 
-def _prn_svn_blocks(sysc):
+def _prn_svn_blocks(sysc, fresh=False):
     """{prn -> (svn, block)} for the PRNs prn_blocks lists, so a per-satellite exception
     (SVN_LACKS) can follow the satellite across slots. {} on any failure (fail open)."""
     try:
-        svn_block, svn_prn = _read_registry()
+        svn_block, svn_prn = _registry(fresh)
     except Exception:
         return {}
     out = {}

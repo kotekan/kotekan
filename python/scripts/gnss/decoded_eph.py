@@ -223,17 +223,23 @@ def expand(paths):
 class Reader:
     """Decoded ephemerides from files and cache directories (expand), each file re-read when it
     changes: predict_from_decoders' entries for every satellite they hold. A file that cannot be
-    read keeps what it last gave. With almanac=True, the almanacs (ALM_POS) instead."""
+    read keeps what it last gave. With almanac=True, the almanacs (ALM_POS) instead.
 
-    def __init__(self, paths, almanac=False):
+    entries() checks the files itself, or leaves that to poll(name, reader, Reader.refresh,
+    path) when given one (the broker's filewatch.poll)."""
+
+    def __init__(self, paths, almanac=False, poll=None):
         self.paths = list(paths)
         self.table = ALM_POS if almanac else SV_POS
-        self.files = (
-            {}
-        )  # path -> (mtime_ns, {sys, or None for all: [(entry, toe_field, max age)]})
+        # path -> (mtime_ns, {sys, or None for all: [(entry, toe_field, max age)]})
+        self.files = {}
+        self.rows = {}  # every file's rows, in the same form
+        self.name = "decoded-alm" if almanac else "decoded-eph"
+        self.poll = poll or (lambda name, reader, read, path: read(reader))
 
-    def entries(self, gpst_now, sys=None):
-        out = []
+    def refresh(self):
+        """Read the files that changed."""
+        out = {}
         for path in expand(self.paths):
             try:
                 mt = os.stat(path).st_mtime_ns
@@ -259,11 +265,18 @@ class Reader:
                     self.files[path] = (mt, rows)
             except (OSError, ValueError):
                 pass
-            for e, field, max_age in self.files.get(path, (None, {}))[1].get(sys, ()):
-                if e[5] is None:
-                    e = e[:5] + (toe_gpst_near(e[0], e[3][field], gpst_now),)
-                if abs(gpst_now - e[5]) <= max_age:
-                    out.append(e)
+            for sys, rows in self.files.get(path, (None, {}))[1].items():
+                out.setdefault(sys, []).extend(rows)
+        self.rows = out
+
+    def entries(self, gpst_now, sys=None):
+        self.poll(self.name, self, Reader.refresh, ",".join(self.paths))
+        out = []
+        for e, field, max_age in self.rows.get(sys, ()):
+            if e[5] is None:
+                e = e[:5] + (toe_gpst_near(e[0], e[3][field], gpst_now),)
+            if abs(gpst_now - e[5]) <= max_age:
+                out.append(e)
         return out
 
 

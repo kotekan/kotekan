@@ -92,16 +92,16 @@ class TestLivePages(unittest.TestCase):
 
     def test_store_reloads_on_change_and_keeps_the_last_good_read(self):
         c = self._ctx({})
-        self.assertEqual(dr.gw_live_pages(c, NOW), {})  # no file yet
+        self.assertEqual(dr.gw_live_pages(c), {})  # no file yet
         _write(self.path, {"DIGUI-11": _entry(LIVE, NOW - 20.0)}, 1000.0)
-        got = dr.gw_live_pages(c, NOW)
+        got = dr.gw_live_pages(c)
         self.assertEqual(got["DIGUI-11"][0], LIVE)
         self.assertAlmostEqual(got["DIGUI-11"][1], NOW - 20.0)
-        self.assertIs(dr.gw_live_pages(c, NOW), got)  # unchanged file: no re-read
+        self.assertIs(dr.gw_live_pages(c), got)  # unchanged file: no re-read
         with open(self.path, "w") as fh:
             fh.write("{not json")
         os.utime(self.path, (2000.0, 2000.0))
-        self.assertIs(dr.gw_live_pages(c, NOW), got)
+        self.assertIs(dr.gw_live_pages(c), got)
         self.assertIn("failed to load", self.logs[-1])
         _write(
             self.path,
@@ -109,7 +109,7 @@ class TestLivePages(unittest.TestCase):
             3000.0,
         )
         # three pages are not a template
-        self.assertEqual(sorted(dr.gw_live_pages(c, NOW)), ["DIGUI-12"])
+        self.assertEqual(sorted(dr.gw_live_pages(c)), ["DIGUI-12"])
 
     def test_pages_follow_the_covering_record_name_never_its_code_mate(self):
         g = G0 + 100.0

@@ -291,6 +291,9 @@ document it speaks, pinned to a kotekan commit (`python/scripts/gnss/gnss_broker
   failure) and serves the verdicts at `curl -s http://127.0.0.1:12060/get_iface`, with a summary per
   chain in `/get_chains`. One read: `python3 -m gnss_broker.iface check-fleet` (from
   `python/scripts/gnss`). MISMATCH logs an ERROR naming the paths and both values.
+- **File checks.** The broker checks its files (ephemerides, GuoWang and CentiSpace tables, the IGS
+  registry) on threads. `curl -s http://127.0.0.1:12060/get_file_checks` gives each one's age since
+  the last finished check; `late` is three periods without one, and the log says so every 10 min.
 - **Mode.** `warn` by default. `echo enforce > /var/tmp/gnss-logs/iface_mode` fences a MISMATCH
   node like a node that is down; `echo off >` stops the reads; delete the file to go back to the
   chains yaml's `iface:` (default warn). No restart. The gather and the aggregator are never fenced.

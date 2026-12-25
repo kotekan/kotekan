@@ -79,6 +79,7 @@ from gnss_broker.transport import (  # noqa: E402
     NodeDown,
 )
 from gnss_broker import node_api  # noqa: E402
+from gnss_broker import filewatch as _filewatch  # noqa: E402
 from gnss_broker import nodehealth  # noqa: E402
 from gnss_broker import sky as _sky  # noqa: E402
 from gnss_broker import telem as _telem  # noqa: E402
@@ -132,6 +133,22 @@ from gnss_broker.sky import _dh_dpos  # noqa: E402
 # broker_multi runs every chain in one process, so a chain that names other hosts is refused.
 _NODE_HOSTS = []
 _NODE_HOSTS_LOCK = threading.Lock()
+
+
+def _decoded_readers(rx, args):
+    """The decoded_eph.Readers over --decoded-eph-file, its ephemerides and its almanacs, each
+    shared by every chain of the process."""
+    import decoded_eph
+
+    return [
+        rx.brdc(
+            ("decoded", args.decoded_eph_file, alm),
+            lambda alm=alm: decoded_eph.Reader(
+                args.decoded_eph_file.split(","), almanac=alm, poll=_filewatch.poll
+            ),
+        )
+        for alm in (False, True)
+    ]
 
 
 def main(argv=None, rx=None, publisher=None):
@@ -589,10 +606,7 @@ def main(argv=None, rx=None, publisher=None):
         if args.decoded_eph_file:
             import decoded_eph as _dec_mod
 
-            _reader = _dec_mod.Reader(args.decoded_eph_file.split(","))
-            _alm_reader = _dec_mod.Reader(
-                args.decoded_eph_file.split(","), almanac=True
-            )
+            _reader, _alm_reader = _decoded_readers(rx, args)
             _g_now = _dec_mod.gpst_of_utc(_alm_now())
             if brdc_alm is None and (
                 _reader.entries(_g_now, sys=alm_sys)
@@ -630,17 +644,14 @@ def main(argv=None, rx=None, publisher=None):
                 # fills and the store's refresh loads BRDC into when it comes, and warm-search
                 # the rest (searchhint).
                 import gnss_ephemeris as _alm_eph_mod
-                import decoded_eph as _dec_mod
 
                 brdc_alm = rx.brdc(
                     ("brdc", _alm_now().strftime("%Y-%j")),
                     lambda: {"mod": _alm_eph_mod, "eph": {}, "eph_t": _now()},
                 )
-                for _k, _alm in (("decoded", False), ("almanac", True)):
-                    brdc_alm.setdefault(
-                        _k,
-                        _dec_mod.Reader(args.decoded_eph_file.split(","), almanac=_alm),
-                    )
+                _reader, _alm_reader = _decoded_readers(rx, args)
+                brdc_alm.setdefault("decoded", _reader)
+                brdc_alm.setdefault("almanac", _alm_reader)
                 _log(
                     "almanac unavailable (%s); no orbits for %s: hinting from the cache as "
                     "it fills, warm-searching the rest" % (e, alm_sys)
@@ -700,7 +711,7 @@ def main(argv=None, rx=None, publisher=None):
             from gnss_broker import prnmap as _pm
 
             _pm.ensure_registry()
-            _incap = _pm.signal_incapable_prns(args.signal_capability)
+            _incap = _pm.signal_incapable_prns(args.signal_capability, fresh=True)
         except Exception:
             _incap = set()
         if _incap:
@@ -716,6 +727,12 @@ def main(argv=None, rx=None, publisher=None):
                     ", ".join(str(p) for p in sorted(_incap)),
                     "%.1f d" % (_reg_age / 86400.0) if _reg_age is not None else "?",
                 )
+            )
+        else:
+            _capable_t += _pm.CAPABLE_RETRY_S - _pm.CAPABLE_REFRESH_S
+            _log(
+                "signal-capability %s: NOTHING from the IGS registry; asking again every %.0f s"
+                % (args.signal_capability, _pm.CAPABLE_RETRY_S)
             )
     if _capable is None and args.signal_capability and _cap_sys in ("G", "R"):
         try:
@@ -1613,6 +1630,8 @@ def main(argv=None, rx=None, publisher=None):
     # The first cycle's clock: ctx.uptime_s counts from it, on the cycle clock (context.py).
     t_first = None
     site_seq = rx.site_req["seq"]  # the newest live site move this chain has adopted
+    if _TR.mode != "read":
+        _filewatch.start()
     while True:
         # Sample the frozen cycle clock once (transport._Transcript): every _now() in this pass
         # returns t0, so every gate, age and EMA evaluates at one instant rather than across

@@ -14,7 +14,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .transport import _now
-from . import stackprof, timebase
+from . import filewatch, stackprof, timebase
 
 # Prompt-intensity Rayleigh bar for prompt_rayleigh / prompt_lock. A prompt tap on noise has a
 # Rayleigh amplitude, so s4_raw ~= 1; a tap holding a coherent signal sits well below 1. 0.90 sits
@@ -246,6 +246,9 @@ class FleetPublisher:
                             if _w is not None
                             else {"mode": None, "error": "no interface watcher here"}
                         ).encode()
+                    elif p.endswith("get_file_checks"):
+                        # Process-wide: when each file the passes use was last checked.
+                        body = json.dumps(filewatch.snapshot()).encode()
                     elif p.endswith("get_detections"):
                         body = json.dumps(pub._collect(ids, "dets")).encode()
                     elif p.endswith("get_elements"):

@@ -10,6 +10,7 @@ import re
 import threading
 from datetime import timedelta
 
+from . import filewatch
 from .signals import TLE_SYS
 from .transport import _log, _log_rl, _now
 
@@ -32,6 +33,12 @@ def _newest_mtime(files):
         except OSError:
             pass
     return out
+
+
+def _check_brdc_files(state):
+    state["eph_new_t"] = _newest_mtime(state.get("eph_files"))
+
+
 _SKY_RETRY_S = 600.0
 
 # How far from its toe a GPS, Galileo or BeiDou record may predict the sky brdc_predict serves
@@ -147,14 +154,21 @@ def brdc_predict(
         _fresh = _supply.bkg_published(now) > state.get("eph_t", 0.0)
         if not _fresh and now - state.get("eph_check_t", 0.0) >= _SKY_NEWFILE_CHECK_S:
             state["eph_check_t"] = now
-            _fresh = _newest_mtime(state.get("eph_files")) > state.get("eph_src_t", 0.0)
+            filewatch.poll(
+                "brdc",
+                state,
+                _check_brdc_files,
+                _supply.CACHE,
+                _SKY_NEWFILE_CHECK_S / 2,
+            )
+            _fresh = state.get("eph_new_t", 0.0) > state.get("eph_src_t", 0.0)
     # One chain refreshes the shared store at a time; the others predict on the set in hand
     # rather than parse the same files again. Only a store with no set yet waits for the lock.
     lock = state.setdefault("lock", threading.Lock())
     if lock.acquire(blocking=state["eph"] is None):
         try:
             if sysc in TLE_SYS:
-                gw_refresh(state, now)
+                gw_refresh(state)
             elif state["eph"] is None or (
                 (now - state["eph_t"] > gate or _fresh)
                 and now >= state.get("eph_retry_t", 0.0)
@@ -343,12 +357,17 @@ def gw_store(ge, path, sys="W"):
     in place of BRDC, its records keyed by `sys`. An unreadable or missing file leaves the
     store empty until gw_refresh reads one."""
     state = {"mod": ge, "eph": {}, "eph_t": 0.0, "gw_path": path, "gw_sys": sys}
-    gw_refresh(state, _now())
+    _read_gw_table(state)
     return state
 
 
-def gw_refresh(state, now):
-    """Reload a gw_store's table when its file's mtime changes. A failed read keeps the last
+def gw_refresh(state):
+    """Bring a gw_store to its table's newest read (filewatch.poll)."""
+    filewatch.poll("gw-table", state, _read_gw_table, state["gw_path"])
+
+
+def _read_gw_table(state):
+    """Load a gw_store's table when its file's mtime changes. A failed read keeps the last
     table, and a file that fails to load is not read again until it changes."""
     path = state["gw_path"]
     sysc = state.get("gw_sys", "W")
@@ -373,7 +392,7 @@ def gw_refresh(state, now):
             % (path, e, len(state["eph"]), sysc)
         )
         return
-    state["eph"], state["eph_t"] = eph, now
+    state["eph"], state["eph_t"] = eph, _now()
     _log(
         "gw table: %s loaded (%d %s prns, %d pass segments)"
         % (path, len(eph), sysc, sum(len(v) for v in eph.values()))
@@ -388,11 +407,19 @@ def gw_transit_store(path):
 
 
 def gw_transits(ge, state):
-    """A gw_transit_store's {("W", catnum): [record, ...]}, reloaded when the file's mtime
-    changes. A missing or unreadable file is no GuoWang transits, logged every 10 min. One
-    chain reloads at a time; the others take the set in hand."""
+    """A gw_transit_store's {("W", catnum): [record, ...]}, as last read (filewatch.poll)."""
+    filewatch.poll(
+        "gw-transits", state, lambda st: _read_gw_transits(ge, st), state["path"]
+    )
+    return state["eph"]
+
+
+def _read_gw_transits(ge, state):
+    """Load a gw_transit_store when the file's mtime changes. A missing or unreadable file is no
+    GuoWang transits, logged every 10 min. One chain reloads at a time; the others take the set
+    in hand."""
     if not state["lock"].acquire(blocking=False):
-        return state["eph"]
+        return
     try:
         mtime = os.stat(state["path"]).st_mtime_ns
         if mtime != state["mtime"]:
@@ -415,7 +442,6 @@ def gw_transits(ge, state):
         )
     finally:
         state["lock"].release()
-    return state["eph"]
 
 
 def _dh_dpos(xc):

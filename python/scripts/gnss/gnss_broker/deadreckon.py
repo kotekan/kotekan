@@ -53,6 +53,7 @@ from gnss_broker.fits import (
     append_windowed,
 )
 from gnss_broker.receiver import JOINT_REF_RATE_HZ, JOINT_STATE, TRK_STATE, joint_which
+from gnss_broker import filewatch
 from gnss_broker import sky as _sky
 from gnss_broker import signals as _signals
 from gnss_broker import trkresid as _trkresid
@@ -2068,18 +2069,25 @@ def gw_live_pages_path(args):
     return p
 
 
-def gw_live_pages(ctx, now):
-    """{name: (pages, tx_unix)} from the live file, re-read when its mtime changes. The last
-    good read stands through a missing or malformed file. tx_unix is the newest of the entry's
-    four page transmit times (its sow), else its decode stamp (utc)."""
+def gw_live_pages(ctx):
+    """{name: (pages, tx_unix)} from the live file, as last read (filewatch.poll)."""
     st = ctx.dr_state.setdefault("gw_pages", {"mtime": None, "by_name": {}})
-    path = gw_live_pages_path(ctx.args)
+    st["path"] = gw_live_pages_path(ctx.args)
+    filewatch.poll("gw-pages", st, _read_live_pages, st["path"])
+    return st["by_name"]
+
+
+def _read_live_pages(st):
+    """Load the live pages when the file's mtime changes. The last good read stands through a
+    missing or malformed file. tx_unix is the newest of the entry's four page transmit times
+    (its sow), else its decode stamp (utc)."""
+    path, now = st["path"], _now()  # off the passes, the time of the read
     try:
         mtime = os.stat(path).st_mtime_ns
     except OSError:
-        return st["by_name"]
+        return
     if mtime == st["mtime"]:
-        return st["by_name"]
+        return
     st["mtime"] = mtime
     try:
         with open(path) as fh:
@@ -2100,7 +2108,7 @@ def gw_live_pages(ctx, now):
             "GW-PAGES: %s failed to load (%s); keeping %d satellite(s)"
             % (path, e, len(st["by_name"]))
         )
-        return st["by_name"]
+        return
     st["by_name"] = out
     ages = sorted(now - tx for _, tx in out.values())
     _log_rl(
@@ -2111,7 +2119,6 @@ def gw_live_pages(ctx, now):
         else "GW-PAGES: no satellite with four pages in %s" % path,
         every_s=60.0,
     )
-    return out
 
 
 def gw_pages_for(ctx, prn, g, now):
@@ -2128,7 +2135,7 @@ def gw_pages_for(ctx, prn, g, now):
     rec = (covering or near or [None])[0]
     if rec is None:
         return None
-    live = gw_live_pages(ctx, now).get(rec.get("name"))
+    live = gw_live_pages(ctx).get(rec.get("name"))
     if live is not None:
         age = now - live[1]
         cap = getattr(ctx.args, "gw_live_pages_max_age_s", GW_LIVE_PAGES_MAX_AGE_S)
