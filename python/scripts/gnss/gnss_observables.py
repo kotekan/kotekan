@@ -74,9 +74,9 @@ INTEG_MAX_AGE_S = 90.0
 # network gap (Keplerian propagation stays sub-degree for many hours). eph_age_s rides every
 # row with geometry so precision consumers can still gate on freshness.
 EPH_GEOM_WINDOW_S = 21600.0
-# Poll period, half the combiner's 1 s emit. Rows are written once per emit (deduped on the
-# arc/record counters). The status holds only the latest emit, so a poll at the emit period
-# loses one whenever jitter puts two emits between polls.
+# Default poll period (--poll-s), half the bladeRF combiners' 1 s emit. Rows are written once
+# per emit (deduped on the arc/record counters). The status holds only the latest emit, so a
+# poll at the emit period loses one whenever jitter puts two emits between polls.
 POLL_S = 0.5
 # The loaded nav is checked against the cache this often, at a phase set by the chain's name.
 # The writers of a host start together, and on one phase they would all parse the cache at once.
@@ -305,7 +305,15 @@ def main():
         default=SAMPLE_RATE_HZ,
         help="ADC sample rate, Hz (CHORD 3.2e9, the bladeRF 122.88e6)",
     )
+    ap.add_argument(
+        "--poll-s",
+        type=float,
+        default=POLL_S,
+        help="poll period, s: half the combiner's emit period (CHORD emits every 2 s: 1.0)",
+    )
     args = ap.parse_args()
+    if args.poll_s <= 0:
+        ap.error("--poll-s must be positive")
     SAMPLES_PER_HOP, SAMPLE_RATE_HZ = args.samples_per_hop, args.sample_rate_hz
 
     # Fatal rather than 0.0: a missing anchor is not a degraded mode, it is every code
@@ -785,12 +793,12 @@ def main():
                         }
                     )
                 write_row(t_epoch, row)
-        # Sleep to the next multiple of POLL_S on the wall clock, so every chain's writer
-        # polls on one shared grid. A row's epoch is its emit hop, not the poll time, so the
-        # grid sets only when an emit is picked up.
+        # Sleep to the next multiple of the poll period on the wall clock, so every chain's
+        # writer polls on one shared grid. A row's epoch is its emit hop, not the poll time,
+        # so the grid sets only when an emit is picked up.
         now = time.time()
-        dt = POLL_S - (now % POLL_S)
-        time.sleep(dt if dt > 0.05 else dt + POLL_S)
+        dt = args.poll_s - (now % args.poll_s)
+        time.sleep(dt if dt > 0.05 else dt + args.poll_s)
 
 
 if __name__ == "__main__":
