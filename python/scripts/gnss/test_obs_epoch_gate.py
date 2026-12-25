@@ -19,6 +19,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from gnss_observables import (  # noqa: E402
+    emit_key,
     row_epoch,
     SAMPLES_PER_HOP as SPH,
     SAMPLE_RATE_HZ as SR,
@@ -73,6 +74,27 @@ class TestRowEpoch(unittest.TestCase):
         now = FRAME0_NEW + 2 * 3600.0  # two hours into the session
         hop = int((now - 3600.0 - FRAME0_NEW) / HOP_S)  # a row stamped an hour ago
         self.assertEqual(epoch({"fleet_hop": hop}, now)[2], "skew")
+
+
+class TestEmitKey(unittest.TestCase):
+    def test_every_emit_of_a_satellite_without_symbols_is_a_row(self):
+        # 12-23, B3I C29 after a node restart: tracked, but no data symbol ever came, so its
+        # ADR never began.
+        polls = [
+            {"adr_arc": 0, "adr_records": 0, "fleet_hop": h}
+            for h in (37287385088, 37287385088, 37287773184, 37288161280)
+        ]
+        self.assertEqual(len({emit_key(r) for r in polls}), 3)
+
+    def test_an_emit_polled_twice_is_one_row(self):
+        # The nodes' arc numbers differ, and the poll can meet another node's.
+        a = {"adr_arc": 91, "adr_records": 0, "fleet_hop": 37287385088}
+        self.assertEqual(emit_key(a), emit_key(dict(a, adr_arc=294)))
+
+    def test_without_a_hop_the_adr_tells(self):
+        a = {"adr_arc": 1, "adr_records": 100, "fleet_hop": -1}
+        self.assertEqual(emit_key(a), emit_key(dict(a)))
+        self.assertNotEqual(emit_key(a), emit_key(dict(a, adr_records=200)))
 
 
 if __name__ == "__main__":
