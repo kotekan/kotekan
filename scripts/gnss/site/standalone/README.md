@@ -72,10 +72,17 @@ a third of a core for six satellites; give it a core of its own where the pool i
 `obs_archive.py` copies each closed day of the receiver's records (tracking rows, GuoWang CSK symbols,
 clock stream and messages, CentiSpace half-symbols, L2P and L3OC symbols) to
 `/mnt/cs00/data/kvand/obs_archive/site/<YYYYMM>/`, zstd, and reads each copy back. It also deletes the
-local tracking rows after 60 days, only those with a verified copy. On cx40, cron:
+local tracking rows after `--keep-days`, only those with a verified copy. On cx40, cron:
 
-    10 17,21 * * * .../gnss-broker/scripts/gnss/site/reduce_run.sh site-obs-archive /usr/bin/python3 -B .../standalone/obs_archive.py
+    5 1 * * * .../gnss-broker/scripts/gnss/site/reduce_run.sh site-obs-archive /usr/bin/python3 -B .../standalone/obs_archive.py --keep-days 7
+    10 17,21 * * * (the same)
 
 The last run is in `run/obs_archive_status.json` (`clash`, `errors` and `kept_past_expiry` are empty
 when all is well), the verified copies in `run/obs_archive_ledger.json`, and the log is
 `/var/tmp/gnss-logs/reduce_site-obs-archive.log`.
+
+The records themselves are on cx40's disk, in `/var/tmp/kvand-sa/rows`; `run/obs`, `run/gw/csk`,
+`run/gw/stream`, `run/gw/decoded.jsonl`, `run/cs/halves` and `run/symlog` are links to them, which no
+other host can follow. `rows_guard.py` (cron, every 5 min) watches that disk's free space: below
+1,700 GB `run/rows_guard.json` has `alarm` true, below 1,000 GB it stops `sa-obs`, which then has to
+be started by hand.
