@@ -321,7 +321,7 @@ class Build(unittest.TestCase):
         self.assertEqual(r["corr"]["clk_s"], -125e-6)
         self.assertEqual(r["name"], "DIGUI-2")
         self.assertNotIn("corr", by_cat(doc)[(1, "tle")][0])
-        self.assertEqual(doc["site_corr"], dict(tle_records=1, arcs=0))
+        self.assertEqual(doc["site_corr"], dict(tle_records=1, arcs=0, own=0))
         self.assertNotIn("corr", nt.build(self.tle, self.nav)["records"][-1])
 
     def test_terms_of_other_elements_passes_or_ungated_are_not_applied(self):
@@ -351,7 +351,7 @@ class Build(unittest.TestCase):
             (0.0, "site arc check", 1150.0),
         )
         self.assertEqual(r["clk_sigma_s"], nt.SITE_ARC_SIGMA_S)
-        self.assertEqual(doc["site_corr"], dict(tle_records=0, arcs=1))
+        self.assertEqual(doc["site_corr"], dict(tle_records=0, arcs=1, own=0))
         self.assertEqual(
             self.nav[0]["clk_sigma_s"], nt.CLK_SIGMA_NAV_S
         )  # input untouched
@@ -500,7 +500,21 @@ class Own(unittest.TestCase):
         r = by_cat(doc)[(2, "own")][0]
         self.assertEqual(r["clk_sigma_s"], 3e-8)
         self.assertNotIn("corr", r)
-        self.assertEqual(doc["site_corr"], dict(tle_records=0, arcs=0))
+        self.assertEqual(doc["site_corr"], dict(tle_records=0, arcs=0, own=0))
+
+    def test_a_forecast_and_an_unchecked_arc_take_their_senders_history(self):
+        self.tle["records"][1]["toe_gpst"] = 1150.0
+        t = nt.with_own(self.tle, self.own, 0.0, 5100.0)
+        sats = {c: dict(arc_err_us=1.4, n_issues=3, t_unix=1500.0) for c in (1, 2)}
+        doc = nt.build(t, self.nav, [], sats=sats, now=5100.0)
+        for r in (by_cat(doc)[(2, "own")][0], by_cat(doc)[(1, "nav")][0]):
+            self.assertAlmostEqual(r["corr"]["clk_s"], -1.4e-6)
+            self.assertEqual(
+                (r["corr"]["src"], r["corr"]["n_issues"], r["corr"]["age_h"]),
+                ("site arc history", 3, 1.0),
+            )
+            self.assertEqual(r["clk_sigma_s"], nt.SITE_ARC_SIGMA_S)
+        self.assertEqual(doc["site_corr"], dict(tle_records=0, arcs=1, own=1))
 
     def test_an_arc_cuts_a_forecast_as_it_cuts_a_tle_record(self):
         own = dict(self.own, records=[own_rec(1)])
