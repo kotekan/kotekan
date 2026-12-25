@@ -39,8 +39,8 @@ deadline (_map_request), so a fleet of both kinds crosses together. --prn-pairs-
 database (the site's CentiSpace cs_db.json) whose satellites each have a pilot and a data code:
 the map then holds pilots only, and a block post carries "pairs", [pilot, data] for each pilot
 in the map, for the stage that despreads the data codes beside their pilots (GnssHalfSymbols).
-The database is read again for every decision and every post, so a new satellite in it is a
-candidate without a broker restart.
+The database is read again every second, so a new satellite in it is a candidate without a broker
+restart.
 
 @author Keith Vanderlinde
 """
@@ -74,6 +74,7 @@ class PrnMapState(object):
         "applied",
         "resync_t",
         "blocks",
+        "pairs_db",
     )
 
     def __init__(self):
@@ -81,6 +82,7 @@ class PrnMapState(object):
         # endpoint -> the path of the slots_config block its get_prns named; absent: set_prns.
         # Read and dropped with the map, so a node restarted on another binary is asked anew.
         self.blocks = {}
+        self.pairs_db = {}  # "read": --prn-pairs-db's (pilots, pairs) (_pairs_db)
         self.pending = {}  # endpoint -> a staged swap had not crossed when it was read
         self.applied = None  # the last map this broker posted and a node accepted
         self.resync_t = {}  # endpoint -> t of the last resync posted to it
@@ -235,15 +237,25 @@ def read_pairs_db(path):
     return pilots, pairs
 
 
+def _pairs_db(st, path):
+    """read_pairs_db(path), as last read (filewatch.poll). Raises until a read has succeeded."""
+
+    def read(store):
+        store["read"] = read_pairs_db(path)
+
+    filewatch.poll("prn-pairs-db", st.pairs_db, read, path)
+    return st.pairs_db["read"]
+
+
 def _pairs(ctx, st):
-    """The pairs a block post carries: --prn-pairs-db's {pilot: data PRN}, read now; None
-    without the option; False when the database cannot be read, which is logged and is the
-    stage's last error, and then nothing is posted."""
+    """The pairs a block post carries: --prn-pairs-db's {pilot: data PRN}; None without the
+    option; False when the database has not been read, which is logged and is the stage's last
+    error, and then nothing is posted."""
     path = getattr(ctx.args, "prn_pairs_db", None)
     if not path:
         return None
     try:
-        return read_pairs_db(path)[1]
+        return _pairs_db(st, path)[1]
     except Exception as e:
         st.err = "--prn-pairs-db %s: %s" % (path, e)
         _log(
@@ -776,7 +788,7 @@ def stage_prn_membership(ctx):
     _pilots = None
     if getattr(a, "prn_pairs_db", None):
         try:
-            _pilots = read_pairs_db(a.prn_pairs_db)[0]
+            _pilots = _pairs_db(st, a.prn_pairs_db)[0]
         except Exception as e:
             _log_rl(
                 "prnmap-pairsdb",

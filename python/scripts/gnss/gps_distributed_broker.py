@@ -1407,13 +1407,24 @@ def main(argv=None, rx=None, publisher=None):
         if _decfb
         else {}
     )
-    _dec_files = {}  # path -> (mtime_ns, its entries)
+    # "files": path -> (mtime_ns, its entries); "ents": every file's entries.
+    _dec_store = rx.brdc(
+        ("decoded-fallback", args.decoded_eph_file), lambda: {"files": {}, "ents": []}
+    )
 
     def _file_entries():
         """(sys, prn, signal, eph, sv_pos, toe_field, toe_gpst or None) from each
-        --decoded-eph-file, a directory (an ephemeris cache) standing for its *.json, each file
-        re-read when its mtime changes. A file that cannot be read keeps its entries."""
-        out = []
+        --decoded-eph-file, as last read (filewatch.poll)."""
+        if args.decoded_eph_file:
+            _filewatch.poll(
+                "decoded-fallback", _dec_store, _read_dec_files, args.decoded_eph_file
+            )
+        return _dec_store["ents"]
+
+    def _read_dec_files(store):
+        """Read the --decoded-eph-file files that changed, a directory (an ephemeris cache)
+        standing for its *.json. A file that cannot be read keeps its entries."""
+        _dec_files, out = store["files"], []
         named = filter(None, (args.decoded_eph_file or "").split(","))
         for path in _decfb.expand(named):
             try:
@@ -1440,7 +1451,7 @@ def main(argv=None, rx=None, publisher=None):
             except Exception as e:
                 _log_rl("decfile", "decoded-eph-file %s unreadable: %s" % (path, e))
             out.extend(_dec_files.get(path, (None, []))[1])
-        return out
+        store["ents"] = out
 
     def _decoded_entries(t_utc):
         """Build decoded_eph entries (sys, prn, signal, eph, sv_pos, toe_gpst) from whichever

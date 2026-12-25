@@ -187,6 +187,24 @@ class TestPassesDoNotWait(Source):
                 lambda: {"G062": 1, "G063": 2}[prnmap._prn_svn_blocks("G")[25][0]],
             )
 
+    def test_pairs_db(self):
+        def db(k):
+            sat = lambda role, prn: ("CS01 %s" % role, dict(norad=1, g2_phase=prn - 1))
+            return json.dumps({"satellites": dict([sat("P1", 7), sat("P2", k)])})
+
+        def read(path, whole=prnmap.read_pairs_db):
+            os.stat(path)  # it opens the file at once, and here a stat is what blocks
+            return whole(path)
+
+        st = prnmap.PrnMapState()
+        args = types.SimpleNamespace(prn_pairs_db=self.path)
+        ctx = types.SimpleNamespace(args=args)
+        with mock.patch.object(prnmap, "read_pairs_db", read):
+            self.check(db, lambda: prnmap._pairs(ctx, st)[7])
+            os.unlink(self.path)
+            self.until(lambda: self.watch(st.pairs_db)["error"], "the loss is unseen")
+            self.assertEqual(prnmap._pairs(ctx, st), {7: 2}, "the last read stands")
+
 
 class TestStart(Source):
     """Chains that start together."""
