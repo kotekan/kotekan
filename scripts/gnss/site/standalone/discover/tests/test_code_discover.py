@@ -204,11 +204,14 @@ class TestTargetsAttribution(Base):
         d.reload(t)
         return d.fams["gw"]
 
-    def test_targets_uncoded_highest_first(self):
+    def test_targets_uncoded_least_recently_swept_first(self):
         f = self.fam(T_GW)
         view = f.look(T_GW)
         names = [f.cat.obj(c)["name"] for c in f.eligible(T_GW, view)]
         self.assertEqual(names, ["DIGUI-126", "DIGUI-214", "DIGUI-242"])  # 53, 44, 31 deg; DIGUI-166 is coded
+        f.st["last_swept"].update({str(DIGUI_126): T_GW - 1000, str(DIGUI_214): T_GW - 2000})
+        names = [f.cat.obj(c)["name"] for c in f.eligible(T_GW, view)]
+        self.assertEqual(names, ["DIGUI-242", "DIGUI-214", "DIGUI-126"])
         f.st["last_swept"][str(DIGUI_126)] = T_GW - 10
         f.st["found"][str(DIGUI_214)] = dict(codes=[5], t=T_GW, action="census")
         self.assertEqual([f.cat.obj(c)["name"] for c in f.eligible(T_GW, view)], ["DIGUI-242"])
