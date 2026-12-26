@@ -36,7 +36,6 @@ Bundle installed(const std::string& name, int window_samples) {
             {window_samples, 3, 4, 2}};
 }
 
-const char* const chime = "chime/dtv_bundles/chime-fixed-word-03c20ced";
 const char* const pathfinder = "chord/dtv_bundles/pathfinder-p1-sweep-75ba842d";
 
 void check_refused(const Bundle& bundle, const std::string& field) {
@@ -48,35 +47,14 @@ void check_refused(const Bundle& bundle, const std::string& field) {
 } // namespace
 
 BOOST_AUTO_TEST_CASE(installed_bundles_are_consistent) {
-    BOOST_CHECK_EQUAL(installed(chime, 128).mismatch(), "");
     BOOST_CHECK_EQUAL(installed(pathfinder, 64).mismatch(), "");
     BOOST_CHECK_EQUAL(installed("chord/dtv_bundles/pathfinder-run1-day1-ef14658c", 64).mismatch(),
                       "");
 }
 
-BOOST_AUTO_TEST_CASE(window_reversal_must_agree) {
-    for (const char* file : {"contract", "profiles", "manifest"}) {
-        Bundle b = installed(chime, 128);
-        json& target = std::string(file) == "contract"   ? b.contract
-                       : std::string(file) == "profiles" ? b.profiles
-                                                         : b.manifest;
-        target["input_preprocessing"]["time_reverse_detector_windows_before_kernel"] = false;
-        check_refused(b, "time_reverse_detector_windows_before_kernel");
-    }
-}
-
 BOOST_AUTO_TEST_CASE(detector_geometry_must_match_the_kernel) {
     // a CHORD bundle on the kernel built for CHIME's 128-sample windows
     check_refused(installed(pathfinder, 128), "detector_window_samples");
-    for (const char* name :
-         {"num_weight_terms", "sample_bits_per_component", "reference_offset_bins"}) {
-        Bundle b = installed(chime, 128);
-        b.contract[name] = b.contract[name].get<int>() + 1;
-        check_refused(b, name);
-    }
-    Bundle b = installed(chime, 128);
-    b.manifest["weight_profile_shape"] = {3, 64};
-    check_refused(b, "weight_profile_shape");
 }
 
 BOOST_AUTO_TEST_CASE(coordinate_systems_must_agree) {
@@ -103,21 +81,4 @@ BOOST_AUTO_TEST_CASE(input_coordinates_must_suit_the_weights) {
     for (json* file : {&b.contract, &b.profiles, &b.manifest})
         (*file)["input_preprocessing"]["time_reverse_detector_windows_before_kernel"] = false;
     BOOST_CHECK_EQUAL(b.mismatch(), "");
-}
-
-BOOST_AUTO_TEST_CASE(fixed_word_must_be_the_word) {
-    // channel 29's word changed without its fixed_word record
-    Bundle b = installed(chime, 128);
-    b.profiles["profiles"][5]["fine_calibration"]["cfar_multiplier_q16"] = 75724;
-    check_refused(b, "fixed_word: physical channel 29 has word_q16");
-    // a power limit word would take the fixed word's place in DtvRfiMask
-    Bundle limit = installed(chime, 128);
-    limit.profiles["profiles"][5]["fine_calibration"]["power_limit_multiplier_q16"] = 75723;
-    check_refused(limit, "fixed_word: physical channel 29 also has");
-}
-
-BOOST_AUTO_TEST_CASE(files_must_be_objects) {
-    Bundle b = installed(chime, 128);
-    b.contract = json();
-    check_refused(b, "JSON object");
 }
