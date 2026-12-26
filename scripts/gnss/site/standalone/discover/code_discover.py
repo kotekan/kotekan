@@ -327,7 +327,8 @@ def cs_apply(db_path, norad, group, pilot_prn, data_prn, now, shared=False):
     """Add a satellite's codes to cs_db.json: backup first (one a day), atomic write. Returns
     (applied, why).
 
-    - pilot and data (a pair seen at one code phase): P1 and P2 of a satellite not in cs_db;
+    - pilot and data (a pair seen at one code phase): P1 and P2 of a satellite not in cs_db, in
+      the order of another satellite on the same pair;
     - pilot alone (data_prn None, a single that passed the gate): its P1 row only, so it is
       tracked (every reader takes a P1-only satellite: a pilot without a pair);
     - a satellite with only its P1 gets a later code as its P2 (pilot_prn = the new code, or a
@@ -340,6 +341,8 @@ def cs_apply(db_path, norad, group, pilot_prn, data_prn, now, shared=False):
     if not db or "satellites" not in db:
         return False, "cs_db unreadable"
     codes, groups = cs_codes(db_path)
+    if any((c.get("P1"), c.get("P2")) == (data_prn, pilot_prn) for c in codes.values()):
+        pilot_prn, data_prn = data_prn, pilot_prn
     new = [p for p in (pilot_prn, data_prn) if p is not None]
     have = codes.get(norad, {})
     if "P2" in have or (have and len(new) == 2 and have.get("P1") not in new):

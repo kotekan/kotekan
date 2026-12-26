@@ -332,7 +332,7 @@ class TestCsDb(Base):
         heard at its own Doppler, and not otherwise."""
         self.assertTrue(D.cs_apply(self.cs_db, 68353, "CS2026-060", 823, 1209, T_CS)[0])
         self.assertFalse(D.cs_apply(self.cs_db, 68358, "CS2026-060", 823, 1209, T_CS)[0])
-        ok, why = D.cs_apply(self.cs_db, 68358, "CS2026-060", 823, 1209, T_CS, shared=True)
+        ok, why = D.cs_apply(self.cs_db, 68358, "CS2026-060", 1209, 823, T_CS, shared=True)  # in 68353's order
         self.assertTrue(ok, why)
         db = load(self.cs_db)["satellites"]
         self.assertEqual(db["CS2026-060 68358 P1"], {"g2_phase": 822, "norad": 68358})
