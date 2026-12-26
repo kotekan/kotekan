@@ -504,10 +504,11 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             f"_n{numa}"
         )
         assert stage["in_buffers"]["host_bf_mask_ringbuffer"].endswith(f"_n{numa}")
+        assert domain["write_dtv"]["log_level"] == "warn"
         assert all(
-            row["kotekan_stage"] == "rawFileWrite"
-            and row["file_name"].endswith(f"_n{numa}")
-            for row in domain["write_dtv"].values()
+            domain["write_dtv"][name]["kotekan_stage"] == "hdf5FileWrite"
+            and domain["write_dtv"][name]["file_name"].endswith(f"_n{numa}")
+            for name in ("mask", "stat")
         )
         added = set(domain) - set(base[f"numa_{numa}"])
         assert added == {
@@ -516,40 +517,19 @@ def test_chime_detector_is_diagnostic_in_each_numa_domain():
             "run_dtv_detector",
             "write_dtv",
         }
-        assert list(domain["write_dtv"]) == ["mask", "stat"]
-        # a restart numbers on, and a missing output directory is created
+        assert list(domain["write_dtv"]) == ["log_level", "mask", "stat"]
+        # a slow writer has 256 frames of slack before the detector waits on it
         for name in ("mask", "stat"):
-            raw = domain["write_dtv"][name]
-            assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
-
-
-def test_chime_calibration_mode_writes_every_product():
-    env = Environment(loader=FileSystemLoader(str(ROOT / "config/chime")))
-    template = env.get_template("chime_upgrade_2numa.j2")
-    cfg = yaml.safe_load(
-        template.render(
-            dtv_enabled=True, dtv_write_enabled=True, dtv_calibration_mode=True
-        )
-    )
-    for numa in (0, 1):
-        domain = cfg[f"numa_{numa}"]
-        assert sorted(domain["write_dtv"]) == [
-            "fine_powers",
-            "fine_support",
-            "mask",
-            "powers",
-            "stat",
-        ]
-        row = domain["write_dtv"]["fine_powers"]
-        assert row["kotekan_stage"] == "hdf5FileWrite"
-        assert row["file_name"] == f"dtv_fine_powers_n{numa}"
-        detector = domain["run_dtv_detector"]["commands"][0]
-        assert detector["dtv_fine_powers_rows"] == "num_freq_gpu_buf"
-        # a restart keeps the previous run's files
-        assert row["acq_dir"] is True
-        for name in ("mask", "powers", "fine_support", "stat"):
-            raw = domain["write_dtv"][name]
-            assert raw["continue_numbering"] is True and raw["create_base_dir"] is True
+            assert domain[f"host_dtv_{name}_buffer_n{numa}"]["num_frames"] == 256
+            dropped = detect_only[f"numa_{numa}"][f"host_dtv_{name}_buffer_n{numa}"]
+            assert dropped["num_frames"] == "host_buffer_depth"
+        # a restart writes a new acq directory, and every frame keeps its metadata
+        for name in ("mask", "stat"):
+            writer = domain["write_dtv"][name]
+            assert (
+                writer["acq_dir"] is True
+                and writer["record_per_frame_metadata"] is True
+            )
 
 
 def test_chime_detector_mask_visibility_and_counts_across_ring_wrap(tmp_path, runtime):

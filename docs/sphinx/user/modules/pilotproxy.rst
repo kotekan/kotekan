@@ -35,7 +35,7 @@ Components
     decision), and optionally ``dtv_fine_support`` (``int32[1, F, 2]``,
     ``(-1, -1)`` in every row) and ``dtv_fine_powers`` (``uint64[1, R, 3, 256]``,
     the fine powers behind each statistic, with bound channel i in row i;
-    ``dtv_fine_powers_rows`` sets R). The
+    ``dtv_fine_powers_rows`` sets R, and no template enables this output). The
     detector sums every input in the ring, unless ``bf_mask_name`` names the bad
     feed mask ring, and a flagged input is then packed as zero. When the bundle
     records ``summed_inputs``, the detector logs a warning while the count of
@@ -290,15 +290,18 @@ show that the gate holds back the GPU. Read it with
 ``kotekan_N2accumulate_dtv_gate_wait_microseconds_total``, the time spent
 waiting for gate frames.
 
-The flag is set in ``config/chord/dtv.j2`` with ``config/chord/pathfinder.j2``
-and in ``config/fengine/include/dtv_chord.j2`` (with ``dtv_apply_mask``).
+The flag is set in ``config/chord/dtv.j2`` with ``config/chord/pathfinder.j2``,
+in ``config/fengine/include/dtv_chord.j2`` (with ``dtv_apply_mask``), and in
+``config/chime/dtv.j2`` with ``chime_upgrade_2numa.j2``. On CHIME, the gate
+runs with or without ``dtv_enabled``, and adds the
+``/updatable_config/dtv_mask_enabled`` switch.
 
 
 DTV relay receiver
 ==================
 
-With ``dtv_relay: true`` (default false, with ``dtv_gate``), ``DtvRfiMask``
-writes the local gate to
+With ``dtv_relay: true`` (default false, with ``dtv_gate``; on CHIME also
+``dtv_enabled``), ``DtvRfiMask`` writes the local gate to
 ``host_dtv_local_gate_buffer`` and ``DtvRelayReceiver`` writes the gate that
 ``N2Accumulate`` reads. The receiver takes the keep bit of each relayed channel
 from its pilot node: one 32-byte packet per frame and channel, carrying the
@@ -412,9 +415,9 @@ receiver of the other half. Without multicast (``relay_multicast: false``,
 ``dtv_relay_multicast``) the stage sends each channel to its ``relay_fanout``
 list (``dtv_relay_fanout``) instead, and the receiver binds
 ``dtv_relay_interface`` on ``dtv_relay_port``. A unicast port is bound once, and
-both halves of a Pathfinder node take the same port, so
-``dtv_relay_sister_freq_ids`` must then keep a node's relayed bins in one half.
-The metrics are
+both halves of a Pathfinder node, or both domains of a CHIME host, take the same
+port, so ``dtv_relay_sister_freq_ids`` must then keep a node's relayed bins in
+one half or domain. The metrics are
 ``kotekan_dtvrelaysender_decisions_total{channel, decision}``,
 ``kotekan_dtvrelaysender_sent_packets_total{channel}`` and
 ``kotekan_dtvrelaysender_send_errors_total{channel, reason}`` (reason
@@ -452,8 +455,8 @@ passes the pilot decision to the others (see DTV relay receiver), and
 ``dtv_relay_permanent_freq_ids`` lists the bins the relay always masks. With
 ``config/fengine/chord.j2``, a whole DTV channel is removed by setting
 ``dtv_apply_mask`` and listing its receiver IDs in each node's
-``dtv_permanent_mask_freq_ids``. The Pathfinder template gives the detector no
-permanent list.
+``dtv_permanent_mask_freq_ids``. The Pathfinder and CHIME templates give the
+detector no permanent list.
 
 
 Fatal errors

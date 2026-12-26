@@ -1,5 +1,6 @@
 """Checks for complete, correctly timestamped PilotProxy captures."""
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -508,6 +509,62 @@ def test_pathfinder_relay_unicast():
         assert "relay_fanout" not in receiver
 
 
+CHIME_BUNDLE = ROOT / "config/chime/dtv_bundles/chime-fixed-word-03c20ced"
+
+
+def chime_relay_unicast():
+    """RELAY_UNICAST for the installed CHIME bundle: its hash, and a sister bin of 29."""
+    profiles = (CHIME_BUNDLE / "pilot_profiles.json").read_bytes()
+    weights = (CHIME_BUNDLE / "weights.bin").read_bytes()
+    pilot = next(
+        row["receiver_channel_id"]
+        for row in json.loads(profiles)["profiles"]
+        if row["physical_channel"] == 29
+    )
+    sister = pilot - 1
+    # CHIME bin k spans 800 - 400 (k + 1/2) / 1024 to 800 - 400 (k - 1/2) / 1024 MHz, and
+    # channel 29 is 560 to 566 MHz
+    assert 560 <= 800 - 400 * (sister + 0.5) / 1024 < 800 - 400 * (sister - 0.5) / 1024
+    assert 800 - 400 * (sister - 0.5) / 1024 <= 566
+    return dict(
+        RELAY_UNICAST,
+        dtv_enabled=True,
+        dtv_runtime_bundle_dir=str(CHIME_BUNDLE),
+        dtv_relay_bundle_hash=hashlib.sha256(profiles + weights).hexdigest()[:16],
+        dtv_relay_sister_freq_ids=[sister],
+    )
+
+
+def test_chime_relay_unicast():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chime"))
+    template = env.get_template("chime_upgrade_2numa.j2")
+    settings = chime_relay_unicast()
+    # channel 29 is at 614 in the installed bundle
+    assert settings["dtv_relay_sister_freq_ids"] == [613]
+    assert settings["dtv_relay_bundle_hash"] == "18085efc0a64d455"
+    multicast = dict(settings)
+    del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
+    multicast = yaml.safe_load(template.render(**multicast))
+    config = yaml.safe_load(template.render(**settings))
+    for numa in ("numa_0", "numa_1"):
+        assert "relay_multicast" not in multicast[numa]["receive_dtv_relay"]
+        assert "relay_multicast" not in multicast[numa]["send_dtv_relay"]
+        assert "relay_fanout" not in multicast[numa]["send_dtv_relay"]
+        sender = config[numa]["send_dtv_relay"]
+        assert sender["relay_multicast"] is False
+        assert sender["relay_fanout"] == {"29": ["10.10.0.2"]}
+        receiver = config[numa]["receive_dtv_relay"]
+        assert receiver["relay_multicast"] is False
+        assert receiver["relay_sister_freq_ids"] == [613]
+        assert receiver["relay_bundle_hash"] == "18085efc0a64d455"
+        assert receiver["pilot_profiles_path"] == str(
+            CHIME_BUNDLE / "pilot_profiles.json"
+        )
+        assert "relay_fanout" not in receiver
+
+
 TIMING = {
     "ahead_frames": 4,
     "timeout_frames": 1.5,
@@ -519,7 +576,10 @@ TIMING = {
 def test_relay_timing_reaches_every_receiver():
     jinja2 = pytest.importorskip("jinja2")
     yaml = pytest.importorskip("yaml")
-    sites = (("config/chord", "pathfinder.j2", RELAY_UNICAST),)
+    sites = (
+        ("config/chord", "pathfinder.j2", RELAY_UNICAST),
+        ("config/chime", "chime_upgrade_2numa.j2", chime_relay_unicast()),
+    )
     for directory, name, settings in sites:
         env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
         template = env.get_template(name)
@@ -542,6 +602,7 @@ def test_relay_timing_reaches_every_receiver():
 
 RELAY_SITES = {
     "pathfinder": ("config/chord/pathfinder.j2", RELAY_UNICAST),
+    "chime": ("config/chime/chime_upgrade_2numa.j2", chime_relay_unicast()),
 }
 
 
@@ -600,6 +661,7 @@ def _stages(tree):
 
 GATE_ONLY = {
     "pathfinder": ("config/chord", "pathfinder.j2", {}),
+    "chime": ("config/chime", "chime_upgrade_2numa.j2", {"dtv_enabled": True}),
     "fengine": ("config/fengine", "chord.j2", {"dtv_apply_mask": True}),
 }
 
@@ -651,3 +713,7 @@ def check_config(template, settings):
 
 def test_pathfinder_relay_unicast_check_config():
     check_config("config/chord/pathfinder.j2", RELAY_UNICAST)
+
+
+def test_chime_relay_unicast_check_config():
+    check_config("config/chime/chime_upgrade_2numa.j2", chime_relay_unicast())
