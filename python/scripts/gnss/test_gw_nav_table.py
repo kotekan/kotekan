@@ -23,6 +23,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "guowang"))
 import guowang1202_nav as gn  # noqa: E402
 import gw_nav_table as nt  # noqa: E402
+from gw_nav_predictor import GwNavPredictor  # noqa: E402
 
 N_BITS = 316
 CASES = {
@@ -140,6 +141,104 @@ def issue(c):
         clk_s=0.0,
     )
     return eph, eph.words(c["toe"]), rec
+
+
+# DIGUI-69 (code 1006) on 2026-12-26: its page-1 toc_count runs 120 s ahead of its page times, so
+# the pages first sent at 520692 are issue 520800's. Pages 1-4 of two cycles; its TLE's positions
+# on the 10 s grid about that toe.
+AHEAD_CYCLES = {
+    520608: (
+        "03022354c0bfafba90064dc22a96f00000002cecffecfb4006061fa32403bfde20ff4560a000000",
+        "0ffba00a2650011180001e5157affff1e39000001f9332cfa88c4000003be07be62600db7fda4f0",
+        "4883ee2a172801fd0c02fcca28800000373ae4198672a4af9f01f3eaf757630370f77482900002c",
+        "0000000000000000400000042f40d46afa4affc38e19d0015c4ffb08fd0935da2fe8d67d0000000",
+    ),
+    520692: (
+        "03022354c43fafbc480580e22a988000000066112008794804c17fbb10034fde187f45b4e000000",
+        "0ffbbfe82650411180001ee39367fff142b800001f9662b7bbfe0000013be07be34e00d0ffeb5a8",
+        "4882f12c162904fe0d02f7d1d7a000003bb2431a4e72a3ce2a02da45f857928524d580e0effffe8",
+        "000000000000000040000003cdc9de95026473017453a00f08a002bb9607ba079c3e9ace8000000",
+    ),
+}
+AHEAD_REC = dict(
+    prn=1006,
+    name="DIGUI-69",
+    t0_gpst=1482280794.0,
+    t1_gpst=1482280834.0,
+    dt=10.0,
+    pos=[
+        (-3242862.9, -1913201.4, 6531396.2),
+        (-3185696.6, -1886663.2, 6567080.3),
+        (-3128197.8, -1860034.7, 6602154.0),
+        (-3070371.7, -1833318.8, 6636614.2),
+        (-3012223.5, -1806518.5, 6670457.5),
+    ],
+)
+# (sow, page, payload), each cycle followed by its repeat: page 1's toc_count (bits 25-40) one more
+AHEAD = [
+    (t0 + 12 * k + 3 * i, i + 1, int(h, 16) + (k << 275 if i == 0 else 0))
+    for t0, cycle in AHEAD_CYCLES.items()
+    for k in (0, 1)
+    for i, h in enumerate(cycle)
+]
+
+
+def ahead(rows):
+    eph = gn.Ephemeris(shell=50)
+    for sow, page, v in rows:
+        payload = np.array([int(b) for b in format(v, "0316b")], dtype=np.uint8)
+        eph.add(types.SimpleNamespace(page=page, sow=sow, payload=payload))
+    return eph
+
+
+class MessageClock(unittest.TestCase):
+    """Pages are keyed by the issue their sender's message clock is in."""
+
+    def test_the_lead_is_page_1_s(self):
+        self.assertEqual(ahead(AHEAD[:1]).lead, 120)
+        # the same page level with its message clock, and sent again after it
+        self.assertEqual(ahead([(520728, 1, AHEAD[0][2])]).lead, 0)
+        self.assertEqual(ahead([(520740, 1, AHEAD[0][2])]).lead, 0)
+
+    def test_the_issue_is_found_on_its_sender(self):
+        eph = ahead(AHEAD)
+        self.assertEqual(sorted(eph.pages), [520500, 520800])
+        self.assertTrue(eph.complete(520800))
+        like, shell = nt.sender(eph.words(520800), [AHEAD_REC])
+        self.assertIs(like, AHEAD_REC)
+        self.assertEqual(shell, 86)
+
+    def test_a_pass_may_start_on_any_page(self):
+        whole = ahead(AHEAD).words(520800)
+        # pages 2-4 of the new issue before its first page 1
+        eph = ahead([r for r in AHEAD if r[0] >= 520695])
+        self.assertEqual(sorted(eph.pages), [520800])
+        self.assertEqual(eph.words(520800), whole)
+
+    def test_the_next_sender_of_the_code_starts_without_a_lead(self):
+        eph = ahead(AHEAD)
+        eph.add(types.SimpleNamespace(page=2, sow=522000, payload=eph.pages[520800][2]))
+        self.assertIsNone(eph.lead)
+        self.assertNotIn(521700, eph.pages)
+
+    def test_nav_decode_keeps_an_issue_ahead_of_its_pages(self):
+        pred = GwNavPredictor()
+        for cycle in (AHEAD[8:12], AHEAD[12:]):
+            sym = []
+            for sow, page, v in cycle:
+                bits = [int(b) for b in format(page, "03b") + format(sow, "020b")]
+                bits += [int(b) for b in format(v, "0316b")]
+                bits += [int(b) for b in format(gn.crc24q(bits), "024b")]
+                sym += list(gn._preamble_symbols()) + list(gn.conv_encode(bits))
+            obs = dict(utc_ref=float(cycle[0][0]), rec_dt=1e-3, br=1, phase=0)
+            pred.ingest(1006, dict(obs, bits=[[k, x] for k, x in enumerate(sym)]))
+        self.assertEqual(pred.ephemeris(1006)["toe"], 520800)
+
+    def test_held_pages_are_bounded(self):
+        eph = gn.Ephemeris(shell=50)
+        for k in range(1000):
+            eph.add(types.SimpleNamespace(page=2, sow=3 * k, payload=None))
+        self.assertLessEqual(len(eph.held), gn.PASS_GAP_S // 3 + 1)
 
 
 class Sender(unittest.TestCase):

@@ -204,6 +204,15 @@ AGREE_M = 20.0
 # An issue whose page versions all put it farther than this from its previous issue's arc
 # (a manoeuvre) takes the newest ones, m.
 NEAREST_MAX_M = 1000.0
+# How far a sender's message clock (toc_count) may run ahead of its page times, s.
+LEAD_MAX_S = 300
+# Subframes farther apart than this share no issue, and maybe no sender, s.
+PASS_GAP_S = 300
+
+
+def _wrap(dt):
+    """A difference of two seconds of week, across the end of the week."""
+    return (dt + 302400) % 604800 - 302400
 
 
 def orbit_key(page, payload):
@@ -221,7 +230,12 @@ class Ephemeris:
     orbit up to kilometres off. Versions are combined only where all four were on the air at one
     time (the spans from first to last sighting overlap) or where they continue the previous
     issue's arc to AGREE_M. An issue with no such combination is not complete yet. A page that
-    still carries the previous issue's orbit words is left out."""
+    still carries the previous issue's orbit words is left out.
+
+    Senders change issue on their message clock, page 1's toc_count. DIGUI-69's runs 120 s ahead
+    of its page times (every other sender's is level with them, or behind on a page sent again),
+    so its pages are keyed by their time plus that lead. Until a pass's first page 1 gives the
+    lead, its other pages are held."""
 
     shell: int
     pages: dict = field(default_factory=dict)  # issue toe -> {page: newest payload}
@@ -229,6 +243,9 @@ class Ephemeris:
         default_factory=dict
     )  # toe -> {page: {orbit_key: [first sow, last sow, payload]}}
     picked: dict = field(default_factory=dict)  # toe -> {page: orbit_key} or None
+    lead: int = None  # s, None before the pass's first page 1
+    last_sow: int = None
+    held: list = field(default_factory=list)  # subframes waiting for the lead
 
     @staticmethod
     def issue_of(sow):
@@ -237,7 +254,20 @@ class Ephemeris:
     def add(self, sf):
         if sf.page not in ORBIT_BITS:
             return
-        toe = self.issue_of(sf.sow)
+        if self.last_sow is None or abs(_wrap(sf.sow - self.last_sow)) > PASS_GAP_S:
+            self.lead, self.held = None, []
+        self.last_sow = sf.sow
+        if sf.page == 1:
+            lead = _wrap((_u(sf.payload, *WORDS["toc_count"][1:3]) + 1) * 12 - sf.sow)
+            self.lead = lead if 0 < lead <= LEAD_MAX_S else 0
+        self.held = self.held[-PASS_GAP_S // 3 :] + [sf]
+        if self.lead is not None:
+            for h in self.held:
+                self._add(h)
+            self.held = []
+
+    def _add(self, sf):
+        toe = self.issue_of((sf.sow + self.lead) % 604800)
         k = orbit_key(sf.page, sf.payload)
         if k in self.versions.get(toe - 300, {}).get(sf.page, {}):
             return

@@ -90,7 +90,8 @@ class GwNavPredictor:
             return
         for sow in [s for s in st.marks if (newest - s) % 604800 > KEEP_S]:
             del st.marks[sow]
-        for toe in [t for t in st.eph.pages if (newest - t) % 604800 > KEEP_S]:
+        # An issue can be ahead of the page that carries it (guowang1202_nav.Ephemeris).
+        for toe in [t for t in st.eph.pages if gn._wrap(newest - t) > KEEP_S]:
             del st.eph.pages[toe]
 
     def ephemeris(self, prn):
