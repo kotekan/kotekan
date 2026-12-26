@@ -39,10 +39,10 @@ struct VisMetadataFormat {
     uint32_t num_elements;
     uint32_t num_prod;
     uint32_t num_ev;
-    uint32_t pad; // automatically inserted by compiler
+    // Takes the 4 bytes of padding at the end, so the size is unchanged. A sender built
+    // before this field writes 0xdeadbeef or uninitialized bytes here.
+    uint32_t dtv_mask_enabled_total;
 };
-// there are only 84 bytes of member data, but the struct gets padded to 8 bytes
-// this means that adding a 4 byte member will not change the struct size
 static_assert(sizeof(VisMetadataFormat) == 88, "Unexpected change in sizeof(VisMetadataFormat), "
                                                "this will break binary data send to receivers");
 
@@ -64,8 +64,7 @@ size_t VisMetadata::set_from_bytes(const char* bytes, [[maybe_unused]] size_t le
     num_elements = fmt->num_elements;
     num_prod = fmt->num_prod;
     num_ev = fmt->num_ev;
-    // cannot check pad value here, since the input bytes may be from an old
-    // file on disk
+    dtv_mask_enabled_total = fmt->dtv_mask_enabled_total;
     return sz;
 }
 
@@ -84,7 +83,7 @@ size_t VisMetadata::serialize(char* bytes) {
     fmt->num_elements = num_elements;
     fmt->num_prod = num_prod;
     fmt->num_ev = num_ev;
-    fmt->pad = 0xdeadbeef; // initialize padding
+    fmt->dtv_mask_enabled_total = dtv_mask_enabled_total;
     return sz;
 }
 
@@ -105,6 +104,7 @@ void to_json(nlohmann::json& j, const VisMetadata& m) {
     j["num_elements"] = m.num_elements;
     j["num_prod"] = m.num_prod;
     j["num_ev"] = m.num_ev;
+    j["dtv_mask_enabled_total"] = m.dtv_mask_enabled_total;
 }
 
 void from_json(const nlohmann::json& j, VisMetadata& m) {
@@ -118,6 +118,7 @@ void from_json(const nlohmann::json& j, VisMetadata& m) {
     m.num_elements = j["num_elements"];
     m.num_prod = j["num_prod"];
     m.num_ev = j["num_ev"];
+    m.dtv_mask_enabled_total = j.value("dtv_mask_enabled_total", uint32_t(0));
 }
 
 VisFrameView::VisFrameView(Buffer* buf, int frame_id) :
@@ -133,7 +134,8 @@ VisFrameView::VisFrameView(Buffer* buf, int frame_id) :
     // Set the refs to the general _metadata
     time(std::tie(_metadata->fpga_seq_start, _metadata->ctime)),
     fpga_seq_length(_metadata->fpga_seq_length), fpga_seq_total(_metadata->fpga_seq_total),
-    rfi_total(_metadata->rfi_total), freq_id(_metadata->freq_id), dataset_id(_metadata->dataset_id),
+    rfi_total(_metadata->rfi_total), dtv_mask_enabled_total(_metadata->dtv_mask_enabled_total),
+    freq_id(_metadata->freq_id), dataset_id(_metadata->dataset_id),
 
     // Bind the regions of the buffer to spans and references on the view
     vis(bind_span<cfloat>(_frame, buffer_layout.second[VisField::vis])),
@@ -182,6 +184,7 @@ void VisFrameView::copy_metadata(VisFrameView frame_to_copy) {
     _metadata->fpga_seq_length = frame_to_copy.metadata()->fpga_seq_length;
     _metadata->fpga_seq_total = frame_to_copy.metadata()->fpga_seq_total;
     _metadata->rfi_total = frame_to_copy.metadata()->rfi_total;
+    _metadata->dtv_mask_enabled_total = frame_to_copy.metadata()->dtv_mask_enabled_total;
     _metadata->ctime = frame_to_copy.metadata()->ctime;
     _metadata->freq_id = frame_to_copy.metadata()->freq_id;
     _metadata->dataset_id = frame_to_copy.metadata()->dataset_id;
