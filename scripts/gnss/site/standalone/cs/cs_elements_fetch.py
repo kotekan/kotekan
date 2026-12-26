@@ -24,6 +24,7 @@ import time
 import urllib.request
 
 from sgp4 import exporter, omm
+from sgp4.alpha5 import to_alpha5
 from sgp4.api import Satrec
 
 OMM_URL = "https://celestrak.org/NORAD/elements/gp.php?NAME=CENTISPACE&FORMAT=CSV"
@@ -71,10 +72,8 @@ def checksum(line):
 
 
 def with_catnum(line, catnum):
-    """A TLE line under another catalogue number (five digits), its checksum redone."""
-    if not 0 < catnum <= 99999:
-        raise ValueError("catalogue number %d does not fit a TLE" % catnum)
-    line = line[:2] + "%05d" % catnum + line[7:68]
+    """A TLE line under another catalogue number (Alpha-5 above 99999), its checksum redone."""
+    line = line[:2] + to_alpha5(catnum) + line[7:68]
     return line + checksum(line)
 
 

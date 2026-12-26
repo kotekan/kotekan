@@ -480,6 +480,8 @@ class Elements:
         """CentiSpace-1 from --cs-tle (its P1 entries' elements) and --cs-db (each code's G2
         shift and satellite). A satellite is keyed by its pilot, X<prn>, and carries both codes:
         pilot first, then the data code."""
+        from sgp4.alpha5 import from_alpha5
+
         codes = cs_codes(self.cs_db)
         if not codes or not self.cs_tle:
             return []
@@ -491,7 +493,7 @@ class Elements:
             return []
         tle = {}
         for i in range(0, len(lines) - 2, 3):
-            tle[int(lines[i + 1][2:7])] = [lines[i + 1], lines[i + 2]]
+            tle[from_alpha5(lines[i + 1][2:7])] = [lines[i + 1], lines[i + 2]]
         roles = collections.defaultdict(dict)
         for prn, (cat, role) in codes.items():
             roles[cat][role] = prn
