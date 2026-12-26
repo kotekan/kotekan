@@ -6,7 +6,7 @@ code is unknown, and hear GuoWang satellites the library has as silent when they
                      [--plan]
 
 Targets: catalogued objects above --el-min whose code is unknown (GuoWang: not in the library, or
-g2_phase null, or a code but status no_transmission; CentiSpace: not in cs_db.json), highest first, one per family at a time, each
+g2_phase null, or a code but status no_transmission; CentiSpace: not in cs_db.json), least recently swept first, one per family at a time, each
 swept again only after --resweep-s.
 
 Sweep: the family's 2047 codes 64 a pass (set_prns, then set_doppler_hints at the target's SGP4
@@ -458,16 +458,18 @@ class Family:
         return (len(o["codes"]) < want or o.get("silent", False)) and str(o["catnum"]) not in self.st["found"]
 
     def eligible(self, now, view):
-        """Targets: wanted objects above el_min not swept within resweep_s, highest first."""
+        """Targets: wanted objects above el_min not swept within resweep_s, least
+        recently swept first (never swept before any), the higher of two that tie."""
         out = []
         for o in self.cat.objs:
             el = view[o["catnum"]][0]
             if not self.wanted(o) or not el >= self.a.el_min:
                 continue
-            if now - self.st["last_swept"].get(str(o["catnum"]), -1e18) < self.a.resweep_s:
+            last = self.st["last_swept"].get(str(o["catnum"]), -1e18)
+            if now - last < self.a.resweep_s:
                 continue
-            out.append((el, o["catnum"]))
-        return [c for _, c in sorted(out, reverse=True)]
+            out.append((last, -el, o["catnum"]))
+        return [c for _, _, c in sorted(out)]
 
     # ---------------- attribution
     def attribute(self, code, dop, view):
