@@ -368,13 +368,14 @@ def cs_apply(db_path, norad, group, pilot_prn, data_prn, now, shared=False):
 
 
 def single_gate(cand, args):
-    """(ok, why): may a CentiSpace code confirmed alone go into cs_db? Every detection (the hit
-    and the detecting re-checks) at SNR >= --single-min-snr, and the Doppler within
+    """(ok, why): may a CentiSpace code confirmed alone go into cs_db? At least --need detections
+    (of the hit and the detecting re-checks) at SNR >= --single-min-snr, and the Doppler within
     --single-max-offset-hz of the object's SGP4 prediction (a code heard far off it belongs to a
     neighbour, as 484 at CS2 S1 +1840 Hz, which is CS2 S5's data code)."""
     snrs = [cand["snr_hit"]] + [r[2] for r in cand["results"] if r[1]]
-    if min(snrs) < args.single_min_snr:
-        return False, "SNR %.1f < %.1f" % (min(snrs), args.single_min_snr)
+    strong = sum(1 for s in snrs if s >= args.single_min_snr)
+    if strong < args.need:
+        return False, "%d of %d detections at SNR >= %.1f, need %d" % (strong, len(snrs), args.single_min_snr, args.need)
     if abs(cand["offset_hz"]) > args.single_max_offset_hz:
         return False, "%+.0f Hz from the prediction (> %.0f)" % (cand["offset_hz"], args.single_max_offset_hz)
     return True, ""
@@ -1106,11 +1107,11 @@ def parse_args(argv=None):
     ap.add_argument("--no-apply-single", dest="apply_single", action="store_false",
                     help="with --apply-cs, still report CentiSpace codes confirmed alone (else gated in: single_gate)")
     ap.add_argument("--single-min-snr", type=float, default=6.0,
-                    help="a single's every detection at least this SNR to be applied")
+                    help="--need of a single's detections at least this SNR to be applied")
     ap.add_argument("--single-max-offset-hz", type=float, default=1000.0,
                     help="a single's Doppler within this of its object's prediction to be applied")
-    ap.add_argument("--found-keep-s", type=float, default=7 * 86400.0,
-                    help="a found object is not a target again for this long")
+    ap.add_argument("--found-keep-s", type=float, default=12 * 3600.0,
+                    help="a found object its library did not take is a target again after this long")
     ap.add_argument("--repeat-s", type=float, default=12 * 3600.0,
                     help="least time between the two confirmations that send a GuoWang code to the census")
     ap.add_argument("--reload-s", type=float, default=60.0)

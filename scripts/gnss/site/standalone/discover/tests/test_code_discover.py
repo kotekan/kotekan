@@ -218,6 +218,17 @@ class TestTargetsAttribution(Base):
         f.a.el_min = 60.0
         self.assertEqual(f.eligible(T_GW, view), [])
 
+    def test_found_object_is_a_target_again(self):
+        """An object found but still uncoded in its library is swept again after --found-keep-s."""
+        d, stages, clock = self.daemon("gw", T_GW)
+        d.reload(T_GW)
+        f = d.fams["gw"]
+        f.st["found"][str(DIGUI_126)] = dict(codes=[5], t=T_GW - 13 * 3600.0, action="census")
+        f.st["found"][str(DIGUI_214)] = dict(codes=[5], t=T_GW - 11 * 3600.0, action="census")
+        d.save(T_GW)
+        names = [f.cat.obj(c)["name"] for c in f.eligible(T_GW, f.look(T_GW))]
+        self.assertEqual(names, ["DIGUI-126", "DIGUI-242"])
+
     def test_attribution(self):
         f = self.fam(T_GW)
         view = f.look(T_GW)
@@ -331,11 +342,15 @@ class TestCsDb(Base):
 
     def test_single_gate(self):
         class A:
-            single_min_snr, single_max_offset_hz = 6.0, 1000.0
+            single_min_snr, single_max_offset_hz, need = 6.0, 1000.0, 2
         good = dict(snr_hit=25.8, offset_hz=-833.0, results=[(0, True, 43.5), (0, False, 2.0), (0, True, 22.9)])
         self.assertTrue(D.single_gate(good, A)[0])  # CS2 S10's 1320
-        weak = dict(good, snr_hit=3.66)  # CS1 S11's 299
+        setting = dict(snr_hit=28.8, offset_hz=259.3, results=[(0, True, 17.3), (0, True, 5.6)])  # 1458 at CS7 01
+        self.assertTrue(D.single_gate(setting, A)[0])
+        weak = dict(snr_hit=3.7, offset_hz=0.0, results=[(0, True, 4.6), (0, True, 3.5)])  # CS1 S11's 299
         self.assertFalse(D.single_gate(weak, A)[0])
+        once = dict(snr_hit=25.0, offset_hz=0.0, results=[(0, True, 5.2), (0, True, 3.7)])  # CS1 S8's 1504
+        self.assertFalse(D.single_gate(once, A)[0])
         far = dict(good, offset_hz=1840.4)  # 484 at CS2 S1: S5's
         self.assertFalse(D.single_gate(far, A)[0])
 
