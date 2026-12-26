@@ -59,15 +59,21 @@ struct N2MetadataFormat {
     /// as well as RFI. For renormalization this value should NOT be used, use
     /// lost samples (= @c frame_length_fpga_ticks - @c n_valid_fpga_ticks) instead.
     uint64_t n_rfi_fpga_ticks = 0;
-    /// Number of received (not lost) FPGA samples flagged as containing RFI. No
-    /// contamination with lost samples.
-    /// frame_length = n_valid + n_rfi_only + n_pl
+    /// Number of received (not lost) FPGA samples excised for RFI: by the RFI frame mask
+    /// or, in a pair that mask and the DTV gate keep, by the per-sample (SK) mask.
+    /// N2Accumulate assigns each tick of a sample pair to one term, in this order: lost to
+    /// packet loss (n_pl), received in a pair the RFI frame mask skips (n_rfi_only),
+    /// received in a pair the DTV gate skips (DTV only, in no field here), received but
+    /// excised by the SK mask (n_rfi_only), and valid (n_valid). So
+    /// frame_length = n_valid + n_rfi_only + n_pl + DTV only, and the DTV-only ticks are
+    /// frame_length - n_valid - n_rfi_only - n_pl.
     uint64_t n_rfi_only_fpga_ticks = 0;
     /// Number of FPGA samples lost to Packet Loss.
     uint64_t n_pl_fpga_ticks = 0;
     /// FPGA ticks of this frame during which first-stage (GPU) RFI excision was enabled.
     uint64_t n_rfi_first_stage_enabled_fpga_ticks = 0;
-    /// FPGA ticks of this frame during which the DTV mask was applied.
+    /// FPGA ticks of this frame during which the DTV mask was applied. This is time, not
+    /// excised data, and overlaps every term of the sum above.
     uint64_t n_dtv_mask_enabled_fpga_ticks = 0;
     /// Number of accepted frame pairs with samples in both frames, the k of the
     /// EvenOddPosDef weight.

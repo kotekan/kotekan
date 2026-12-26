@@ -2,8 +2,10 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 from unittest.mock import Mock
 
@@ -59,12 +61,17 @@ def test_incorrect_frame_timing_is_rejected(product, field):
         verifier.validate_frames(*frames, 8)
 
 
-def raw_frame(sequence=557056, downsampling=4, payload=b"abcd"):
+def raw_frame(
+    sequence=557056, downsampling=4, payload=b"abcd", freq_ids=verifier.FREQ_IDS
+):
     # layout of the chordMetadata.cpp serializer, with the complete metadata tail
     metadata = bytearray(148888)
     struct.pack_into("<7i", metadata, 0, 10, 24, 24, 12288, 128, 8, 17)
     struct.pack_into("<q", metadata, 32, sequence)
     struct.pack_into("<q", metadata, 40, downsampling)
+    # nfreq, then coarse_freq
+    struct.pack_into("<i", metadata, 528, len(freq_ids))
+    struct.pack_into(f"<{len(freq_ids)}i", metadata, 532, *freq_ids)
     return struct.pack("<I", len(metadata)) + metadata + payload
 
 
@@ -132,26 +139,20 @@ def test_truncated_frames_or_missing_timing_are_rejected(tmp_path, data):
         verifier.read_raw_frames(str(path), 4)
 
 
-@pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
-@pytest.mark.parametrize(
-    "fault",
-    [None, "mask", "powers", "timing", "missing", "uncalibrated", "no_receiver"],
-)
-def test_verifier_cli_checks_capture_products(
-    tmp_path, monkeypatch, capsys, channel_key, fault
-):
-    # The GPU integration tests check the reference arithmetic. Keep CLI checks
-    # independent of the optional PilotProxy package used by those tests.
-    reference = Mock(
-        return_value=(
-            np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
-            np.zeros((verifier.NUM_FREQ, 3), dtype=np.uint64),
-            np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
-        )
-    )
-    if fault == "uncalibrated":
-        reference.side_effect = ValueError("physical channel 14 is not calibrated")
-    monkeypatch.setattr(verifier, "expected_products", reference)
+def test_reads_frequency_identity(tmp_path):
+    path = tmp_path / "dtv_stat_0000000.raw"
+    path.write_bytes(raw_frame() + raw_frame(freq_ids=[7, 5]))
+    frames = verifier.read_raw_frames(str(path), 4)
+    assert frames[0].coarse_freq == tuple(verifier.FREQ_IDS)
+    assert frames[1].coarse_freq == (7, 5)
+
+
+def write_capture(tmp_path, channel_key="receiver_channel_id", fault=None, ids=None):
+    """A one-block capture whose bundle binds FREQ_IDS[0] (physical channel 14).
+
+    ids maps a product (voltage, mask, stat) to the coarse IDs in its metadata.
+    """
+    ids = ids or {}
     bundle = {
         "input_preprocessing": {"time_reverse_detector_windows_before_kernel": False},
         "profiles": [
@@ -168,46 +169,145 @@ def test_verifier_cli_checks_capture_products(
         bundle["profiles"][0]["fine_calibration"]["status"] = "pending_campaign"
     elif fault == "no_receiver":
         bundle["profiles"][0][channel_key] = None
+    elif fault == "unbound":
+        bundle["profiles"][0][channel_key] = 1
     (tmp_path / "pilot_profiles.json").write_text(json.dumps(bundle))
     (tmp_path / "weights.bin").write_bytes(bytes([0x11]) * 3 * verifier.K)
     voltage_size = (
         verifier.NUM_TIMES * verifier.NUM_FREQ * verifier.NUM_POL * verifier.NUM_DISHES
     )
     (tmp_path / "voltage_0.raw").write_bytes(
-        raw_frame(payload=bytes([0x88]) * voltage_size)
+        raw_frame(
+            payload=bytes([0x88]) * voltage_size,
+            freq_ids=ids.get("voltage", verifier.FREQ_IDS),
+        )
     )
     masks = bytearray(verifier.NUM_FREQ)
-    powers = bytearray(verifier.NUM_FREQ * 3 * 8)
+    stats = bytearray(verifier.NUM_FREQ * 2 * 8)
     if fault == "mask":
         masks[0] = 1
-    if fault == "powers":
-        powers[0] = 1
+    if fault == "stat":
+        stats[0] = 1
     (tmp_path / "dtv_mask_0.raw").write_bytes(
-        raw_frame(downsampling=4 * verifier.BLOCK_SAMPLES, payload=masks)
+        raw_frame(
+            downsampling=4 * verifier.BLOCK_SAMPLES,
+            payload=masks,
+            freq_ids=ids.get("mask", verifier.FREQ_IDS),
+        )
     )
     if fault != "missing":
-        (tmp_path / "dtv_powers_0.raw").write_bytes(
+        (tmp_path / "dtv_stat_0.raw").write_bytes(
             raw_frame(
                 sequence=0 if fault == "timing" else 557056,
                 downsampling=4 * verifier.BLOCK_SAMPLES,
-                payload=powers,
+                payload=stats,
+                freq_ids=ids.get("stat", verifier.FREQ_IDS),
             )
         )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "verify_pilotproxy_pipeline.py",
-            "--bundle-dir",
-            str(tmp_path),
-            "--dump-dir",
-            str(tmp_path),
-            "--num-input-frames",
-            "1",
-        ],
+
+
+def run_verifier(tmp_path, monkeypatch, capsys, pilots=(), uncalibrated=False):
+    """Run the CLI on a capture with a mocked reference; return (status, output)."""
+    # The GPU integration tests check the reference arithmetic. Keep CLI checks
+    # independent of the optional PilotProxy package used by those tests.
+    reference = Mock(
+        return_value=(
+            np.zeros(verifier.NUM_FREQ, dtype=np.uint8),
+            np.zeros((verifier.NUM_FREQ, 2), dtype=np.uint64),
+            np.zeros((verifier.NUM_FREQ, 2), dtype=np.int32),
+            np.zeros((verifier.NUM_FREQ, 3, 256), dtype=np.uint64),
+        )
     )
-    assert verifier.main() == (0 if fault is None else 1)
-    assert ("PASS:" if fault is None else "FAIL:") in capsys.readouterr().out
+    if uncalibrated:
+        reference.side_effect = ValueError("physical channel 14 is not calibrated")
+    monkeypatch.setattr(verifier, "expected_products", reference)
+    argv = ["verify_pilotproxy_pipeline.py", "--bundle-dir", str(tmp_path)]
+    argv += ["--dump-dir", str(tmp_path), "--num-input-frames", "1"]
+    if pilots:
+        argv += ["--pilots"] + [str(p) for p in pilots]
+    monkeypatch.setattr(sys, "argv", argv)
+    status = verifier.main()
+    return status, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("channel_key", ["chord_channel_id", "receiver_channel_id"])
+@pytest.mark.parametrize(
+    "fault",
+    [None, "mask", "stat", "timing", "missing", "uncalibrated", "no_receiver"],
+)
+def test_verifier_cli_checks_capture_products(
+    tmp_path, monkeypatch, capsys, channel_key, fault
+):
+    write_capture(tmp_path, channel_key, fault)
+    status, out = run_verifier(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        pilots=[verifier.FREQ_IDS[0]],
+        uncalibrated=fault == "uncalibrated",
+    )
+    assert status == (0 if fault is None else 1)
+    assert ("PASS:" if fault is None else "FAIL:") in out
+    if fault is None:
+        assert "pilot ch 14 (freq_id 2408): 1 blocks compared, 0 mismatching" in out
+        assert "1 pilot(s) tested" in out
+
+
+@pytest.mark.parametrize(
+    "fault, pilots",
+    [
+        (None, ()),
+        (None, [verifier.FREQ_IDS[2]]),
+        (None, [verifier.FREQ_IDS[0], verifier.FREQ_IDS[2]]),
+        ("unbound", [verifier.FREQ_IDS[0]]),
+    ],
+    ids=["no-pilots-given", "other-pilot", "extra-pilot", "nothing-bound"],
+)
+def test_verifier_requires_the_expected_pilots(
+    tmp_path, monkeypatch, capsys, fault, pilots
+):
+    # a capture that binds no pilot, or not the expected ones, is not a pass
+    write_capture(tmp_path, fault=fault)
+    status, out = run_verifier(tmp_path, monkeypatch, capsys, pilots=pilots)
+    assert status == 1
+    assert "FAIL:" in out and "PASS:" not in out
+
+
+@pytest.mark.parametrize("product", ["voltage", "mask", "stat"])
+@pytest.mark.parametrize(
+    "ids",
+    [verifier.FREQ_IDS[::-1], verifier.FREQ_IDS[:3], [-1, 0, 0, 0]],
+    ids=["reversed", "short", "unset"],
+)
+def test_verifier_compares_frequency_labels(
+    tmp_path, monkeypatch, capsys, product, ids
+):
+    # values and timing are correct; only the frequency labels of one product differ
+    write_capture(tmp_path, ids={product: ids})
+    status, out = run_verifier(
+        tmp_path, monkeypatch, capsys, pilots=[verifier.FREQ_IDS[0]]
+    )
+    assert status == 1
+    assert f"FAIL: {product} frame 0: coarse frequencies" in out
+
+
+def test_all_unbound_capture_is_the_fallback():
+    # with no bound frequency the reference is the detector's fallback: no decision and
+    # the not-evaluated statistic on every row
+    bundle = {
+        "input_preprocessing": {"time_reverse_detector_windows_before_kernel": False},
+        "profiles": [{"receiver_channel_id": 1, "physical_channel": 14}],
+    }
+    block = np.zeros(
+        verifier.NUM_TIMES * verifier.NUM_FREQ * verifier.NUM_POL * verifier.NUM_DISHES,
+        dtype=np.uint8,
+    )
+    masks, stats, support, powers = verifier.expected_products(
+        block, verifier.FREQ_IDS, bundle, b""
+    )
+    assert not masks.any() and not powers.any()
+    assert stats.tolist() == [[0, np.iinfo(np.uint64).max]] * verifier.NUM_FREQ
+    assert support.tolist() == [[-1, -1]] * verifier.NUM_FREQ
 
 
 def test_verifier_cli_calibration_restamps_all_bundle_digests(tmp_path, monkeypatch):
@@ -244,32 +344,25 @@ def test_default_chord_template_leaves_detector_disabled():
     config = yaml.safe_load(env.get_template("chord.j2").render())
     assert "run_dtv_detector" not in config
     assert "host_dtv_mask_buffer" not in config
-    assert "host_dtv_powers_buffer" not in config
+    assert "host_dtv_stat_buffer" not in config
 
 
-@pytest.mark.parametrize("calibration", [False, True])
-def test_pathfinder_sends_what_recv_expects(calibration):
+def test_pathfinder_sends_what_recv_expects():
     jinja2 = pytest.importorskip("jinja2")
     yaml = pytest.importorskip("yaml")
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
-    config = yaml.safe_load(
-        env.get_template("pathfinder.j2").render(dtv_calibration_mode=calibration)
-    )
-    recv = yaml.safe_load(
-        env.get_template("recv.j2").render(dtv_calibration_mode=calibration)
-    )
-    # the fine_decision_v3 statistic is sent with the mask in both modes
+    config = yaml.safe_load(env.get_template("pathfinder.j2").render())
+    recv = yaml.safe_load(env.get_template("recv.j2").render())
+    # the fine_decision_v3 statistic is sent with the mask
     products = ["mask", "stat"]
-    if calibration:
-        products += ["powers", "fine_support", "fine_powers"]
     assert sorted(recv["buffer_recv_dtv"]) == sorted(products)
     assert sorted(recv["write_dtv"]) == sorted(products)
     assert sorted(k[: -len("_0")] for k in config["send_dtv"] if k.endswith("_0")) == (
         sorted(products)
     )
     detector = config["run_dtv_detector"]["gpu_0"]["commands"][0]
-    assert ("dtv_fine_powers_name" in detector) is calibration
-    # DtvRfiMask reads the fine support and the statistic in both modes.
+    assert "dtv_fine_powers_name" not in detector
+    # DtvRfiMask reads the fine support and the statistic.
     assert "host_dtv_fine_support_buffer_0" in config
     merge = config["merge_dtv_mask"]["half_0"]
     assert merge["stat_buf"] == "host_dtv_stat_buffer_0"
@@ -343,7 +436,7 @@ def test_dtv_diagnostics_preserve_per_frame_metadata(apply_mask):
             dtv_enabled=not apply_mask, dtv_apply_mask=apply_mask
         )
     )
-    for name in ("write_dtv_mask", "write_dtv_powers"):
+    for name in ("write_dtv_mask", "write_dtv_stat"):
         assert config["write_data"][name]["create_single_file"] is False
 
 
@@ -362,7 +455,7 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
     assert detector["num_cuda_streams"] == 5
     commands = [(c["name"], c["cuda_stream"]) for c in detector["commands"]]
     assert commands[:2] == [("cudaPilotProxyDetector", 3), ("cudaSyncOutput", 4)]
-    assert commands[2:] == [("cudaOutputData", 4)] * 4
+    assert commands[2:] == [("cudaOutputData", 4)] * 3
 
     # Every other stage keeps the default streams 0 to 2, so 3 and 4 are free.
     def stream_keys(node, path=""):
@@ -377,3 +470,184 @@ def test_detector_runs_on_its_own_cuda_streams(apply_mask):
         return found
 
     assert stream_keys(on) == stream_keys(off) == []
+
+
+# A first relay run: channel 29's keep bit from its pilot node to one other node by
+# unicast, for one sister bin of 29 there.
+RELAY_UNICAST = {
+    "dtv_gate": True,
+    "dtv_relay": True,
+    "dtv_relay_bundle_hash": "84303834080af931",
+    "dtv_relay_multicast": False,
+    "dtv_relay_fanout": {"29": ["10.10.0.2"]},
+    "dtv_relay_sister_freq_ids": [2870],
+}
+
+
+def test_pathfinder_relay_unicast():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / "config/chord"))
+    template = env.get_template("pathfinder.j2")
+    # without the two keys the relay is multicast
+    multicast = dict(RELAY_UNICAST)
+    del multicast["dtv_relay_multicast"], multicast["dtv_relay_fanout"]
+    multicast = yaml.safe_load(template.render(**multicast))
+    for half in multicast["send_dtv_relay"].values():
+        assert "relay_multicast" not in half and "relay_fanout" not in half
+    assert "relay_multicast" not in multicast["receive_dtv_relay"]["half_0"]
+
+    config = yaml.safe_load(template.render(**RELAY_UNICAST))
+    for n in ("half_0", "half_1"):
+        sender = config["send_dtv_relay"][n]
+        assert sender["relay_multicast"] is False
+        assert sender["relay_fanout"] == {"29": ["10.10.0.2"]}
+        receiver = config["receive_dtv_relay"][n]
+        assert receiver["relay_multicast"] is False
+        assert receiver["relay_sister_freq_ids"] == [2870]
+        assert "relay_fanout" not in receiver
+
+
+TIMING = {
+    "ahead_frames": 4,
+    "timeout_frames": 1.5,
+    "link_down_frames": 5,
+    "alarm_s": 2.0,
+}
+
+
+def test_relay_timing_reaches_every_receiver():
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    sites = (("config/chord", "pathfinder.j2", RELAY_UNICAST),)
+    for directory, name, settings in sites:
+        env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
+        template = env.get_template(name)
+        plain = yaml.safe_load(template.render(**settings))
+        config = yaml.safe_load(template.render(**settings, dtv_relay_timing=TIMING))
+        receivers = [
+            s for s in _stages(config) if s.get("kotekan_stage") == "DtvRelayReceiver"
+        ]
+        assert len(receivers) == 2
+        for receiver in receivers:
+            assert {k: receiver[k] for k in TIMING} == TIMING
+        assert not [
+            k
+            for s in _stages(plain)
+            if s.get("kotekan_stage") == "DtvRelayReceiver"
+            for k in TIMING
+            if k in s
+        ]
+
+
+RELAY_SITES = {
+    "pathfinder": ("config/chord/pathfinder.j2", RELAY_UNICAST),
+}
+
+
+def _load(site, **settings):
+    """A site config as the kotekan loader reads it (render, then YAML)."""
+    pytest.importorskip("jinja2")
+    pytest.importorskip("yaml")
+    from kotekan import config as kotekan_config
+
+    path, defaults = RELAY_SITES[site]
+    options = json.dumps(dict(defaults, **settings))
+    return kotekan_config.load_config_file(
+        str(ROOT / path), return_dict=True, jinja_options=options
+    )
+
+
+def _receivers(config):
+    return [s for s in _stages(config) if s.get("kotekan_stage") == "DtvRelayReceiver"]
+
+
+@pytest.mark.parametrize("site", sorted(RELAY_SITES))
+def test_relay_timing_keeps_shadow_mode_and_gate(site):
+    plain = _load(site, dtv_relay_mode="shadow")
+    config = _load(site, dtv_relay_mode="shadow", dtv_relay_timing=TIMING)
+    receivers = _receivers(config)
+    assert len(receivers) == 2
+    for receiver in receivers:
+        assert receiver["relay_mode"] == "shadow"
+        assert receiver["timeout_frames"] == 1.5
+        for key in TIMING:
+            del receiver[key]
+    # apart from the timing keys the config, gate buffers included, is unchanged
+    assert config == plain
+
+
+@pytest.mark.parametrize("site", sorted(RELAY_SITES))
+@pytest.mark.parametrize(
+    "timing",
+    [{"relay_mode": "apply"}, {"timeout_frame": 1.5}, {"ahead_frames": 4, "mode": 1}],
+)
+def test_relay_timing_refuses_other_keys(site, timing):
+    jinja2 = pytest.importorskip("jinja2")
+    bad = next(k for k in timing if k not in TIMING)
+    with pytest.raises(jinja2.exceptions.UndefinedError, match=f"unknown key {bad}"):
+        _load(site, dtv_relay_mode="shadow", dtv_relay_timing=timing)
+
+
+def _stages(tree):
+    """Every block of a rendered config that names a kotekan_stage."""
+    if isinstance(tree, dict):
+        if "kotekan_stage" in tree:
+            yield tree
+        for v in tree.values():
+            yield from _stages(v)
+
+
+GATE_ONLY = {
+    "pathfinder": ("config/chord", "pathfinder.j2", {}),
+    "fengine": ("config/fengine", "chord.j2", {"dtv_apply_mask": True}),
+}
+
+
+@pytest.mark.parametrize("site", sorted(GATE_ONLY))
+def test_gate_without_relay(site):
+    jinja2 = pytest.importorskip("jinja2")
+    yaml = pytest.importorskip("yaml")
+    directory, name, settings = GATE_ONLY[site]
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(ROOT / directory))
+    config = yaml.safe_load(env.get_template(name).render(dtv_gate=True, **settings))
+    # DtvRfiMask writes each gate buffer and N2Accumulate reads it, with no relay between
+    written = sorted(_values(config, "out_dtv_gate_buf"))
+    assert written and written == sorted(_values(config, "in_dtv_gate_buf"))
+    assert not [s for s in _values(config, "kotekan_stage") if s.startswith("DtvRelay")]
+
+
+def check_config(template, settings):
+    """Run kotekan --check-config on a site template with these variables.
+
+    The site configs need a build with DPDK and CUDA. The GPU job names its binary in
+    PILOTPROXY_TEST_BINARY and must run the check; any other build without those stages
+    reports the check as unsupported.
+    """
+    pytest.importorskip("jinja2")
+    binary = os.environ.get("PILOTPROXY_TEST_BINARY")
+    required = bool(binary)
+    if not binary:
+        from kotekan import runner
+
+        binary = runner.KotekanRunner.kotekan_binary()
+    if not binary or not Path(binary).exists():
+        message = "unsupported: no kotekan binary"
+        if required:
+            pytest.fail(message)
+        pytest.skip(message)
+    version = json.loads(subprocess.check_output([binary, "--version-json"]))
+    missing = {"dpdkCore", "cudaProcess"} - set(version.get("available_stages", []))
+    if missing:
+        message = f"unsupported: {template} needs a build with {sorted(missing)}"
+        if required:
+            pytest.fail(message)
+        pytest.skip(message)
+    command = [binary, "--check-config", "-c", str(ROOT / template)]
+    command += ["-e", json.dumps(settings)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_pathfinder_relay_unicast_check_config():
+    check_config("config/chord/pathfinder.j2", RELAY_UNICAST)

@@ -532,7 +532,7 @@ static bool is_statistic_identity_refusal(const FatalError& e) {
 }
 
 BOOST_AUTO_TEST_CASE(v3_reject_statistic_identity) {
-    for (int fault = 0; fault < 3; ++fault) {
+    for (int fault = 0; fault < 5; ++fault) {
         V3Pipeline p(false);
         p.fill(0, {3, 2, 3, 1, 0, 0, 100, 1});
         auto meta = get_chord_metadata(&p.stat, 0);
@@ -545,6 +545,14 @@ BOOST_AUTO_TEST_CASE(v3_reject_statistic_identity) {
                 break;
             case 2:
                 meta->set_coarse_freq({11, 10, 12, 13});
+                break;
+            // the same coarse IDs on another fine grid
+            case 3:
+                meta->set_freq_upchan_factor({2, 2, 2, 2});
+                meta->set_freq_upchan_index({0, 1, 0, 1});
+                break;
+            case 4:
+                meta->set_freq_upchan_index({1, 0, 0, 0});
                 break;
         }
         BOOST_CHECK_EXCEPTION(p.stage->main_thread(), FatalError, is_statistic_identity_refusal);
@@ -625,7 +633,7 @@ BOOST_AUTO_TEST_CASE(v3_reject_statistic_descriptor) {
                 meta->set_dimension_name(1, "W");
                 break;
             case 2:
-                meta->set_name("dtv_powers");
+                meta->set_name("dtv_mask");
                 break;
         }
         BOOST_CHECK_THROW(p.stage->main_thread(), FatalError);

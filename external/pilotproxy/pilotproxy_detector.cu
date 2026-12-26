@@ -18,16 +18,9 @@
  *      fixed-point transform of each stream's 128 window sums, zero-padded
  *      to 256 bins)
  *   3. Fine powers:          S_r[f] = sum_s |X_{s,r}[f]|^2          (exact uint64)
- *   4. Frame powers:         P_r = sum_f S_r[f]                      (exact uint64)
  *
- * The statistic is a target/reference power ratio:
- *
- *   F = 2 * P[target] / (P[ref1] + P[ref2])
- *
- * The frame powers are defined as the sums over all bins of the fine
- * spectrum (kernel core 3.0.0), and the transform length cancels in F. The
- * deployed decision, the fine designated-set CFAR epilogue, reads only
- * S_r[f].
+ * The decision reads only S_r[f]. The kernel forms no frame powers
+ * P_r = sum_f S_r[f].
  *
  * @section optimization Optimization Strategy
  *
@@ -38,7 +31,7 @@
  * - Weight ROM stores natural matched-filter weights
  * - Packed weights uploaded once per call, with the lanes packed in advance on
  *   the optional DP4A path
- * - Exact uint64 fine-power accumulation, with the frame powers reduced from the fine sums
+ * - Exact uint64 fine-power accumulation
  *
  * @author Dylan
  * @date 2025
@@ -80,9 +73,6 @@ static_assert(
 static_assert(
     PILOTPROXY_WARPS_PER_BLOCK <= PILOTPROXY_WARP_SIZE,
     "Block reduction assumes at most 32 warps per block.");
-static_assert(
-    PILOTPROXY_FINE_NUM_BINS <= PILOTPROXY_CUDA_MAX_THREADS_PER_BLOCK,
-    "kernel_sum_fine_powers launches one thread per fine bin.");
 
 #if PILOTPROXY_USE_DP4A
 static_assert(
@@ -380,8 +370,7 @@ void debug_check_dot_int16_bounds(
  * Values are exact integers (|component| <= detector_window_samples *
  * 2 * 7 * 8 = 14336 for the locked 4-bit path), so the output is
  * bit-reproducible for any accumulation order. This buffer is the input of
- * the fine stage (PilotProxy_Compute_FinePowers_U64), and the frame powers
- * P_r are the sums over all bins of that stage's output.
+ * the fine stage (PilotProxy_Compute_FinePowers_U64).
  *
  * Batch entry b (blockIdx.y) reads input block b and writes the layout above
  * at RowSums + b * num_weight_terms * detector_rows_per_block * 2. A handle
@@ -667,77 +656,6 @@ __global__ void kernel_fine_powers(
 
 
 /* ===========================================================================
- * EXACT WIDE-INTEGER COMPARE HELPERS
- * ===========================================================================
- * The decision epilogue compares exact rationals built from the uint64 fine
- * power sums. Cross products reach 128 bits and the threshold test is a
- * triple product of 192 bits, so both are formed in explicit hi/lo
- * fixed-width integer arithmetic, with no floating point and no truncation.
- * The Python reference (src/pilot_proxy/fine_decision.py) compares the same
- * quantities with arbitrary-precision integers, and the results are
- * identical because both are exact.
- */
-
-__device__ __forceinline__
-unsigned long long pilotproxy_umul64hi_(unsigned long long a, unsigned long long b)
-{
-    return __umul64hi(a, b);
-}
-
-/**
- * @brief Return 1 when na/da < nb/db, compared exactly (da, db > 0).
- */
-__device__ __forceinline__
-int pilotproxy_frac_less(unsigned long long na, unsigned long long da,
-                    unsigned long long nb, unsigned long long db)
-{
-    const unsigned long long l1 = na * db;
-    const unsigned long long h1 = pilotproxy_umul64hi_(na, db);
-    const unsigned long long l2 = nb * da;
-    const unsigned long long h2 = pilotproxy_umul64hi_(nb, da);
-    return (h1 < h2) || (h1 == h2 && l1 < l2);
-}
-
-/**
- * @brief Multiply a 128-bit value (hi:lo) by a 64-bit value, giving the
- *        exact 192-bit product (r2:r1:r0).
- */
-__device__ __forceinline__
-void pilotproxy_mul_128_by_64(unsigned long long hi, unsigned long long lo,
-                         unsigned long long c,
-                         unsigned long long* r2, unsigned long long* r1,
-                         unsigned long long* r0)
-{
-    const unsigned long long lo_c_lo = lo * c;
-    const unsigned long long lo_c_hi = pilotproxy_umul64hi_(lo, c);
-    const unsigned long long hi_c_lo = hi * c;
-    const unsigned long long hi_c_hi = pilotproxy_umul64hi_(hi, c);
-    const unsigned long long mid = lo_c_hi + hi_c_lo;
-    *r0 = lo_c_lo;
-    *r1 = mid;
-    *r2 = hi_c_hi + (mid < lo_c_hi ? 1ULL : 0ULL);
-}
-
-/**
- * @brief Return 1 when a*b*c > d*e*f, compared exactly.
- *
- * All operands are 64-bit, and each side is formed exactly in 192 bits.
- */
-__device__ __forceinline__
-int pilotproxy_triple_greater(unsigned long long a, unsigned long long b,
-                         unsigned long long c,
-                         unsigned long long d, unsigned long long e,
-                         unsigned long long f)
-{
-    unsigned long long x2, x1, x0, y2, y1, y0;
-    pilotproxy_mul_128_by_64(pilotproxy_umul64hi_(a, b), a * b, c, &x2, &x1, &x0);
-    pilotproxy_mul_128_by_64(pilotproxy_umul64hi_(d, e), d * e, f, &y2, &y1, &y0);
-    if (x2 != y2) return x2 > y2;
-    if (x1 != y1) return x1 > y1;
-    return x0 > y0;
-}
-
-/* ===========================================================================
  * FUSED FINE KERNEL
  * ===========================================================================
  * This kernel goes from packed samples to exact fine power sums in one
@@ -752,26 +670,17 @@ int pilotproxy_triple_greater(unsigned long long a, unsigned long long b,
  *
  * The output must be bit-identical to that of the composed path
  * (RowSums_I32, then FinePowers_U64), and this is tested by
- * tests/kernel/test_fused_fine_gpu.py. The frame powers P_r = sum_f S_r[f]
- * are formed by kernel_sum_fine_powers, which each API entry launches over
- * the finalized FinePowers right after this kernel. Every fused entry
- * therefore reports the same P_r.
+ * tests/kernel/test_fused_fine_gpu.py.
  *
- * With MaskOut != NULL the kernel also runs the decision epilogue. After a
- * __threadfence, thread 0 of each block increments a completion counter for
- * its batch entry. The counter is the MaskOut element itself, zeroed by the
- * API entry. The last block to arrive for a batch entry reads the finalized
- * FinePowers sums again and forms the frozen fine decision v1
- * (src/pilot_proxy/fine_decision.py). This decision is a rank-based
- * null-bulk CFAR over the 256-bit bulk mask of the bundle, followed by a
- * designated-set test with a Q16 multiplier, and every product is formed in
- * exact 128-bit or 192-bit integer arithmetic. The counter is then
- * overwritten with the mask bit (1 = reject, with degenerate frames forced
- * to 0). The epilogue is deterministic because it reads exact integer sums
- * that do not depend on the order of addition, and rank selection is by
- * value. With MaskOut == NULL the epilogue does not run, and the kernel
- * output is bit-identical to that of kernel core 2.2.0. The epilogue reads
- * only FinePowers and never the frame powers.
+ * With StatOut != NULL the kernel also runs the fine decision v3 epilogue.
+ * After a __threadfence, thread 0 of each block increments the completion
+ * counter of its batch entry (Completion, zeroed by the API entry). The last
+ * block to arrive for a batch entry reads the finalized FinePowers sums again
+ * and writes the statistic [n_peak, d_rho] of fine decision v3
+ * (src/pilot_proxy/fine_decision.py). The epilogue is deterministic because it
+ * reads exact integer sums that do not depend on the order of addition, and
+ * the rank is selected by value. With StatOut == NULL the epilogue does not
+ * run. The epilogue reads only FinePowers.
  */
 
 __global__ void
@@ -781,19 +690,8 @@ kernel_fused_fine(
     const int*       __restrict__ W_Lanes,
     unsigned long long* __restrict__ FinePowers,
     int*             __restrict__ RowSumsTap,
-    int*             __restrict__ MaskOut,
-    int*             __restrict__ RankValidOut,
-    int*             __restrict__ BulkCountOut,
+    int*             __restrict__ Completion,
     unsigned long long* __restrict__ StatOut,
-    int anchor_bin,
-    int designated_half_width,
-    unsigned long long bulk_mask_w0,
-    unsigned long long bulk_mask_w1,
-    unsigned long long bulk_mask_w2,
-    unsigned long long bulk_mask_w3,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
-    int decision_version,
     int num_streams,
     int detector_rows_per_block,
     int batch)
@@ -954,27 +852,23 @@ kernel_fused_fine(
     }
 
     /* Decision epilogue, run by the last block only. */
-    if (MaskOut == NULL) {
+    if (StatOut == NULL) {
         return;
     }
 
-    /* MaskOut[b] counts the blocks that have finished, starting from the
-     * zero written by the API entry. The last block to arrive overwrites it
-     * with the decision, so the counter needs no scratch allocation. The
-     * fence before the atomic makes every earlier FinePowers atomicAdd
-     * visible to the block that sees the final count (the CUDA
-     * threadFenceReduction pattern). */
+    /* Completion[b] counts the blocks that have finished, starting from the
+     * zero written by the API entry. The fence before the atomic makes every
+     * earlier FinePowers atomicAdd visible to the block that sees the final
+     * count (the CUDA threadFenceReduction pattern). */
     __shared__ int s_last;
     __shared__ int s_int[PILOTPROXY_BLOCK_THREADS];
-    __shared__ int s_rank_bin;
-    __shared__ int s_nbulk;
     __shared__ unsigned long long s_num[PILOTPROXY_FINE_NUM_BINS];
     __shared__ unsigned long long s_den[PILOTPROXY_FINE_NUM_BINS];
     __threadfence();
     // Every warp must publish its powers before this block reports completion.
     __syncthreads();
     if (tid == 0) {
-        const int prior = atomicAdd(&MaskOut[b], 1);
+        const int prior = atomicAdd(&Completion[b], 1);
         s_last = (prior == num_streams - 1) ? 1 : 0;
     }
     __syncthreads();
@@ -983,11 +877,10 @@ kernel_fused_fine(
     }
     __threadfence();
 
-    /* Each bin holds the exact rational num / den, with num = 2 S_target and
-     * den = S_lo + S_up. Volatile loads bypass L1, so the finalized
-     * device-wide atomic sums are read instead of a stale local copy.
-     * Deployed magnitudes satisfy S < 2^56 (Parseval over the 14336 row-sum
-     * bound), so 2 S and the 192-bit products formed later are exact. */
+    /* Each bin holds num = 2 S_target and den = S_lo + S_up. Volatile loads
+     * bypass L1, so the finalized device-wide atomic sums are read instead of
+     * a stale local copy. Deployed magnitudes satisfy S < 2^56 (Parseval over
+     * the 14336 row-sum bound), so 2 S and den are exact. */
     {
         const unsigned long long* base = FinePowers
             + static_cast<size_t>(b) * PILOTPROXY_NUM_WEIGHT_TERMS
@@ -1007,226 +900,54 @@ kernel_fused_fine(
     }
     __syncthreads();
 
-    if (decision_version == 3) {
-        /* Fine decision v3 writes the statistic and leaves the decision to the
-         * consumer. d_rho is the median of den over the 128 even bins, rank 63
-         * by value with zeros included, and n_peak the largest num over all 256
-         * bins. The rank is selected by counting, as for v1 and v2,
-         * and the lowest even bin holding the value represents it. */
-        __shared__ unsigned long long s_peak[PILOTPROXY_BLOCK_THREADS];
-        {
-            int best = PILOTPROXY_FINE_NUM_BINS;
-            for (int i = tid * PILOTPROXY_FINE_PAD_FACTOR; i < PILOTPROXY_FINE_NUM_BINS;
-                 i += blockDim.x * PILOTPROXY_FINE_PAD_FACTOR) {
-                int c_lt = 0;
-                int c_eq = 0;
-                for (int j = 0; j < PILOTPROXY_FINE_NUM_BINS; j += PILOTPROXY_FINE_PAD_FACTOR) {
-                    if (s_den[j] < s_den[i]) {
-                        c_lt++;
-                    } else if (s_den[j] == s_den[i]) {
-                        c_eq++;
-                    }
-                }
-                if (c_lt <= PILOTPROXY_V3_RANK && PILOTPROXY_V3_RANK < c_lt + c_eq && i < best) {
-                    best = i;
-                }
-            }
-            s_int[tid] = best;
-        }
-        {
-            unsigned long long peak = 0ULL;
-            for (int bin = tid; bin < PILOTPROXY_FINE_NUM_BINS; bin += blockDim.x) {
-                if (s_num[bin] > peak) {
-                    peak = s_num[bin];
-                }
-            }
-            s_peak[tid] = peak;
-        }
-        __syncthreads();
-        if (tid == 0) {
-            int best = PILOTPROXY_FINE_NUM_BINS;
-            unsigned long long peak = 0ULL;
-            for (int i = 0; i < static_cast<int>(blockDim.x); ++i) {
-                if (s_int[i] < best) {
-                    best = s_int[i];
-                }
-                if (s_peak[i] > peak) {
-                    peak = s_peak[i];
-                }
-            }
-            StatOut[2 * static_cast<size_t>(b)] = peak;
-            StatOut[2 * static_cast<size_t>(b) + 1] = s_den[best];
-        }
-        return;
-    }
-
-    const unsigned long long bulk_words[4] = {
-        bulk_mask_w0, bulk_mask_w1, bulk_mask_w2, bulk_mask_w3};
-    #define PILOTPROXY_BULK_BIT(i) \
-        ((bulk_words[(i) >> 6] >> ((i) & 63)) & 1ULL)
-
-    /* Count the usable bulk bins, those with the mask bit set and den > 0. */
-    {
-        int cnt = 0;
-        for (int i = tid; i < PILOTPROXY_FINE_NUM_BINS; i += blockDim.x) {
-            if (PILOTPROXY_BULK_BIT(i) && s_den[i] > 0ULL) {
-                cnt++;
-            }
-        }
-        s_int[tid] = cnt;
-    }
-    __syncthreads();
-    if (tid == 0) {
-        int total = 0;
-        for (int i = 0; i < static_cast<int>(blockDim.x); ++i) {
-            total += s_int[i];
-        }
-        s_nbulk = total;
-        if (RankValidOut != nullptr) RankValidOut[b] = total > cfar_rank ? 1 : 0;
-        if (BulkCountOut != nullptr) BulkCountOut[b] = total;
-    }
-    __syncthreads();
-    if (s_nbulk <= cfar_rank) {
-        /* The bulk is degenerate for the requested rank, so the frame is
-         * invalid. */
-        if (tid == 0) {
-            MaskOut[b] = 0;
-        }
-        return;
-    }
-
-    /* The rank is selected by counting. The selected value is unique under
-     * ties, and the lowest qualifying bin is taken as the deterministic
-     * representative. Any representative of a tied value gives the same
-     * decision. */
+    /* Fine decision v3 writes the statistic and leaves the decision to the
+     * consumer. d_rho is the median of den over the 128 even bins, rank 63
+     * by value with zeros included, and n_peak the largest num over all 256
+     * bins. The rank is selected by counting, and the lowest even bin holding
+     * the value represents it. */
+    __shared__ unsigned long long s_peak[PILOTPROXY_BLOCK_THREADS];
     {
         int best = PILOTPROXY_FINE_NUM_BINS;
-        for (int i = tid; i < PILOTPROXY_FINE_NUM_BINS; i += blockDim.x) {
-            if (!PILOTPROXY_BULK_BIT(i) || s_den[i] == 0ULL) {
-                continue;
-            }
+        for (int i = tid * PILOTPROXY_FINE_PAD_FACTOR; i < PILOTPROXY_FINE_NUM_BINS;
+             i += blockDim.x * PILOTPROXY_FINE_PAD_FACTOR) {
             int c_lt = 0;
             int c_eq = 0;
-            for (int j = 0; j < PILOTPROXY_FINE_NUM_BINS; ++j) {
-                if (!PILOTPROXY_BULK_BIT(j) || s_den[j] == 0ULL) {
-                    continue;
-                }
-                if (decision_version == 2) {
-                    /* Fine decision v2 ranks the reference powers. */
-                    if (s_den[j] < s_den[i]) {
-                        c_lt++;
-                    } else if (s_den[j] == s_den[i]) {
-                        c_eq++;
-                    }
-                } else if (pilotproxy_frac_less(s_num[j], s_den[j],
-                                    s_num[i], s_den[i])) {
+            for (int j = 0; j < PILOTPROXY_FINE_NUM_BINS; j += PILOTPROXY_FINE_PAD_FACTOR) {
+                if (s_den[j] < s_den[i]) {
                     c_lt++;
-                } else if (!pilotproxy_frac_less(s_num[i], s_den[i],
-                                            s_num[j], s_den[j])) {
+                } else if (s_den[j] == s_den[i]) {
                     c_eq++;
                 }
             }
-            if (c_lt <= cfar_rank && cfar_rank < c_lt + c_eq && i < best) {
+            if (c_lt <= PILOTPROXY_V3_RANK && PILOTPROXY_V3_RANK < c_lt + c_eq && i < best) {
                 best = i;
             }
         }
         s_int[tid] = best;
     }
+    {
+        unsigned long long peak = 0ULL;
+        for (int bin = tid; bin < PILOTPROXY_FINE_NUM_BINS; bin += blockDim.x) {
+            if (s_num[bin] > peak) {
+                peak = s_num[bin];
+            }
+        }
+        s_peak[tid] = peak;
+    }
     __syncthreads();
     if (tid == 0) {
         int best = PILOTPROXY_FINE_NUM_BINS;
+        unsigned long long peak = 0ULL;
         for (int i = 0; i < static_cast<int>(blockDim.x); ++i) {
             if (s_int[i] < best) {
                 best = s_int[i];
             }
-        }
-        s_rank_bin = best;
-    }
-    __syncthreads();
-
-    /* Designated-set test. The condition
-     * F2[bin] > (multiplier_q16 / 2^16) * F2_r is evaluated as
-     * num[bin] * 2^16 * den_r > multiplier_q16 * num_r * den[bin].
-     * A bin with a zero denominator can never fire (zero reference forced
-     * to 0, per bin). */
-    {
-        const unsigned long long num_r = s_num[s_rank_bin];
-        const unsigned long long den_r = s_den[s_rank_bin];
-        const int set_size = 2 * designated_half_width + 1;
-        int fired = 0;
-        for (int t = tid; t < set_size; t += blockDim.x) {
-            const int bin = (anchor_bin - designated_half_width + t
-                             + PILOTPROXY_FINE_NUM_BINS)
-                            & (PILOTPROXY_FINE_NUM_BINS - 1);
-            /* Fine decision v2 reads the target against the reference of
-             * the rank alone, multiplier_q16 / 2^16 < num[bin] / den_r, as
-             * the exact ratio test multiplier_q16 * den_r < num[bin] * 2^16. */
-            const int hit = (decision_version == 2)
-                ? pilotproxy_frac_less(
-                      multiplier_q16, 1ULL << 16, s_num[bin], den_r)
-                : (s_den[bin] > 0ULL
-                   && pilotproxy_triple_greater(
-                          s_num[bin], den_r, 1ULL << 16,
-                          multiplier_q16, num_r, s_den[bin]));
-            if (hit) {
-                fired = 1;
+            if (s_peak[i] > peak) {
+                peak = s_peak[i];
             }
         }
-        s_int[tid] = fired;
-    }
-    __syncthreads();
-    if (tid == 0) {
-        int any = 0;
-        for (int i = 0; i < static_cast<int>(blockDim.x); ++i) {
-            any |= s_int[i];
-        }
-        MaskOut[b] = any;
-    }
-    #undef PILOTPROXY_BULK_BIT
-}
-
-/**
- * @brief Reduce the finalized fine spectra to the frame powers.
- *
- * One block is launched for each (batch entry, term), indexed as
- * idx = b * num_weight_terms + r. The block reduces the 256 finalized
- * fine-power bins FinePowers[idx * 256 .. idx * 256 + 255] to
- *
- *   PowerTerms[idx] = P_r = sum_f S_r[f].
- *
- * Every addend is an exact uint64 and the sum fits uint64 up to the
- * 65536-stream capacity (config.h frame-power closure), so the result is
- * bit-reproducible for any reduction order. The kernel is launched on the
- * handle's stream after kernel_fused_fine. Stream order makes the fine sums
- * complete and visible, so no fence or completion counter is needed, and
- * the output is a plain store with no memset of PowerTerms. One thread is
- * used per bin, and the block width PILOTPROXY_FINE_NUM_BINS is a power of
- * two (asserted in config.h), so the reduction tree below is exact.
- */
-__global__ void
-kernel_sum_fine_powers(
-    const unsigned long long* __restrict__ FinePowers,
-    unsigned long long* __restrict__ PowerTerms,
-    int count)
-{
-    __shared__ unsigned long long s_acc[PILOTPROXY_FINE_NUM_BINS];
-    const int idx = blockIdx.x;
-    if (idx >= count) {
-        return;
-    }
-    const unsigned long long* src = FinePowers
-        + static_cast<size_t>(idx) * PILOTPROXY_FINE_NUM_BINS;
-    const int tid = threadIdx.x;
-    s_acc[tid] = src[tid];
-    __syncthreads();
-    for (int stride = PILOTPROXY_FINE_NUM_BINS / 2; stride > 0; stride >>= 1) {
-        if (tid < stride) {
-            s_acc[tid] += s_acc[tid + stride];
-        }
-        __syncthreads();
-    }
-    if (tid == 0) {
-        PowerTerms[idx] = s_acc[0];
+        StatOut[2 * static_cast<size_t>(b)] = peak;
+        StatOut[2 * static_cast<size_t>(b) + 1] = s_den[best];
     }
 }
 
@@ -1356,24 +1077,6 @@ static bool pilotproxy_upload_weights(PilotProxyHandle* h, const InputType* w_in
         std::memcpy(h->h_weight_cache, w_in, PILOTPROXY_WEIGHT_BYTES);
         h->weights_cached = true;
     }
-    return true;
-}
-
-/* Frame powers P_r = sum_f S_r[f] from the finalized fine sums, launched on
- * the handle's stream right after the fused kernel. Every fused entry calls
- * this function, so d_power_out has the same meaning in each. */
-static bool pilotproxy_reduce_frame_powers(
-    PilotProxyHandle* h,
-    const unsigned long long* d_fine_power_out,
-    unsigned long long* d_power_out)
-{
-    const int count = h->batch * PILOTPROXY_NUM_WEIGHT_TERMS;
-    kernel_sum_fine_powers<<<count, PILOTPROXY_FINE_NUM_BINS, 0, h->stream>>>(
-        d_fine_power_out,
-        d_power_out,
-        count);
-    CUDA_CHECK_LAST_BOOL();
-    CUDA_CHECK_SYNC_BOOL(h->stream);
     return true;
 }
 
@@ -1734,7 +1437,6 @@ void PilotProxy_Compute_FusedFine_U64(
     void* handle,
     const InputType* w_in,
     unsigned long long* d_fine_power_out,
-    unsigned long long* d_power_out,
     int* d_row_sums_out)
 {
     clear_last_error();
@@ -1745,10 +1447,6 @@ void PilotProxy_Compute_FusedFine_U64(
     }
     if (d_fine_power_out == nullptr) {
         record_api_error("fine power output pointer is null.");
-        return;
-    }
-    if (d_power_out == nullptr) {
-        record_api_error("power output pointer is null.");
         return;
     }
     if (h->detector_rows_per_block % PILOTPROXY_FINE_WINDOWS_PER_STREAM != 0) {
@@ -1777,16 +1475,12 @@ void PilotProxy_Compute_FusedFine_U64(
         h->d_weight_lanes,
         d_fine_power_out,
         d_row_sums_out,
-        NULL,            /* no decision epilogue */
-        NULL, NULL,      /* no rank-support diagnostics */
-        NULL,            /* no statistic */
-        0, 0, 0ULL, 0ULL, 0ULL, 0ULL, 0, 0ULL, 1,
+        NULL,            /* no completion counter */
+        NULL,            /* no statistic, so no epilogue */
         num_streams,
         h->detector_rows_per_block,
         h->batch);
     CUDA_CHECK_LAST();
-    /* Frame powers P_r = sum_f S_r[f], stream-ordered after the fused launch. */
-    if (!pilotproxy_reduce_frame_powers(h, d_fine_power_out, d_power_out)) return;
     CUDA_CHECK_SYNC(h->stream);
 }
 
@@ -1795,181 +1489,10 @@ int PilotProxy_Supports_FusedFine(void)
     return 1;
 }
 
-/**
- * See pilotproxy_detector.h for the full contract.
- */
-static void pilotproxy_compute_fused_fine_mask(
-    void* handle,
-    const InputType* w_in,
-    int anchor_bin,
-    int designated_half_width,
-    const unsigned long long* bulk_mask_words,
-    int cfar_rank,
-    unsigned long long multiplier_q16,
-    unsigned long long* d_fine_power_out,
-    int* d_mask_out,
-    int* d_rank_valid_out,
-    int* d_n_bulk_out,
-    unsigned long long* d_power_out,
-    int* d_row_sums_out,
-    int decision_version)
-{
-    clear_last_error();
-    PilotProxyHandle* h = static_cast<PilotProxyHandle*>(handle);
-    if (!h) {
-        record_api_error("handle is null.");
-        return;
-    }
-    if (d_fine_power_out == nullptr) {
-        record_api_error("fine power output pointer is null.");
-        return;
-    }
-    if (d_mask_out == nullptr) {
-        record_api_error("mask output pointer is null.");
-        return;
-    }
-    if (bulk_mask_words == nullptr) {
-        record_api_error("bulk mask words pointer is null.");
-        return;
-    }
-    if (anchor_bin < 0 || anchor_bin >= PILOTPROXY_FINE_NUM_BINS) {
-        record_api_error("anchor_bin must be in [0, 256).");
-        return;
-    }
-    if (designated_half_width < 0
-        || designated_half_width >= PILOTPROXY_FINE_NUM_BINS / 2) {
-        record_api_error("designated_half_width must be in [0, 128).");
-        return;
-    }
-    if (cfar_rank < 0 || cfar_rank >= PILOTPROXY_FINE_NUM_BINS) {
-        record_api_error("cfar_rank must be in [0, 256).");
-        return;
-    }
-    if (multiplier_q16 == 0) {
-        record_api_error("multiplier_q16 must be in [1, 2^64 - 1].");
-        return;
-    }
-    if (h->detector_rows_per_block % PILOTPROXY_FINE_WINDOWS_PER_STREAM != 0) {
-        record_api_error(
-            "detector_rows_per_block must be a multiple of the frozen "
-            "fxfft256 window count (128).");
-        return;
-    }
-    if (PILOTPROXY_FINE_WINDOWS_PER_STREAM % PILOTPROXY_BLOCK_THREADS != 0) {
-        record_api_error("block size must divide the window count.");
-        return;
-    }
-
-    if (!pilotproxy_upload_weights(h, w_in)) return;
-
-    const int num_streams =
-        h->detector_rows_per_block / PILOTPROXY_FINE_WINDOWS_PER_STREAM;
-    const size_t fine_bytes = static_cast<size_t>(h->batch)
-        * PILOTPROXY_NUM_WEIGHT_TERMS * PILOTPROXY_FINE_NUM_BINS
-        * sizeof(unsigned long long);
-    CUDA_CHECK(cudaMemsetAsync(d_fine_power_out, 0, fine_bytes, h->stream));
-    /* The mask buffer doubles as the completion counter and must start
-     * at zero for every launch. */
-    CUDA_CHECK(cudaMemsetAsync(
-        d_mask_out, 0, static_cast<size_t>(h->batch) * sizeof(int), h->stream));
-    if (d_rank_valid_out != nullptr) {
-        CUDA_CHECK(cudaMemsetAsync(d_rank_valid_out, 0xff,
-            static_cast<size_t>(h->batch) * sizeof(int), h->stream));
-        CUDA_CHECK(cudaMemsetAsync(d_n_bulk_out, 0xff,
-            static_cast<size_t>(h->batch) * sizeof(int), h->stream));
-    }
-
-    dim3 grid(num_streams, h->batch, 1);
-    kernel_fused_fine<<<grid, PILOTPROXY_BLOCK_THREADS, 0, h->stream>>>(
-        h->d_in,
-        h->d_weights,
-        h->d_weight_lanes,
-        d_fine_power_out,
-        d_row_sums_out,
-        d_mask_out,
-        d_rank_valid_out,
-        d_n_bulk_out,
-        nullptr,
-        anchor_bin,
-        designated_half_width,
-        bulk_mask_words[0],
-        bulk_mask_words[1],
-        bulk_mask_words[2],
-        bulk_mask_words[3],
-        cfar_rank,
-        multiplier_q16,
-        decision_version,
-        num_streams,
-        h->detector_rows_per_block,
-        h->batch);
-    CUDA_CHECK_LAST();
-    /* Optional frame-power tap: P_r = sum_f S_r[f] from the finalized sums. */
-    if (d_power_out != nullptr) {
-        if (!pilotproxy_reduce_frame_powers(h, d_fine_power_out, d_power_out)) return;
-    }
-    CUDA_CHECK_SYNC(h->stream);
-}
-
-void PilotProxy_Compute_FusedFineMask_U64(
-    void* handle, const InputType* w_in, int anchor_bin, int designated_half_width,
-    const unsigned long long* bulk_mask_words, int cfar_rank,
-    unsigned long long multiplier_q16, unsigned long long* d_fine_power_out,
-    int* d_mask_out, unsigned long long* d_power_out, int* d_row_sums_out)
-{
-    pilotproxy_compute_fused_fine_mask(handle, w_in, anchor_bin, designated_half_width,
-        bulk_mask_words, cfar_rank, multiplier_q16, d_fine_power_out, d_mask_out,
-        nullptr, nullptr, d_power_out, d_row_sums_out, 1);
-}
-
-void PilotProxy_Compute_FusedFineMaskV2_U64(
-    void* handle, const InputType* w_in, int anchor_bin, int designated_half_width,
-    const unsigned long long* bulk_mask_words, int cfar_rank,
-    unsigned long long multiplier_q16, unsigned long long* d_fine_power_out,
-    int* d_mask_out, unsigned long long* d_power_out, int* d_row_sums_out)
-{
-    pilotproxy_compute_fused_fine_mask(handle, w_in, anchor_bin, designated_half_width,
-        bulk_mask_words, cfar_rank, multiplier_q16, d_fine_power_out, d_mask_out,
-        nullptr, nullptr, d_power_out, d_row_sums_out, 2);
-}
-
-void PilotProxy_Compute_FusedFineMaskWithSupport_U64(
-    void* handle, const InputType* w_in, int anchor_bin, int designated_half_width,
-    const unsigned long long* bulk_mask_words, int cfar_rank,
-    unsigned long long multiplier_q16, unsigned long long* d_fine_power_out,
-    int* d_mask_out, int* d_rank_valid_out, int* d_n_bulk_out,
-    unsigned long long* d_power_out, int* d_row_sums_out)
-{
-    clear_last_error();
-    if (d_rank_valid_out == nullptr || d_n_bulk_out == nullptr) {
-        record_api_error("rank validity and bulk count output pointers must be non-null.");
-        return;
-    }
-    pilotproxy_compute_fused_fine_mask(handle, w_in, anchor_bin, designated_half_width,
-        bulk_mask_words, cfar_rank, multiplier_q16, d_fine_power_out, d_mask_out,
-        d_rank_valid_out, d_n_bulk_out, d_power_out, d_row_sums_out, 1);
-}
-
-void PilotProxy_Compute_FusedFineMaskV2WithSupport_U64(
-    void* handle, const InputType* w_in, int anchor_bin, int designated_half_width,
-    const unsigned long long* bulk_mask_words, int cfar_rank,
-    unsigned long long multiplier_q16, unsigned long long* d_fine_power_out,
-    int* d_mask_out, int* d_rank_valid_out, int* d_n_bulk_out,
-    unsigned long long* d_power_out, int* d_row_sums_out)
-{
-    clear_last_error();
-    if (d_rank_valid_out == nullptr || d_n_bulk_out == nullptr) {
-        record_api_error("rank validity and bulk count output pointers must be non-null.");
-        return;
-    }
-    pilotproxy_compute_fused_fine_mask(handle, w_in, anchor_bin, designated_half_width,
-        bulk_mask_words, cfar_rank, multiplier_q16, d_fine_power_out, d_mask_out,
-        d_rank_valid_out, d_n_bulk_out, d_power_out, d_row_sums_out, 2);
-}
-
 void PilotProxy_Compute_FineStatV3_U64(
     void* handle, const InputType* w_in,
     unsigned long long* d_fine_power_out, unsigned long long* d_stat_out,
-    unsigned long long* d_power_out, int* d_row_sums_out)
+    int* d_row_sums_out)
 {
     clear_last_error();
     PilotProxyHandle* h = static_cast<PilotProxyHandle*>(handle);
@@ -2013,39 +1536,16 @@ void PilotProxy_Compute_FineStatV3_U64(
         h->d_weight_lanes,
         d_fine_power_out,
         d_row_sums_out,
-        h->d_completion,  /* completion counter only: v3 writes no mask */
-        nullptr,
-        nullptr,
+        h->d_completion,
         d_stat_out,
-        0, 0,  /* v3 searches every bin */
-        0ULL, 0ULL, 0ULL, 0ULL, 0, 1ULL,
-        3,
         num_streams,
         h->detector_rows_per_block,
         h->batch);
     CUDA_CHECK_LAST();
-    if (d_power_out != nullptr) {
-        if (!pilotproxy_reduce_frame_powers(h, d_fine_power_out, d_power_out)) return;
-    }
     CUDA_CHECK_SYNC(h->stream);
 }
 
 int PilotProxy_Supports_FineStatV3(void)
-{
-    return 1;
-}
-
-int PilotProxy_Supports_FusedFineMaskV2(void)
-{
-    return 1;
-}
-
-int PilotProxy_Supports_FusedFineMaskWithSupport(void)
-{
-    return 1;
-}
-
-int PilotProxy_Supports_FusedFineMask(void)
 {
     return 1;
 }
