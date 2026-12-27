@@ -251,6 +251,7 @@ def build(
                     tca_unix=tmin,
                     min_sep_deg=round(smin, 3),
                     tle_epoch_gpst=tle_epoch_gpst,
+                    **({"own_elements": True} if sat.model.elnum == gp.OWN_SET_NO else {}),
                     pos=pos,
                     vel=vel,
                 )

@@ -12,6 +12,8 @@
   epoch, no chip errors) and the acquisition find PRN 23 at its code phase.
 - The 1202 library merge (guowang_db.update): a close miss makes a no_transmission entry with no
   code, a far miss and a no_sky window count for nothing, a later find turns it transmitting.
+- Own elements (guowang_passes.merge_own): in use only while their epoch is later than the
+  catalogue's, marked by their ELEMENT_SET_NO; without the file a fetch is unchanged.
 
     /home/kvand/gnss/venv/bin/python test_guowang.py
 """
@@ -48,6 +50,26 @@ class TimeTest(unittest.TestCase):
         # the trap this replaces
         bad = ts.utc(1970, 1, 1, 0, 0, u[0])
         self.assertAlmostEqual((got[0].tt - bad.tt) * 86400.0, 27.0, places=3)
+
+
+class OwnElementsTest(unittest.TestCase):
+    HDR = "OBJECT_NAME,EPOCH,MEAN_ANOMALY,NORAD_CAT_ID,ELEMENT_SET_NO\n"
+
+    def cat(self, epoch):
+        return self.HDR + "HULIANWANG DIGUI-1,%s,10.5,11,999\nHULIANWANG DIGUI-2,2026-12-22T03:00:00.000000,20.5,12,999\n" % epoch
+
+    def test_later_epoch_wins(self):
+        own = self.HDR + "HULIANWANG DIGUI-1,2026-12-22T09:00:00.000000,99.5,11,999\n"
+        old, new = self.cat("2026-12-22T03:54:42.119136"), self.cat("2026-12-22T09:00:00.000001")
+        self.assertEqual(
+            gp.merge_own(old, own).splitlines()[1:],
+            ["HULIANWANG DIGUI-1,2026-12-22T09:00:00.000000,99.5,11,0", old.splitlines()[2]],
+        )
+        self.assertEqual(gp.merge_own(new, own), new)
+
+    def test_other_columns_refused(self):
+        with self.assertRaises(RuntimeError):
+            gp.merge_own(self.cat("2026-12-22T03:54:42.119136"), "EPOCH,NORAD_CAT_ID\n2027-01-01,11\n")
 
 
 class CodeTest(unittest.TestCase):

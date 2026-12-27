@@ -52,6 +52,10 @@ EXTRA_OMM_URLS = ["https://celestrak.org/NORAD/elements/gp.php?NAME=GUOWANG&FORM
 # still unnamed that look like a GuoWang batch (candidate_launches) are merged as
 # "HULIANWANG CANDIDATE <OBJECT_ID>" until CelesTrak names them.
 LAST30_CSV = os.path.expanduser("~/.cache/celestrak_gp/gp_last30_latest.csv")
+# In the cache directory: elements worked out here, for satellites whose catalogue set predates a
+# manoeuvre (merge_own).
+OWN_CSV = "own_elements.csv"
+OWN_SET_NO = 0  # their ELEMENT_SET_NO; CelesTrak's sets all carry 999
 CACHE_DIR = os.path.expanduser("~/.cache/guowang")
 # Satellites seen NOT to transmit while inside the dish beam (10-26 subset archive + rail recorder;
 # burstspec1028 / tier2_1028): both from the first polar launch, 2024-240 (DIGUI-01..10). Later polar
@@ -110,6 +114,13 @@ def fetch_omm(cache_dir, min_age_s=7200.0):
                 txt = merge_candidates(txt, fh.read())
     except Exception as e:
         print("# %s: candidates not merged (%s)" % (LAST30_CSV, e), file=sys.stderr)
+    own = os.path.join(cache_dir, OWN_CSV)
+    try:
+        if os.path.exists(own):
+            with open(own) as fh:
+                txt = merge_own(txt, fh.read())
+    except Exception as e:
+        print("# %s: own elements not merged (%s)" % (own, e), file=sys.stderr)
     path = os.path.join(
         cache_dir, time.strftime("gp_hulianwang_%Y%m%dT%H%M%SZ.csv", time.gmtime())
     )
@@ -195,6 +206,32 @@ def merge_candidates(txt, last30):
     if launches:
         print("# candidate GuoWang batches %s: %d objects merged" % (sorted(launches), n),
               file=sys.stderr)
+    return out.getvalue()
+
+
+def merge_own(txt, own):
+    """txt (an OMM CSV) with the rows of own, a CSV with the same columns, in place of the
+    catalogue's (by NORAD_CAT_ID), each only while its EPOCH is the later one: a newer catalogue
+    set takes over by itself. A row used gets ELEMENT_SET_NO OWN_SET_NO."""
+    import csv
+    import io
+
+    rows = list(csv.DictReader(io.StringIO(txt)))
+    hdr = next(csv.reader(io.StringIO(txt)))
+    mine = {r["NORAD_CAT_ID"]: r for r in csv.DictReader(io.StringIO(own))}
+    if any(set(r) != set(hdr) for r in mine.values()):
+        raise RuntimeError("columns differ from the catalogue's")
+    out = io.StringIO()
+    w = csv.DictWriter(out, hdr, lineterminator="\n")
+    w.writeheader()
+    used = []
+    for r in rows:
+        o = mine.get(r["NORAD_CAT_ID"])
+        if o and o["EPOCH"] > r["EPOCH"]:
+            r = dict(o, ELEMENT_SET_NO=OWN_SET_NO)
+            used.append(r["OBJECT_NAME"])
+        w.writerow(r)
+    print("# own elements of %d: %d in use (%s)" % (len(mine), len(used), ", ".join(used)), file=sys.stderr)
     return out.getvalue()
 
 
