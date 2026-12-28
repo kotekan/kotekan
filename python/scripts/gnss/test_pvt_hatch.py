@@ -93,6 +93,16 @@ class T(unittest.TestCase):
         self.assertEqual(n, 30, "rows of the previous arc must not enter")
         self.assertLess(abs(val - truth(89.0)), 0.1)
 
+    def test_never_across_a_broker_restart(self):
+        """A restart starts a new fleet arc under the old number; only fadr_hop0 changes."""
+        a = rows(60, code_sd=1.0, const=0.0)
+        b = rows(30, code_sd=1.0, t0=60.0, const=1.0)  # a small step
+        for x in a + b:
+            x["carr_resid_src"], x["carr_arc"] = "fadr", 1
+            x["fadr_hop0"] = 1000 if x["t"] < 60.0 else 2000
+        val, n, sd, method = gnss_pvt.hatch_smooth(a + b, 90.0)
+        self.assertEqual((n, method), (30, "hatch"))
+
     def test_window_is_honoured(self):
         _v, n, _sd, _m = gnss_pvt.hatch_smooth(rows(300, 1.0), 60.0)
         self.assertEqual(n, 61)

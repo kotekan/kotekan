@@ -199,7 +199,7 @@ def hatch_smooth(rows, window_s, wrap_m=None):
     carrier_now + it is the code range with the carrier's noise and the code's absoluteness. A
     mean would lag the drift by half the window. Carrier phase must never be smoothed across an
     arc break (the constant changes there), so only rows on the newest row's carrier arc and
-    source (`carr_arc` and `carr_resid_src`, else `adr_arc`) enter.
+    source (`carr_arc`, `carr_resid_src` and `fadr_hop0`, else `adr_arc`) enter.
 
     `rows` are obs-log dicts (t, code_resid_m, carr_resid_m, carr_arc or adr_arc) for one
     (sys, prn, band); the newest row is the epoch reported. `wrap_m` is the code period in
@@ -221,9 +221,15 @@ def hatch_smooth(rows, window_s, wrap_m=None):
 
     def _arc(r):
         # the arc the carrier residual lives on (carr_arc), falling back to the ADR's, and its
-        # source: an adr and an fadr arc can share a number
+        # source: an adr and an fadr arc can share a number. Fleet arcs count from 1 again at
+        # a broker restart, so their first hop is part of the key.
         a = r.get("carr_arc")
-        return (r.get("carr_resid_src"), a if a is not None else r.get("adr_arc"))
+        src = r.get("carr_resid_src")
+        return (
+            src,
+            a if a is not None else r.get("adr_arc"),
+            r.get("fadr_hop0") if src == "fadr" else None,
+        )
 
     t_new, arc = new["t"], _arc(new)
     sel = [r for r in rows if r["t"] >= t_new - window_s and _arc(r) == arc]

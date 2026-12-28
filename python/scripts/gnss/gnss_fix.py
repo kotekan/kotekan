@@ -360,6 +360,34 @@ def code_fix(meas, rx0, sigma0_m=1e4, mask_deg=10.0, iters=16):
     return rx, float(np.sqrt(np.mean(res**2))), len(geo), n_sats, len(chains)
 
 
+def adr_dopplers(rows):
+    """[(row, hop, Hz)] from the fleet ADR: each row against the first of its arc at least
+    DOP_BASELINE_S earlier, at the pair's midpoint. The arc's first hop is in the key because
+    the arc number counts from 1 again at a broker restart."""
+    arcs = defaultdict(list)
+    for r in rows:
+        k = (r["band"], r["prn"], r.get("fadr_arc"), r.get("fadr_hop0"))
+        arcs[k].append(r)
+    out = []
+    for rs in arcs.values():
+        rs.sort(key=lambda r: r["fadr_hop"])
+        j = 0
+        for r1 in rs:
+            while (
+                j < len(rs)
+                and (r1["fadr_hop"] - rs[j]["fadr_hop"]) / float(HOPS_PER_S)
+                > 2 * DOP_BASELINE_S
+            ):
+                j += 1
+            r0 = rs[j]
+            dt = (r1["fadr_hop"] - r0["fadr_hop"]) / float(HOPS_PER_S)
+            if dt < DOP_BASELINE_S:
+                continue
+            dop = (r1["fadr_dop_cycles"] - r0["fadr_dop_cycles"]) / dt
+            out.append((r1, 0.5 * (r0["fadr_hop"] + r1["fadr_hop"]), dop))
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("obs", nargs="+", help="gnss_observables.py rows (jsonl)")
@@ -396,7 +424,7 @@ def main(argv=None):
         print("no present rows in the %.0f s before %.0f" % (a.doppler_span_s, t_at))
         return 1
     orbits = Orbits(a.decoded_eph.split(",") if a.decoded_eph else None)
-    sig, arcs, meas, obs_d = {}, defaultdict(list), [], []
+    sig, adr, meas, obs_d = {}, [], [], []
     for r in rows:
         if r["band"] not in sig:
             sig[r["band"]] = signals.get(r["band"])
@@ -409,7 +437,7 @@ def main(argv=None):
             if e is not None:
                 obs_d.append((e, t, -r["dop_meas_hz"] * C / r["carrier_hz"]))
         elif r.get("fadr_hop") and r.get("fadr_dop_cycles") is not None:
-            arcs[(r["band"], r["prn"], r.get("fadr_arc"))].append(r)
+            adr.append(r)
         if r["t"] < t_at - CODE_SPAN_S or not r.get("rec_hop"):
             continue
         if r.get("cp_rec_chips") is None or r.get("dop_rec_hz") is None:
@@ -438,28 +466,11 @@ def main(argv=None):
             # GLONASS L2OF tracks sat on either 10 ms half (11-24 bootstrap: two of four).
             T /= 2.0
         meas.append((r["band"], e, t, (t + clk_sat - ph / s.chip_rate_hz) % T, T))
-    # Doppler from the ADR: each row against the first of its arc at least DOP_BASELINE_S
-    # earlier, at the pair's midpoint.
-    for (band, prn, _), rs in arcs.items():
-        rs.sort(key=lambda r: r["fadr_hop"])
-        j = 0
-        for r1 in rs:
-            while (
-                j < len(rs)
-                and (r1["fadr_hop"] - rs[j]["fadr_hop"]) / float(HOPS_PER_S)
-                > 2 * DOP_BASELINE_S
-            ):
-                j += 1
-            r0 = rs[j]
-            dt = (r1["fadr_hop"] - r0["fadr_hop"]) / float(HOPS_PER_S)
-            if dt < DOP_BASELINE_S:
-                continue
-            dop = (r1["fadr_dop_cycles"] - r0["fadr_dop_cycles"]) / dt
-            hop = 0.5 * (r0["fadr_hop"] + r1["fadr_hop"])
-            t = gpst(FRAME0_UTC + hop / float(HOPS_PER_S) - a.time_offset_s)
-            e = orbits.record(r1["sys"], prn, t)
-            if e is not None:
-                obs_d.append((e, t, -dop * C / r1["carrier_hz"]))
+    for r, hop, dop in adr_dopplers(adr):
+        t = gpst(FRAME0_UTC + hop / float(HOPS_PER_S) - a.time_offset_s)
+        e = orbits.record(r["sys"], r["prn"], t)
+        if e is not None:
+            obs_d.append((e, t, -dop * C / r["carrier_hz"]))
     truth = None
     if a.truth_yaml:
         lat, lon, alt = site_of(a.truth_yaml)

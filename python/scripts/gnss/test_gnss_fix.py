@@ -49,6 +49,28 @@ def sky(t):
     return out
 
 
+class TestAdrDopplers(unittest.TestCase):
+    def test_a_broker_restart_inside_the_window(self):
+        """The accumulator starts from zero under the same arc number, with a new first hop."""
+        hps, dop, rows = float(F.HOPS_PER_S), -1234.5, []
+        for t in range(40):
+            t0 = 0 if t < 20 else 20
+            rows.append(
+                {
+                    "band": "b",
+                    "prn": 7,
+                    "fadr_arc": 1,
+                    "fadr_hop0": int(t0 * hps),
+                    "fadr_hop": int(t * hps),
+                    "fadr_dop_cycles": dop * (t - t0),
+                }
+            )
+        got = F.adr_dopplers(rows)
+        self.assertEqual(len(got), 2 * (20 - int(F.DOP_BASELINE_S)))
+        for _, _, d in got:
+            self.assertAlmostEqual(d, dop, delta=0.01)
+
+
 class TestFix(unittest.TestCase):
     def setUp(self):
         self._real = F.ge.sat_pos_clk
