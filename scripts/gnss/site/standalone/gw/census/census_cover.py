@@ -22,8 +22,14 @@ EL_MIN = G.EL_MIN  # gw_pass_fit.py: the passes the site's terms use
 ALIVE_S = 20.0  # 'narrowed search' is logged every 10 s while the search runs
 SKY_S = 1800.0  # another GuoWang satellite tracked this close in time: the sky is alive
 HB_S = 5.0  # the observables' noise-probe rows come every second: 5 s is four missing rows
-STALE_S = 72 * 3600.0  # an object's elements older than this at the pass: N stale_elements. A fresh
-# set's oldest epoch was 41.6 h (12-09 16:25Z set, 270 objects; median 6.4 h), the fetch is 2-hourly
+STALE_S = 36 * 3600.0  # an object's elements older than this at the pass: N stale_elements. Of the
+# gaps between successive sets of a satellite with a code (2026-11-12..12-28, both caches), 0.6 % of
+# those of 12-24 h ended with the satellite over MOVED_KM from where the older set put it, 10 % of
+# 24-36 h, 22 % of 36-48 h and 71 % over 72 h. The elements are over 36 h old 4 % of the time (over
+# 24 h: 12 %, and a third of the satellites on the catalogue's slow days)
+MOVED_KM = 5.0  # a set this far from the set before it, at its own epoch: N moved_elements. Sets
+# with the same mean motion differ by at most 2.2 km (33,282 pairs up to 96 h apart); a manoeuvre
+# by tens to thousands (DIGUI-226 on 12-22: 889 km)
 TRACK_MIN_S = 60.0  # a confirmed track: this long within DOP_MATCH_HZ (spec 2.3)
 TRACK_MIN_ROWS = 30  # rows come at 1 Hz; half of TRACK_MIN_S must be there
 DET_MATCH_HZ = 750.0  # a search detection: the hint's +-500 Hz plus the 250 Hz Doppler step
@@ -209,8 +215,9 @@ def judge(p, ctx):
     detections), foreign (unexpected/ambiguous senders), nav (decoded issues)). ctx: dict(prns,
     alive (sorted times), sky (sorted times of other satellites' rows, per PRN excluded by the
     caller), beam, thr, model_ok, cover_min_s, hb (sorted noise-probe seconds), srch (the search
-    thread's [t0, t1] segments)); p may carry stale (elements older than STALE_S). Returns dict(cov_s, cov_out_s, own_s, exp, out,
-    why)."""
+    thread's [t0, t1] segments)); p may carry stale (elements older than STALE_S) and moved (the
+    newest set over MOVED_KM from the one before it). Returns dict(cov_s, cov_out_s, own_s, exp,
+    out, why)."""
     t, n = p["t"], len(p["t"])
     E = p["a_db"] + ctx["beam"].shape(p["az"], p["el"]) if ctx["beam"] is not None else np.full(n, -np.inf)
     own = p["own"]
@@ -236,6 +243,8 @@ def judge(p, ctx):
         r["out"] = "U"
     elif p.get("stale"):
         r["out"], r["why"] = "N", "stale_elements"
+    elif p.get("moved"):
+        r["out"], r["why"] = "N", "moved_elements"
     elif p["code"] is None or p["cs"] not in ("lib", "implied"):
         r["out"], r["why"] = "N", ("off_station" if p.get("off_station") else ("notabled" if p["code"] is not None else "nocode"))
     elif not searched:
@@ -296,6 +305,15 @@ def unheard_segments(t, loud, tr, min_s):
             out.append((i, j))
         i = j + 1
     return out
+
+
+def moved_km(old, new):
+    """How far the element set `new` lies, at its own epoch, from where `old`, the object's set
+    before it, puts the object (km, TEME); None when either does not propagate."""
+    m = new.model
+    e0, r0, _ = old.model.sgp4(m.jdsatepoch, m.jdsatepochF)
+    e1, r1, _ = m.sgp4(m.jdsatepoch, m.jdsatepochF)
+    return None if e0 or e1 else float(np.linalg.norm(np.subtract(r0, r1)))
 
 
 def is_confirmed(tr):

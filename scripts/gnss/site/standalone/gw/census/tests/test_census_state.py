@@ -29,6 +29,17 @@ def track(t):
 
 
 class SilenceTest(unittest.TestCase):
+    def test_withdrawn_misses(self):
+        s = S.bootstrap("X", 1, {"status": "transmitting"})
+        run(s, [miss(T0 + k * 2000) for k in range(7)])
+        self.assertEqual(s["state"], "silent")
+        self.assertEqual(S.withdraw(s, "X", T0 + 20000, "why", T0 + 30000), [])  # no miss after it
+        evs = S.withdraw(s, "X", T0 + 3000, "why", T0 + 30000)  # the stop came at T0 + 10000
+        self.assertEqual(([e["kind"] for e in evs], s["state"], len(s["misses"])), (["stop_withdrawn"], "transmitting", 2))
+        s = S.bootstrap("X", 1, None)  # unknown: its stop stays, the misses go
+        run(s, [miss(T0 + k * 2000) for k in range(7)])
+        self.assertEqual((S.withdraw(s, "X", T0 + 3000, "why", T0 + 30000), s["state"], len(s["misses"])), ([], "silent", 2))
+
     def test_product_rule_prior(self):
         s = S.bootstrap("X", 1, {"status": "transmitting"})
         evs = run(s, [miss(T0 + k * 2000) for k in range(5)])

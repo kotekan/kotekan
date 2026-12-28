@@ -258,6 +258,39 @@ class TestTargetsAttribution(Base):
         self.assertIsNone(f.shift(i, T_GW, 45000.0))  # beyond the curve: a constant offset only
 
 
+class TestElements(Base):
+    """The census's sets of 2026-12-22 (../gw/census/tests/fixtures/omm_moved): DIGUI-226 and
+    DIGUI-133 in a manoeuvre, DIGUI-125 quiet."""
+
+    MOVED = os.path.join(HERE, "..", "..", "gw", "census", "tests", "fixtures", "omm_moved")
+
+    def test_a_set_far_from_the_one_before_it(self):
+        a = self.args("gw")
+        cat = D.load_gw(os.path.join(self.MOVED, "gp_hulianwang_20261222T123807Z.csv"), a.gw_db, a.site)
+        o = {x["name"]: x for x in cat.objs}
+        now = D.fetch_unix(cat.omm_path)
+        self.assertAlmostEqual(o["DIGUI-226"]["moved_km"], 892.0, delta=3.0)
+        self.assertLess(o["DIGUI-125"]["moved_km"], 1.0)
+        self.assertEqual([D.element_doubt(o[n], now) for n in ("DIGUI-226", "DIGUI-133", "DIGUI-125")],
+                         ["moved", "moved", None])
+        self.assertEqual(D.element_doubt(o["DIGUI-125"], o["DIGUI-125"]["epoch"] + D.ELEM_STALE_S + 60.0), "stale")
+        first = D.load_gw(os.path.join(self.MOVED, "gp_hulianwang_20261222T062805Z.csv"), a.gw_db, a.site)
+        self.assertEqual([x["moved_km"] for x in first.objs], [None] * 3)  # no set before it in the cache
+
+    def test_a_sweep_at_such_elements_is_no_negative(self):
+        d, stages, clock = self.daemon("gw", T_GW)
+        self.drive(d, stages, clock, T_GW, 1)
+        fam = d.fams["gw"]
+        o = fam.cat.obj(DIGUI_126)
+        for epoch, km in ((T_GW, None), (T_GW, 900.0), (T_GW - D.ELEM_STALE_S - 60.0, 0.1)):
+            o.update(epoch=epoch, moved_km=km)
+            fam.st["target"] = DIGUI_126
+            fam.st["progress"][str(DIGUI_126)] = dict(cursor=1, tried=D.N_CODES, best=None, t0=T_GW, t_last=T_GW, cands=0)
+            fam.end_sweep(T_GW + 60.0, "done")
+        got = [(r["negative"], r.get("elements")) for r in self.records("sweep") if r["catnum"] == DIGUI_126]
+        self.assertEqual(got[-3:], [(True, None), (False, "moved"), (False, "stale")])
+
+
 class TestRule(Base):
     def cand(self, f, results):
         return dict(id=1, catnum=DIGUI_126, name="DIGUI-126", code=777, t_hit=T_GW, dop_hit=0.0, snr_hit=9.0,

@@ -9,7 +9,7 @@ period. A miss within CONFLICT_S after a track is logged as a conflict and not c
 """
 import math
 
-from census_inputs import iso
+from census_inputs import iso, parse_iso
 
 CONFLICT_S = 2 * 3600.0
 GONE_S = 3 * 86400.0
@@ -73,6 +73,7 @@ def apply(s, name, ev, p_miss, R, period_s, gate_lat, now):
             out.append(event("start", now, name, **{"from": old, "to": "transmitting", "at": iso(t), "est_change_utc": est,
                                                     "evidence": [ev["text"]]}))
             s.update(state="transmitting", since=iso(t), est_change=est)
+            s.pop("stop_from", None)
         return out
     if ev["kind"] == "miss":
         if s["last_track"] is not None and 0 <= t - s["last_track"] <= CONFLICT_S:
@@ -100,7 +101,7 @@ def apply(s, name, ev, p_miss, R, period_s, gate_lat, now):
             out.append(event("stop", now, name, **{"from": old, "to": "silent", "at": iso(t), "est_change_utc": est,
                                                    "evidence": [x["text"] for x in s[key]][-KEEP_EVID:],
                                                    "p": float("%.2g" % p)}))
-            s.update(state="silent", since=iso(t), est_change=est)
+            s.update(state="silent", since=iso(t), est_change=est, stop_from=old)
         return out
     if ev["kind"] == "power_no_lane":
         s["last"]["chord"] = ev["text"]
@@ -116,6 +117,20 @@ def apply(s, name, ev, p_miss, R, period_s, gate_lat, now):
             out.append(event("candidate", now, name, **{"from": old, "to": "candidate", "evidence": [ev["text"]]}))
             s.update(state="candidate", since=iso(t))
     return out
+
+
+def withdraw(s, name, t_from, text, now):
+    """Drop the misses after t_from: the elements they were judged on were wrong (text says how).
+    A stop from transmitting that rested on them goes back to transmitting. Returns the events."""
+    kept = [m for m in s["misses"] if m["t"] <= t_from]
+    if len(kept) == len(s["misses"]):
+        return []
+    s["misses"] = kept
+    if s["state"] != "silent" or s.get("stop_from") != "transmitting" or parse_iso(s["since"]) <= t_from:
+        return []
+    s.update(state="transmitting", since=None, est_change=None)
+    s.pop("stop_from", None)
+    return [event("stop_withdrawn", now, name, **{"from": "silent", "to": "transmitting", "at": iso(now), "evidence": [text]})]
 
 
 # --------------------------------------------------------------------------- the census's measured parameters

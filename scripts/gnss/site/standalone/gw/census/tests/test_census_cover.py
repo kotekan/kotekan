@@ -78,6 +78,8 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(K.judge(a_pass(sky=np.array([-5000.0])), ctx())["why"], "sky_dead")
         self.assertEqual(K.judge(a_pass(el=8.0), ctx())["why"], "low_el")  # under the horizon
         self.assertEqual(K.judge(a_pass(), ctx(model_ok=False))["why"], "model")
+        self.assertEqual(K.judge(a_pass(moved=True), ctx())["why"], "moved_elements")
+        self.assertEqual(K.judge(a_pass(moved=True, track={"s": 300}), ctx())["out"], "A")  # a track stands
 
     def test_search_alive_window(self):
         r = K.judge(a_pass(), ctx(alive=np.array([1000.0 + 300.0])))  # one line: +-20 s of it

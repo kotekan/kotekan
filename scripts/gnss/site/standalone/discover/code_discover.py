@@ -40,6 +40,11 @@ Results:
   and full sweep goes to OUT_DIR/discoveries.jsonl; OUT_DIR/state.json holds the current state
   (the site viewer's health panel reads both).
 
+Elements (GuoWang): a sweep is made at the target's catalogue Doppler, so it sees nothing when the
+satellite has left its elements. A target whose newest element set lies over ELEM_MOVED_KM from the
+set before it, or is older than ELEM_STALE_S, is swept in its turn all the same, but the sweep is
+recorded with elements "moved" or "stale" and is never a negative one.
+
 --plan prints the targets and the objects above the horizon and exits: no request to kotekan.
 Never prints the site position.
 """
@@ -66,6 +71,11 @@ N_SLOTS = 64
 WGS84_A, WGS84_F = 6378.137, 1.0 / 298.257223563
 OMEGA_E = 7.292115146706979e-5
 SCHEMA_CENSUS = "gw-census-site-discover/1"
+# Elements that may have the satellite elsewhere, as the census judges them (gw/census/census_cover.py
+# STALE_S, MOVED_KM, with the measurements behind them).
+ELEM_STALE_S = 36 * 3600.0
+ELEM_MOVED_KM = 5.0
+ELEM_BACK_S = ELEM_STALE_S + 6 * 3600.0  # how far back the set before an object's newest is looked for
 FAMILIES = {
     # step: the stage's doppler_step; tol: a re-check's Doppler tolerance; window_s: one window
     "gw": dict(label="GuoWang", stage="gw_discover", carrier=1202.025e6, step=250.0, tol=500.0,
@@ -234,6 +244,52 @@ def satrec(row):
     return rec
 
 
+def epoch_unix(row):
+    """An OMM row's EPOCH (unix s)."""
+    whole, _, frac = row["EPOCH"].partition(".")
+    return calendar.timegm(time.strptime(whole, "%Y-%m-%dT%H:%M:%S")) + float("0." + (frac or "0"))
+
+
+def fetch_unix(path):
+    """The fetch time in an OMM CSV's name (gp_<family>_YYYYMMDDTHHMMSSZ.csv, unix s)."""
+    return calendar.timegm(time.strptime(os.path.basename(path)[-20:-4], "%Y%m%dT%H%M%SZ"))
+
+
+def sets_before(omm_path, back_s):
+    """{catnum: row}: each object's element set before the one in omm_path, from the cache's
+    files fetched up to back_s earlier: the newest with another EPOCH for it."""
+    now = {int(r["NORAD_CAT_ID"]): r["EPOCH"] for r in omm_rows(omm_path)}
+    out, t_set = {}, fetch_unix(omm_path)
+    family = os.path.basename(omm_path)[:-20]
+    for p in sorted(glob.glob(os.path.join(os.path.dirname(omm_path), family + "*.csv")), reverse=True):
+        if fetch_unix(p) >= t_set:
+            continue
+        if fetch_unix(p) < t_set - back_s or len(out) == len(now):
+            break
+        for r in omm_rows(p):
+            cat = int(r["NORAD_CAT_ID"])
+            if cat in now and cat not in out and r["EPOCH"] != now[cat]:
+                out[cat] = r
+    return out
+
+
+def moved_km(old, new):
+    """How far the element set `new` lies, at its own epoch, from where `old`, the object's set
+    before it, puts the object (km, TEME); None when either does not propagate."""
+    e0, r0, _ = old.sgp4(new.jdsatepoch, new.jdsatepochF)
+    e1, r1, _ = new.sgp4(new.jdsatepoch, new.jdsatepochF)
+    return None if e0 or e1 else float(np.linalg.norm(np.subtract(r0, r1)))
+
+
+def element_doubt(o, now):
+    """Why an object's elements may have it elsewhere at `now`: "moved", "stale", or None."""
+    if (o.get("moved_km") or 0.0) > ELEM_MOVED_KM:
+        return "moved"
+    if now - o.get("epoch", now) > ELEM_STALE_S:
+        return "stale"
+    return None
+
+
 def gw_name(object_name):
     """'HULIANWANG DIGUI 233' -> 'DIGUI-233', the library's names."""
     return object_name.replace("HULIANWANG", "").strip().replace(" ", "-")
@@ -265,15 +321,18 @@ def load_gw(omm_path, lib_path, site):
         if isinstance(e, dict) and e.get("catnum") is not None:
             by_cat[int(e["catnum"])] = (name, e.get("g2_phase"), e.get("status") == "no_transmission")
     objs, seen = [], set()
+    before = sets_before(omm_path, ELEM_BACK_S)
     for row in omm_rows(omm_path):
         cat = int(row["NORAD_CAT_ID"])
         if cat in seen:
             continue
         seen.add(cat)
         name, g2, silent = by_cat.get(cat, (gw_name(row["OBJECT_NAME"]), None, False))
-        objs.append(dict(catnum=cat, name=name, cospar=row.get("OBJECT_ID", ""), rec=satrec(row),
+        rec = satrec(row)
+        objs.append(dict(catnum=cat, name=name, cospar=row.get("OBJECT_ID", ""), rec=rec,
                          codes=[] if g2 is None else [int(g2) + 1], in_lib=cat in by_cat,
-                         silent=silent and g2 is not None))
+                         silent=silent and g2 is not None, epoch=epoch_unix(row),
+                         moved_km=moved_km(satrec(before[cat]), rec) if cat in before else None))
     return Catalogue("gw", objs, site, omm_path)
 
 
@@ -694,7 +753,8 @@ class Family:
         o = self.cat.obj(catnum)
         el, dop = view[catnum]
         self.out.record(now, self.fam, "target", o, el=round(float(el), 1), pred_hz=round(float(dop)),
-                        margin_hz=self.a.margin_hz, resume_at=p["cursor"], tried=p["tried"])
+                        margin_hz=self.a.margin_hz, resume_at=p["cursor"], tried=p["tried"],
+                        elements=element_doubt(o, now))
         log("%s target %s (%d) el %.0f dop %+.0f, from code %d" % (self.fam, o["name"], catnum, el, dop, p["cursor"]))
 
     def end_sweep(self, now, why):
@@ -709,11 +769,13 @@ class Family:
         kind = "sweep" if full else "sweep_partial"
         ch = chance(self.st["pass_"], self.cfg["step"], self.a.margin_hz, self.cfg["tol"], self.a.rechecks,
                     self.a.need) if self.st["pass_"].get("windows") else {}
+        doubt = element_doubt(o, now)
         self.out.record(now, self.fam, kind, o, codes_tried=p["tried"], best=p["best"], candidates=p["cands"],
-                        negative=full and p["cands"] == 0, why=why, minutes=round((now - p["t0"]) / 60.0, 1),
-                        false_candidates_per_sweep=ch.get("per_sweep"))
-        log("%s %s %s (%d): %d codes, best %s, %d candidates (%s)"
-            % (self.fam, kind, o["name"], catnum, p["tried"], p["best"], p["cands"], why))
+                        negative=full and p["cands"] == 0 and doubt is None, why=why, elements=doubt,
+                        minutes=round((now - p["t0"]) / 60.0, 1), false_candidates_per_sweep=ch.get("per_sweep"))
+        log("%s %s %s (%d): %d codes, best %s, %d candidates (%s)%s"
+            % (self.fam, kind, o["name"], catnum, p["tried"], p["best"], p["cands"], why,
+               ", elements %s: no negative" % doubt if doubt else ""))
         if full or why == "found":
             self.st["progress"].pop(str(catnum), None)
 

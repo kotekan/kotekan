@@ -52,9 +52,11 @@ def crossing(**kw):
 
 
 class ChordTest(unittest.TestCase):
-    def evidence(self, lines, gate=None, lat=45.0):
+    def evidence(self, lines, gate=None, lat=45.0, elem=None):
         tmp = tempfile.mkdtemp()
         c = census(tmp)
+        if elem:
+            c.st["sats"]["DIGUI-125"]["elem"] = elem
         with open(os.path.join(tmp, "chord", "chord_crossings_20261209T1443Z.jsonl"), "w") as fh:
             fh.write("".join((json.dumps(x) if isinstance(x, dict) else x) + "\n" for x in lines))
         sats = {}
@@ -98,6 +100,14 @@ class ChordTest(unittest.TestCase):
         c, ev = self.evidence([crossing(schema="x"), "{bad", crossing(), crossing(t_ca_utc="2026-12-09T14:08:10Z")])
         self.assertEqual(ev, [("DIGUI-125", "miss")])
         self.assertEqual(c.chord.bad, 2)
+
+    def test_no_miss_on_moved_or_stale_elements(self):
+        moved = dict(epoch=T_CA - 3600.0, prev=T_CA - 40000.0, km=889.0)
+        self.assertEqual(self.evidence([crossing()], elem=moved)[1], [])
+        self.assertEqual(self.evidence([crossing()], elem=dict(moved, km=0.4))[1], [("DIGUI-125", "miss")])
+        self.assertEqual(self.evidence([crossing()], elem=dict(epoch=T_CA - K.STALE_S - 60.0, prev=None, km=None))[1], [])
+        self.assertEqual(self.evidence([crossing(outcome="tracked", prn=1836, sep_deg=3.0)], elem=moved)[1],
+                         [("DIGUI-125", "track")])
 
     def test_tracked_on_implied_code_is_new_code(self):
         tmp = tempfile.mkdtemp()

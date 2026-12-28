@@ -27,7 +27,7 @@ adds detail. It reads only; it never prints the site position.
 |---|---|---|
 | `site/ledger_YYYYMMDD.jsonl` | one line per pass, filed by set time; gzipped at the first run after 01:00Z the next day (late lines of a gzipped day are added as a further gzip member) | 12-09 mix: ~460 KB open, ~75 KB gzipped per day |
 | `census.json` | per-satellite state and the measured parameters (`params`) | ~65 KB, overwritten |
-| `events.jsonl` | start, stop, conflict, new_code, code_change, theta_jump, theta_convention, gate_*, renamed, implied_*, flags | ~34 KB/day (12-09 replay, first day) |
+| `events.jsonl` | start, stop, stop_withdrawn, conflict, new_code, code_change, theta_jump, theta_convention, gate_*, elements_moved, elements_settled, renamed, implied_*, flags | ~34 KB/day (12-09 replay, first day) |
 | `proposals/proposals_YYYYMMDD.jsonl` | `gw-census-proposal/1` lines for the fold | a few KB/day steady |
 | `proposals/gw_implied_next.json` | the implied list the census would write | overwritten |
 | `digest.log` | one line per UTC day, at the first run after 00:10Z | |
@@ -54,7 +54,8 @@ Outcomes: `A` confirmed track; `U` short track, detection at the covered level, 
 `G` covered only outside the gate; `N` with `why` in nocode, notabled, owned:NAME, prn_not_searched,
 search_down, obs_down (no observables heartbeat), search_stalled (the gw_search thread not
 passing), sky_dead, low_el (hinted, E never above the threshold), off_station, model (no coverage
-model yet), stale_elements (the object's elements over 72 h old at the pass).
+model yet), stale_elements (the object's elements over 36 h old at the pass), moved_elements (its
+newest element set over 5 km from the set before it).
 
 ## How a pass is judged
 
@@ -99,6 +100,29 @@ model yet), stale_elements (the object's elements over 72 h old at the pass).
 - **Names.** The state follows the catnum: an object renamed in the catalogue (a placeholder
   'GUOWANG-30 OBJECT x' named) keeps its history (`renamed`); no `new_entry` is proposed under a
   placeholder name (`provisional_name_held`).
+
+## Elements
+
+A pass is looked for where the catalogue's elements put the satellite, so a miss says nothing when
+the satellite has left them. Two rules keep such passes out of the misses (`census_cover.STALE_S`,
+`MOVED_KM`); a track or a detection counts whatever the elements.
+
+- **Moved.** Each object's newest set is held against the set before it, at the newer epoch
+  (`element_history`, `moved_km`). Sets of a satellite that keeps its mean motion differ by at most
+  2.2 km (33,282 pairs, 2026-11-12 to 12-28); a manoeuvre gives tens to thousands. Over 5 km apart,
+  the object's passes are `N moved_elements` and CHORD's `no_power` crossings are not misses, until
+  a set agrees with the one before it (events `elements_moved`, `elements_settled`; `census.json`
+  has `elements_moved_km`). The misses since the older set's epoch are withdrawn, and a stop from
+  transmitting that rested on them: event `stop_withdrawn`, with a `status` proposal back to
+  transmitting.
+- **Stale.** Elements over 36 h old: of the gaps that long between a coded satellite's sets, 22 %
+  (36-48 h) to 71 % (over 72 h) ended with the satellite over 5 km from where the older set had it;
+  under 24 h, 0.6 %.
+
+On the ledger of 12-09 to 12-28 (3,722 covered misses) the two rules leave out 114 and 120. Seven of
+the 63 stops rested on moved elements alone: DIGUI-130, -132 and -135 on 12-22 (heard again within a
+day), DIGUI-226, -227 and -229 on 12-23 (226 and 227 transmit from new slots), DIGUI-123 on 12-27.
+`../../discover/code_discover.py` uses the same two limits: a sweep at such elements is no negative.
 
 ## State
 

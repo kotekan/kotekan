@@ -54,6 +54,7 @@ LOOKBACK_S = 45 * 60.0  # passes last under 25 min: the grid starts this far bef
 KEEP_BUF_S = LOOKBACK_S + K.SKY_S + 900.0  # rows, search lines and detections kept behind the window
 MAX_SPAN_S = 6 * 3600.0  # one run judges at most this much (catching up after an outage)
 OWN_KEEP_S = 6 * 3600.0
+PREV_SLACK_S = 6 * 3600.0  # the set before an object's newest is looked for this far beyond STALE_S (the fetch is 2-hourly)
 SCHEMA = "gw-census/1"
 LEDGER_V = 1
 GATE_TAG = {"declared": "decl", "presumed": "pres", "learned": "learn"}
@@ -80,6 +81,13 @@ def hms(u):
 
 def short(u):
     return time.strftime("%m-%dT%H:%MZ", time.gmtime(u))
+
+
+def moved(s):
+    """True while the satellite's newest element set lies over MOVED_KM from the set before it
+    (Census.element_history)."""
+    e = s.get("elem") or {}
+    return e.get("km") is not None and e["km"] > K.MOVED_KM
 
 
 def day_of(u):
@@ -586,6 +594,7 @@ class Census:
         code, holders, tabled = codes(lib, implied, slots, list(cat_of))
         self.code, self.holders = code, holders
         self.objects(now, sats, names, lib, slots, gates)
+        self.element_history(now, sats, names, elem_path)
         self.update_eta(h, cfg["acquire_snr"])
         P = self.params(beam is not None, now)
         if t_b > t_a:
@@ -663,6 +672,50 @@ class Census:
                 self.event(now, "gone", n, **{"from": s["state"]})
                 s.update(state="gone", since=iso(now))
 
+    def element_history(self, now, sats, names, elem_path):
+        """Each object's newest element set against the one before it (K.moved_km), kept in its
+        state as elem = {epoch, prev, km} while that set is the newest. The set before is the
+        newest earlier OMM set with another epoch for the object, looked for STALE_S + PREV_SLACK_S
+        back: an object with none there is stale by its age. While the two are over MOVED_KM apart
+        the object gives no miss (N moved_elements, moved()), until a set agrees with the one
+        before it. A track on such a set does not end that: DIGUI-226 was tracked at 13:27 on
+        12-22 on its set of 04:06, taken while it drifted, and had left it by 20:49. The misses
+        since the older set's epoch are withdrawn, and a stop that rested on them (S.withdraw)."""
+        S_ = self.st["sats"]
+        need = {}
+        for cat, sat in sats.items():
+            e = G.tle_epoch_unix(sat)
+            if abs((S_[names[cat]].get("elem") or {}).get("epoch", 0.0) - e) > 1.0:
+                need[cat] = e
+        if not need:
+            return
+        t_set, before = I.omm_fetch_t(elem_path), {}
+        for u, path in reversed(I.omm_sets(self.a.omm_dir, self.a.vm_omm_dir)):
+            if u >= t_set:
+                continue
+            if u < t_set - K.STALE_S - PREV_SLACK_S or len(before) == len(need):
+                break
+            for cat, old in self.load_elements(path).items():
+                if cat in need and cat not in before and abs(G.tle_epoch_unix(old) - need[cat]) > 1.0:
+                    before[cat] = old
+        for cat, e in need.items():
+            n, old = names[cat], before.get(cat)
+            s = S_[n]
+            was = moved(s)
+            km = K.moved_km(old, sats[cat]) if old is not None else None
+            prev = G.tle_epoch_unix(old) if old is not None else None
+            s["elem"] = dict(epoch=e, prev=prev, km=rnd(km, 2))
+            if moved(s) and not was:
+                text = "elements of %s are %.0f km from the set of %s" % (short(e), km, short(prev))
+                self.event(now, "elements_moved", n, km=rnd(km), epoch=iso(e), prev=iso(prev))
+                for x in S.withdraw(s, n, prev, text, now):
+                    self.events.append(x)
+                    if n in self.lib:
+                        s["lib"]["pending"] = self.propose(now, "status", n, s["cat"], [True, x["at"]], dict(
+                            transmitting=True, utc=x["at"]), x["evidence"], "site census stop withdrawn: " + text)
+            elif was and not moved(s):
+                self.event(now, "elements_settled", n, epoch=iso(e), km=rnd(km))
+
     def judge_window(self, now, t_a, t_b, sats, names, cat_of, tabled, cfg, beam, P, cover_min, elem):
         gt = np.arange(np.floor((t_a - LOOKBACK_S) / K.STEP_S) * K.STEP_S, t_b + 2 * K.STEP_S, K.STEP_S)
         geo = K.sample(sats, gt, K.site_frame())
@@ -715,7 +768,7 @@ class Census:
             p = dict(name=n, t=t, az=L["az"], el=L["el"], lat=L["lat"], own=owner == n, owner=[w for w in owner if w != n],
                      code=g2, cs=cs, prn=prn, gate=s.get("gate"), off_station=s.get("on_station") is False,
                      a_db=a_db if a_db is not None else -np.inf, track=tr if confirmed else None,
-                     stale=t[-1] - G.tle_epoch_unix(sats[cat]) > K.STALE_S,
+                     stale=t[-1] - G.tle_epoch_unix(sats[cat]) > K.STALE_S, moved=moved(s),
                      short=tr if (tr and not confirmed) else None, dets=dets, weak=weak, foreign=foreign, nav=nav,
                      sky=sky_t[sky_p != prn] if prn is not None else sky_t)
             r = K.judge(p, ctx)
@@ -894,8 +947,12 @@ class Census:
                 out.append(dict(ev, kind="support"))
                 if c["prn"] is not None:
                     s["unexpected"] = (s["unexpected"] + [[c["t"], c["prn"], "chord"]])[-8:]
-            elif covered and c["outcome"] in ("power_no_lane", "no_power"):
-                out.append(dict(ev, kind="power_no_lane" if c["outcome"] == "power_no_lane" else "miss"))
+            elif covered and c["outcome"] == "power_no_lane":
+                out.append(dict(ev, kind="power_no_lane"))
+            elif covered and c["outcome"] == "no_power":
+                # no miss on elements that have moved or are stale: CHORD looked where they put it
+                if not moved(s) and c["t"] - (s.get("elem") or {}).get("epoch", c["t"]) <= K.STALE_S:
+                    out.append(dict(ev, kind="miss"))
             elif c["outcome"] in ("tracked", "power_no_lane") and c["sep"] <= 30.0:
                 out.append(dict(ev, kind="support"))
             if covered:
@@ -1167,6 +1224,7 @@ class Census:
                      probe=dict(miss=len(s["probe"]), unheard=s["code_unheard"]) if s["probe"] else None,
                      last=s["last"] or None, n={k: v for k, v in s["n"].items() if v} or None,
                      theta=s["theta"][-1][1] if s["theta"] else None,
+                     elements_moved_km=s["elem"]["km"] if moved(s) else None,
                      lib=dict(status=s["lib"]["status"], pending=s["lib"]["pending"]))
             out[n] = {k: v for k, v in e.items() if v is not None}
         params = dict(P, elements=os.path.basename(elem_path), last_done=iso(self.st["last_done"]), beam_map=self.a.beam_map,

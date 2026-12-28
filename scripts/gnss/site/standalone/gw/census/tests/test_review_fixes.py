@@ -108,6 +108,61 @@ class AttributionTest(unittest.TestCase):
         self.assertGreater(age, K.STALE_S)  # three days on: stale
 
 
+class ElementsTest(unittest.TestCase):
+    """The element sets of 2026-12-22: DIGUI-226 and DIGUI-133 in a manoeuvre, DIGUI-125 quiet."""
+
+    CATS = {"DIGUI-226": 101188, "DIGUI-133": 67241, "DIGUI-125": 67065}
+
+    def census(self):
+        c = T.census(tempfile.mkdtemp(), "--omm-dir", os.path.join(HERE, "fixtures", "omm_moved"), "--vm-omm-dir", tempfile.mkdtemp())
+        c.lib = dict(c.lib, **{"DIGUI-226": {"status": "transmitting", "catnum": 101188, "g2_phase": 302}})
+        for n, cat in self.CATS.items():
+            c.st["sats"][n] = S.bootstrap(n, cat, {"status": "transmitting"})
+        return c
+
+    def step(self, c, when):
+        path, sats = c.elements(P(when))
+        c.element_history(P(when), sats, {cat: n for n, cat in self.CATS.items()}, path)
+
+    def test_a_set_far_from_the_one_before_it(self):
+        c = self.census()
+        s = c.st["sats"]
+        self.step(c, "2026-12-22T07:00:00")
+        self.assertFalse(any(C.moved(s[n]) for n in self.CATS))  # the first set: nothing to hold it against
+        self.step(c, "2026-12-22T13:00:00")
+        self.assertEqual([C.moved(s[n]) for n in ("DIGUI-226", "DIGUI-133", "DIGUI-125")], [True, True, False])
+        self.assertAlmostEqual(s["DIGUI-226"]["elem"]["km"], 892.0, delta=3.0)
+        self.assertLess(s["DIGUI-125"]["elem"]["km"], 1.0)
+        self.assertEqual(sorted((e["kind"], e["sat"]) for e in c.events),
+                         [("elements_moved", "DIGUI-133"), ("elements_moved", "DIGUI-226")])
+
+    def test_settled_by_a_set_that_agrees(self):
+        c = self.census()
+        s = c.st["sats"]
+        for when in ("2026-12-22T07:00:00", "2026-12-22T13:00:00", "2026-12-22T23:30:00"):
+            self.step(c, when)
+        self.assertTrue(C.moved(s["DIGUI-133"]))  # 178 km from its set of 03:48
+        c.events = []
+        self.step(c, "2026-12-23T05:30:00")
+        self.assertEqual([(e["kind"], e["sat"]) for e in c.events], [("elements_settled", "DIGUI-133")])
+        self.assertTrue(C.moved(s["DIGUI-226"]))  # its set of 12-22 04:06 still stands
+
+    def test_misses_on_moved_elements_are_withdrawn(self):
+        c = self.census()
+        s = c.st["sats"]["DIGUI-226"]
+        self.step(c, "2026-12-22T07:00:00")
+        t0 = P("2026-12-21T20:00:00")  # before the older set's epoch, 20:55
+        for t in (t0, P("2026-12-22T01:00:00"), P("2026-12-22T03:00:00"), P("2026-12-22T05:00:00")):
+            S.apply(s, "DIGUI-226", dict(t=t, kind="miss", src="site", text="site C"), {"site": 0.03}, 2756.0, 6480.0,
+                    K.GATE_LAT, t)
+        self.assertEqual(s["state"], "silent")
+        c.events = []
+        self.step(c, "2026-12-22T13:00:00")
+        self.assertEqual((s["state"], [m["t"] for m in s["misses"]]), ("transmitting", [t0]))
+        self.assertEqual([e["kind"] for e in c.events if e["sat"] == "DIGUI-226"], ["elements_moved", "stop_withdrawn"])
+        self.assertEqual([(p["kind"], p["sat"], p["transmitting"]) for p in c.props], [("status", "DIGUI-226", True)])
+
+
 class HeartbeatTest(unittest.TestCase):
     PROBE = (b'{"t":1796777807.375,"prn":1,"rec_hop":3158414160000,"dop_rec_hz":0.63,"prompt_lock":false,'
              b'"noise_probe":true,"cn0_prompt_dbhz":null}\n')
