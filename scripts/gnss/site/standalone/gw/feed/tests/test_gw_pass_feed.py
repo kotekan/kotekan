@@ -1,10 +1,13 @@
-"""The feed's reader over 00:00Z, and its row trim. Run: python3 test_gw_pass_feed.py"""
+"""The feed's clock checks, its reader over 00:00Z, and its row trim. Run: python3 test_gw_pass_feed.py"""
 import json
 import os
 import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
+
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -20,57 +23,94 @@ def row(t, prn=928):
 
 
 class TestSatChecks(unittest.TestCase):
-    """Each sender's broadcast-clock error over its issues, and how long it is kept."""
+    """Each sender's broadcast-clock error: where its last two passes agree on it."""
 
-    def feed(self, issues):
-        f = types.SimpleNamespace(state={}, issue_mma={(c, toe): (t, m, n, 5) for c, toe, t, m, n in issues})
-        return f, lambda ref, now: F.Feed.sat_checks(f, ref, now)
+    T0 = MIDNIGHT - F.G.GPS_EPOCH + F.G.GPS_UTC  # GPST
 
-    def test_median_of_the_issues_with_enough_rows(self):
-        now = MIDNIGHT
-        f, checks = self.feed([(62973, 100, now - 600, 1.51, 300), (62973, 400, now - 300, 1.56, 150),
-                               (62973, 700, now - 100, 9.0, 50),  # too few rows
-                               (67244, 100, now - 500, 0.09, 400)])
-        got = {k["catnum"]: k for k in checks(0.07, now)}
-        self.assertAlmostEqual(got[62973]["arc_err_us"], 1.465, places=3)
-        self.assertEqual((got[62973]["n_issues"], got[62973]["t_unix"]), (2, now - 300))
-        self.assertEqual((got[67244]["n_issues"], got[67244]["arc_err_us"]), (1, 0.02))
+    def setUp(self):
+        self.f = types.SimpleNamespace(state={"sat_passes": {}}, issue_mma={})
 
-    def test_one_issue_off_is_left_out(self):
-        now = MIDNIGHT
-        f, checks = self.feed([(62973, 100, now - 900, 1.50, 300), (62973, 400, now - 600, 0.2, 300),
-                               (62973, 700, now - 300, 1.52, 300)])
-        (got,) = checks(0.0, now)
-        self.assertEqual((got["arc_err_us"], got["n_issues"], got["t_unix"]), (1.51, 2, now - 300))
+    def seen(self, hour, errs, cat=62973, rows=300):
+        """A pass from `hour` on, an issue every 5 minutes, and the checks a minute after it."""
+        now = MIDNIGHT + 3600.0 * hour + 300.0 * len(errs) + 60.0
+        for i, e in enumerate(errs):
+            self.f.issue_mma[(cat, round(self.T0 + 3600 * hour + 300 * i))] = (now, e, rows, 5)
+        return self.checks(now)
 
-    def test_two_issues_that_disagree_give_no_check(self):
+    def checks(self, now, ref=0.0):
+        return {k["catnum"]: (k["arc_err_us"], k["n_issues"]) for k in F.Feed.sat_checks(self.f, ref, now)}
+
+    def test_two_passes_that_agree(self):
+        self.assertEqual(self.seen(0.0, [1.50, 1.52, 1.54]), {})
+        self.assertEqual(self.seen(1.8, [1.45]), {})
+        self.assertEqual(self.seen(1.8, [1.45, 1.47]), {62973: (1.46, 5)})
+        # the same pass goes on
+        self.assertEqual(self.seen(1.8, [1.45, 1.47, 1.47]), {62973: (1.47, 6)})
+        # over the next pass's first issue the check stands
+        self.assertEqual(self.seen(3.6, [1.6]), {62973: (1.47, 6)})
+
+    def test_a_jump_is_not_put_on_the_next_pass(self):
+        # DIGUI-102, 12-26: -187.6 us from 06:57Z, after passes on time
+        self.seen(5.0, [0.0, 0.01, 0.0])
+        self.assertEqual(self.seen(6.95, [-187.5, -187.6, -187.5]), {})
+        self.assertEqual(self.seen(8.75, [-187.5, -187.5]), {62973: (-187.5, 5)})
+        # back on time: no check from its second issue on
+        self.assertEqual(self.seen(28.5, [0.0, 0.01]), {})
+
+    def test_issues_of_a_pass_that_disagree(self):
         # DIGUI-109, 12-24: one issue -1.11 us, the next +0.02
-        now = MIDNIGHT
-        f, checks = self.feed([(66919, 100, now - 600, -1.175, 425), (66919, 400, now - 300, -0.047, 322)])
-        self.assertEqual(checks(-0.065, now), [])
-        # and take away a check made before
-        f.state["sat_checks"] = {"66919": dict(catnum=66919, prn=5, arc_err_us=-0.5466, n_issues=2, t_unix=now - 300)}
-        self.assertEqual(checks(-0.065, now), [])
+        self.seen(0.0, [1.5, 1.5])
+        self.assertEqual(self.seen(1.8, [1.5, 1.5]), {62973: (1.5, 4)})
+        self.assertEqual(self.seen(3.6, [-1.11, 0.02]), {})
+        self.assertEqual(self.seen(5.4, [1.5, 1.5]), {})
+        self.assertEqual(self.seen(7.2, [1.5, 1.5]), {62973: (1.5, 4)})
 
-    def test_a_single_issue_does_not_replace_a_check_of_several(self):
-        now = MIDNIGHT
-        f, checks = self.feed([(62973, 100, now - 600, 1.5, 300), (62973, 400, now - 300, 1.5, 300)])
-        checks(0.0, now)
-        f.issue_mma.clear()
-        f.issue_mma[(62973, 900)] = (now + 5 * 3600, 0.4, 300, 5)  # the next pass's first issue
-        (got,) = checks(0.0, now + 5 * 3600)
-        self.assertEqual((got["arc_err_us"], got["n_issues"]), (1.5, 2))
-        f.issue_mma[(62973, 1200)] = (now + 5 * 3600 + 300, 0.45, 300, 5)
-        (got,) = checks(0.0, now + 5 * 3600 + 300)
-        self.assertEqual((got["arc_err_us"], got["n_issues"]), (0.425, 2))
+    def test_too_few_rows(self):
+        self.seen(0.0, [1.5, 1.5])
+        self.assertEqual(self.seen(1.8, [1.5, 1.5], rows=99), {})
 
     def test_kept_after_its_issues_are_gone_then_dropped(self):
-        now = MIDNIGHT
-        f, checks = self.feed([(62973, 100, now - 600, 1.5, 300), (62973, 400, now - 300, 1.5, 300)])
-        checks(0.0, now)
-        f.issue_mma.clear()
-        self.assertEqual([k["catnum"] for k in checks(0.0, now + 40 * 3600)], [62973])
-        self.assertEqual(checks(0.0, now + 49 * 3600), [])
+        self.seen(0.0, [1.5, 1.5])
+        self.seen(1.8, [1.5, 1.5])
+        self.f.issue_mma.clear()
+        self.assertEqual(self.checks(MIDNIGHT + 40 * 3600.0), {62973: (1.5, 4)})
+        self.assertEqual(self.checks(MIDNIGHT + 51 * 3600.0), {})
+        self.assertEqual(self.f.state["sat_passes"], {})
+
+
+class TestSatClock(unittest.TestCase):
+    """The satellite's clock from its newest rows, whatever issue they fall on."""
+
+    def test_the_newest_rows(self):
+        f = types.SimpleNamespace(arcs={7: [dict(toe_gpst=1000.0, prn=5), dict(toe_gpst=1300.0, prn=5)]},
+                                  issue_mma={}, sat_clk={})
+        n = 60
+        P = dict(g=1100.0 + 10.0 * np.arange(n))
+        # the first issue's clock is right, the second's 976 us; the satellite's is 2.7 us
+        issue = np.repeat([0, 1], n // 2)
+        clk = np.where(issue == 0, 2.7, 976.0)
+        T = dict(m=np.arange(n), issue=issue, clk_us=clk, mma=clk - 2.7 + 0.07)
+        with mock.patch.object(F.G, "arc_truth", return_value=T):
+            F.Feed.update_ref(f, P, 7, 50.0)
+        g, c, prn = f.sat_clk[7]
+        self.assertEqual((g, prn), (float(np.median(P["g"][-F.CLOCK_ROWS:])), 5))
+        self.assertAlmostEqual(c + 0.07, 2.7)
+        self.assertAlmostEqual(f.issue_mma[(7, 1300)][1], 973.37)
+
+
+class TestSeekTime(unittest.TestCase):
+    def test_no_line_at_or_after_the_time_is_skipped(self):
+        with tempfile.TemporaryFile() as fh:
+            t = [1000.0 + 0.1 * (i // 7) for i in range(20000)]
+            for x in t:
+                fh.write(json.dumps(dict(payload="01" * 40, t_unix=x)).encode() + b"\n")
+            fh.flush()
+            for want in (0.0, 1000.0, 1000.1, 1100.0, 1285.0, 1285.7, 9999.0):
+                F.G.seek_time(fh, want)
+                got = [json.loads(line)["t_unix"] for line in fh]
+                self.assertEqual(got, t[len(t) - len(got):])
+                self.assertEqual([x for x in got if x >= want], [x for x in t if x >= want])
+                self.assertLess(sum(x < want for x in got), 1500)
 
 
 class TestMidnight(unittest.TestCase):

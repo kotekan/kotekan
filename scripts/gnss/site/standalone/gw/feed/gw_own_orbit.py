@@ -19,7 +19,8 @@ crossing with no issue stays on it. Here (builds/orbitfc_1213, 12-09..12-13, 114
 - a manoeuvre (DIGUI-97 moved ~330 m along track on 12-13): a new issue further from the standing forecast
   than manoeuvre_m(age) starts the fit window at its own pass from then on.
 The clock: the newest issue's af0 + af1 extrapolated, with clk_sigma_s from CLK_SIGMA (the broadcast clock
-extrapolated pass to pass, 48 h: |error| p90 64 ns at 1-3 h, 258 ns at 6-12 h, 1.7 us at 12-24 h). A
+extrapolated pass to pass, 48 h: |error| p90 64 ns at 1-3 h, 258 ns at 6-12 h, 1.7 us at 12-24 h), or
+CLK_SIGMA_TLE_S for an old clock sent again (guowang1202_nav.old_clock). A
 few satellites' clocks jump (0.5-280 us between passes): one whose own issues last missed that by
 JUMP_X has its largest such miss as clk_sigma_s until a pass starts without one (12-15..12-24, 139
 satellites, 5598 pass starts: 62 marked, 22 of the 75 misses over 5 sigma among them).
@@ -41,6 +42,7 @@ import time
 import numpy as np
 
 import gw_pass_fit as G
+import guowang1202_nav as gn  # on the path from gw_pass_fit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GFC = os.path.join(HERE, "eigen6s_n20.gfc")
@@ -457,7 +459,8 @@ def records(L, sats, now_u, site):
             out.append(dict(catnum=s.cat, prn=f["prn"], name=f["name"], t0_gpst=g0, t1_gpst=float(g[-1]), dt=GRID_S,
                             pos=np.round(q[0], 3).tolist(), vel=np.round(q[2] - q[1], 4).tolist(),
                             clk_s=f["eph"].clock(f["w"], f["toe"] + age), clk_rate=f["w"]["af1"], clk_ref_gpst=mid,
-                            clk_sigma_s=clk_sigma_s(age, f["clk_jump_s"]), fit_epoch_gpst=f["epoch_gpst"], age_s=round(age, 1),
+                            clk_sigma_s=CLK_SIGMA_TLE_S if gn.old_clock(f["w"]) else clk_sigma_s(age, f["clk_jump_s"]),
+                            fit_epoch_gpst=f["epoch_gpst"], age_s=round(age, 1),
                             source="own"))
     return out
 

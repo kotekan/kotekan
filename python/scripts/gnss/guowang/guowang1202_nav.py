@@ -208,6 +208,14 @@ NEAREST_MAX_M = 1000.0
 LEAD_MAX_S = 300
 # Subframes farther apart than this share no issue, and maybe no sender, s.
 PASS_GAP_S = 300
+# A clock's reference time (toc) is at most minutes ahead of its use, s; a page 1 sent again unchanged
+# puts it up to days behind.
+TOC_AHEAD_S = 3600
+# A clock whose toc is farther than this behind its issue's toe is an old one sent again, s.
+TOC_OLD_S = 600
+# The af0 of a page 1 that carries no clock, s (DIGUI-16, 2026-12-24..26, on the first issue of a
+# pass; every other sender's is under 60 us).
+NO_CLOCK_AF0_S = 976e-6
 
 
 def _wrap(dt):
@@ -218,6 +226,23 @@ def _wrap(dt):
 def orbit_key(page, payload):
     """The orbit words' bits of a page, as a string: a page's version within an issue."""
     return "".join(str(int(b)) for f, n in ORBIT_BITS[page] for b in payload[f : f + n])
+
+
+def toc_age(w, sow):
+    """Seconds from the clock's reference time to BDT second of week `sow`, across the end of the
+    week."""
+    toc = (w["toc_count"] + 1) * 12.0
+    return (sow - toc + TOC_AHEAD_S) % 604800 - TOC_AHEAD_S
+
+
+def has_clock(w):
+    """False for an issue whose af0 is the NO_CLOCK_AF0_S fill."""
+    return abs(w["af0"] - NO_CLOCK_AF0_S) > 1e-9
+
+
+def old_clock(w):
+    """True for an issue whose clock is an old one sent again."""
+    return toc_age(w, w["toe"]) > TOC_OLD_S
 
 
 @dataclass
@@ -414,8 +439,7 @@ class Ephemeris:
 
     def clock(self, w, sow):
         """The sender's clock bias (s) at `sow`, from its reference time (toc_count)."""
-        toc = (w["toc_count"] + 1) * 12.0
-        return w["af0"] + w["af1"] * (sow - toc)
+        return w["af0"] + w["af1"] * toc_age(w, sow)
 
 
 def _selftest():

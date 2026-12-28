@@ -241,6 +241,34 @@ class MessageClock(unittest.TestCase):
         self.assertLessEqual(len(eph.held), gn.PASS_GAP_S // 3 + 1)
 
 
+class Clock(unittest.TestCase):
+    """The broadcast clock's reference time and fill."""
+
+    @staticmethod
+    def words(toe, toc, af0=0.0, af1=0.0):
+        return dict(toe=toe, toc_count=toc // 12 - 1, af0=af0, af1=af1)
+
+    def test_across_the_end_of_the_week(self):
+        clock = gn.Ephemeris(shell=50).clock
+        # toe in the week's last 5 minutes, toc in the next week's first
+        w = self.words(604500, 12, 1e-6, 1e-9)
+        self.assertAlmostEqual(clock(w, 604750), 1e-6 - 62e-9, places=15)
+        # a page 1 three and a half days old (DIGUI-156, 2026-12-27)
+        w = self.words(30600, 319848, -6.4891e-6, -9.0e-12)
+        self.assertAlmostEqual(clock(w, 30600), -9.3291e-6, places=9)
+        self.assertTrue(gn.old_clock(w))
+
+    def test_a_level_clock_is_not_old(self):
+        for toe, toc in ((30600, 30600), (30600, 30900), (30600, 30012), (0, 604500)):
+            self.assertFalse(gn.old_clock(self.words(toe, toc)))
+        self.assertTrue(gn.old_clock(self.words(30600, 29988)))
+
+    def test_the_fill_is_no_clock(self):
+        # DIGUI-16's af0 on 2026-12-24 22:20Z, and its next issue's
+        self.assertFalse(gn.has_clock(dict(af0=67070209 * 2.0**-36)))
+        self.assertTrue(gn.has_clock(dict(af0=0.1612e-6)))
+
+
 class Sender(unittest.TestCase):
     def test_shell_86_under_the_old_radius_cut(self):
         eph, w, rec = issue(CASES["shell86"])
@@ -267,6 +295,17 @@ class Sender(unittest.TestCase):
         _, w, rec = issue(CASES["stale"])
         self.assertEqual(nt.sender(w, [rec]), (None, None))
 
+    def test_an_old_clock_has_the_tle_record_s_sigma(self):
+        eph, w, rec = issue(CASES["shell50"])
+        for toc, sigma in (
+            (w["toe"], nt.CLK_SIGMA_NAV_S),
+            (w["toe"] - 7200, nt.CLK_SIGMA_TLE_S),
+        ):
+            r = nt.nav_record(
+                1611, eph, dict(w, toc_count=toc // 12 - 1), 0.0, 10.0, rec, 50
+            )
+            self.assertEqual(r["clk_sigma_s"], sigma)
+
     def test_the_arc_is_on_the_matched_shell(self):
         for tag in ("shell86", "shell50"):
             c = CASES[tag]
@@ -278,7 +317,6 @@ class Sender(unittest.TestCase):
             self.assertLess(d, 1e3, tag)
             self.assertEqual(r["name"], c["name"])
             self.assertEqual(r["source"], "nav")
-
 
 
 SITE = (49.3199845, -119.62262691, 528.4)
@@ -455,6 +493,36 @@ class Build(unittest.TestCase):
             self.nav[0]["clk_sigma_s"], nt.CLK_SIGMA_NAV_S
         )  # input untouched
 
+    def test_an_arc_takes_the_clock_the_site_measures_now(self):
+        # the arc's clock is 4 us at 1400 s (toe + 250), + 1 ns/s
+        self.nav[0].update(nav_bias_s=4.0e-6, nav_drift=1e-9)
+        chk = [dict(catnum=1, prn=1586, toe_gpst=1150.0, n_rows=300, arc_err_us=0.0)]
+
+        def corr(clk_us, checks=(), catnum=1):
+            clocks = {catnum: dict(catnum=catnum, gpst=1100.0, clk_us=clk_us)}
+            doc = nt.build(self.tle, self.nav, [], checks, clocks=clocks)
+            return by_cat(doc)[(1, "nav")][0].get("corr")
+
+        # 3.7 us at the measurement's time: right to 0.1 us, then 187.6 and 973 us off
+        self.assertIsNone(corr(3.6))
+        self.assertAlmostEqual(corr(3.7 + 187.6)["clk_s"], 187.6e-6)
+        self.assertAlmostEqual(corr(3.7 - 973.0)["clk_s"], -973e-6)
+        # the frame is 2 ms: an error of -1100 us is one of 900
+        self.assertAlmostEqual(corr(3.7 + 1100.0)["clk_s"], -900e-6)
+        # it goes before the issue's own rows, and is this satellite's only
+        self.assertEqual(corr(191.3, chk)["src"], "site arc check")
+        self.assertIsNone(corr(191.3, chk, catnum=2))
+
+    def test_the_site_s_clocks_expire(self):
+        now = 1798000000.0
+        g = now - 315964800 + 18
+        c = [dict(catnum=n, gpst=g - age, clk_us=1.0) for n, age in ((1, 60), (2, 901))]
+        live = dict(generated_unix=now - 10.0, sat_clocks=c)
+        self.assertEqual(nt.site_clocks(live, now), {1: c[0]})
+        self.assertEqual(nt.site_clocks(live, now + nt.SITE_STALE_S), {})
+        self.assertEqual(nt.site_clocks(None, now), {})
+        self.assertEqual(nt.site_clocks(dict(generated_unix=now), now), {})
+
     def test_a_running_term_reaches_minutes_not_the_next_orbit(self):
         far = 1000.0 - nt.SITE_REACH_S - 60.0  # last fitted row long before the record
         doc = nt.build(self.tle, self.nav, [term(2, far - 600.0, far, -1e-4)])
@@ -515,7 +583,6 @@ class Build(unittest.TestCase):
         self.assertEqual(
             nt.site_key([term(2, 1050.0, 1150.0, -125e-6, gated=False)]), ()
         )
-
 
 
 def own_xyz(t):

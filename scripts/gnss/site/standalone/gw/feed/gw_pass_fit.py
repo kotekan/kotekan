@@ -490,6 +490,24 @@ def is_fill(payload):
     return bool(np.all(b[-24:] == 0x2D + 8 * (payload[1] - 1)))
 
 
+def seek_time(fh, t):
+    """Moves fh, a binary file of decoded.jsonl's lines (in t_unix order), to the first line at t or
+    later, or up to 64 kB before it."""
+    lo, hi = 0, os.fstat(fh.fileno()).st_size
+    while hi - lo > 65536:
+        mid = (lo + hi) // 2
+        fh.seek(mid)
+        fh.readline()
+        try:
+            early = json.loads(fh.readline())["t_unix"] < t
+        except (ValueError, KeyError):
+            early = False
+        lo, hi = (mid, hi) if early else (lo, mid)
+    fh.seek(lo)
+    if lo:
+        fh.readline()
+
+
 def gpst_bdt(week, sow):
     return (week + 1356) * 604800.0 + sow - BDT_GPST
 
@@ -498,17 +516,21 @@ def build_arcs(lib, t0, t1, path=DECODED):
     """{catnum: [arc]} from the receiver's decoded subframes (gw_nav_table's --log): every issue
     with its four pages, not a fill sender, matched to the library satellite of its code and the
     shell that put it within 20 km of that satellite's TLE (gw_nav_table.sender). An arc is
-    dict(prn, catnum, name, shell, w, toe_gpst, eph); it is valid toe - 100 s .. toe + 600 s."""
+    dict(prn, catnum, name, shell, w, toe_gpst, eph); it is valid toe - 100 s .. toe + 600 s. An
+    issue without a clock (guowang1202_nav.has_clock) is left out."""
     import guowang1202_nav as gn
 
     ephs = {}
-    with open(path) as fh:
+    with open(path, "rb") as fh:
+        seek_time(fh, t0 - 900)
         for line in fh:
             try:
                 d = json.loads(line)
             except ValueError:
                 continue
-            if not t0 - 900 <= d.get("t_unix", 0) <= t1 + 900:
+            if d.get("t_unix", 0) > t1 + 900:
+                break
+            if d.get("t_unix", 0) < t0 - 900:
                 continue
             bits = np.frombuffer(d["payload"].encode(), dtype=np.uint8) - 48
             if is_fill((bits, d["page"])):
@@ -521,6 +543,8 @@ def build_arcs(lib, t0, t1, path=DECODED):
         if not eph.complete(toe):
             continue
         w = eph.words(toe)
+        if not gn.has_clock(w):
+            continue
         g_toe = gpst_bdt(int(w["week"]), toe)
         u_toe = g_toe - GPS_UTC + GPS_EPOCH
         sats, _ = elements_at(u_toe)
@@ -753,12 +777,12 @@ def doppler_rows(R):
 
 
 def make_pass(R, ck, idx, entry, sat):
-    """The pass's rows with clock, theta and TLE geometry: dict(t, g, tms, y, sig, qb, L, t_ref, el),
+    """The pass's rows with clock, theta and TLE geometry: dict(t, g, tfr, y, sig, qb, L, t_ref, el),
     and the Doppler block's rows: dres (measured carrier Doppler, dop_rec_hz - carrier_hz_resid, less
     the TLE's), drate (its partial by along_dt_s) and dok (doppler_rows).
     theta is modulo the 2 ms frame, so y = theta - theta_lib carries no 1 ms branch from theta_lib."""
     sub = {k: v[idx] for k, v in R.items()}
-    tg, tms, qb, tfr = arrivals(sub, ck[idx])
+    tg, _, qb, tfr = arrivals(sub, ck[idx])
     grid = Grid(sat, tg[0] - 120, tg[-1] + 120)
     L = look(grid.state, tg)
     th = ((tfr - (L["rho"] + L["tropo"]) / C * 1e9) % (FRAME_US * 1e3)) / 1e3
@@ -769,7 +793,7 @@ def make_pass(R, ck, idx, entry, sat):
     t_unix = tg - GPS_UTC + GPS_EPOCH
     keep = L["el"] >= EL_MIN
     D, dD = doppler_tle(grid.state, tg, L)
-    P = dict(t=t_unix[keep], g=tg[keep], tms=tms[keep], y=y[keep], qb=qb[keep], th_lib=th_lib,
+    P = dict(t=t_unix[keep], g=tg[keep], tfr=tfr[keep], y=y[keep], qb=qb[keep], th_lib=th_lib,
              sig=np.sqrt(FLOOR ** 2 + qb[keep] ** 2 / 3), cn0=sub["cn0_prompt_dbhz"][keep],
              sat_clk_s=sub["sat_clk_s"][keep], dll=sub["dll_disc"][keep],
              dres=(sub["dop_rec_hz"] - sub["carrier_hz_resid"] - D)[keep], drate=dD[keep])
@@ -785,9 +809,9 @@ def make_pass(R, ck, idx, entry, sat):
 
 def arc_truth(P, arcs):
     """Per row with a broadcast arc: dict(m (rows), mma (measured minus the arc's arrival with
-    the table's CLOCK_OFFSET_US, us), y_arc (y as the arc predicts it: its clock and orbit against
-    the TLE and the library theta), issue (arc index per row), and the arc orbit's offsets from
-    the TLE: dt_geo_s (along track / speed), dR_geo_m, dN_geo_m)."""
+    the table's CLOCK_OFFSET_US, us, modulo the 2 ms frame), y_arc (y as the arc predicts it: its
+    clock and orbit against the TLE and the library theta), issue (arc index per row), and the arc
+    orbit's offsets from the TLE: dt_geo_s (along track / speed), dR_geo_m, dN_geo_m)."""
     j = arc_for(arcs, P["g"])
     m = np.where(j >= 0)[0]
     if not len(m):
@@ -799,11 +823,11 @@ def arc_truth(P, arcs):
         La = look(arc_state_fn(arcs[jj]), P["g"][m[q]])
         rho[q], pa[q] = La["rho"], La["p"]
         clk[q] = arc_clock_s(arcs[jj], P["g"][m[q]] - La["rho"] / C)
-    a_arc = -(clk * 1e6 + CLOCK_OFFSET_US) + (rho + tro) / C * 1e6  # arrival mod 1 ms the table's arc predicts
-    mma = wrap_us(P["tms"][m] / 1e3 - a_arc)
-    y_arc = wrap_us(-(clk * 1e6 + CLOCK_OFFSET_US) - P["th_lib"] + (rho - P["L"]["rho"][m]) / C * 1e6)
-    med = np.median(P["y"][m])  # the arc's clock is modulo 1 ms: put it on y's branch
-    y_arc = wrap_us(y_arc - med) + med
+    a_arc = -(clk * 1e6 + CLOCK_OFFSET_US) + (rho + tro) / C * 1e6  # arrival the table's arc predicts
+    mma = wrap_us(P["tfr"][m] / 1e3 - a_arc, FRAME_US)
+    med = np.median(P["y"][m])
+    y_arc = -(clk * 1e6 + CLOCK_OFFSET_US) - P["th_lib"] + (rho - P["L"]["rho"][m]) / C * 1e6
+    y_arc = wrap_us(y_arc - med, FRAME_US) + med
     p_t, v_t = P["L"]["p"][m], P["L"]["v"][m]
     vin = v_t + np.cross([0.0, 0.0, W_E], p_t)
     d = pa - p_t

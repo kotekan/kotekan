@@ -26,10 +26,11 @@ records under "records_corr", "records" one entry a reader without "corr" fails 
 of a satellite with no arc there takes the gated term of its pass (same catalogue number, same
 TLE epoch, the term's pass overlapping the record): clk_s 0 and the term's "corr" (along-track
 shift and the whole clock, gnss_ephemeris._gw_state and _gw_clk) with its clk_sigma_s. An arc
-keeps its orbit, and takes a clock correction only when the site measured its issue's arrivals
-more than SITE_CLOCK_DISAGREE_S off what the arc predicts (the outbox's arc_checks, no TLE
-involved): some senders broadcast a bias microseconds off. Such a sender's own-orbit records, and
-its arcs until their own check is ready, take its error over its earlier issues (the outbox's
+keeps its orbit, and takes a clock correction only when its clock is more than
+SITE_CLOCK_DISAGREE_S off the satellite's clock as the site measures it now (the outbox's
+sat_clocks, no TLE involved): some senders broadcast a bias microseconds off. An outbox without
+sat_clocks gives the error of the issue's own arrivals (its arc_checks). Such a sender's own-orbit
+records, and its arcs while no clock is measured, take its error over its last passes (the outbox's
 sat_checks). The table is rewritten when an applied
 term moves by SITE_REWRITE_CLK_S or SITE_REWRITE_DT_S. With --clock-offset-from-site the arcs'
 offset is the site's measurement of it instead of --clock-offset-us: the feed's reference offset
@@ -118,6 +119,11 @@ SITE_SAT_MAX_AGE_S = 48 * 3600.0
 SITE_PAD_S = 120.0
 TLE_EPOCH_MATCH_S = 1.0
 SITE_REWRITE_CLK_S, SITE_REWRITE_DT_S = 10e-9, 5e-3
+# The site's measurement of a satellite's clock (the feed's sat_clocks) corrects its arcs for this long
+# (a new issue's error from it, 5 minutes apart: median 6 ns, 99th percentile 63 ns, 12-24..27); the
+# table is rewritten when a correction moves by SITE_REWRITE_ARC_S.
+SITE_CLOCK_MAX_AGE_S = 900.0
+SITE_REWRITE_ARC_S = 0.1e-6
 STREAM_STALE_S = 15.0
 # The own-orbit forecaster's file (--own-orbit, gw_own_orbit.py, rewritten every 5 minutes) is
 # ignored once this old.
@@ -187,7 +193,7 @@ def nav_record(prn, eph, w, offset_s, step_s, like, shell):
         pos=[[float(x) for x in p] for p in pos],
         vel=[[float(x) for x in v] for v in vel],
         source="nav",
-        clk_sigma_s=CLK_SIGMA_NAV_S,
+        clk_sigma_s=CLK_SIGMA_TLE_S if gn.old_clock(w) else CLK_SIGMA_NAV_S,
         nav_bias_s=bias,
         nav_drift=w["af1"],
     )
@@ -278,6 +284,23 @@ def arc_check(checks, r):
         ):
             return c["arc_err_us"] * 1e-6
     return None
+
+
+def clock_error(clocks, r):
+    """Arc r's clock less the satellite's as the site measures it (`clocks`, site_clocks), s, modulo
+    the 2 ms frame, or None."""
+    c = clocks.get(r.get("catnum"))
+    if c is None:
+        return None
+    t = c["gpst"] - r["toe_gpst"] - 0.5 * (ARC[0] + ARC[1])
+    e = r["nav_bias_s"] + r["nav_drift"] * t - c["clk_us"] * 1e-6
+    return (e + 1e-3) % 2e-3 - 1e-3
+
+
+def arc_error(clocks, checks, r):
+    """The site's measured error (s) of arc r's clock, or None."""
+    e = clock_error(clocks, r)
+    return arc_check(checks, r) if e is None else e
 
 
 def hermite(rec, t):
@@ -372,14 +395,17 @@ def sat_corr(sats, r, now):
     )
 
 
-def build(tle, nav, terms=None, checks=(), term_shift_s=0.0, sats=None, now=0.0):
+def build(
+    tle, nav, terms=None, checks=(), term_shift_s=0.0, sats=None, now=0.0, clocks=None
+):
     """The TLE table with the nav records in and each satellite's TLE records cut around its own
     arcs (codes are shared: another satellite on the code keeps its TLE). With `terms` (the
     site's, --site-live), the corrected form: a TLE record with no arc takes its pass's term,
-    and an arc whose arrivals the site measured off (`checks`) takes the measured clock. An arc
-    with no check yet and an own-orbit record take their sender's measured error (`sats`,
-    site_sats), if it has one. Each correction says where it is from: corr.src "site arc check"
-    (this issue) or "site arc history" (the sender's earlier issues, with n_issues and age_h).
+    and an arc whose clock the site measured off (`clocks`, else `checks`) takes the measured
+    clock. An arc with no such measurement and an own-orbit record take their sender's measured
+    error (`sats`, site_sats), if it has one. Each correction says where it is from: corr.src
+    "site arc check" (this pass) or "site arc history" (the sender's earlier passes, with n_issues
+    and age_h).
     The terms are on the feed's reference offset; term_shift_s (the arcs' offset less that)
     moves them with the arcs.
     """
@@ -425,13 +451,14 @@ def build(tle, nav, terms=None, checks=(), term_shift_s=0.0, sats=None, now=0.0)
             n_tle += 1
     for r in nav:
         # measured later than the arc predicts = the sender's clock earlier than it broadcasts
-        e = arc_check(checks, r)
+        e = arc_error(clocks or {}, checks, r)
         if e is None:
             c = sat_corr(sats, r, now)
         elif abs(e) > SITE_CLOCK_DISAGREE_S:
             c = clock_corr(e, r["toe_gpst"], "site arc check")
         else:
             c = None
+            r["clk_sigma_s"] = min(r["clk_sigma_s"], SITE_ARC_SIGMA_S)
         if c is not None:
             r["clk_sigma_s"] = SITE_ARC_SIGMA_S
             r["corr"] = c
@@ -450,6 +477,19 @@ def site_live(live, now):
     if live is None or now - live.get("generated_unix", 0.0) > SITE_STALE_S:
         return [], []
     return live.get("terms", []), live.get("arc_checks", [])
+
+
+def site_clocks(live, now):
+    """{catnum: clock} of the feed's sat_clocks at most SITE_CLOCK_MAX_AGE_S old. {} once the file is
+    SITE_STALE_S old."""
+    if live is None or now - live.get("generated_unix", 0.0) > SITE_STALE_S:
+        return {}
+    g = now - 315964800 + 18
+    return {
+        c["catnum"]: c
+        for c in live.get("sat_clocks", [])
+        if g - c["gpst"] <= SITE_CLOCK_MAX_AGE_S
+    }
 
 
 def site_sats(live, now):
@@ -718,13 +758,14 @@ def main():
         if tle is None:
             time.sleep(a.every)
             continue
-        terms, checks, sats = None, [], {}
+        terms, checks, sats, clocks = None, [], {}, {}
         if a.site_live and a.clock_offset_from_site:
             offset_s = arc_offset_s(a.clock_offset_us, live, time.time())
         if a.site_live:
             t_now = time.time()
             terms, checks = site_live(live, t_now)
             sats = site_sats(live, t_now)
+            clocks = site_clocks(live, t_now)
             terms = terms + stream_terms(stream, t_now)
             old = live is None or t_now - live.get("generated_unix", 0.0) > SITE_STALE_S
             if old != stale:
@@ -738,6 +779,7 @@ def main():
             terms = stream_terms(stream, time.time())
         if a.site_checks and not a.site_live:
             terms, checks, sats = site_checks(chk, terms, time.time())
+            clocks = site_clocks(chk, time.time())
         # Every complete issue whose arc reaches from 5 minutes ago into the future.
         now_sow = (
             time.time() - 315964800 + 18 + BDT_GPST
@@ -754,6 +796,8 @@ def main():
                     continue
                 try:
                     w = eph.words(toe)
+                    if not gn.has_clock(w):
+                        continue
                     like, shell = sender(w, recs.get(prn, []))
                     if like is None:
                         continue
@@ -785,10 +829,10 @@ def main():
             tuple(keys),
             site_key(terms) if terms is not None else None,
             tuple(
-                (c["catnum"], c["toe_gpst"])
-                for c in checks
-                if abs(c["arc_err_us"]) * 1e-6 > SITE_CLOCK_DISAGREE_S
-                and c["n_rows"] >= SITE_ARC_MIN_ROWS
+                (r["catnum"], r["toe_gpst"], round(e / SITE_REWRITE_ARC_S))
+                for r in nav
+                if (e := arc_error(clocks, checks, r)) is not None
+                and abs(e) > SITE_CLOCK_DISAGREE_S
             ),
             round(offset_s / SITE_REWRITE_OFFSET_S),
             tuple(sorted((k, round(c["arc_err_us"], 1)) for k, c in sats.items())),
@@ -799,7 +843,9 @@ def main():
             shift = 0.0
             if terms is not None and live is not None and "clock_offset_us" in live:
                 shift = offset_s - live["clock_offset_us"] * 1e-6
-            doc = build(tle_used, nav, terms, checks, shift, sats, time.time())
+            doc = build(
+                tle_used, nav, terms, checks, shift, sats, time.time(), clocks
+            )
             write(doc, a.out)
             written = state
             print(
