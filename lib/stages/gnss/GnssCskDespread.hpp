@@ -56,7 +56,9 @@
  *
  * @par REST
  * GET `<unique_name>/get_status`: one row per slot with symbols, {prn, csk_g2, snr_db, n_sym,
- * n_drop, utc_ref, id_ref, sym}: sym holds the newest @c symbol_export frames as
+ * n_drop, n_skip, utc_ref, id_ref, sym}: n_drop counts the records dropped from a full queue,
+ * n_skip the data halves whose channel data had left the ring or did not come; sym holds the
+ * newest @c symbol_export frames as
  * [id, k1, db1, k2, db2, k3, db3, k4, db4], the four strongest shifts and their power over the
  * mean of the other 60, dB; frame id starts at utc_ref + (id - id_ref) * 2 ms.
  * A slot whose newest symbol is 2 s older than the newest slot's is left out.
@@ -121,7 +123,7 @@ private:
         gnss::ChannelizedReplicaBank::HopRateFilter filt;
         const std::vector<float>* csk = nullptr; ///< the CSK code twice over, as +-1
         std::deque<Symbol> sym;
-        long long n_sym = 0, n_drop = 0;
+        long long n_sym = 0, n_drop = 0, n_skip = 0;
         double utc_ref = 0.0;
         long long id_ref = 0;
         double snr_db = 0.0;

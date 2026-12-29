@@ -359,8 +359,11 @@ void GnssCskDespread::despread(Slot& s, const RecordBatch& b, int p,
             lk.unlock();
             got = gather(h0, n_hops, scratch);
         }
-        if (got != 0)
+        if (got != 0) {
+            std::lock_guard<std::mutex> lk(_m);
+            s.n_skip++;
             continue;
+        }
         std::vector<const cf*> ptr;
         for (auto& row : scratch)
             ptr.push_back(row.data());
@@ -444,7 +447,7 @@ void GnssCskDespread::get_status_callback(kotekan::connectionInstance& conn) {
     struct Row {
         int prn;
         double snr_db, utc_ref;
-        long long n_sym, n_drop, id_ref;
+        long long n_sym, n_drop, n_skip, id_ref;
         std::vector<Symbol> sym;
     };
     std::vector<Row> snap;
@@ -452,7 +455,7 @@ void GnssCskDespread::get_status_callback(kotekan::connectionInstance& conn) {
         std::lock_guard<std::mutex> lk(_m);
         for (const Slot& s : _slots)
             if (s.prn > 0 && !s.sym.empty())
-                snap.push_back({s.prn, s.snr_db, s.utc_ref, s.n_sym, s.n_drop, s.id_ref,
+                snap.push_back({s.prn, s.snr_db, s.utc_ref, s.n_sym, s.n_drop, s.n_skip, s.id_ref,
                                 std::vector<Symbol>(s.sym.begin(), s.sym.end())});
     }
     // A slot no longer despread keeps its last symbols: one whose newest is STATUS_STALE_S older
@@ -484,6 +487,7 @@ void GnssCskDespread::get_status_callback(kotekan::connectionInstance& conn) {
                         {"snr_db", r.snr_db},
                         {"n_sym", r.n_sym},
                         {"n_drop", r.n_drop},
+                        {"n_skip", r.n_skip},
                         {"utc_ref", r.utc_ref},
                         {"id_ref", r.id_ref},
                         {"sym", sym}});
