@@ -11,6 +11,10 @@ number and "<group> <norad> P2", the data code's entry, under the number plus 10
 elements. The file is replaced (atomically) only when every database satellite is in the
 catalogue; otherwise the old file stays and the missing ones are named. The whole catalogue stays
 in the cache, for the code search's targets.
+
+own_elements.csv in the cache (own/cs_own_elements.py: satellites that have left their catalogue
+orbit) has rows in the catalogue's columns. A row goes in place of the catalogue's while its EPOCH is
+the later one, so a newer catalogue set takes over by itself.
 """
 import argparse
 import csv
@@ -29,6 +33,7 @@ from sgp4.api import Satrec
 
 OMM_URL = "https://celestrak.org/NORAD/elements/gp.php?NAME=CENTISPACE&FORMAT=CSV"
 DATA_CATNUM_OFFSET = 10000
+OWN_CSV = "own_elements.csv"
 NAME = re.compile(r"^(\S+) (\d+) (P[12])$")
 
 
@@ -67,6 +72,22 @@ def fetch(cache_dir, min_age_s):
     return path
 
 
+def merge_own(rows, path):
+    """The catalogue rows {norad: row} with those of path, a CSV with the same columns, in place of
+    them where theirs is the later EPOCH. An unreadable file changes nothing."""
+    try:
+        with open(path) as f:
+            own = {int(r["NORAD_CAT_ID"]): r for r in csv.DictReader(f)}
+        for r in own.values():
+            tle_lines(r)
+    except FileNotFoundError:
+        return rows
+    except Exception as e:
+        log("%s not used (%s: %s)" % (path, type(e).__name__, e))
+        return rows
+    return {n: own[n] if n in own and own[n]["EPOCH"] > r["EPOCH"] else r for n, r in rows.items()}
+
+
 def checksum(line):
     return str(sum(int(c) if c.isdigit() else 1 if c == "-" else 0 for c in line[:68]) % 10)
 
@@ -93,6 +114,8 @@ def main():
     a = ap.parse_args()
 
     rows = {int(r["NORAD_CAT_ID"]): r for r in csv.DictReader(open(fetch(a.cache_dir, a.min_age_s)))}
+    catalogue = rows
+    rows = merge_own(catalogue, os.path.join(a.cache_dir, OWN_CSV))
     db = json.load(open(a.db))["satellites"]
     entries = []
     for name, e in sorted(db.items(), key=lambda kv: kv[0]):
@@ -116,8 +139,9 @@ def main():
         f.write(text)
     os.replace(a.out + ".tmp", a.out)
     epochs = sorted(rows[n]["EPOCH"][:16] for n in {n for _, n, _ in entries})
-    log("wrote %s: %d entries, %d satellites, epochs %s .. %s"
-        % (a.out, len(entries), len({n for _, n, _ in entries}), epochs[0], epochs[-1]))
+    own = sorted({n for _, n, _ in entries if rows[n] is not catalogue[n]})
+    log("wrote %s: %d entries, %d satellites, epochs %s .. %s, on own elements: %s"
+        % (a.out, len(entries), len({n for _, n, _ in entries}), epochs[0], epochs[-1], own or "none"))
     return 0
 
 

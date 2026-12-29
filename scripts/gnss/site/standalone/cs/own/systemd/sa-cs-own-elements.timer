@@ -1,0 +1,11 @@
+[Unit]
+ConditionHost=|cx40
+ConditionHost=|cx40.*
+Description=Check the CentiSpace orbits against the newest passes every 10 minutes
+
+[Timer]
+OnBootSec=8min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
