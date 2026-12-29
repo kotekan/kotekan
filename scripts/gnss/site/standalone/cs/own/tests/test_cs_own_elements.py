@@ -234,6 +234,9 @@ class RunTest(unittest.TestCase):
         self.write_cat("20261225T000000Z")
         _, ev, keep = self.run_at(now + 1400)
         self.assertEqual(([e["kind"] for e in ev], keep), (["dropped"], {}))
+        # the line says how both sets did
+        self.assertEqual({k for k, _ in ev[0]["catalogue"] + ev[0]["ours"]}, {"on"})
+        self.assertIn("ours_epoch", ev[0])
         self.assertEqual(self.text().count("\n"), 1)
 
     def test_the_tle_file(self):

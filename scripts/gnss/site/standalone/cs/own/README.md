@@ -27,9 +27,11 @@ Rows on the orbit scatter by 0.25 Hz.
 | | or no pass for 72 h |
 | | or it is off the newest pass itself and no new orbit is found within 12 h |
 
-A set changes only while the satellite is below the horizon. `cs_elements_fetch.py` uses a row while its
-EPOCH is later than the catalogue's, so a file nobody renews gives way by itself. ELEMENT_SET_NO 0 marks
-the rows; `gw_ephem_table.py` writes `own_elements` on their records.
+A set is for the time after its burn: earlier rows must not be reprocessed with it. It changes only while
+the satellite is below the horizon, and every change is logged with the miss of both sets.
+`cs_elements_fetch.py` uses a row while its EPOCH is later than the catalogue's, so a file nobody renews
+gives way by itself. ELEMENT_SET_NO 0 marks the rows; `gw_ephem_table.py` writes `own_elements` on their
+records.
 
 ## Tested on
 

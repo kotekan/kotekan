@@ -172,6 +172,11 @@ def kept(r):
     return {k: r[k] for k in ("tref", "n_pass", "first", "rms", "along", "along_err", "dn", "agree", "other", "checked")}
 
 
+def misses(site, s, P):
+    """[["on" / "off" / "unclear", s along the orbit or None]] of a set on the newest passes."""
+    return [[k, None if m is None else round(m, 2)] for k, m in (cf.judge(site, s, p) for p in P[-cf.N_BACK :])]
+
+
 def run(a, site, now, log):
     with open(a.db) as f:
         db = json.load(f)["satellites"]
@@ -222,7 +227,11 @@ def run(a, site, now, log):
         if up and new is not cur:
             new, why = cur, "in view, left as it is: " + why
         st = dict(name=cat[n]["OBJECT_NAME"], catalogue_epoch=cat[n]["EPOCH"][:19], passes=len(P), last_pass=iso(P[-1].t[-1]) if P else None, why=why, own=new is not None)
-        st["catalogue"] = [[k, None if m is None else round(m, 2)] for k, m in (cf.judge(site, sets[n], p) for p in P[-cf.N_BACK :])]
+        st["catalogue"] = misses(site, sets[n], P)
+        if cur is not None or new is not None:
+            # the set in use until now, on passes it had not all seen; a first set on its own
+            st["ours"] = misses(site, (cur or new)["sat"], P)
+            st["ours_epoch"] = omm_epoch((cur or new)["tref"])[:19]
         if new is not None:
             # Later than the catalogue's, so that the merge takes it: this set was just judged against it.
             epoch = max(new["tref"], cf.epoch_unix(sets[n]) + 60.0)
@@ -231,7 +240,7 @@ def run(a, site, now, log):
         if new is not cur:
             kind = "dropped" if new is None else "fitted" if cur is None else "refitted"
             events.append(dict(dict(t=iso(now), kind=kind, norad=n), **st))
-            log("%s %s: %s; %s" % (n, kind, why, {k: st[k] for k in st if k == "catalogue" or k.startswith(("own_", "ahead"))}))
+            log("%s %s: %s; %s" % (n, kind, why, {k: st[k] for k in st if k.startswith(("own_", "ahead", "catalogue", "ours"))}))
         status[str(n)] = st
     state["own"] = keep
     if a.dry_run:
