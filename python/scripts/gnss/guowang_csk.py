@@ -450,7 +450,8 @@ def live(args):
                 for j in range(SLOTS):
                     if s + j in h:
                         p[j] = powers_from_top(h[s + j])
-                if (p.max(axis=1) > 0).sum() < MIN_SLOTS:
+                have = int((p.max(axis=1) > 0).sum())
+                if have < MIN_SLOTS:
                     stats["short"] += 1
                     continue
                 if failing[code] >= FAIL_RUN and (s // SLOTS) % FAIL_EVERY:
@@ -499,6 +500,7 @@ def live(args):
                                     "week": msg["week"],
                                     "sow": msg["sow"],
                                     "nerr": nerr,
+                                    "slots": have,
                                     "records": out,
                                 }
                             )
