@@ -1467,7 +1467,7 @@ gw_csk:
              [610, 1889], [756, 630], [1006, 1576], [1156, 1328], [1947, 1760]]
     # Shift k puts code chip j - k at chip j: the sync word 56 36 55 40 opens each UTC second.
     shift_sign: -1
-    n_workers: 2
+    n_workers: 3
     # Small cores beside the nav decoders (taskset, mostly idle): 10-13 and 19 are the CPU
     # searches', which lagged ~20-45 % more with this stage on 12-13.
     cpu_affinity: [1, 2, 3]
