@@ -545,8 +545,11 @@ void GnssHalfSymbols::despread(Pair& q, const RecordBatch& b, std::vector<std::c
             lk.unlock();
             got = gather(h0, n_hops, scratch);
         }
-        if (got != 0)
+        if (got != 0) {
+            std::lock_guard<std::mutex> lk(_m);
+            q.n_skip++;
             continue;
+        }
         std::vector<const cf*> ptr;
         for (auto& row : scratch)
             ptr.push_back(row.data());
@@ -683,7 +686,7 @@ void GnssHalfSymbols::get_status_callback(kotekan::connectionInstance& conn) {
         int prn, data_prn;
         float pilot_db;
         double snr_db, age_s, utc_ref;
-        long long n_period, n_drop, id_ref;
+        long long n_period, n_drop, n_skip, id_ref;
         std::string path;
         std::vector<Period> sym;
     };
@@ -707,7 +710,7 @@ void GnssHalfSymbols::get_status_callback(kotekan::connectionInstance& conn) {
             const double var = q.m2 - q.m1 * q.m1;
             const double snr = var > 0.0 && q.m1 > 0.0 ? 10.0 * std::log10(q.m1 * q.m1 / var) : 0.0;
             snap.push_back({q.prn, q.data_prn, q.snr_db, snr, now - q.t_last, q.utc_ref,
-                            q.n_period, q.n_drop, q.id_ref, q.path,
+                            q.n_period, q.n_drop, q.n_skip, q.id_ref, q.path,
                             std::vector<Period>(q.sym.begin(), q.sym.end())});
         }
     }
@@ -728,6 +731,7 @@ void GnssHalfSymbols::get_status_callback(kotekan::connectionInstance& conn) {
                         {"scan_db", scan_db},
                         {"n_period", r.n_period},
                         {"n_drop", r.n_drop},
+                        {"n_skip", r.n_skip},
                         {"utc_ref", r.utc_ref},
                         {"id_ref", r.id_ref},
                         {"path", r.path},

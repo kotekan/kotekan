@@ -78,7 +78,8 @@
  *
  * @par REST
  * GET `<unique_name>/get_status`: one row per pair with periods, {prn, data_prn, snr_db, sym_s,
- * pilot_db, age_s, n_period, n_drop, utc_ref, id_ref, path, sym}: sym holds the newest
+ * pilot_db, age_s, n_period, n_drop, n_skip, utc_ref, id_ref, path, sym}: n_skip counts the
+ * periods whose channel data had left the ring or did not come; sym holds the newest
  * @c symbol_export periods as [id, s0, s1], each half's data symbol against the pilot turned by
  * @c data_offset_deg, in units of the pilot half's amplitude averaged over ~32 periods (about
  * +-1; one period's own amplitude ripples by several times); period id starts at
@@ -163,7 +164,7 @@ private:
         std::string path;
         double last_write = 0.0; ///< steady-clock time of the newest period written
         std::deque<Period> sym;
-        long long n_period = 0, n_drop = 0;
+        long long n_period = 0, n_drop = 0, n_skip = 0;
         double utc_ref = 0.0;
         long long id_ref = 0;
         float snr_db = 0.0f;
