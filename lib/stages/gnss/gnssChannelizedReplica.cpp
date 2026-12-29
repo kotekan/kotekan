@@ -952,6 +952,20 @@ long long ChannelizedReplicaBank::hop_chip_taps(const HopRateFilter& f, double c
     return chip0;
 }
 
+namespace {
+// sum_i x_i conj(w_i) over n floats of split real and imaginary parts.
+std::complex<double> dot_conj(const float* xr, const float* xi, const float* wr, const float* wi,
+                              int n) {
+    float sr = 0.0f, si = 0.0f;
+#pragma omp simd reduction(+ : sr, si)
+    for (int i = 0; i < n; ++i) {
+        sr += xr[i] * wr[i] + xi[i] * wi[i];
+        si += xi[i] * wr[i] - xr[i] * wi[i];
+    }
+    return std::complex<double>(sr, si);
+}
+} // namespace
+
 void ChannelizedReplicaBank::hoprate_adjoint(const HopRateFilter& f, long long window_start_sample,
                                              double code_phase_chips, double doppler_hz, int n_hops,
                                              const std::vector<const cf*>& data, long long chip_lo,
@@ -960,7 +974,15 @@ void ChannelizedReplicaBank::hoprate_adjoint(const HopRateFilter& f, long long w
     // 1/2 (e^{+i wc n_m} (PhiA over chip d's taps) + e^{-i wc n_m} (PhiB ...)), as in
     // hoprate_stream_into; the despread sums data * conj(R). So chip c collects
     // data * conj(G_{m,d}) from every (m, d) with chip0(m) - d == c.
+    //
+    // Chip c's taps in hop m are T_m(c+1) .. T_m(c) - 1, with T_m(c) = n_m - S(c) + 1 cut to
+    // [0, Lf] and S(c) the chip's first sample. With P_m(t) the hop's data projected on the
+    // cumulative filter at tap t, chip c collects Q(c) - Q(c+1), Q(c) = sum_m P_m(T_m(c)). The
+    // boundary of chip c lies inside the filter of num_taps hops, at taps r, r + fft_len, ...;
+    // each later hop adds its whole filter and each earlier one nothing.
     assert(f.prn_index < 0);
+    if (_max_chips > 0)
+        throw std::invalid_argument("hoprate_adjoint: the filter must span all its chips");
     const double cps =
         _eff_chip_rate / _sample_rate * (1.0 + code_doppler_sign * doppler_hz / _sig.carrier_hz);
     const double cp0 = (double)_comb_mult * code_phase_chips;
@@ -968,70 +990,150 @@ void ChannelizedReplicaBank::hoprate_adjoint(const HopRateFilter& f, long long w
     const int nw = (int)f.PhiA.size();
     if ((int)data.size() != nw)
         throw std::invalid_argument("hoprate_adjoint: one data stream per filter channel");
+    const int Lf = _fft_len * _num_taps;
     const long long n0 = window_start_sample + _fft_len - 1;
     const long double wcL = 2.0L * (long double)M_PI
                             * (long double)(carrier_offset(-1) + doppler_hz)
                             / (long double)_sample_rate;
+    // Work arrays kept per thread, so the allocator does not hand their memory back to the
+    // system after every call.
+    thread_local std::vector<float> pr, pi, xr, xi, wr, wi, er, ei;
+    thread_local std::vector<std::complex<double>> whole;
+
+    // The carrier phasor of each hop.
+    pr.resize((size_t)n_hops);
+    pi.resize((size_t)n_hops);
     std::complex<double> pa =
         std::polar(1.0, (double)std::fmod(wcL * (long double)n0, 2.0L * (long double)M_PI));
     const std::complex<double> pstep =
         std::polar(1.0, std::fmod(wc * (double)_fft_len, 2.0 * M_PI));
-    std::vector<int> k_lo((size_t)f.n_chips), k_hi((size_t)f.n_chips);
-    const long long chip_hi = chip_lo + (long long)z.size();
-    // The filters in float, [tap][re A, im A, re B, im B][channel], the channels padded to 8:
-    // the data are float, and the projection below runs along one tap's channels.
+    for (int m = 0; m < n_hops; ++m) {
+        pr[(size_t)m] = (float)pa.real();
+        pi[(size_t)m] = (float)pa.imag();
+        pa *= pstep;
+        if ((m & 15) == 15)
+            pa /= std::sqrt(std::norm(pa));
+    }
+
+    // Each image's data, turned by its carrier phasor: [hop][channel], the channels padded to
+    // 8 and num_taps empty hops at each end, so that a boundary's hops are one run of floats.
+    // I/Q input has the -carrier image only, which turns by the phasor; the +carrier image
+    // turns by its conjugate.
+    const int n_img = _chz.complex_input ? 1 : 2;
     const int nl = (nw + 7) / 8 * 8;
-    const size_t n_taps = f.PhiA[0].size();
-    std::vector<float> ph(n_taps * 4 * (size_t)nl, 0.0f);
-    for (size_t t = 0; t < n_taps; ++t) {
-        float* p = &ph[t * 4 * (size_t)nl];
+    const int span = _num_taps * nl;
+    const size_t n_x = (size_t)(n_hops + 2 * _num_taps) * (size_t)nl;
+    xr.assign((size_t)n_img * n_x, 0.0f);
+    xi.assign((size_t)n_img * n_x, 0.0f);
+    for (int g = 0; g < n_img; ++g) {
+        const float sg = g == 0 ? 1.0f : -1.0f;
         for (int ci = 0; ci < nw; ++ci) {
-            p[ci] = (float)f.PhiA[ci][t].real();
-            p[nl + ci] = (float)f.PhiA[ci][t].imag();
-            p[2 * nl + ci] = (float)f.PhiB[ci][t].real();
-            p[3 * nl + ci] = (float)f.PhiB[ci][t].imag();
+            const cf* d = data[(size_t)ci];
+            float* orr = &xr[(size_t)g * n_x + (size_t)_num_taps * (size_t)nl + (size_t)ci];
+            float* oi = &xi[(size_t)g * n_x + (size_t)_num_taps * (size_t)nl + (size_t)ci];
+            for (int m = 0; m < n_hops; ++m) {
+                const float dr = d[m].real(), di = d[m].imag();
+                const float qr = pr[(size_t)m], qi = sg * pi[(size_t)m];
+                orr[(size_t)m * (size_t)nl] = qr * dr - qi * di;
+                oi[(size_t)m * (size_t)nl] = qr * di + qi * dr;
+            }
         }
     }
-    std::vector<float> xr((size_t)nl, 0.0f), xi((size_t)nl, 0.0f);
 
-    // The hop's data projected on both cumulative filters at tap t: sum_ci x_ci conj(Phi_ci[t]).
-    auto project = [&](size_t t, std::complex<double>& a, std::complex<double>& b) {
-        const float* p = &ph[t * 4 * (size_t)nl];
-        float ar = 0.0f, ai = 0.0f, br = 0.0f, bi = 0.0f;
-        for (int l = 0; l < nl; ++l) {
-            ar += xr[l] * p[l] + xi[l] * p[nl + l];
-            ai += xi[l] * p[l] - xr[l] * p[nl + l];
-            br += xr[l] * p[2 * nl + l] + xi[l] * p[3 * nl + l];
-            bi += xi[l] * p[2 * nl + l] - xr[l] * p[3 * nl + l];
-        }
-        a = std::complex<double>(ar, ai);
-        b = std::complex<double>(br, bi);
-    };
-    for (int m = 0; m < n_hops; ++m) {
-        const long long n_m = n0 + (long long)m * _fft_len;
-        const long long chip0 = hop_chip_taps(f, cp0, cps, n_m, k_lo, k_hi);
+    // The filters as [r][hop of the boundary][channel], tap r + hop * fft_len, r = 1..fft_len;
+    // whole[m] is the sum over the hops from m on of each one's whole filter.
+    const size_t n_w = (size_t)_fft_len * (size_t)span;
+    wr.assign((size_t)n_img * n_w, 0.0f);
+    wi.assign((size_t)n_img * n_w, 0.0f);
+    whole.resize((size_t)n_img * (size_t)(n_hops + 1));
+    er.resize((size_t)n_hops);
+    ei.resize((size_t)n_hops);
+    for (int g = 0; g < n_img; ++g) {
+        const auto& Phi = g == 0 ? f.PhiB : f.PhiA;
         for (int ci = 0; ci < nw; ++ci) {
-            xr[(size_t)ci] = data[(size_t)ci][m].real();
-            xi[(size_t)ci] = data[(size_t)ci][m].imag();
+            const std::complex<double>* ph = Phi[(size_t)ci].data();
+            for (int j = 0; j < _num_taps; ++j) {
+                float* orr = &wr[(size_t)g * n_w + (size_t)(j * nl + ci)];
+                float* oi = &wi[(size_t)g * n_w + (size_t)(j * nl + ci)];
+                for (int r = 1; r <= _fft_len; ++r) {
+                    orr[(size_t)(r - 1) * (size_t)span] = (float)ph[r + j * _fft_len].real();
+                    oi[(size_t)(r - 1) * (size_t)span] = (float)ph[r + j * _fft_len].imag();
+                }
+            }
         }
-        // conj(G_{m,d}) = 1/2 (conj(pa) conj(dPhiA) + pa conj(dPhiB)): the phasors come out of
-        // the channel sum, which is the difference of the projections at chip d's tap bounds.
-        // Chip d+1's k_lo is chip d's k_hi + 1 (an empty chip keeps it), so each bound is
-        // projected once.
-        std::complex<double> a0, b0, a1, b1;
-        project((size_t)k_lo[(size_t)f.d_first], a0, b0);
-        for (int d = f.d_first; d < f.n_chips; ++d) {
-            if (k_hi[(size_t)d] < k_lo[(size_t)d])
-                continue;
-            project((size_t)k_hi[(size_t)d] + 1, a1, b1);
-            const long long c = chip0 - (long long)d;
-            if (c >= chip_lo && c < chip_hi)
-                z[(size_t)(c - chip_lo)] += 0.5 * (std::conj(pa) * (a1 - a0) + pa * (b1 - b0));
-            a0 = a1;
-            b0 = b1;
+        // Each hop's data on the whole filter, then turned like the data above.
+        std::fill(er.begin(), er.end(), 0.0f);
+        std::fill(ei.begin(), ei.end(), 0.0f);
+        for (int ci = 0; ci < nw; ++ci) {
+            const cf* d = data[(size_t)ci];
+            const float fr = (float)Phi[(size_t)ci][(size_t)Lf].real();
+            const float fi = (float)Phi[(size_t)ci][(size_t)Lf].imag();
+            for (int m = 0; m < n_hops; ++m) {
+                er[(size_t)m] += d[m].real() * fr + d[m].imag() * fi;
+                ei[(size_t)m] += d[m].imag() * fr - d[m].real() * fi;
+            }
         }
-        pa *= pstep;
-        pa /= std::abs(pa);
+        const float sg = g == 0 ? 1.0f : -1.0f;
+        std::complex<double>* wh = &whole[(size_t)g * (size_t)(n_hops + 1)];
+        wh[n_hops] = 0.0;
+        for (int m = n_hops - 1; m >= 0; --m) {
+            const float qr = pr[(size_t)m], qi = sg * pi[(size_t)m];
+            wh[m] = wh[m + 1]
+                    + std::complex<double>(qr * er[(size_t)m] - qi * ei[(size_t)m],
+                                           qr * ei[(size_t)m] + qi * er[(size_t)m]);
+        }
+    }
+
+    // Chip c's first sample is the first n with floor(cp0 + n * cps) >= c, counted here from
+    // n0. The product is taken in long double within CHIP_TIE of a boundary, as in
+    // hop_chip_taps, so both give each sample to the same chip.
+    constexpr double CHIP_TIE = 1e-3;
+    const long double cpsL = (long double)cps;
+    const long double CL0 = (long double)cp0 + (long double)n0 * cpsL;
+    const long long chip00 = (long long)std::floor(CL0);
+    const double phi0 = (double)(CL0 - (long double)chip00);
+    const double spc = 1.0 / cps;
+    const long long n_z = (long long)z.size();
+    std::complex<double> q_prev(0.0, 0.0);
+    long long m1 = 0;
+    bool first = true;
+    for (long long i = 0; i <= n_z; ++i) {
+        const long long c = chip_lo + i;
+        const double dn = ((double)(c - chip00) - phi0) * spc;
+        long long s = (long long)std::ceil(dn);
+        const double past = ((double)s - dn) * cps;
+        if (past < CHIP_TIE || cps - past < CHIP_TIE) {
+            while ((long long)std::floor((long double)cp0 + (long double)(n0 + s) * cpsL) < c)
+                ++s;
+            while ((long long)std::floor((long double)cp0 + (long double)(n0 + s - 1) * cpsL) >= c)
+                --s;
+        }
+        // Hop m has the boundary at tap fft_len * m - (s - 1): m1 is the first hop it lies in,
+        // at tap r in 1..fft_len. The boundaries only move forward.
+        const long long u = s - 1;
+        if (first) {
+            m1 = (u >= 0 ? u / _fft_len : -((-u + _fft_len - 1) / _fft_len)) + 1;
+            first = false;
+        }
+        while (m1 * _fft_len - u < 1)
+            ++m1;
+        const int r = (int)(m1 * _fft_len - u);
+        std::complex<double> q(0.0, 0.0);
+        if (m1 < n_hops) {
+            const long long mw = std::max<long long>(m1 + _num_taps, 0);
+            for (int g = 0; g < n_img; ++g) {
+                if (m1 + _num_taps > 0) {
+                    const size_t at = (size_t)g * n_x + (size_t)(m1 + _num_taps) * (size_t)nl;
+                    const size_t wt = (size_t)g * n_w + (size_t)(r - 1) * (size_t)span;
+                    q += dot_conj(&xr[at], &xi[at], &wr[wt], &wi[wt], span);
+                }
+                q += whole[(size_t)g * (size_t)(n_hops + 1)
+                           + (size_t)std::min<long long>(mw, n_hops)];
+            }
+        }
+        if (i > 0)
+            z[(size_t)(i - 1)] += 0.5 * (q_prev - q);
+        q_prev = q;
     }
 }
 

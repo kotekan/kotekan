@@ -180,7 +180,7 @@ public:
     /// conjugate of chip c's contribution to the replica. The despread of any code on this chip
     /// grid is then sum_c code(c) * z[c - chip_lo], as gnss::channelized_despread gives it
     /// against that code's replica, so a bank of codes (GW_1202's 64 CSK shifts) costs one pass
-    /// over the data.
+    /// over the data. The bank must span all the filter's chips (no @ref set_max_chips).
     void hoprate_adjoint(const HopRateFilter& f, long long window_start_sample,
                          double code_phase_chips, double doppler_hz, int n_hops,
                          const std::vector<const std::complex<float>*>& data, long long chip_lo,
@@ -356,8 +356,8 @@ public:
 
 private:
     /// The taps of the hop whose newest sample is @p n_m that each chip covers: chip
-    /// chip0 - d owns taps [k_lo[d], k_hi[d]] (empty when k_hi < k_lo). Returns chip0. Shared by
-    /// @ref hoprate_stream_into and @ref hoprate_adjoint.
+    /// chip0 - d owns taps [k_lo[d], k_hi[d]] (empty when k_hi < k_lo). Returns chip0.
+    /// @ref hoprate_adjoint gives each sample to the same chip.
     long long hop_chip_taps(const HopRateFilter& f, double cp0, double cps, long long n_m,
                             std::vector<int>& k_lo, std::vector<int>& k_hi) const;
     /// The chip span, truncation and carrier shared by @ref hoprate_filter and
