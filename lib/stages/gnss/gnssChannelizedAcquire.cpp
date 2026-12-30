@@ -292,6 +292,11 @@ int code_drift_q_shift(int w, double drift_hops) {
     return (int)std::lround((double)w * drift_hops);
 }
 
+double code_drift_hops(int hops, double grid_doppler_hz, double code_doppler_sign,
+                       double carrier_hz) {
+    return -(double)hops * code_doppler_sign * grid_doppler_hz / carrier_hz;
+}
+
 AcquisitionResult channelized_peak(const std::vector<double>& surf, const AcquisitionSurface& dims,
                                    const std::vector<double>& doppler_grid, double sample_rate,
                                    double chip_rate, long code_length, bool pairsum_select,

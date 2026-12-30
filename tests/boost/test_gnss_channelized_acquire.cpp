@@ -1087,3 +1087,56 @@ BOOST_AUTO_TEST_CASE(seed_plausible_refuses_what_no_satellite_has) {
     BOOST_CHECK(!ok(0.0, 0.0, 0.0, 0.0, std::nan("")));
     BOOST_CHECK(!ok(0.0, 0.0, 1.0, 1e300)); // a code phase past any uptime's
 }
+
+// The drift correction at the CentiSpace search's dimensions (100 windows of 1 ms) and a LEO
+// Doppler: the code drifts 2.4 hops over the snapshot, and the peak must stay on the first
+// window's code phase at either sign of the Doppler. The +-1-chip tracker is seeded from it.
+BOOST_AUTO_TEST_CASE(code_drift_hops_follows_the_signal_doppler) {
+    const gnss::SignalDescriptor* sig = gnss::signal_by_name("CS_1176");
+    BOOST_REQUIRE(sig != nullptr);
+    constexpr double FS = 122.88e6;
+    constexpr double FOFF = -48.55e6;
+    constexpr int N = 64;
+    constexpr int K = 100;
+    gnss::Channelization chz{FS, N, 4, dsp::Window::Hamming};
+    chz.complex_input = true;
+    gnss::ChannelizedReplicaBank bank(*sig, chz, FOFF, {1437});
+    const int fft_len = chz.fft_len();
+    const int Mp = bank.repl_period_hops();
+    const long long anchor = (long long)Mp * fft_len;
+    const double L = (double)sig->code_length;
+    const auto repl0 = bank.channels(0, anchor, 0.0, 0.0, Mp);
+    const auto cov = energy_covering_n(repl0, N);
+    BOOST_REQUIRE(!cov.empty());
+
+    for (double dop : {15000.0, -15000.0}) {
+        const long long S = 1012345LL * fft_len;
+        const double arg0 = 1234.5;
+        const double cps_d =
+            sig->chip_rate_hz / FS * (1.0 + bank.code_doppler_sign * dop / sig->carrier_hz);
+        const std::vector<double> grid = {-dop - 500.0, -dop, -dop + 500.0};
+        gnss::AcquireWorkspace ws;
+        std::vector<double> surf;
+        gnss::AcquisitionSurface dims{};
+        std::vector<std::vector<cf>> data(N, std::vector<cf>(Mp));
+        for (int w = 0; w < K; ++w) {
+            const auto d = bank.channels_hoprate(0, S + (long long)w * anchor, arg0, dop, Mp, cov);
+            for (size_t i = 0; i < cov.size(); ++i)
+                data[cov[i]] = d[i];
+            std::vector<int> q_shift;
+            for (double g : grid)
+                q_shift.push_back(gnss::code_drift_q_shift(
+                    w, gnss::code_drift_hops(Mp, g, bank.code_doppler_sign, sig->carrier_hz)));
+            dims = gnss::channelized_accumulate(data, repl0, cov, grid, FS, N, surf, ws, cov,
+                                                fft_len, 1, 2, q_shift);
+        }
+        const auto r =
+            gnss::channelized_peak(surf, dims, grid, FS, sig->chip_rate_hz, sig->code_length);
+        double err = std::fmod(r.code_phase_chips - arg0 - (double)(S - anchor) * cps_d, L);
+        err -= L * std::round(err / L);
+        BOOST_TEST_MESSAGE("dop " << -r.doppler_hz << " code error " << err << " chips, snr "
+                                  << r.snr);
+        BOOST_CHECK_LT(std::abs(-r.doppler_hz - dop), 300.0);
+        BOOST_CHECK_LT(std::abs(err), 0.6);
+    }
+}

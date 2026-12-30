@@ -168,6 +168,12 @@ channelized_accumulate(const std::vector<std::vector<std::complex<float>>>& data
 /// window. A code Doppler of r (fraction of the chip rate) gives drift_hops = r * Mp per window.
 int code_drift_q_shift(int w, double drift_hops);
 
+/// The @c drift_hops of @ref code_drift_q_shift for windows @p hops long on the grid plane
+/// @p grid_doppler_hz. The grid holds the negative of the signal's Doppler (the channelizer
+/// conjugates the carrier), so a positive code Doppler is on a negative plane.
+double code_drift_hops(int hops, double grid_doppler_hz, double code_doppler_sign,
+                       double carrier_hz);
+
 /// Coarse correlation for one channel, the per-channel half of @ref channelized_accumulate:
 /// P[d][q] = IFFT{ FFT(wiped_d(data)) * conj(FFT(repl0)) } / Mp for each Doppler d, with the
 /// M data hops zero-padded to the Mp-hop replica. The cross-channel combine is

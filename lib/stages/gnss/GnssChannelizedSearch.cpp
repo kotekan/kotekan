@@ -726,12 +726,11 @@ void GnssChannelizedSearch::search_snapshot() {
                         for (int m = 0; m < hpr; ++m)
                             dch[lc][m] = _snapshot[((size_t)(w * hpr + m)) * _n_chan + lc];
                     if (_acquire_code_drift) {
-                        // Code Doppler r = sign * dop / f_c moves the delay r * hpr hops a window.
                         q_shift.resize(grid.size());
                         for (size_t d = 0; d < grid.size(); ++d)
                             q_shift[d] = gnss::code_drift_q_shift(
-                                w, (double)hpr * _replica->code_doppler_sign * grid[d]
-                                       / _replica->carrier_hz());
+                                w, gnss::code_drift_hops(hpr, grid[d], _replica->code_doppler_sign,
+                                                         _replica->carrier_hz()));
                     }
                     dims = gnss::channelized_accumulate(
                         dch, _repl_scratch, cov_local, grid, _sample_rate, _n_chan, surf, _acq_ws,
